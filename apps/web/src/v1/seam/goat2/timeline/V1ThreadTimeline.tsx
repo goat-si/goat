@@ -10,6 +10,7 @@ import type { InlineSkill } from "../../../packages/shared/src/inlineSkills.ts";
 import type { ChatMessage } from "../../../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
+import { useStableCallback } from "../../../hooks/useStableCallback.ts";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
 import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { useComposerReplyTarget } from "../../../components/chat/composerReplyTarget.ts";
@@ -44,6 +45,7 @@ import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2Threa
 import { deriveTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
+import { useTimelineFollow } from "./useTimelineFollow.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -154,9 +156,38 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const composerHandleRef = useThreadComposerHandleRef(threadId);
   const attachComposerReplyTarget = useComposerReplyTarget(composerFormRef, composerHandleRef);
   const hasActiveComposer = composerHandleRef.current !== null;
-  const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
-  const [isAtEnd, setIsAtEnd] = useState(true);
-  const [contentOverflows, setContentOverflows] = useState(false);
+  const [uiState, setUiState] = useState<{
+    readonly threadId: string;
+    readonly expandedImage: ExpandedImagePreview | null;
+    readonly contentOverflows: boolean;
+  }>(() => ({
+    threadId,
+    expandedImage: null,
+    contentOverflows: false,
+  }));
+  const expandedImage = uiState.threadId === threadId ? uiState.expandedImage : null;
+  const contentOverflows = uiState.threadId === threadId ? uiState.contentOverflows : false;
+  if (uiState.threadId !== threadId) {
+    setUiState({ threadId, expandedImage: null, contentOverflows: false });
+  }
+  const setExpandedImage = useStableCallback((next: ExpandedImagePreview | null) =>
+    setUiState((current) => ({
+      threadId,
+      expandedImage: next,
+      contentOverflows: current.threadId === threadId ? current.contentOverflows : false,
+    })),
+  );
+  const setContentOverflows = useStableCallback((next: boolean) =>
+    setUiState((current) =>
+      current.threadId === threadId && current.contentOverflows === next
+        ? current
+        : {
+            threadId,
+            expandedImage: current.threadId === threadId ? current.expandedImage : null,
+            contentOverflows: next,
+          },
+    ),
+  );
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const resolvedTheme = useRenderedAppearance();
 
@@ -177,13 +208,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     },
     [composerHandleRef],
   );
-
-  // Reset scroll/lightbox state when switching threads.
-  useEffect(() => {
-    setExpandedImage(null);
-    setIsAtEnd(true);
-    setContentOverflows(false);
-  }, [threadId]);
 
   // The expanded inspector & workspace file actions read/write through this host (get_turn_item, workspace_write_file).
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
@@ -261,10 +285,18 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     ? openTurnDiff
     : undefined;
 
-  const handleScrollToEnd = useCallback(() => {
-    listRef.current?.scrollToEnd({ animated: true });
-    setIsAtEnd(true);
-  }, []);
+  const {
+    liveFollowEnabled,
+    isAtEnd,
+    attachTimelineViewport,
+    handleIsAtEndChange,
+    handleToolOutputCollapsedAtEnd,
+    scrollToEnd: handleScrollToEnd,
+  } = useTimelineFollow({
+    threadKey,
+    listRef,
+    pending,
+  });
 
   // v1 shows a message the server has not confirmed as an optimistic user message (session-logic optimisticMessages).
   const optimisticMessages = useMemo<ReadonlyArray<ChatMessage>>(
@@ -348,8 +380,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             contentInsetEndAdjustment={0}
             emptyPlaceholderInset={0}
             hideEmptyPlaceholder
-            liveFollowEnabled
-            onIsAtEndChange={setIsAtEnd}
+            liveFollowEnabled={liveFollowEnabled}
+            onViewportAttach={attachTimelineViewport}
+            onIsAtEndChange={handleIsAtEndChange}
+            onToolOutputCollapsedAtEnd={handleToolOutputCollapsedAtEnd}
             onContentOverflowChange={setContentOverflows}
             historyControls={historyControls}
             {...(rowsFilter ? { rowsFilter } : {})}
@@ -367,7 +401,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             }
           />
           </ThreadFind>
-          {!isAtEnd && contentOverflows ? (
+          {!liveFollowEnabled && !isAtEnd && contentOverflows ? (
             <ScrollToEndButton bottom={12} onScrollToEnd={handleScrollToEnd} />
           ) : null}
           {expandedImage ? (

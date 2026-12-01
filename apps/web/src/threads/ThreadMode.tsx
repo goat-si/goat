@@ -258,13 +258,19 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     return () => { void markReadRef.current(id); };
   }, [ui.threadId, selectedLoaded]);
   const parentColumn = useRef<HTMLDivElement>(null);
-  const parentScroll = useRef<{ threadId: string; offset: number } | null>(null);
+  const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);
   const open = (id: string) => { setUi({ threadId: id, nativeAgent: null }); if (sidebarOverlay) onDismissOverlay?.(); };
   const openAgent = useCallback((agent: AgentEntry) => {
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {
       const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
-      if (scroll) parentScroll.current = { threadId: agent.parentThreadId, offset: scroll.scrollTop };
+      if (scroll) {
+        parentScroll.current = {
+          threadId: agent.parentThreadId,
+          offset: scroll.scrollTop,
+          atEnd: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 40,
+        };
+      }
       setUi({ nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
     }
   }, [setUi]);
@@ -331,7 +337,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     return () => recovery.close();
   }, [client, nativePlace?.parentThreadId]);
   useLayoutEffect(() => {
-    if (nativePlace || parentScroll.current?.threadId !== ui.threadId) return;
+    if (nativePlace || parentScroll.current?.threadId !== ui.threadId || parentScroll.current.atEnd) return;
     const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
     if (scroll) scroll.scrollTop = parentScroll.current.offset;
   }, [nativePlace, ui.threadId]);
@@ -586,8 +592,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
         <div ref={parentColumn} onScrollCapture={(event) => {
-          if (!nativePlace && ui.threadId && event.target instanceof HTMLElement && event.target.classList.contains("messages-timeline-scroll"))
-            parentScroll.current = { threadId: ui.threadId, offset: event.target.scrollTop };
+          if (!nativePlace && ui.threadId && event.target instanceof HTMLElement && event.target.classList.contains("messages-timeline-scroll")) {
+            const scroller = event.target;
+            parentScroll.current = {
+              threadId: ui.threadId,
+              offset: scroller.scrollTop,
+              atEnd: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 40,
+            };
+          }
         }} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace ? "hidden" : "visible" }}>
         {opening
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint, #8F8F8F)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
