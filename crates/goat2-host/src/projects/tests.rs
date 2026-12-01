@@ -1096,7 +1096,7 @@ fn another_process_holding_projects_json_is_refused() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let env = env();
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(crate::test_self_exe())
         .args([
             "--exact",
             "projects::tests::lock_holder_child",
