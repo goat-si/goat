@@ -76,6 +76,52 @@ describe("AntigravityClientFiles", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("resolves relative reads against session cwd and rejects escapes", () =>
+    Effect.gen(function* () {
+      const { fileSystem, path, workspace, outside } = yield* setup;
+      yield* fileSystem.makeDirectory(path.join(workspace, "src"));
+      yield* fileSystem.writeFileString(path.join(workspace, "src", "inside.ts"), "inside");
+      yield* fileSystem.writeFileString(path.join(workspace, "..notes.txt"), "dotdot");
+      const outsideFile = path.join(outside, "secret.txt");
+      yield* fileSystem.writeFileString(outsideFile, "secret");
+
+      const relativeInside = yield* readAntigravityClientTextFile({
+        fileSystem,
+        path,
+        cwd: workspace,
+        allowedRoots: [workspace],
+        request: { sessionId: "session", path: path.join("src", "inside.ts") },
+      });
+      expect(relativeInside.content).toBe("inside");
+
+      const dotDotRead = yield* readAntigravityClientTextFile({
+        fileSystem,
+        path,
+        cwd: workspace,
+        allowedRoots: [workspace],
+        request: { sessionId: "session", path: "..notes.txt" },
+      });
+      expect(dotDotRead.content).toBe("dotdot");
+
+      const relativeEscape = yield* readAntigravityClientTextFile({
+        fileSystem,
+        path,
+        cwd: workspace,
+        allowedRoots: [workspace],
+        request: { sessionId: "session", path: path.relative(workspace, outsideFile) },
+      }).pipe(Effect.flip);
+      expect(relativeEscape.message).toContain("outside the session workspace");
+
+      const missingCwd = yield* readAntigravityClientTextFile({
+        fileSystem,
+        path,
+        allowedRoots: [workspace],
+        request: { sessionId: "session", path: path.join("src", "inside.ts") },
+      }).pipe(Effect.flip);
+      expect(missingCwd.message).toContain("outside the session workspace");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("still refuses paths that climb out of the workspace", () =>
     Effect.gen(function* () {
       const { fileSystem, path, workspace, outside, write } = yield* setup;

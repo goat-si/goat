@@ -26,6 +26,35 @@ describe("normalizeGitRemoteUrl", () => {
       normalizeGitRemoteUrl("https://code.example/Team/R%C3%A9sum%C3%A9%20%28app%29.git"),
     ).toBe(normalizeGitRemoteUrl("ssh://git@code.example/team/résumé%20(app).git"));
   });
+
+  it.each([
+    ["/home/me/project/.git", "/home/me/project/.git"],
+    ["/home/me/project/.git/", "/home/me/project/%2Egit"],
+    ["/project/.git", "/project/.git"],
+  ])("matches SCP checkout path %s to SSH URL path %s", (scpPath, sshPath) => {
+    expect(normalizeGitRemoteUrl(`git@forge.example:${scpPath}`)).toBe(
+      normalizeGitRemoteUrl(`ssh://git@forge.example${sshPath}`),
+    );
+  });
+
+  it.each(["/team//repo.git", "team//repo.git", "team//repo%2Egit"])(
+    "matches SCP path %s to its SSH URL with a repeated separator",
+    (path) => {
+      expect(normalizeGitRemoteUrl(`git@forge.example:${path}`)).toBe(
+        normalizeGitRemoteUrl("ssh://git@forge.example/team//repo.git"),
+      );
+    },
+  );
+
+  it.each(["git@forge.example://", "[::1]:///"])("keeps the fallback for %s", (prefix) => {
+    expect(normalizeGitRemoteUrl(`${prefix}team/repo.git`)).toBe(`${prefix}team/repo`);
+  });
+
+  it("decodes percent-encoded SCP paths like their ssh:// spelling", () => {
+    expect(normalizeGitRemoteUrl("git@ssh.dev.azure.com:v3/Org/My%20Project/My%20Repo")).toBe(
+      normalizeGitRemoteUrl("ssh://git@ssh.dev.azure.com/v3/Org/My%20Project/My%20Repo"),
+    );
+  });
   it("canonicalizes equivalent GitHub remotes across protocol variants", () => {
     expect(normalizeGitRemoteUrl("git@github.com:Sample-Tools/Goat.git")).toBe(
       "github.com/sample-tools/goat",
@@ -92,8 +121,20 @@ describe("normalizeGitRemoteUrl", () => {
     expect(normalizeGitRemoteUrl("git@x:team/project.git")).toBe("x/team/project");
   });
 
+  it("keys an SCP-like remote with spaces in its path like its URL spelling", () => {
+    expect(normalizeGitRemoteUrl("git@forge.example:team/My Repo.git")).toBe(
+      normalizeGitRemoteUrl("ssh://git@forge.example/team/My Repo.git"),
+    );
+    expect(normalizeGitRemoteUrl("forge.example:team/My Repo.git")).toBe(
+      "forge.example/team/my%20repo",
+    );
+  });
+
   it("keys a one-segment URL remote by what names the repository", () => {
     expect(normalizeGitRemoteUrl("https://deploy:s3cr3ttok@git.example.com/Repo.git")).toBe(
+      "https://git.example.com/repo",
+    );
+    expect(normalizeGitRemoteUrl("https://alice@corp.com:s3cr3ttok@git.example.com/repo.git")).toBe(
       "https://git.example.com/repo",
     );
     expect(normalizeGitRemoteUrl("https://0123abcd@git.example.com/repo.git?key=0123abcd#x")).toBe(
@@ -105,11 +146,17 @@ describe("normalizeGitRemoteUrl", () => {
     expect(normalizeGitRemoteUrl("ssh://git:s3cr3ttok@git.example.com:2222/repo.git")).toBe(
       "ssh://git@git.example.com:2222/repo",
     );
+    expect(normalizeGitRemoteUrl("ssh://alice@corp.com:s3cr3ttok@git.example.com/repo.git")).toBe(
+      "ssh://alice@corp.com@git.example.com/repo",
+    );
     expect(normalizeGitRemoteUrl("ssh://git@git.example.com/repo.git")).toBe(
       "ssh://git@git.example.com/repo",
     );
     expect(normalizeGitRemoteUrl("https://git.example.com/repo.git")).toBe(
       "https://git.example.com/repo",
+    );
+    expect(normalizeGitRemoteUrl("https://git.example.com/repo@v2.git")).toBe(
+      "https://git.example.com/repo@v2",
     );
     expect(normalizeGitRemoteUrl("/srv/git/Repo.git")).toBe("/srv/git/repo");
   });

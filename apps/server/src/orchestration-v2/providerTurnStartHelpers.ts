@@ -43,6 +43,34 @@ export function hasNativeGoals(
   );
 }
 
+export function previousNativeThreadForCommand(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "thread">,
+  run: Pick<OrchestrationV2Run, "ordinal">,
+  providerThread: Pick<OrchestrationV2ProviderThread, "id">,
+): OrchestrationV2ProviderThread | undefined {
+  // Preparation may select a new provider; account commands still target the last native session.
+  const nativeThreads = new Map(
+    projection.providerThreads
+      .filter((candidate) => candidate.ownerNodeId === null && candidate.nativeThreadRef !== null)
+      .map((candidate) => [candidate.id, candidate]),
+  );
+  const previousNativeRun = projection.runs.reduce<OrchestrationV2Run | undefined>(
+    (previous, candidate) =>
+      candidate.ordinal < run.ordinal &&
+      candidate.providerThreadId !== null &&
+      nativeThreads.has(candidate.providerThreadId) &&
+      (previous === undefined || candidate.ordinal > previous.ordinal)
+        ? candidate
+        : previous,
+    undefined,
+  );
+  return nativeThreads.get(
+    previousNativeRun?.providerThreadId ??
+      projection.thread.activeProviderThreadId ??
+      providerThread.id,
+  );
+}
+
 /** Ready history handoffs a run starts with. */
 export function readyHandoffsForRun(
   projection: Pick<

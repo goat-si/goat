@@ -177,7 +177,11 @@ import { createTrackingBranch, trackingCheckoutTarget } from "./createTrackingBr
 import { splitNullSeparatedGitStdoutPaths } from "./gitStdoutPaths.ts";
 import { failedUntrackedListing, makeUntrackedTotalsBackoff } from "./untrackedTotalsBackoff.ts";
 import { commitContextObjects, mergeHeadExists } from "./commitContextObjects.ts";
-import { isMissingGitCwdError, isNonRepositoryGitStderr } from "./gitNonRepository.ts";
+import {
+  isMissingGitCwdError,
+  isNonRepositoryGitStderr,
+  isUnresolvableBranchBaseRef,
+} from "./gitNonRepository.ts";
 import { classifyGitFailure, gitFailureDetail } from "./gitFailureClassification.ts";
 import { localTrackingDestination } from "./localTrackingDestination.ts";
 
@@ -1838,6 +1842,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...inProgressHeads.flatMap(({ head }) => ["--git-path", head]),
         ]);
         const resolvedHeadPaths = headPaths.trim().split("\n");
+        // Git's relative paths use the physical cwd, even when the project uses a symlink.
+        const physicalCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
         // Reftable keeps CHERRY_PICK_HEAD and REVERT_HEAD as refs with no file under .git. A
         // same-named branch resolves to its full name; an ambiguity warning would blank stdout.
         const operationRefs = new Set<string>(["CHERRY_PICK_HEAD", "REVERT_HEAD"]);
@@ -1857,7 +1863,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             true,
           ).pipe(Effect.map((ref) => ref.trim() === head));
         const inProgress = yield* Effect.findFirst(inProgressHeads, ({ head }, index) =>
-          fileSystem.exists(path.resolve(cwd, resolvedHeadPaths[index] ?? "")).pipe(
+          fileSystem.exists(path.resolve(physicalCwd, resolvedHeadPaths[index] ?? "")).pipe(
             Effect.filterOrElse(
               (exists) => exists || !operationRefs.has(head),
               () => isOperationRef(head),
@@ -3257,25 +3263,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     refName: string,
   ) {
-    const result = yield* executeGit(
+    const result = yield* executeGitWithStableDiagnostics(
       "GitVcsDriver.resolveBranchName.resolveRef",
       cwd,
       ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", refName],
       { allowNonZeroExit: true },
     );
     if (result.exitCode !== 0) {
-      const remoteName = yield* resolvePrimaryRemoteName(cwd).pipe(
-        Effect.orElseSucceed(() => null),
-      );
+      if (isUnresolvableBranchBaseRef(result.stderr, refName)) return null;
+      const remoteName = yield* findPrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null));
       return remoteName && (yield* remoteBranchExists({ cwd, remoteName, refName }))
         ? { baseRef: `refs/remotes/${remoteName}/${refName}`, branchName: refName }
         : null;
     }
     const ref = trimAsciiWhitespace(result.stdout);
-    if (ref.startsWith("refs/heads/")) {
-      const branchName = ref.slice("refs/heads/".length);
-      return { baseRef: ref, branchName };
-    }
+    if (ref.startsWith("refs/heads/")) return { baseRef: ref, branchName: ref.slice(11) };
     if (!ref.startsWith("refs/remotes/")) return null;
     const remoteNames = yield* listRemoteNames(cwd);
     const remoteRef = parseRemoteRefWithRemoteNames(

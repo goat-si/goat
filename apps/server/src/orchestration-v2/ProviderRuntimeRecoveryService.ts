@@ -23,7 +23,6 @@ export { ProviderRuntimeRecoveryError } from "./ProviderRuntimeRecoveryErrors.ts
 import { resolveProjectSettings } from "@goat/shared/projectSettings";
 import {
   CommandId,
-  isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type ProviderThreadId,
   type RunId,
@@ -39,6 +38,7 @@ import * as Layer from "effect/Layer";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import {
   cancelledItem,
+  classifyPendingRuntimeRequests,
   isBackgroundCapableTurnItemType,
   recoveryNotice,
 } from "./ProviderRuntimeRecoveryItems.ts";
@@ -228,37 +228,8 @@ export const make = Effect.gen(function* () {
         }
         runs.push(run);
       }
-      const pendingRequests = projection.runtimeRequests.filter(
-        (request) => request.status === "pending",
-      );
-      // A lost callback can be replaced by a new user message for persisted questions.
-      const questions = pendingRequests.filter(
-        (request) =>
-          request.kind === "user_input" &&
-          request.responseCapability.type === "live" &&
-          projection.turnItems.some(
-            (item) =>
-              item.type === "user_input_request" &&
-              item.requestId === request.id &&
-              item.nodeId === request.nodeId &&
-              item.questions.length > 0 &&
-              item.questions.every((question) => question.question.trim().length > 0),
-          ) &&
-          !isProviderNativeSubagentThread(projection.thread),
-      );
-      const recoveredRequestIds = new Set(questions.map((request) => request.id));
-      const messageRequestNodeIds = new Set(
-        pendingRequests
-          .filter(
-            (request) =>
-              request.responseCapability.type === "message" || recoveredRequestIds.has(request.id),
-          )
-          .map((request) => request.nodeId),
-      );
-      const requests = pendingRequests.filter(
-        (request) =>
-          request.responseCapability.type !== "message" && !recoveredRequestIds.has(request.id),
-      );
+      const { questions, messageRequestNodeIds, requests } =
+        classifyPendingRuntimeRequests(projection);
       // Delegated task rows, items and nodes stay open: the child settles them.
       const delegatedTaskNodeIds = new Set<string>([
         ...(projection.subagents ?? []).filter(isAppOwnedDelegation).map((subagent) => subagent.id),

@@ -908,4 +908,53 @@ await import(pathToFileURL(agentPath).href);
       ).reason,
     ).toBe("probe_failed");
   });
+
+  it.live("keeps commands an agent advertises a moment after session/new answers", () =>
+    Effect.gen(function* () {
+      const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
+        search: () => Effect.die("unused search"),
+        prepare: () => Effect.die("unused prepare"),
+        refreshIndex: () => Effect.succeed(false),
+        invalidateIndex: () => Effect.void,
+        inspect: () => Effect.die("unused inspect"),
+        uninstallManagedBinary: () => Effect.die("unused uninstall"),
+        prepareRuntimeSpawn: (resolved) => Effect.succeed(resolved.spawn),
+        resolve: () =>
+          Effect.succeed({
+            agent: {
+              id: "mock-agent",
+              name: "Mock Agent",
+              version: "1.0.0",
+              description: "Mock agent",
+              distribution: { npx: { package: "mock-agent@1.0.0" } },
+            },
+            distribution: "npx" as const,
+            spawn: {
+              command: "node",
+              args: [mockAgentPath],
+              env: {
+                ...process.env,
+                GOAT_ACP_COMMAND_ADVERTISEMENT_DELAY_MS: "1500",
+              },
+            },
+          }),
+      });
+
+      const result = yield* probeAcpRegistryConfiguration({
+        instanceId,
+        settings: decodeSettings({ agentId: "mock-agent" }),
+        cwd: process.cwd(),
+        environment: process.env,
+      }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
+
+      expect(result.slashCommands).toEqual([
+        {
+          name: "review",
+          description: "Review the current changes",
+          input: { hint: "focus" },
+        },
+      ]);
+      expect(result.skills.map((skill) => skill.name)).toEqual(["workspace-skill"]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

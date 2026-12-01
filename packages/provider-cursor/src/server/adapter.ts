@@ -3,7 +3,11 @@ import type { InteractionUpdate, SDKUserMessage, ToolCall } from "@cursor/sdk";
 import * as HostProcess from "@goat/shared/HostProcess";
 import { cursorToolFailed } from "./toolPresentation.ts";
 import { makeTaskTextSnapshots } from "./taskTextSnapshots.ts";
-import { makeCursorTurnProjection, MAX_CURSOR_STREAMED_OUTPUT_CHARS } from "./turnProjection.ts";
+import {
+  makeCursorTurnProjection,
+  MAX_CURSOR_STREAMED_OUTPUT_CHARS,
+  streamedOutputTail,
+} from "./turnProjection.ts";
 import { makeCursorTaskProjection, makeTaskProjectionState } from "./taskProjection.ts";
 import {
   isOrchestrationV2WorkActive,
@@ -873,9 +877,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               shell.streamedOutput += chunk;
               // Trimming on every chunk would flatten and copy the whole tail each time.
               if (shell.streamedOutput.length > 2 * MAX_CURSOR_STREAMED_OUTPUT_CHARS) {
-                shell.streamedOutput = shell.streamedOutput.slice(
-                  -MAX_CURSOR_STREAMED_OUTPUT_CHARS,
-                );
+                shell.streamedOutput = streamedOutputTail(shell.streamedOutput);
               }
               yield* outputGate.offer(
                 events,

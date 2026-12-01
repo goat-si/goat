@@ -133,9 +133,10 @@ describe("memory client guards", () => {
     for (const method of [WS_METHODS.memoryHubSettingsGet, WS_METHODS.memoryHubSettingsUpdate])
       expect(clientRpcRequiredScopes(method, {})).toEqual(["settings:write"]);
   });
-  it("keeps reading a secret reference from clients that cannot write settings", () => {
+  it("keeps reading a secret reference from clients that cannot write settings or manage providers", () => {
     expect(clientRpcRequiredScopes(WS_METHODS.serverCheckSecretSource, {})).toEqual([
       "settings:write",
+      "providers:manage",
     ]);
   });
   it("lets readers list and check hub nodes but needs settings write to change them", () => {

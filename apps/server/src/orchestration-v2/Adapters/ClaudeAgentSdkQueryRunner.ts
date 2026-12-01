@@ -1,7 +1,7 @@
 import { loggedClaudeQueryOptions } from "./ClaudeLoggedQueryOptions.ts";
 import { renameClaudeSession } from "./ClaudeSessionRenameControl.ts";
 import { withoutClaudeCanUseToolShadowedWarning } from "./ClaudeSdkWarning.ts";
-import { interruptedResumeOptions } from "./ClaudeInterruptedResume.ts";
+import { interruptedResumeOptions, withClaudeFolderTrust } from "./ClaudeInterruptedResume.ts";
 import {
   forkSession as forkClaudeSession,
   type ForkSessionOptions,
@@ -477,7 +477,8 @@ export const layerQueryRunner: Layer.Layer<
         Stream.toAsyncIterable,
       );
       // Send MCP credentials over stdin to keep them out of SDK argv and inherited command environments.
-      const { mcpServers, ...sdkOptions } = input.options;
+      const { mcpServers, ...rawSdkOptions } = input.options;
+      const sdkOptions = withClaudeFolderTrust(rawSdkOptions, hostEnvironment);
       const queryOptions = input.interruptedResume
         ? yield* interruptedResumeOptions(
             { ...sdkOptions, env: sdkOptions.env ?? hostEnvironment },

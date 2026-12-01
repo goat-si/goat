@@ -6,6 +6,7 @@ import type {
 } from "@goat/contracts";
 import type * as IdAllocator from "@goat/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@goat/provider-core/server/ProviderAdapter";
+import { splitsSurrogatePair } from "@goat/shared/assistantCitations";
 import { compareSemverVersions } from "@goat/shared/semver";
 import * as Shell from "@opencode/schema/shell";
 import * as DateTime from "effect/DateTime";
@@ -118,7 +119,9 @@ export const makeShellJobs = (deps: ShellJobDeps) => {
         cursor,
         limit: 65536,
       });
-      output = (output + data.output).slice(-262144);
+      output += data.output;
+      const start = Math.max(0, output.length - 262144);
+      output = output.slice(splitsSurrogatePair(output, start) ? start + 1 : start);
       const previous = cursor;
       cursor = data.cursor;
       if (data.cursor >= data.size || data.cursor <= previous) break;

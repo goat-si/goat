@@ -3,8 +3,9 @@
 import type { OrchestrationV2ThreadOpens } from "@goat/contracts";
 
 import {
-  WORKTREE_BRANCH_PREFIX_PATTERN,
-  FLAT_BRANCH_QUERY_PREFIX_PATTERN,
+  searchableBranch,
+  splitContextQueryTokens,
+  threadFieldQuery,
 } from "./paletteSearchBranches.ts";
 
 const ALPHANUMERIC = /[\p{L}\p{N}]/u;
@@ -893,15 +894,11 @@ export interface SearchMatchHint {
   readonly ranges: ReadonlyArray<SearchRange>;
 }
 
-function searchableBranch(branch: string | null | undefined): string | null {
-  return branch ? branch.replace(WORKTREE_BRANCH_PREFIX_PATTERN, "") : null;
-}
-
 /**
  * The field that explains a match whose title shows none: the first that holds
  * the whole query, else, past the words the project or environment holds, the
  * first that holds the rest ("lakebed perf" in project "lakebed" with the PR
- * title "perf: …").
+ * title "perf: …"), or the project when those two hold every word but filler.
  */
 function matchHint(
   normalizedQuery: string,
@@ -928,14 +925,20 @@ function matchHint(
   };
   const whole = hintFor(normalizedQuery);
   if (whole) return whole;
-  const contexts = [thread.projectTitle, thread.environmentLabel].filter(
-    (text): text is string => !!text,
-  );
-  const rest = normalizedQuery
-    .split(" ")
-    .filter((token) => !contexts.some((text) => holds(text, token)))
-    .join(" ");
-  return rest && rest !== normalizedQuery ? hintFor(rest) : undefined;
+  const { tokens, fillerOptional } = queryTokens(normalizedQuery);
+  const { words, projectRanges, rest } = splitContextQueryTokens({
+    tokens,
+    fillerOptional,
+    fillerWords: FILLER_WORDS,
+    projectTitle: thread.projectTitle,
+    environmentLabel: thread.environmentLabel,
+    holds,
+  });
+  if (rest.length === words) return undefined;
+  if (rest.length > 0) return hintFor(rest.join(" "));
+  return thread.projectTitle && projectRanges.length > 0
+    ? { label: "Project", text: thread.projectTitle, ranges: mergeRanges(projectRanges) }
+    : undefined;
 }
 
 // A keystroke scores each thread's fields again, so they are listed once per subject.
@@ -959,23 +962,6 @@ function threadSearchFields(thread: ThreadSearchSubject): ReadonlyArray<Weighted
   }
   threadFieldsCache.set(thread, fields);
   return fields;
-}
-
-let lastFieldQuery: { readonly query: string; readonly fieldQuery: string } | undefined;
-
-// Strip pull request prefixes and the worktree prefix so queries match the stored fields.
-function threadFieldQuery(normalizedQuery: string): string {
-  if (lastFieldQuery?.query !== normalizedQuery) {
-    lastFieldQuery = {
-      query: normalizedQuery,
-      fieldQuery: normalizedQuery
-        .replace(/^(?:pr|pull request|pull)\s*(?=#?\d)/, "")
-        .replace(/^#\s*/, "")
-        .replace(WORKTREE_BRANCH_PREFIX_PATTERN, "")
-        .replace(FLAT_BRANCH_QUERY_PREFIX_PATTERN, "$1"),
-    };
-  }
-  return lastFieldQuery.fieldQuery;
 }
 
 /**

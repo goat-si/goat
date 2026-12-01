@@ -35,6 +35,7 @@ const resolveClientFilePath = Effect.fn("AntigravityClientFiles.resolveClientFil
   function* (input: {
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
+    readonly cwd?: string | null;
     readonly allowedRoots: ReadonlyArray<string>;
     readonly requestPath: string;
   }) {
@@ -42,7 +43,14 @@ const resolveClientFilePath = Effect.fn("AntigravityClientFiles.resolveClientFil
     const outside = EffectAcpErrors.AcpRequestError.invalidParams(
       `Path '${input.requestPath}' is outside the session workspace.`,
     );
-    let existing = path.resolve(input.requestPath);
+    let existing: string;
+    if (path.isAbsolute(input.requestPath)) {
+      existing = path.resolve(input.requestPath);
+    } else if (input.cwd !== null && input.cwd !== undefined) {
+      existing = path.resolve(input.cwd, input.requestPath);
+    } else {
+      return yield* outside;
+    }
     const missing: Array<string> = [];
     let real: string;
     while (true) {
@@ -79,6 +87,7 @@ export const readAntigravityClientTextFile = Effect.fn("AntigravityClientFiles.r
   function* (input: {
     readonly fileSystem: FileSystem.FileSystem;
     readonly path: Path.Path;
+    readonly cwd?: string | null;
     readonly allowedRoots: ReadonlyArray<string>;
     readonly request: EffectAcpSchema.ReadTextFileRequest;
   }): Effect.fn.Return<EffectAcpSchema.ReadTextFileResponse, EffectAcpErrors.AcpError> {
