@@ -288,16 +288,16 @@ func spawnDetached(st *state.Store, stdout, stderr io.Writer) int {
 
 // waitControl waits for a service-started daemon to answer on its control socket.
 func waitControl(st *state.Store) error {
-	deadline := time.Now().Add(readyTimeout)
+	deadline := taskNow().Add(readyTimeout)
 	for {
 		var s daemon.Status
 		if err := daemon.CallWithin(st, daemon.Request{Op: "status"}, &s, probeTimeout); err == nil {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		if !taskNow().Before(deadline) {
 			return fmt.Errorf("the goat2-pen service did not answer within %v", readyTimeout)
 		}
-		time.Sleep(100 * time.Millisecond)
+		taskSleep(100 * time.Millisecond)
 	}
 }
 

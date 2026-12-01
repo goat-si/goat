@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -236,27 +237,106 @@ func startService(mode string, st *state.Store) error {
 			return err
 		}
 	case "launchd":
-		plist, err := render(LaunchdPlist, true)
-		if err != nil {
-			return err
-		}
-		if err := writeFile(plistPath(), plist); err != nil {
-			return err
-		}
-		run("launchctl", "bootout", guiDomain()+"/"+launchdLabel)
-		// goat2-pen leave disables the job; starting again re-enables it.
-		if err := run("launchctl", "enable", guiDomain()+"/"+launchdLabel); err != nil {
-			return err
-		}
-		if err := run("launchctl", "bootstrap", guiDomain(), plistPath()); err != nil {
-			return err
-		}
+		return startLaunchdService(st)
 	case "task":
 		if err := startTaskInTurn(st); err != nil { // goat2-pen up holds the task turn
 			return err
 		}
 	}
 	return waitControl(st)
+}
+
+func startLaunchdService(st *state.Store) error {
+	plist, err := render(LaunchdPlist, true)
+	if err != nil {
+		return err
+	}
+	path := plistPath()
+	if err := writeFile(path, plist); err != nil {
+		return err
+	}
+	domain := guiDomain()
+	target := domain + "/" + launchdLabel
+	run("launchctl", "bootout", target)
+	// goat2-pen leave disables the job; starting again re-enables it.
+	if err := run("launchctl", "enable", target); err != nil {
+		return err
+	}
+	if err := run("launchctl", "bootstrap", domain, path); err != nil {
+		return err
+	}
+	// On macOS (especially over SSH), launchctl bootstrap with RunAtLoad intermittently
+	// registers the job without spawning it. Plain kickstart (without -k) starts the job
+	// immediately if not yet running and is a safe no-op if RunAtLoad already started it.
+	if err := run("launchctl", "kickstart", target); err != nil {
+		return fmt.Errorf("launchd service %s failed to kickstart (%w); check launchctl print %s and %s",
+			target, err, target, st.Path("daemon.log"))
+	}
+	if err := waitControl(st); err != nil {
+		return launchdStartError(target, st, err)
+	}
+	return nil
+}
+
+func launchdStartError(target string, st *state.Store, waitErr error) error {
+	logPath := st.Path("daemon.log")
+	out, printErr := output("launchctl", "print", target)
+	if printErr != nil {
+		detail := printErr.Error()
+		var exitErr *exec.ExitError
+		if errors.As(printErr, &exitErr) {
+			if stderr := collapseLines(string(exitErr.Stderr)); stderr != "" {
+				detail += ": " + stderr
+			}
+		}
+		return fmt.Errorf("launchd service %s failed to start (%w; launchctl print failed: %s); check launchctl print %s, try launchctl kickstart %s, and see %s",
+			target, waitErr, detail, target, target, logPath)
+	}
+	if summary := launchdPrintSummary(out); summary != "" {
+		return fmt.Errorf("launchd service %s failed to start (%w; launchctl print: %s); check launchctl print %s, try launchctl kickstart %s, and see %s",
+			target, waitErr, summary, target, target, logPath)
+	}
+	return fmt.Errorf("launchd service %s failed to start (%w); check launchctl print %s, try launchctl kickstart %s, and see %s",
+		target, waitErr, target, target, logPath)
+}
+
+func collapseLines(s string) string {
+	var parts []string
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// launchdPrintSummary extracts safe top-level status fields from `launchctl print <target>`
+// output without reading nested coalition blocks or environment blocks.
+func launchdPrintSummary(out string) string {
+	var parts []string
+	seen := map[string]bool{}
+	depth := 0
+	for _, raw := range strings.Split(out, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if depth == 1 && strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "\t\t") {
+			if k, v, ok := strings.Cut(trimmed, " = "); ok {
+				switch k {
+				case "state", "pid", "runs", "last exit code":
+					if !seen[k] && v != "" {
+						seen[k] = true
+						parts = append(parts, k+" = "+v)
+					}
+				}
+			}
+		}
+		if strings.HasSuffix(trimmed, "{") {
+			depth++
+		} else if trimmed == "}" && depth > 0 {
+			depth--
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func stopService(mode string, st *state.Store) error {
