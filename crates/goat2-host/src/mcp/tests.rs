@@ -563,6 +563,10 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("bot.notes_change");
         SurfaceResult::ok(json!({}))
     }
+    async fn mcp_host_status(&self, _: &api::Caller, _: api::HostStatusArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("host.status");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_queued_run_start(
         &self,
         caller: &api::Caller,
@@ -1283,6 +1287,7 @@ fn registry_examples_decode() {
                 "queued_run.start" => {
                     serde_json::from_value::<api::QueuedRunStartArgs>(a).map(|_| ())
                 }
+                "host.status" => serde_json::from_value::<api::HostStatusArgs>(a).map(|_| ()),
                 "thread.report_result" => {
                     serde_json::from_value::<api::ReportResultArgs>(a).map(|_| ())
                 }
@@ -1469,6 +1474,7 @@ fn registry_schema_fields_match_structs() {
             "thread.stop" => fields::<api::ThreadStopArgs>(e),
             "thread.interrupt" => fields::<api::ThreadInterruptArgs>(e),
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
+            "host.status" => fields::<api::HostStatusArgs>(e),
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
@@ -1626,7 +1632,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "user.send"
                 | "request.ask"
                 | "bot.notes_read"
-                | "bot.notes_change" => {
+                | "bot.notes_change"
+                | "host.status" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
