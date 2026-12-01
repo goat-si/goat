@@ -660,6 +660,16 @@ export declare function useV1RequestDock(input: {
   readonly error: string | null;
 };
 
+/** Composer Plan/Build interaction mode (W5-S3; matches v1 ProviderInteractionMode). */
+export type V1ComposerInteractionMode = "default" | "plan";
+
+/** Thread context payload dropped onto V1ThreadComposer via pointer drag or HTML5 drag-and-drop (W5-S3). */
+export interface V1DroppedThreadContextRef {
+  readonly threadId: string;
+  readonly title?: string | undefined;
+  readonly environmentId?: string | undefined;
+}
+
 /**
  * The unified two-row composer from v1 (docs/DECISIONS.md 3ac19063e90; lane F, gap G5 / G24): v1 ChatComposer's
  * two-row frame, 1-line auto-growing editor body, and footer with v1's attach button (P5-U2 S24) and optional runtime
@@ -680,10 +690,26 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly runtimeMode?: string | undefined;
   /** null: the control is shown but disabled. Optional/hidden in variant="bot". */
   readonly onRuntimeModeChange?: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null | undefined;
+  /** W5-S3: Composer Plan/Build interaction mode ("default" | "plan"). */
+  readonly interactionMode?: V1ComposerInteractionMode | undefined;
+  /** W5-S3: Whether to render the Plan/Build mode toggle control. */
+  readonly showInteractionModeToggle?: boolean | undefined;
+  /** W5-S3: Toggles interactionMode between "default" and "plan". */
+  readonly onToggleInteractionMode?: (() => void) | null | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
+  /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
+  readonly dropTargetKey?: string | undefined;
+  /** W5-S3: Called when one or more threads are dropped onto the composer surface. */
+  readonly onDropThreadContext?: ((refs: ReadonlyArray<V1DroppedThreadContextRef>) => void) | null | undefined;
   /** The new thread's toolbar under the composer (v1 context strip). */
   readonly contextStrip?: ReactNode;
 }>;
+
+/** Builds a readable inline `composer-thread` chip insertion (`[Thread: <title>](thread:<id>)`, W5-S3). */
+export declare function createV1ThreadChipInsertion(
+  threadId: string,
+  title: string,
+): V1ComposerChipInsertion;
 
 /** Collapsed >= 32KB pasted text pill stored alongside a composer draft (W5-S1). */
 export interface V1LargePasteChip {
@@ -773,11 +799,12 @@ export type V1ComposerTriggerItem =
   | { readonly id: string; readonly kind: "provider-slash-command"; readonly category: "Commands"; readonly command: V1ProviderSlashCommand; readonly provider: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
 
-/** Imperative handle exposed by V1ComposerEditor (TipTap rich composer core, W5-S1/W5-S2). */
+/** Imperative handle exposed by V1ComposerEditor (TipTap rich composer core, W5-S1/W5-S2/W5-S3). */
 export interface V1ComposerEditorHandle {
   readonly focus: () => void;
   readonly focusAtEnd: () => void;
   readonly insertText: (text: string) => void;
+  readonly insertChips: (chips: ReadonlyArray<V1ComposerChipInsertion>) => void;
   readonly getValue: () => string;
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
@@ -786,7 +813,7 @@ export interface V1ComposerEditorHandle {
   readonly clearTrigger: (trigger: V1ComposerTriggerMatch) => void;
 }
 
-/** TipTap rich composer editor component (W5-S1/W5-S2). */
+/** TipTap rich composer editor component (W5-S1/W5-S2/W5-S3). */
 export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent<
   {
     readonly value: string;
@@ -801,6 +828,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
     readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
     readonly onStash?: () => boolean;
+    readonly onToggleInteractionMode?: () => void;
     readonly onLargePaste?: (pastedText: string) => void;
     readonly onRemoveLargePaste?: (id: string) => void;
     readonly onExpandLargePaste?: (id: string) => void;
@@ -888,6 +916,10 @@ export declare function useV1ThreadComposerState(input: {
 }): {
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
+  readonly interactionMode: V1ComposerInteractionMode;
+  readonly setInteractionMode: (mode: V1ComposerInteractionMode) => void;
+  readonly toggleInteractionMode: () => void;
+  readonly transferInteractionModeToThread: (nextThreadId: string) => void;
   readonly largePastes: ReadonlyArray<V1LargePasteChip>;
   readonly setLargePastes: (next: ReadonlyArray<V1LargePasteChip>) => void;
   readonly hasContent: boolean;

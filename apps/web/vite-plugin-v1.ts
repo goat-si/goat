@@ -64,6 +64,13 @@ export function v1Aliases(webRoot: string): Plugin {
       ) {
         return this.resolve(path.join(v1Dir, "seam", "lib", "highlightLruCache.ts"), importer, { ...options, skipSelf: true });
       }
+      // W5-S3: portal ThreadContextDragGhost into v1PortalRoot ([data-v1][data-v1-portal]) while keeping CommandPalette verbatim.
+      if (
+        source === "./chat/ThreadContextDragGhost" &&
+        importerPath.endsWith(path.join("components", "CommandPalette.tsx"))
+      ) {
+        return this.resolve(path.join(v1Dir, "seam", "components", "chat", "ThreadContextDragGhost.tsx"), importer, { ...options, skipSelf: true });
+      }
       let target: string | undefined;
       if (source.startsWith("~/")) target = path.join(repoRoot, map["~"]!, source.slice(2));
       else if (map[source] !== undefined) target = path.join(repoRoot, map[source]!);

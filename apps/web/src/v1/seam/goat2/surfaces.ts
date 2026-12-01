@@ -72,6 +72,7 @@ import { ThreadSidebarHeader as SidebarHeader } from "./sidebar/ThreadSidebarHea
 import { NewThreadHero as Hero, useNewThreadTarget as useNewTarget, usePublishHostProjects as usePublishProjects } from "./NewThreadHero.tsx";
 import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 import { ComposerPromptEditor } from "./composer/ComposerPromptEditor.tsx";
+import { createThreadChipAttrs } from "./composer/composerChipNodes.tsx";
 import { ComposerTriggerMenu } from "./composer/ComposerTriggerMenu.tsx";
 import {
   ComposerStashBadge as StashBadge,
@@ -148,6 +149,10 @@ export { resolveHostThreadSearcher } from "./palette/search.ts";
 export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;
 export const useNewThreadTarget: typeof Api.useNewThreadTarget = useNewTarget;
 export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
+export const createV1ThreadChipInsertion: typeof Api.createV1ThreadChipInsertion = (threadId, title) => ({
+  type: "composer-thread",
+  attrs: createThreadChipAttrs(threadId, title),
+});
 export const V1ComposerEditor: typeof Api.V1ComposerEditor = ComposerPromptEditor;
 export const V1ComposerTriggerMenu: typeof Api.V1ComposerTriggerMenu = ComposerTriggerMenu;
 export const V1ComposerStashBadge: typeof Api.V1ComposerStashBadge = StashBadge;

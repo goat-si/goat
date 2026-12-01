@@ -3,7 +3,7 @@
 // Replaces the plain <textarea> in ThreadMode while staying cleanly extensible for W5-S2 inline mention/skill/slash chips.
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import type { AnyExtension } from "@tiptap/core";
-import { Fragment, Slice } from "@tiptap/pm/model";
+import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -44,6 +44,7 @@ export interface ComposerEditorHandle {
   readonly focus: () => void;
   readonly focusAtEnd: () => void;
   readonly insertText: (text: string) => void;
+  readonly insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => void;
   readonly getValue: () => string;
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
@@ -78,6 +79,8 @@ export interface ComposerPromptEditorProps {
   readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
   readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
   readonly onStash?: () => boolean;
+  /** W5-S3: Shift+Tab toggles Plan/Build interactionMode inside the editor (v1 ChatComposer parity). */
+  readonly onToggleInteractionMode?: () => void;
   readonly onLargePaste?: (pastedText: string) => void;
   readonly onRemoveLargePaste?: (id: string) => void;
   readonly onExpandLargePaste?: (id: string) => void;
@@ -87,6 +90,25 @@ export interface ComposerPromptEditorProps {
   readonly onTriggerEvent?: (event: ComposerTriggerEditorEvent) => void;
   /** W5-S2 pre-keydown hook (runs after IME check, BEFORE Enter-to-send & ArrowUp/Down history). */
   readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
+}
+
+/** Matches GOAT v1 Shift+Tab Plan/Build mode toggle shortcut (ignoring modifiers and key repeat). */
+export function isInteractionModeToggleShortcut(event: {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly altKey: boolean;
+  readonly repeat?: boolean;
+}): boolean {
+  return (
+    event.key === "Tab" &&
+    event.shiftKey &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.repeat
+  );
 }
 
 function isOnlyFileNames(text: string, files: ReadonlyArray<File>): boolean {
@@ -172,6 +194,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onSubmit,
       onHistoryNavigate,
       onStash,
+      onToggleInteractionMode,
       onLargePaste,
       onRemoveLargePaste,
       onExpandLargePaste,
@@ -213,6 +236,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onSubmit,
       onHistoryNavigate,
       onStash,
+      onToggleInteractionMode,
       onLargePaste,
       onPasteFiles,
       onTriggerEvent,
@@ -230,6 +254,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onSubmit,
       onHistoryNavigate,
       onStash,
+      onToggleInteractionMode,
       onLargePaste,
       onPasteFiles,
       onTriggerEvent,
@@ -275,6 +300,14 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
             // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
             if (!cb.disabled && cb.onEditorKeyDown?.(event)) {
+              return true;
+            }
+
+            // W5-S3: Shift+Tab toggles Plan/Build interactionMode inside the composer (v1 ChatComposer parity).
+            if (!cb.disabled && cb.onToggleInteractionMode && isInteractionModeToggleShortcut(event)) {
+              event.preventDefault();
+              event.stopPropagation();
+              cb.onToggleInteractionMode();
               return true;
             }
 
@@ -497,6 +530,70 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           const tr = state.tr.insertText(text, endPos, endPos);
           tr.setSelection(TextSelection.create(tr.doc, Math.min(tr.doc.content.size, endPos + text.length)));
           editor.view.dispatch(tr);
+          editor.view.focus();
+        },
+        insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => {
+          if (chips.length === 0) return;
+          if (!editor) {
+            const current = callbacksRef.current.value;
+            const appended = chips.map((chip) => chip.attrs.source).join(" ");
+            const separator = current.length === 0 || /\s$/.test(current) ? "" : " ";
+            callbacksRef.current.onChange(`${current}${separator}${appended} `);
+            return;
+          }
+          const { state } = editor;
+          const existingThreadIds = new Set<string>();
+          state.doc.descendants((node) => {
+            if (node.type.name === "composer-thread") {
+              const id = String(node.attrs.threadId ?? "");
+              if (id) existingThreadIds.add(id);
+            }
+          });
+          const seenBatchThreadIds = new Set<string>();
+          const uniqueChips = chips.filter((chip) => {
+            if (chip.type !== "composer-thread") return true;
+            const id = chip.attrs.threadId.trim();
+            if (!id || existingThreadIds.has(id) || seenBatchThreadIds.has(id)) return false;
+            seenBatchThreadIds.add(id);
+            return true;
+          });
+          if (uniqueChips.length === 0) {
+            editor.view.focus();
+            return;
+          }
+          const maxPos = Math.max(1, state.doc.content.size - 1);
+          const from = editor.isFocused ? Math.max(1, Math.min(maxPos, state.selection.from)) : maxPos;
+          const to = editor.isFocused ? Math.max(from, Math.min(maxPos, state.selection.to)) : maxPos;
+          const $from = state.doc.resolve(from);
+          const beforeNode = $from.parent.isTextblock && $from.parentOffset > 0 ? $from.nodeBefore : null;
+          const needsLeadingSpace =
+            beforeNode !== null &&
+            (beforeNode.isText
+              ? !/\s$/.test(beforeNode.text ?? "")
+              : beforeNode.type.name !== "hardBreak");
+          const hasTrailingSpace =
+            to < state.doc.content.size && state.doc.textBetween(to, to + 1, "\0", "\0") === " ";
+          const replaceTo = hasTrailingSpace ? to + 1 : to;
+
+          const nodesToInsert: ProseMirrorNode[] = [];
+          if (needsLeadingSpace) {
+            nodesToInsert.push(state.schema.text(" "));
+          }
+          for (const chip of uniqueChips) {
+            const nodeType = state.schema.nodes[chip.type];
+            if (nodeType) {
+              nodesToInsert.push(nodeType.create(chip.attrs));
+            } else {
+              nodesToInsert.push(state.schema.text(chip.attrs.source));
+            }
+            nodesToInsert.push(state.schema.text(" "));
+          }
+          const insertedSize = nodesToInsert.reduce((sum, node) => sum + node.nodeSize, 0);
+          const tr = state.tr.replaceWith(from, replaceTo, nodesToInsert);
+          const nextCursor = Math.min(tr.doc.content.size, from + insertedSize);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(nextCursor)));
+          editor.view.dispatch(tr);
+          callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
           editor.view.focus();
         },
         getValue: () => {

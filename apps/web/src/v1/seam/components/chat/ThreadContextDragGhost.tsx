@@ -1,0 +1,29 @@
+// Seam (W5-S3): adapts GOAT v1 apps/web/src/components/chat/ThreadContextDragGhost.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
+// Portals into v1PortalRoot() ([data-v1][data-v1-portal]) instead of document.body so v1 Tailwind utilities
+// (`fixed`, `pointer-events-none`, `z-overlay`, `bg-popover`, etc.) apply and body `overflow: hidden` never clips the ghost.
+import { createPortal } from "react-dom";
+import { MessagesSquareIcon } from "../../../components/solar";
+import { useThreadContextDragGhost } from "../../../components/chat/threadContextDrag";
+import { v1PortalRoot } from "../../base-ui/portalRoot";
+
+export function ThreadContextDragGhost() {
+  const ghost = useThreadContextDragGhost();
+  if (ghost === null) return null;
+  return createPortal(
+    <div
+      aria-hidden="true"
+      data-thread-context-drag-ghost="true"
+      className="pointer-events-none fixed left-0 top-0 z-overlay flex max-w-72 items-center gap-2 rounded-lg border bg-popover px-3 py-2 text-sm shadow-lg"
+      style={{ transform: `translate(${ghost.x + 12}px, ${ghost.y + 12}px)` }}
+    >
+      <MessagesSquareIcon className="size-4 shrink-0 text-secondary-label" />
+      <span className="truncate">{ghost.title}</span>
+      {ghost.count > 1 ? (
+        <span className="shrink-0 rounded-full bg-muted px-1.5 text-xs text-secondary-label">
+          +{ghost.count - 1}
+        </span>
+      ) : null}
+    </div>,
+    v1PortalRoot(),
+  );
+}

@@ -10,7 +10,7 @@ import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
+import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import type { ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useComposerAttachmentUploads } from "../composer/useComposerAttachmentUploads.ts";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
@@ -868,6 +868,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
       if (text) composer.recordSent(text);
+      composer.transferInteractionModeToThread(r.value.threadId);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
       resetNewThreadWorkspace();
@@ -1015,6 +1016,17 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
       <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   );
+  const canEditComposerModes = editing === null && dock.active !== "question" && !dock.inputDisabled;
+  const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
+    const cards = client.getSnapshot().state.cards;
+    const chips = refs
+      .filter((ref) => ref.threadId.trim().length > 0 && ref.threadId !== card?.id)
+      .map((ref) => {
+        const title = ref.title?.trim() || cards[ref.threadId]?.title || ref.threadId;
+        return createV1ThreadChipInsertion(ref.threadId, title);
+      });
+    if (chips.length > 0) inputRef.current?.insertChips(chips);
+  };
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
@@ -1087,10 +1099,16 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
+            {...(canEditComposerModes ? { onToggleInteractionMode: composer.toggleInteractionMode } : {})}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
           picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
+          interactionMode={composer.interactionMode}
+          showInteractionModeToggle={canEditComposerModes}
+          onToggleInteractionMode={canEditComposerModes ? composer.toggleInteractionMode : null}
+          dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
+          onDropThreadContext={canEditComposerModes ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />

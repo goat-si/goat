@@ -41,7 +41,7 @@ import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/Sho
 import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { connectSnoozeSettings, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useFollowUpBehavior, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle } from "@v1/surfaces";
+import { connectSnoozeSettings, createV1ThreadChipInsertion, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useFollowUpBehavior, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -1055,16 +1055,17 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
       </div>
     ) : null;
 
+  const botThreadId = bot.threadId;
   const transcript =
-    bot.threadId && view ? (
+    botThreadId && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
       <V1Boundary
-        data-bot-timeline={bot.threadId}
+        data-bot-timeline={botThreadId}
         data-transcript=""
         style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, width: "100%" }}
       >
         <V1ThreadTimeline
-          threadId={bot.threadId}
+          threadId={botThreadId}
           variant="bot"
           lines={view.lines}
           streaming={fenced ? BOT_NO_STREAMING : view.streaming}
@@ -1074,7 +1075,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
           cwd={bot.card?.engine.cwd}
           onOpenThread={onOpenTask}
           awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
-          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(bot.threadId!) }}
+          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}
           pending={pending}
           starting={!fenced && thread.starting.length > 0}
           footer={timelineFooter}
@@ -1164,6 +1165,17 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
       <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   );
+  const canEditComposerModes = editing === null && dock.active !== "question" && !dock.inputDisabled;
+  const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
+    const cards = client.getSnapshot().state.cards;
+    const chips = refs
+      .filter((ref) => ref.threadId.trim().length > 0 && ref.threadId !== bot.threadId)
+      .map((ref) => {
+        const title = ref.title?.trim() || cards[ref.threadId]?.title || ref.threadId;
+        return createV1ThreadChipInsertion(ref.threadId, title);
+      });
+    if (chips.length > 0) inputRef.current?.insertChips(chips);
+  };
   const stopAndSend =
     running && bot.threadId ? (
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -1209,10 +1221,16 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
               onEditorKeyDown={triggers.onEditorKeyDown}
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
+              {...(canEditComposerModes ? { onToggleInteractionMode: composer.toggleInteractionMode } : {})}
               {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
               {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})}
             />
           }
+          interactionMode={composer.interactionMode}
+          showInteractionModeToggle={canEditComposerModes}
+          onToggleInteractionMode={canEditComposerModes ? composer.toggleInteractionMode : null}
+          dropTargetKey={`bot:${bot.botId}`}
+          onDropThreadContext={canEditComposerModes ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} openRequestNonce={modelPickerNonce} /></div>}
           send={dock.primary ?? stopAndSend}
