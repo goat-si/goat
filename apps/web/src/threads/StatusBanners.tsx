@@ -6,7 +6,21 @@ import type { ConnectionState } from "../host/transport.ts";
 import type { LogLine, ThreadCard } from "../host/wire.ts";
 import { FENCED_TEXT } from "../host/store.ts";
 import type { UsageSelection } from "../agents/usageSelection.ts";
-import type { ReactNode } from "react";
+import {
+  COMPOSER_USAGE_THRESHOLD_PERCENT,
+  deriveComposerUsageThreshold,
+  type ComposerUsageThresholdLevel,
+  type ComposerUsageThresholdState,
+} from "../composer/usageThreshold.ts";
+import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
+import type { MouseEvent, ReactNode } from "react";
+
+export {
+  COMPOSER_USAGE_THRESHOLD_PERCENT,
+  deriveComposerUsageThreshold,
+  type ComposerUsageThresholdLevel,
+  type ComposerUsageThresholdState,
+};
 
 export type StatusBannerKind = "offline" | "reconnecting" | "host-crash" | "fenced" | "rate-limit";
 
@@ -16,6 +30,7 @@ export interface StatusBannerItem {
   readonly label: string;
   readonly detail: string;
   readonly urgent?: boolean;
+  readonly recovery?: "switch-model" | "retry-or-switch" | undefined;
 }
 
 const RATE_LIMIT_RE =
@@ -140,6 +155,7 @@ export function deriveStatusBanners(input: {
       kind: "rate-limit",
       label: "Usage limit reached",
       detail: `${input.providerUsage.label ?? "Provider usage"} is exhausted.${resetText} Switch models or wait for reset.`,
+      recovery: "switch-model",
     });
   } else if (runRateLimit) {
     items.push({
@@ -147,10 +163,92 @@ export function deriveStatusBanners(input: {
       kind: "rate-limit",
       label: "Rate limit",
       detail: runRateLimit,
+      recovery: "retry-or-switch",
     });
   }
 
   return items;
+}
+
+const RECOVERY_BUTTON_STYLE = {
+  backgroundColor: "var(--goat2-bg, #FFFFFF)",
+  border: "1px solid var(--goat2-card-border, #E2E2E2)",
+  borderRadius: 6,
+  color: "var(--goat2-ink, #111113)",
+  cursor: "pointer",
+  fontSize: 11,
+  fontWeight: 500,
+  lineHeight: "16px",
+  padding: "2px 8px",
+  whiteSpace: "nowrap",
+} as const;
+
+function openModelPickerForTrigger(
+  event: MouseEvent<HTMLButtonElement>,
+  onSwitchModel?: (() => void) | undefined,
+): void {
+  if (onSwitchModel) {
+    onSwitchModel();
+    return;
+  }
+  const target = event.currentTarget;
+  const doc = target.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  if (doc?.querySelector?.("[data-model-panel]")) {
+    return;
+  }
+  const inSideChat = Boolean(
+    target.closest?.('[data-side-chat-surface], [data-right-panel="side-chat"]'),
+  );
+  requestToggleModelPicker({ inSideChat, doc });
+}
+
+export function ComposerUsageChip(props: {
+  readonly usage: UsageSelection | null | undefined;
+  readonly onSwitchModel?: (() => void) | undefined;
+}) {
+  const state = deriveComposerUsageThreshold(props.usage);
+  if (!state) return null;
+  const handleSwitchModel = (event: MouseEvent<HTMLButtonElement>) =>
+    openModelPickerForTrigger(event, props.onSwitchModel);
+  return (
+    <button
+      type="button"
+      data-composer-usage-chip={state.level}
+      aria-label={state.detail}
+      onClick={handleSwitchModel}
+      style={{
+        alignItems: "center",
+        backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
+        border: "1px solid var(--goat2-border, #ECECEE)",
+        borderRadius: 999,
+        color: "var(--goat2-ink, #111113)",
+        cursor: "pointer",
+        display: "inline-flex",
+        fontFamily: '"SF Pro", system-ui, sans-serif',
+        fontSize: 11,
+        fontWeight: 500,
+        gap: 5,
+        lineHeight: "16px",
+        padding: "2px 8px",
+        whiteSpace: "nowrap",
+      }}
+    >
+      <span
+        aria-hidden="true"
+        style={{
+          backgroundColor:
+            state.level === "exhausted"
+              ? "var(--goat2-danger, #D83A3A)"
+              : "var(--goat2-muted, #5E5E64)",
+          borderRadius: "50%",
+          flexShrink: 0,
+          height: 6,
+          width: 6,
+        }}
+      />
+      <span>{state.label}</span>
+    </button>
+  );
 }
 
 export function StatusBanners(props: {
@@ -158,8 +256,12 @@ export function StatusBanners(props: {
   readonly maxWidth?: number;
   readonly paddingInline?: number | string;
   readonly workspace?: ReactNode;
+  readonly onSwitchModel?: (() => void) | undefined;
+  readonly onRetry?: (() => void) | undefined;
 }) {
   if (props.items.length === 0 && !props.workspace) return null;
+  const handleSwitchModel = (event: MouseEvent<HTMLButtonElement>) =>
+    openModelPickerForTrigger(event, props.onSwitchModel);
   return (
     <div
       data-status-banners=""
@@ -174,44 +276,76 @@ export function StatusBanners(props: {
         width: "100%",
       }}
     >
-      {props.items.map((item) => (
-        <div
-          key={item.id}
-          role={item.urgent ? "alert" : "status"}
-          data-status-banner={item.kind}
-          data-thread-fenced={item.kind === "fenced" ? "" : undefined}
-          style={{
-            alignItems: "flex-start",
-            backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
-            border: "1px solid var(--goat2-border, #ECECEE)",
-            borderRadius: 8,
-            boxSizing: "border-box",
-            color: "var(--goat2-ink, #111113)",
-            display: "flex",
-            fontFamily: '"SF Pro", system-ui, sans-serif',
-            fontSize: 12,
-            gap: 8,
-            lineHeight: "17px",
-            padding: "7px 10px",
-          }}
-        >
-          <span
-            aria-hidden="true"
+      {props.items.map((item) => {
+        const showRecovery = item.kind === "rate-limit" || item.recovery !== undefined;
+        return (
+          <div
+            key={item.id}
+            role={item.urgent ? "alert" : "status"}
+            data-status-banner={item.kind}
+            data-thread-fenced={item.kind === "fenced" ? "" : undefined}
             style={{
-              backgroundColor: item.urgent ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-muted, #5E5E64)",
-              borderRadius: "50%",
-              flexShrink: 0,
-              height: 6,
-              marginTop: 5.5,
-              width: 6,
+              alignItems: "flex-start",
+              backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
+              border: "1px solid var(--goat2-border, #ECECEE)",
+              borderRadius: 8,
+              boxSizing: "border-box",
+              color: "var(--goat2-ink, #111113)",
+              display: "flex",
+              fontFamily: '"SF Pro", system-ui, sans-serif',
+              fontSize: 12,
+              gap: 8,
+              lineHeight: "17px",
+              padding: "7px 10px",
             }}
-          />
-          <span style={{ minWidth: 0, flex: 1 }}>
-            <strong style={{ fontWeight: 600, marginRight: 6 }}>{item.label}</strong>
-            <span style={{ color: "var(--goat2-muted, #5E5E64)" }}>{item.detail}</span>
-          </span>
-        </div>
-      ))}
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                backgroundColor: item.urgent ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-muted, #5E5E64)",
+                borderRadius: "50%",
+                flexShrink: 0,
+                height: 6,
+                marginTop: 5.5,
+                width: 6,
+              }}
+            />
+            <span style={{ minWidth: 0, flex: 1 }}>
+              <strong style={{ fontWeight: 600, marginRight: 6 }}>{item.label}</strong>
+              <span style={{ color: "var(--goat2-muted, #5E5E64)" }}>{item.detail}</span>
+            </span>
+            {showRecovery ? (
+              <span
+                style={{
+                  alignItems: "center",
+                  display: "inline-flex",
+                  flexShrink: 0,
+                  gap: 6,
+                }}
+              >
+                {props.onRetry ? (
+                  <button
+                    type="button"
+                    data-status-banner-action="retry"
+                    onClick={props.onRetry}
+                    style={RECOVERY_BUTTON_STYLE}
+                  >
+                    Retry
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  data-status-banner-action="switch-model"
+                  onClick={handleSwitchModel}
+                  style={RECOVERY_BUTTON_STYLE}
+                >
+                  Switch model
+                </button>
+              </span>
+            ) : null}
+          </div>
+        );
+      })}
       {props.workspace}
     </div>
   );

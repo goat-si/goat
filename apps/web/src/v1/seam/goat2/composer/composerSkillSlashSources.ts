@@ -37,7 +37,7 @@ import {
   slashCommandItemsForPromptPosition,
 } from "./composerTriggerSearch.ts";
 
-export type ComposerSlashCommandName = "side" | "model" | "fork" | "plan" | "default";
+export type ComposerSlashCommandName = "side" | "model" | "fork" | "status";
 
 export type ComposerSkillCategory = "Skills" | "Global skills" | "Provider skills" | "Built-in skills";
 
@@ -369,13 +369,11 @@ export function buildSkillTriggerItems(
   ];
 }
 
-/** Builds `/` built-in slash command suggestions (`/side`, `/model`, optional `/plan` & `/default`, `/fork`). */
+/** Builds `/` built-in slash command suggestions (`/side`, `/model`, `/fork`, `/status`). */
 export function buildSlashCommandItems(input: {
   readonly query: string;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
-  /** Enables GOAT 1 `/plan` & `/default` mode commands only when the host composer wires interaction-mode switching. */
-  readonly planModeUiEnabled?: boolean | undefined;
 }): ReadonlyArray<ComposerSlashCommandTriggerItem> {
   const all: ComposerSlashCommandTriggerItem[] = [];
   if (input.sideChatAvailable) {
@@ -396,26 +394,6 @@ export function buildSlashCommandItems(input: {
     label: "/model",
     description: "Switch model, effort, or speed",
   });
-  if (input.planModeUiEnabled) {
-    all.push(
-      {
-        id: "slash:plan",
-        kind: "slash-command",
-        category: "Commands",
-        command: "plan",
-        label: "/plan",
-        description: "Switch this thread into plan mode",
-      },
-      {
-        id: "slash:default",
-        kind: "slash-command",
-        category: "Commands",
-        command: "default",
-        label: "/default",
-        description: "Switch this thread back to normal build mode",
-      },
-    );
-  }
   if (input.canFork) {
     all.push({
       id: "slash:fork",
@@ -426,6 +404,14 @@ export function buildSlashCommandItems(input: {
       description: "Fork this thread into a new conversation",
     });
   }
+  all.push({
+    id: "slash:status",
+    kind: "slash-command",
+    category: "Commands",
+    command: "status",
+    label: "/status",
+    description: "Show session status (model, machine, branch, context)",
+  });
 
   const q = normalizeTriggerQuery(input.query, SLASH_QUERY_LEADING_PATTERN);
   if (q.length === 0) return all;
@@ -548,7 +534,6 @@ export function buildSlashMenuItems(input: {
   readonly isAtPromptStart?: boolean | undefined;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
-  readonly planModeUiEnabled?: boolean | undefined;
   readonly showSkillsInSlashMenu: boolean;
   readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
   readonly catalogSkills?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
@@ -570,7 +555,6 @@ export function buildSlashMenuItems(input: {
     query: normalizedQuery,
     sideChatAvailable: input.sideChatAvailable,
     canFork: input.canFork,
-    planModeUiEnabled: input.planModeUiEnabled,
   });
 
   const allSkills = input.showSkillsInSlashMenu

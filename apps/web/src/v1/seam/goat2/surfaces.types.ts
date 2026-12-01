@@ -792,6 +792,21 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly runtimeMode?: string | undefined;
   /** null: the control is shown but disabled. Optional/hidden in variant="bot". */
   readonly onRuntimeModeChange?: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null | undefined;
+  readonly supportedRuntimeModes?: ReadonlyArray<import("@goat2/contracts-rs").RuntimeModeKnown> | undefined;
+  readonly providerDriver?: string | null | undefined;
+  readonly providerInstanceId?: string | null | undefined;
+  readonly providerUsage?: {
+    readonly state: "unknown" | "unavailable" | "value";
+    readonly stale: boolean;
+    readonly checkedAt: string | null;
+    readonly label: string | null;
+    readonly kind: import("@goat2/contracts-rs").UsageWindowKind | null;
+    readonly remainingPercent: number | null;
+    readonly low: boolean;
+    readonly exhausted: boolean | null;
+    readonly resetsAt: string | null;
+  } | null | undefined;
+  readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
@@ -906,7 +921,7 @@ export type V1ComposerTriggerItem =
   | { readonly id: string; readonly kind: "category"; readonly category: "Categories"; readonly prefix: "@skill:" | "@app:" | "@file:" | "@thread:" | "@tab:"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "cua-notice"; readonly category: "Apps"; readonly reason: string; readonly settingsAction?: string | undefined; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "skill"; readonly category: "Skills" | "Global skills" | "Provider skills" | "Built-in skills" | "Recent"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly catalogSource?: V1ComposerSkillSourceKind | undefined; readonly shadowed?: ReadonlyArray<V1ComposerSkillSourceKind> | undefined; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "plan" | "default"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "status"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "provider-slash-command"; readonly category: "Commands"; readonly command: V1ProviderSlashCommand; readonly provider: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
 
@@ -974,8 +989,12 @@ export declare function useV1ComposerTriggers(input: {
   readonly onOpenModelPicker?: () => void;
   readonly onForkThread?: () => void;
   readonly onOpenComputerUseSettings?: (settingsAction?: string) => void;
-  readonly planModeUiEnabled?: boolean;
-  readonly onSwitchInteractionMode?: (mode: "plan" | "default") => void;
+  readonly onOpenStatusSheet?: (snapshot: {
+    readonly providerModel: string;
+    readonly machine: string;
+    readonly workspace: string;
+    readonly contextUsage: string;
+  }) => void;
   readonly providerDriver?: string | null;
   readonly providerSkills?: ReadonlyArray<V1ProviderSkill> | null;
   readonly providerSlashCommands?: ReadonlyArray<V1ProviderSlashCommand> | null;

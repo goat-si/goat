@@ -8,6 +8,12 @@ import type {
   ServerProviderSlashCommand,
 } from "../../../packages/contracts/src/server.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
+import {
+  __resetComposerStatusSheetForTests,
+  ComposerStatusSheet,
+  composerStatusScopeKey,
+  type ComposerStatusSnapshot,
+} from "./composerStatusSheet.ts";
 import { ComposerTriggerMenu } from "./ComposerTriggerMenu.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
 import { useComposerTriggers } from "./useComposerTriggers.ts";
@@ -234,7 +240,7 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
   });
 });
 
-describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-kind badges, /skill:<name>, /plan", () => {
+describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-kind badges, /skill:<name>, /status", () => {
   it("strips leading currency symbols ($, €, £, ¥, ₩, ₿) and uses GOAT 1 fuzzy + multi-token + Korean + NFKD ranking", () => {
     const skills: GlobalSkillEntry[] = [
       {
@@ -474,37 +480,60 @@ describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-
     ]);
   });
 
-  it("gates /plan and /default behind planModeUiEnabled and strips leading slashes on search", () => {
+  it("permanently omits legacy /plan and /default, exposes /status, and strips leading slashes on search", () => {
     expect(
       buildSlashCommandItems({ query: "", sideChatAvailable: false, canFork: false }).map((c) => c.command),
-    ).toEqual(["model"]);
+    ).toEqual(["model", "status"]);
+
+    expect(
+      buildSlashCommandItems({ query: "", sideChatAvailable: true, canFork: true }).map((c) => c.command),
+    ).toEqual(["side", "model", "fork", "status"]);
+
+    // Legacy /plan and /default must never appear, even on explicit search
+    for (const legacyQuery of ["plan", "/plan", "default", "/default"]) {
+      expect(
+        buildSlashCommandItems({ query: legacyQuery, sideChatAvailable: true, canFork: true }),
+      ).toEqual([]);
+      expect(
+        buildSlashMenuItems({
+          query: legacyQuery,
+          rangeStart: 0,
+          sideChatAvailable: true,
+          canFork: true,
+          showSkillsInSlashMenu: false,
+          globalSkills: [],
+          disabledGlobalSkills: [],
+          disabledBuiltInSkills: [],
+        }),
+      ).toEqual([]);
+    }
+
+    // Leading slashes are stripped and `/status` matches prefix queries
+    expect(
+      buildSlashCommandItems({
+        query: "//status",
+        sideChatAvailable: false,
+        canFork: false,
+      }).map((c) => c.command),
+    ).toEqual(["status"]);
 
     expect(
       buildSlashCommandItems({
-        query: "",
-        sideChatAvailable: false,
-        canFork: false,
-        planModeUiEnabled: true,
+        query: "stat",
+        sideChatAvailable: true,
+        canFork: true,
       }).map((c) => c.command),
-    ).toEqual(["model", "plan", "default"]);
-
-    expect(
-      buildSlashCommandItems({
-        query: "//plan",
-        sideChatAvailable: false,
-        canFork: false,
-        planModeUiEnabled: true,
-      }).map((c) => c.command),
-    ).toEqual(["plan"]);
+    ).toEqual(["status"]);
   });
 });
 
-describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<name>, provider commands, /plan)", () => {
+describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<name>, provider commands, /status)", () => {
   let host: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
     __resetComposerTriggerCachesForTests();
+    __resetComposerStatusSheetForTests();
     document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
     if (typeof window.matchMedia !== "function") {
       Object.defineProperty(window, "matchMedia", {
@@ -533,10 +562,54 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
     document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
   });
 
-  it("renders 8-kind scope badges, /skill:<name> labels, provider slash command insertion, and /plan mode switch", async () => {
-    const modeChanges: Array<"plan" | "default"> = [];
+  it("renders 8-kind scope badges, /skill:<name> labels, provider slash command insertion, and /status summary sheet", async () => {
+    const openedStatuses: ComposerStatusSnapshot[] = [];
     let editorHandle: ComposerEditorHandle | null = null;
     let latestValue = "";
+
+    const providers = [
+      {
+        instanceId: "codex-main",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        probe: {
+          status: "ready",
+          models: [
+            { slug: "gpt-5.4", name: "GPT-5.4", shortName: "GPT-5.4", isCustom: false, isLegacy: false, capabilities: null },
+          ],
+        },
+      },
+    ] as unknown as ServerProviderEntry[];
+
+    const cards = {
+      "t-1": {
+        id: "t-1",
+        kind: "user",
+        title: "Status check thread",
+        updatedAt: "2026-12-01T10:00:00Z",
+        machine: { nodeId: "node-1", name: "mac-studio" },
+        engine: {
+          providerInstanceId: "codex-main",
+          modelSelection: { instanceId: "codex-main", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          cwd: "/repo/worktrees/feat-status",
+        },
+        workspace: {
+          mode: "worktree",
+          root: "/repo",
+          worktreePath: "/repo/worktrees/feat-status",
+          branch: "feat/status",
+          baseRef: "main",
+          managed: true,
+          preparation: null,
+        },
+        contextUsage: {
+          usedTokens: 50_000,
+          maxTokens: 200_000,
+        },
+      },
+    } as unknown as Record<string, ThreadCard>;
 
     const providerSkills: ServerProviderSkill[] = [
       makeProviderSkill({
@@ -572,14 +645,15 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
       const triggers = useComposerTriggers({
         cwd: "/repo",
         threadId: "t-1",
+        providers,
         sideChatAvailable: false,
         canFork: false,
-        planModeUiEnabled: true,
-        onSwitchInteractionMode: (mode) => modeChanges.push(mode),
+        onOpenStatusSheet: (snapshot) => openedStatuses.push(snapshot),
         providerDriver: "claudeAgent",
         providerSkills,
         providerSlashCommands,
         editorRef: ref,
+        cardsOverride: cards,
         globalSkillsOverride: globalSkills,
         disabledGlobalSkillsOverride: [],
         disabledBuiltInSkillsOverride: ["goat-docs"],
@@ -589,6 +663,9 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
       return createElement(V1ThreadComposer, {
         runtimeMode: "full-access",
         onRuntimeModeChange: null,
+        banner: createElement(ComposerStatusSheet, {
+          scopeKey: composerStatusScopeKey("t-1"),
+        }),
         picker: createElement("div"),
         send: createElement("button", { type: "button" }, "Send"),
         triggerMenu: createElement(ComposerTriggerMenu, {
@@ -634,10 +711,12 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
       ["builtin", "Built in Skill"],
     ]);
 
-    // 2. `/` at prompt start shows `/plan`, `/default`, `/compact` (provider slash), and `/skill:<name>` with scope badges (no " Skill" suffix)
+    // 2. `/` at prompt start shows `/status`, `/compact` (provider slash), and `/skill:<name>` with scope badges (no " Skill" suffix), and NEVER `/plan` or `/default`
     act(() => editorHandle!.setValue(""));
     act(() => editorHandle!.insertText("/"));
 
+    expect(document.querySelector('[data-composer-item-id="slash:plan"]')).toBeNull();
+    expect(document.querySelector('[data-composer-item-id="slash:default"]')).toBeNull();
     expect(
       document.querySelector('[data-composer-item-id="provider-slash-command:claudeAgent:compact"]'),
     ).not.toBeNull();
@@ -649,12 +728,45 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
     expect(slashBadge?.dataset.skillSourceBadge).toBe("goat");
     expect(slashBadge?.textContent?.trim()).toBe("GOAT");
 
-    // Clicking `/plan` triggers onSwitchInteractionMode("plan") and clears the trigger
-    const planOpt = document.querySelector<HTMLElement>('[data-composer-item-id="slash:plan"]');
-    expect(planOpt).not.toBeNull();
-    act(() => planOpt!.click());
-    expect(modeChanges).toEqual(["plan"]);
+    // Clicking `/status` clears the trigger, notifies onOpenStatusSheet, and renders the one-shot status sheet
+    const statusOpt = document.querySelector<HTMLElement>('[data-composer-item-id="slash:status"]');
+    expect(statusOpt).not.toBeNull();
+    act(() => statusOpt!.click());
     expect(latestValue).toBe("");
+    expect(openedStatuses).toEqual([
+      {
+        providerModel: "Codex · gpt-5.4",
+        machine: "mac-studio",
+        workspace: "feat/status · /repo/worktrees/feat-status",
+        contextUsage: "25% used (50k / 200k tokens)",
+      },
+    ]);
+
+    const statusSheet = host.querySelector<HTMLElement>('[data-composer-status-sheet="true"]');
+    expect(statusSheet).not.toBeNull();
+    expect(statusSheet?.textContent).toContain("Codex · gpt-5.4");
+    expect(statusSheet?.textContent).toContain("mac-studio");
+    expect(statusSheet?.textContent).toContain("feat/status · /repo/worktrees/feat-status");
+    expect(statusSheet?.textContent).toContain("25% used (50k / 200k tokens)");
+
+    // Dismissing via button closes the sheet
+    const dismissBtn = statusSheet?.querySelector<HTMLButtonElement>('[data-composer-status-dismiss="true"]');
+    expect(dismissBtn).not.toBeNull();
+    act(() => dismissBtn!.click());
+    expect(host.querySelector('[data-composer-status-sheet="true"]')).toBeNull();
+
+    // Re-opening via `/stat` and pressing Escape in the composer editor (without focusing the sheet) closes it
+    act(() => editorHandle!.insertText("/stat"));
+    const statusOptAgain = document.querySelector<HTMLElement>('[data-composer-item-id="slash:status"]');
+    expect(statusOptAgain).not.toBeNull();
+    act(() => statusOptAgain!.click());
+    expect(host.querySelector('[data-composer-status-sheet="true"]')).not.toBeNull();
+    const editorEl = host.querySelector<HTMLElement>('[data-testid="composer-editor"]');
+    expect(editorEl).not.toBeNull();
+    act(() => {
+      editorEl!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('[data-composer-status-sheet="true"]')).toBeNull();
 
     // Clicking `/compact` inserts `/compact ` into editor
     act(() => editorHandle!.insertText("/com"));

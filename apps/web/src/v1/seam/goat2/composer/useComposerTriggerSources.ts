@@ -1,5 +1,5 @@
-// Live & client-local data sources for GOAT 2 composer triggers (@ / # / $ / /, W5-S2 + Web-S1/S2/S3).
-// - @ Files & folders: pluggable WorkspacePathSearchPort with bounded per-cwd cached BFS + multi-token NFKD ranking
+// Live & client-local data sources for GOAT 2 composer triggers (@ / # / $ / /, W5-S2 + Web-S1/S2/S3 + U-23a).
+// - @ Files & folders: pluggable WorkspacePathSearchPort backed by host `workspace_search_entries` RPC
 // - @ Open browser tabs: client-local useGoat2BrowserTabsStore for the active thread key
 // - @ Threads: client-local HostClient cards (excluding active thread, bots, archived, side chats)
 // - @ Models: live provider entries (enabled && probe.status !== "disabled" && !m.isLegacy, >= 2 query chars)
@@ -8,10 +8,10 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   GlobalSkillEntry,
+  ProjectSearchEntriesInput,
   ServerProviderEntry,
   ServerProviderModel,
   ThreadCard,
-  WorkspaceEntry,
 } from "@goat2/contracts-rs";
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -110,7 +110,7 @@ export interface WorkspacePathSearchResult {
   readonly truncated: boolean;
 }
 
-/** Pluggable workspace path search port (interim BFS today; swap in dedicated WS search RPC when available). */
+/** Pluggable workspace path search port (defaults to host `workspace_search_entries` RPC). */
 export interface WorkspacePathSearchPort {
   search(input: {
     readonly cwd: string;
@@ -142,63 +142,56 @@ export type ComposerTriggerItem =
       readonly description: string;
     };
 
-export const BFS_MAX_DEPTH = 3;
-export const BFS_MAX_DIRS = 40;
-export const BFS_MAX_ENTRIES = 600;
+export const HOST_WORKSPACE_SEARCH_LIMIT = 50;
+export const HOST_WORKSPACE_SEARCH_CACHE_TTL_MS = 2_000;
+export const HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS = 256;
 export const WORKSPACE_CACHE_TTL_MS = 30_000;
 export const MIN_MODEL_MENTION_QUERY_LENGTH = 2;
 
+const HOST_WORKSPACE_SEARCH_DEFAULT_MAX_CACHE_ENTRIES = 64;
 const MAX_FILE_RESULTS = 20;
 const MAX_TAB_RESULTS = 6;
 const MAX_THREAD_RESULTS = 6;
 const MAX_MODEL_RESULTS = 8;
 
-export const BFS_SKIP_DIR_NAMES: ReadonlySet<string> = new Set([
-  "node_modules",
-  ".git",
-  "target",
-  "dist",
-  ".next",
-  ".turbo",
-  ".cache",
-  "build",
-  "coverage",
-  ".venv",
-  "__pycache__",
-]);
-
 export const PULL_REQUESTS_UNCONNECTED_MESSAGE =
   "Pull requests aren't connected to the composer yet";
 
-interface CachedWorkspaceIndex {
+interface CachedHostWorkspaceSearch {
   readonly entries: ReadonlyArray<WorkspacePathEntry>;
   readonly truncated: boolean;
   readonly fetchedAt: number;
 }
 
-const workspaceIndexCache = new Map<string, CachedWorkspaceIndex>();
+const hostWorkspaceSearchCache = new Map<string, CachedHostWorkspaceSearch>();
+
+function hostSearchCacheKey(cwd: string, trimmedQuery: string): string {
+  return `${cwd}\0${trimmedQuery}`;
+}
 
 export function __resetComposerTriggerCachesForTests(): void {
-  workspaceIndexCache.clear();
+  hostWorkspaceSearchCache.clear();
   __resetGlobalSkillsFeedForTests();
   __resetComposerSkillCatalogFeedForTests();
   __resetComputerUseTargetsFeedForTests();
   __resetMentionUsageStoreForTests();
 }
 
-export type WorkspaceListDirFn = (
-  cwd: string,
-  directoryPath: string,
+export type WorkspaceSearchEntriesFn = (
+  input: ProjectSearchEntriesInput,
 ) => Promise<{
   readonly ok: boolean;
-  readonly entries?: ReadonlyArray<WorkspaceEntry>;
-  readonly truncated?: boolean;
+  readonly value?: {
+    readonly workspaceSearchEntries?: {
+      readonly entries: ReadonlyArray<{
+        readonly path: string;
+        readonly kind: string;
+        readonly ignored?: boolean;
+      }>;
+      readonly truncated?: boolean;
+    };
+  };
 }>;
-
-function isSkippedDirName(path: string): boolean {
-  const base = basenameForChipPath(path);
-  return BFS_SKIP_DIR_NAMES.has(base);
-}
 
 export function rankWorkspaceEntries(
   entries: ReadonlyArray<WorkspacePathEntry>,
@@ -248,24 +241,25 @@ export function rankWorkspaceEntries(
 }
 
 /**
- * Bounded per-cwd cached BFS over `client.workspaceListEntries(cwd, dir)`.
- * Walks at most `maxDepth` (default 3) levels and `maxDirs` (default 40) directories,
- * skipping heavy/ignored folders (`node_modules`, `.git`, `target`, `dist`, etc.).
+ * Host-backed workspace path search port over `client.workspaceSearchEntries(input)`.
+ * Normalizes and clamps queries to 256 chars, caches successful `(cwd, query)` results in a
+ * bounded short-TTL LRU map, and never caches failed, missing-payload, thrown, or aborted calls.
  */
-export function createBfsWorkspacePathSearchPort(
-  listDir: WorkspaceListDirFn,
+export function createHostWorkspacePathSearchPort(
+  searchEntries: WorkspaceSearchEntriesFn,
   options?: {
-    readonly maxDepth?: number;
-    readonly maxDirs?: number;
-    readonly maxEntries?: number;
+    readonly limit?: number;
     readonly cacheTtlMs?: number;
+    readonly maxCacheEntries?: number;
     readonly now?: () => number;
   },
 ): WorkspacePathSearchPort {
-  const maxDepth = options?.maxDepth ?? BFS_MAX_DEPTH;
-  const maxDirs = options?.maxDirs ?? BFS_MAX_DIRS;
-  const maxEntries = options?.maxEntries ?? BFS_MAX_ENTRIES;
-  const cacheTtlMs = options?.cacheTtlMs ?? WORKSPACE_CACHE_TTL_MS;
+  const limit = Math.max(1, options?.limit ?? HOST_WORKSPACE_SEARCH_LIMIT);
+  const cacheTtlMs = Math.max(0, options?.cacheTtlMs ?? HOST_WORKSPACE_SEARCH_CACHE_TTL_MS);
+  const maxCacheEntries = Math.max(
+    1,
+    options?.maxCacheEntries ?? HOST_WORKSPACE_SEARCH_DEFAULT_MAX_CACHE_ENTRIES,
+  );
   const now = options?.now ?? (() => Date.now());
 
   return {
@@ -275,88 +269,66 @@ export function createBfsWorkspacePathSearchPort(
         throw new DOMException("Aborted", "AbortError");
       }
 
-      const cached = workspaceIndexCache.get(cwd);
+      const trimmedQuery = query.trim().slice(0, HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS);
+      const cacheKey = hostSearchCacheKey(cwd, trimmedQuery);
+      const cached = hostWorkspaceSearchCache.get(cacheKey);
       if (cached && now() - cached.fetchedAt < cacheTtlMs) {
         return {
-          entries: rankWorkspaceEntries(cached.entries, query),
+          entries: cached.entries,
           truncated: cached.truncated,
         };
       }
 
-      const collected: WorkspacePathEntry[] = [];
+      let res: Awaited<ReturnType<WorkspaceSearchEntriesFn>>;
+      try {
+        res = await searchEntries({ cwd, query: trimmedQuery, limit });
+      } catch {
+        if (signal?.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        return { entries: [], truncated: false };
+      }
+
+      if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+
+      const payload = res.ok ? res.value?.workspaceSearchEntries : undefined;
+      if (!payload || !Array.isArray(payload.entries)) {
+        return { entries: [], truncated: false };
+      }
+
+      const entries: WorkspacePathEntry[] = [];
       const seenPaths = new Set<string>();
-      const queue: Array<{ dir: string; depth: number }> = [{ dir: "", depth: 0 }];
-      let dirsVisited = 0;
-      let truncated = false;
-      let rootSucceeded = false;
-
-      while (queue.length > 0 && dirsVisited < maxDirs && collected.length < maxEntries) {
-        if (signal?.aborted) {
-          throw new DOMException("Aborted", "AbortError");
-        }
-        const current = queue.shift();
-        if (!current) break;
-        dirsVisited += 1;
-        let res: Awaited<ReturnType<WorkspaceListDirFn>>;
-        try {
-          res = await listDir(cwd, current.dir);
-        } catch {
-          if (current.dir === "") {
-            // Never poison workspaceIndexCache when root listing throws (e.g. disconnected host).
-            return { entries: [], truncated: false };
-          }
-          continue;
-        }
-        if (signal?.aborted) {
-          throw new DOMException("Aborted", "AbortError");
-        }
-        if (!res.ok) {
-          if (current.dir === "") {
-            // Never poison workspaceIndexCache when root listing fails (e.g. disconnected/refused).
-            return { entries: [], truncated: false };
-          }
-          continue;
-        }
-        if (current.dir === "") {
-          rootSucceeded = true;
-        }
-        if (!res.entries) continue;
-        if (res.truncated) truncated = true;
-
-        for (const entry of res.entries) {
-          if (entry.ignored) continue;
-          const cleanPath = entry.path.replace(/^\/+/, "").replace(/\/+$/, "");
-          if (!cleanPath || seenPaths.has(cleanPath)) continue;
-          if (entry.kind === "directory" && isSkippedDirName(cleanPath)) continue;
-
-          seenPaths.add(cleanPath);
-          collected.push({ path: cleanPath, kind: entry.kind });
-          if (collected.length >= maxEntries) {
-            truncated = true;
-            break;
-          }
-          if (entry.kind === "directory" && current.depth + 1 < maxDepth) {
-            queue.push({ dir: cleanPath, depth: current.depth + 1 });
-          }
-        }
-      }
-
-      if (queue.length > 0) {
-        truncated = true;
-      }
-
-      if (rootSucceeded) {
-        workspaceIndexCache.set(cwd, {
-          entries: collected,
-          truncated,
-          fetchedAt: now(),
+      for (const entry of payload.entries) {
+        if (entry.ignored) continue;
+        const cleanPath = entry.path.replace(/^\/+/, "").replace(/\/+$/, "");
+        if (!cleanPath || seenPaths.has(cleanPath)) continue;
+        seenPaths.add(cleanPath);
+        entries.push({
+          path: cleanPath,
+          kind: entry.kind === "directory" ? "directory" : "file",
         });
       }
 
-      return {
-        entries: rankWorkspaceEntries(collected, query),
-        truncated,
-      };
+      const truncated = Boolean(payload.truncated);
+      if (cacheTtlMs > 0) {
+        if (hostWorkspaceSearchCache.has(cacheKey)) {
+          hostWorkspaceSearchCache.delete(cacheKey);
+        }
+        hostWorkspaceSearchCache.set(cacheKey, {
+          entries,
+          truncated,
+          fetchedAt: now(),
+        });
+        while (hostWorkspaceSearchCache.size > maxCacheEntries) {
+          const oldestKey = hostWorkspaceSearchCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          hostWorkspaceSearchCache.delete(oldestKey);
+        }
+      }
+
+      return { entries, truncated };
     },
   };
 }
@@ -654,8 +626,6 @@ export interface UseComposerTriggerSourcesInput {
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
-  /** Optional interaction-mode toggle flag; enables `/plan` & `/default` only when wired by the caller. */
-  readonly planModeUiEnabled?: boolean | undefined;
   /** Optional active provider driver for `BUILTIN_SKILL_PROVIDER_DRIVERS` gating (Web-S2). */
   readonly providerDriver?: string | null | undefined;
   /** Optional provider-discovered skills (Web-S2, forward-compatible before Lane C/E wires `ProviderProbeResult.skills`). */
@@ -664,7 +634,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
   /** Optional host-advertised delivered built-in skills (Web-S2). */
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
-  /** Optional pluggable workspace path search port (defaults to bounded BFS over client.workspaceListEntries). */
+  /** Optional pluggable workspace path search port (defaults to host `workspace_search_entries` RPC). */
   readonly pathSearchPort?: WorkspacePathSearchPort | undefined;
   /** Optional pluggable pull request suggestions slot (ready for P3-G WS frames). */
   readonly pullRequests?: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
@@ -726,7 +696,6 @@ export function useComposerTriggerSources(
     providers,
     sideChatAvailable,
     canFork,
-    planModeUiEnabled = false,
     providerDriver,
     providerSkills,
     providerSlashCommands,
@@ -769,18 +738,12 @@ export function useComposerTriggerSources(
     (state) => state.byThreadKey[threadBrowserKey]?.tabs,
   );
 
-  // Default bounded BFS port wired to client.workspaceListEntries.
+  // Default host-backed search port wired to client.workspaceSearchEntries.
   const defaultPort = useMemo<WorkspacePathSearchPort | null>(() => {
-    if (!client) return null;
-    return createBfsWorkspacePathSearchPort(async (dirCwd, directoryPath) => {
-      const result = await client.workspaceListEntries(dirCwd, directoryPath);
-      if (!result.ok) return { ok: false };
-      return {
-        ok: true,
-        entries: result.value?.workspaceListing?.entries ?? [],
-        truncated: result.value?.workspaceListing?.truncated ?? false,
-      };
-    });
+    if (!client || typeof client.workspaceSearchEntries !== "function") return null;
+    return createHostWorkspacePathSearchPort((searchInput) =>
+      client.workspaceSearchEntries(searchInput),
+    );
   }, [client]);
 
   const activePort = pathSearchPort ?? defaultPort;
@@ -804,7 +767,11 @@ export function useComposerTriggerSources(
     }
 
     const controller = new AbortController();
-    const hasWarmCache = workspaceIndexCache.has(cwd);
+    const normalizedPathQuery = pathQuery.trim().slice(0, HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS);
+    const cachedEntry = hostWorkspaceSearchCache.get(hostSearchCacheKey(cwd, normalizedPathQuery));
+    const hasWarmCache =
+      cachedEntry !== undefined &&
+      Date.now() - cachedEntry.fetchedAt < HOST_WORKSPACE_SEARCH_CACHE_TTL_MS;
     const delayMs = hasWarmCache ? 0 : 80;
     setPathLoading(true);
 
@@ -932,7 +899,6 @@ export function useComposerTriggerSources(
           isAtPromptStart: isTriggerAtPromptStart(trigger),
           sideChatAvailable,
           canFork,
-          planModeUiEnabled,
           showSkillsInSlashMenu,
           catalogSkills: effectiveCatalogSkills,
           getUsage: usageLookup,
@@ -966,7 +932,6 @@ export function useComposerTriggerSources(
     deliveredBuiltInSkills,
     sideChatAvailable,
     canFork,
-    planModeUiEnabled,
     showSkillsInSlashMenu,
     pullRequests,
     mentionUsageSnapshot,

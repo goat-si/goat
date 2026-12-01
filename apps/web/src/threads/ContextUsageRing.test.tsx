@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createElement, act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ContextUsageRing,
   formatContextCost,
@@ -11,7 +11,16 @@ import {
   formatContextTokens,
   summarizeContextUsage,
 } from "./ContextUsageRing.tsx";
-import { deriveStatusBanners, detectRunRateLimitMessage, StatusBanners } from "./StatusBanners.tsx";
+import {
+  COMPOSER_USAGE_THRESHOLD_PERCENT,
+  ComposerUsageChip,
+  deriveComposerUsageThreshold,
+  deriveStatusBanners,
+  detectRunRateLimitMessage,
+  StatusBanners,
+} from "./StatusBanners.tsx";
+import type { UsageSelection } from "../agents/usageSelection.ts";
+import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { HostClient } from "../host/client.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { LogLine } from "../host/wire.ts";
@@ -299,5 +308,241 @@ describe("threads danger CSS token discipline", () => {
       const matches = cleaned.match(rawHexRe);
       expect(matches, `${filename} contains raw non-fallback hexes: ${matches?.join(", ")}`).toBeNull();
     }
+  });
+});
+
+function makeUsage(overrides: Partial<UsageSelection> = {}): UsageSelection {
+  return {
+    state: "value",
+    stale: false,
+    checkedAt: "2026-11-30T00:00:00Z",
+    label: "5-hour window",
+    kind: "session",
+    remainingPercent: 50,
+    low: false,
+    exhausted: false,
+    resetsAt: null,
+    ...overrides,
+  };
+}
+
+function clearRendered() {
+  cleanup?.();
+  cleanup = null;
+}
+
+describe("U-17 composer usage threshold & 1-click recovery", () => {
+  it("deriveComposerUsageThreshold stays silent below 80%, warns at 80%/92%, exhausts at 100%/exhausted, and guards invalid resetsAt", () => {
+    expect(COMPOSER_USAGE_THRESHOLD_PERCENT).toBe(80);
+
+    // Silent cases: null/undefined, non-value states, stale (even when high/exhausted), non-finite remaining, < 80% used
+    expect(deriveComposerUsageThreshold(null)).toBeNull();
+    expect(deriveComposerUsageThreshold(undefined)).toBeNull();
+    expect(deriveComposerUsageThreshold(makeUsage({ state: "unknown", remainingPercent: 5 }))).toBeNull();
+    expect(deriveComposerUsageThreshold(makeUsage({ state: "unavailable", remainingPercent: 5 }))).toBeNull();
+    expect(deriveComposerUsageThreshold(makeUsage({ stale: true, remainingPercent: 5 }))).toBeNull();
+    expect(deriveComposerUsageThreshold(makeUsage({ stale: true, exhausted: true, remainingPercent: 0 }))).toBeNull();
+    expect(deriveComposerUsageThreshold(makeUsage({ remainingPercent: null, exhausted: false }))).toBeNull();
+    expect(deriveComposerUsageThreshold(makeUsage({ remainingPercent: Number.NaN, exhausted: null }))).toBeNull();
+    expect(deriveComposerUsageThreshold(makeUsage({ remainingPercent: 100 }))).toBeNull(); // 0% used
+    expect(deriveComposerUsageThreshold(makeUsage({ remainingPercent: 50 }))).toBeNull(); // 50% used
+    expect(deriveComposerUsageThreshold(makeUsage({ remainingPercent: 21 }))).toBeNull(); // 79% used
+
+    // Exact 80% threshold -> warning
+    const at80 = deriveComposerUsageThreshold(makeUsage({ remainingPercent: 20 }));
+    expect(at80).toEqual({
+      level: "warning",
+      usedPercent: 80,
+      remainingPercent: 20,
+      label: "80% quota",
+      detail: "5-hour window: 80% used (20% left). Click to switch models.",
+      resetsAt: null,
+    });
+
+    // 92% used with valid reset timestamp -> warning
+    const at92 = deriveComposerUsageThreshold(
+      makeUsage({ remainingPercent: 8, resetsAt: "2026-11-30T05:00:00Z" }),
+    );
+    expect(at92?.level).toBe("warning");
+    expect(at92?.usedPercent).toBe(92);
+    expect(at92?.remainingPercent).toBe(8);
+    expect(at92?.label).toBe("92% quota");
+    expect(at92?.resetsAt).toBe("2026-11-30T05:00:00Z");
+    expect(at92?.detail).toContain("5-hour window: 92% used (8% left). Resets ");
+    expect(at92?.detail).toContain("Click to switch models.");
+    expect(at92?.detail).not.toContain("Invalid Date");
+
+    // 100% used (remainingPercent === 0) -> exhausted
+    const at100 = deriveComposerUsageThreshold(makeUsage({ remainingPercent: 0, exhausted: false }));
+    expect(at100).toEqual({
+      level: "exhausted",
+      usedPercent: 100,
+      remainingPercent: 0,
+      label: "Quota reached",
+      detail: "5-hour window is exhausted. Switch models to continue.",
+      resetsAt: null,
+    });
+
+    // exhausted: true (even with null or positive remainingPercent) -> exhausted
+    const flaggedExhausted = deriveComposerUsageThreshold(
+      makeUsage({ exhausted: true, remainingPercent: null, label: null }),
+    );
+    expect(flaggedExhausted).toEqual({
+      level: "exhausted",
+      usedPercent: 100,
+      remainingPercent: 0,
+      label: "Quota reached",
+      detail: "Provider usage is exhausted. Switch models to continue.",
+      resetsAt: null,
+    });
+
+    // Invalid resetsAt must never produce "Invalid Date"
+    const invalidResetWarn = deriveComposerUsageThreshold(
+      makeUsage({ remainingPercent: 10, resetsAt: "not-a-timestamp" }),
+    );
+    expect(invalidResetWarn?.resetsAt).toBeNull();
+    expect(invalidResetWarn?.detail).not.toContain("Invalid Date");
+    expect(invalidResetWarn?.detail).toBe("5-hour window: 90% used (10% left). Click to switch models.");
+
+    const invalidResetExhausted = deriveComposerUsageThreshold(
+      makeUsage({ exhausted: true, remainingPercent: 0, resetsAt: "bogus-date" }),
+    );
+    expect(invalidResetExhausted?.resetsAt).toBeNull();
+    expect(invalidResetExhausted?.detail).not.toContain("Invalid Date");
+    expect(invalidResetExhausted?.detail).toBe("5-hour window is exhausted. Switch models to continue.");
+  });
+
+  it("ComposerUsageChip stays absent below 80%, renders warning/exhausted chips above threshold, and dispatches model switch", () => {
+    // Silent below 80%
+    const silentHost = render(createElement(ComposerUsageChip, { usage: makeUsage({ remainingPercent: 21 }) }));
+    expect(silentHost.innerHTML).toBe("");
+    expect(document.querySelector("[data-composer-usage-chip]")).toBeNull();
+    clearRendered();
+
+    // Warning at 80% with explicit onSwitchModel callback
+    const onSwitchModel = vi.fn();
+    render(createElement(ComposerUsageChip, { usage: makeUsage({ remainingPercent: 20 }), onSwitchModel }));
+    const warnBtn = document.querySelector<HTMLButtonElement>('[data-composer-usage-chip="warning"]');
+    expect(warnBtn).not.toBeNull();
+    expect(warnBtn?.textContent).toBe("80% quota");
+    expect(warnBtn?.getAttribute("aria-label")).toContain("80% used (20% left)");
+    expect(warnBtn?.getAttribute("title")).toBeNull();
+    const warnDot = warnBtn?.querySelector<HTMLSpanElement>('span[aria-hidden="true"]');
+    expect(warnDot?.style.backgroundColor).toBe("var(--goat2-muted, #5E5E64)");
+
+    act(() => warnBtn!.click());
+    expect(onSwitchModel).toHaveBeenCalledTimes(1);
+    clearRendered();
+
+    // Exhausted without onSwitchModel -> falls back to requestToggleModelPicker()
+    const pickerListener = vi.fn(() => true);
+    const unsub = subscribeModelPickerToggle(pickerListener);
+    try {
+      render(createElement(ComposerUsageChip, { usage: makeUsage({ exhausted: true, remainingPercent: 0 }) }));
+      const exhaustedBtn = document.querySelector<HTMLButtonElement>('[data-composer-usage-chip="exhausted"]');
+      expect(exhaustedBtn).not.toBeNull();
+      expect(exhaustedBtn?.textContent).toBe("Quota reached");
+      const exhaustedDot = exhaustedBtn?.querySelector<HTMLSpanElement>('span[aria-hidden="true"]');
+      expect(exhaustedDot?.style.backgroundColor).toBe("var(--goat2-danger, #D83A3A)");
+
+      act(() => exhaustedBtn!.click());
+      expect(pickerListener).toHaveBeenCalledTimes(1);
+      expect(pickerListener).toHaveBeenCalledWith({ inSideChat: false });
+    } finally {
+      unsub();
+    }
+  });
+
+  it("StatusBanners provides 1-click switch-model and retry recovery on rate-limit banners and none on non-rate-limit banners", () => {
+    const usageBanners = deriveStatusBanners({
+      connection: "open",
+      providerUsage: makeUsage({ exhausted: true, remainingPercent: 0 }),
+    });
+    expect(usageBanners).toHaveLength(1);
+    expect(usageBanners[0]?.recovery).toBe("switch-model");
+
+    const runRateLimitLines: LogLine[] = [
+      { v: 1, seq: 1, at: "2026-11-30T00:00:00Z", type: "run.started", runId: "r-1", inputIds: [], generation: 1, engineRef: null },
+      { v: 1, seq: 2, at: "2026-11-30T00:00:01Z", type: "run.finished", runId: "r-1", outcome: "failed", reason: "HTTP 429 Too Many Requests" },
+    ];
+    const runBanners = deriveStatusBanners({
+      connection: "open",
+      lines: runRateLimitLines,
+      cardStatus: "failed",
+    });
+    expect(runBanners).toHaveLength(1);
+    expect(runBanners[0]?.recovery).toBe("retry-or-switch");
+
+    // Rate-limit-usage banner with explicit onSwitchModel and no onRetry
+    const onSwitchModel = vi.fn();
+    render(createElement(StatusBanners, { items: usageBanners, onSwitchModel }));
+    const switchBtn = document.querySelector<HTMLButtonElement>('[data-status-banner-action="switch-model"]');
+    expect(switchBtn).not.toBeNull();
+    expect(switchBtn?.textContent).toBe("Switch model");
+    expect(document.querySelector('[data-status-banner-action="retry"]')).toBeNull();
+    act(() => switchBtn!.click());
+    expect(onSwitchModel).toHaveBeenCalledTimes(1);
+    clearRendered();
+
+    // Rate-limit-run banner with onRetry and fallback requestToggleModelPicker()
+    const onRetry = vi.fn();
+    const pickerListener = vi.fn(() => true);
+    const unsub = subscribeModelPickerToggle(pickerListener);
+    try {
+      render(createElement(StatusBanners, { items: runBanners, onRetry }));
+      const retryBtn = document.querySelector<HTMLButtonElement>('[data-status-banner-action="retry"]');
+      const fallbackSwitchBtn = document.querySelector<HTMLButtonElement>(
+        '[data-status-banner-action="switch-model"]',
+      );
+      expect(retryBtn?.textContent).toBe("Retry");
+      expect(fallbackSwitchBtn?.textContent).toBe("Switch model");
+
+      act(() => retryBtn!.click());
+      expect(onRetry).toHaveBeenCalledTimes(1);
+
+      act(() => fallbackSwitchBtn!.click());
+      expect(pickerListener).toHaveBeenCalledTimes(1);
+      expect(pickerListener).toHaveBeenCalledWith({ inSideChat: false });
+    } finally {
+      unsub();
+    }
+    clearRendered();
+
+    // Side-chat banner routes Switch model to inSideChat: true
+    const sidePickerListener = vi.fn(() => true);
+    const unsubSide = subscribeModelPickerToggle(sidePickerListener);
+    try {
+      render(
+        createElement(
+          "div",
+          { "data-side-chat-surface": "side-1" },
+          createElement(StatusBanners, { items: runBanners }),
+        ),
+      );
+      const sideSwitchBtn = document.querySelector<HTMLButtonElement>(
+        '[data-status-banner-action="switch-model"]',
+      );
+      act(() => sideSwitchBtn!.click());
+      expect(sidePickerListener).toHaveBeenCalledWith({ inSideChat: true });
+    } finally {
+      unsubSide();
+    }
+    clearRendered();
+
+    // Non-rate-limit banners (offline, host-crash, fenced) must NOT render recovery actions
+    const nonRateLimitItems = [
+      ...deriveStatusBanners({ connection: "closed", everConnected: false, demo: null }),
+      ...deriveStatusBanners({ connection: "closed", everConnected: true, disconnectCount: 1 }),
+      ...deriveStatusBanners({ connection: "open", fenced: true }),
+    ];
+    expect(nonRateLimitItems.map((b) => b.kind)).toEqual(["offline", "host-crash", "fenced"]);
+    render(
+      createElement(StatusBanners, {
+        items: nonRateLimitItems,
+        onRetry: vi.fn(),
+        onSwitchModel: vi.fn(),
+      }),
+    );
+    expect(document.querySelectorAll("[data-status-banner-action]")).toHaveLength(0);
   });
 });

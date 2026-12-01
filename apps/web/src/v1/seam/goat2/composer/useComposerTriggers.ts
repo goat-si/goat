@@ -7,6 +7,7 @@ import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
 } from "../../../packages/contracts/src/server.ts";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import {
   createAppChipAttrs,
   createMentionChipAttrs,
@@ -15,6 +16,14 @@ import {
   createTabChipAttrs,
   createThreadChipAttrs,
 } from "./composerChipNodes.tsx";
+import {
+  buildComposerStatusSnapshot,
+  closeComposerStatusSheet,
+  composerStatusScopeKey,
+  hasOpenComposerStatusSheet,
+  openComposerStatusSheet,
+  type ComposerStatusSnapshot,
+} from "./composerStatusSheet.ts";
 import type {
   ComposerSkillEntry,
   ComputerUseTargets,
@@ -49,9 +58,8 @@ export interface UseComposerTriggersInput {
   readonly onOpenModelPicker?: (() => void) | undefined;
   readonly onForkThread?: (() => void) | undefined;
   readonly onOpenComputerUseSettings?: ((settingsAction?: string) => void) | undefined;
-  /** Optional interaction-mode switch handler; `/plan` and `/default` appear only when both `planModeUiEnabled` and this handler are set. */
-  readonly planModeUiEnabled?: boolean | undefined;
-  readonly onSwitchInteractionMode?: ((mode: "plan" | "default") => void) | undefined;
+  readonly onOpenStatusSheet?: ((snapshot: ComposerStatusSnapshot) => void) | undefined;
+  readonly statusSnapshotOverride?: Partial<ComposerStatusSnapshot> | null | undefined;
   /** Optional provider driver & skills/slash commands (Web-S2, forward-compatible before Lane C/E wires probe payloads). */
   readonly providerDriver?: string | null | undefined;
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
@@ -95,8 +103,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onOpenModelPicker,
     onForkThread,
     onOpenComputerUseSettings,
-    planModeUiEnabled = false,
-    onSwitchInteractionMode,
+    onOpenStatusSheet,
+    statusSnapshotOverride,
     providerDriver,
     providerSkills,
     providerSlashCommands,
@@ -112,11 +120,10 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     showSkillsInSlashMenuOverride,
   } = input;
 
+  const client = useOptionalHostClient();
   const triggerState = useComposerTriggerState<EditorTriggerMatch>(null);
   const activeTrigger = suspended ? null : triggerState.trigger;
   const open = activeTrigger !== null;
-
-  const effectivePlanModeUiEnabled = Boolean(planModeUiEnabled && onSwitchInteractionMode);
 
   const { items, isLoading, emptyMessage } = useComposerTriggerSources({
     trigger: activeTrigger,
@@ -125,7 +132,6 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     providers,
     sideChatAvailable,
     canFork,
-    planModeUiEnabled: effectivePlanModeUiEnabled,
     ...(providerDriver !== undefined ? { providerDriver } : {}),
     ...(providerSkills !== undefined ? { providerSkills } : {}),
     ...(providerSlashCommands !== undefined ? { providerSlashCommands } : {}),
@@ -143,10 +149,21 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
 
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
-  // Reset trigger on thread switch or when composer becomes suspended.
+  // Reset trigger and ephemeral status sheet on thread switch or when composer becomes suspended.
   useEffect(() => {
+    const clientSnap = client?.getSnapshot();
+    const activeCard = threadId
+      ? (cardsOverride?.[threadId] ?? clientSnap?.state?.cards?.[threadId] ?? null)
+      : null;
+    const scopeKey = composerStatusScopeKey(threadId, activeCard?.kind === "bot");
     triggerState.resetTrigger(null);
     setHighlightedIndex(0);
+    if (suspended) {
+      closeComposerStatusSheet(scopeKey);
+    }
+    return () => {
+      closeComposerStatusSheet(scopeKey);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset active trigger only on thread switch or suspend toggle
   }, [threadId, suspended]);
 
@@ -175,6 +192,11 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   }
 
   const stateRef = useRef({
+    client,
+    threadId,
+    cwd,
+    providers,
+    cardsOverride,
     suspended,
     open,
     activeTrigger,
@@ -184,9 +206,15 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onOpenModelPicker,
     onForkThread,
     onOpenComputerUseSettings,
-    onSwitchInteractionMode,
+    onOpenStatusSheet,
+    statusSnapshotOverride,
   });
   stateRef.current = {
+    client,
+    threadId,
+    cwd,
+    providers,
+    cardsOverride,
     suspended,
     open,
     activeTrigger,
@@ -196,7 +224,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     onOpenModelPicker,
     onForkThread,
     onOpenComputerUseSettings,
-    onSwitchInteractionMode,
+    onOpenStatusSheet,
+    statusSnapshotOverride,
   };
 
   const selectItem = useCallback(
@@ -290,9 +319,31 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
           } else if (item.command === "fork") {
             editor?.clearTrigger(current);
             stateRef.current.onForkThread?.();
-          } else if (item.command === "plan" || item.command === "default") {
+          } else if (item.command === "status") {
             editor?.clearTrigger(current);
-            stateRef.current.onSwitchInteractionMode?.(item.command);
+            const s = stateRef.current;
+            const clientSnap = s.client?.getSnapshot();
+            const card = s.threadId
+              ? (s.cardsOverride?.[s.threadId] ?? clientSnap?.state?.cards?.[s.threadId] ?? null)
+              : null;
+            const liveUsage = s.threadId
+              ? (clientSnap?.state?.threads?.[s.threadId]?.usage?.usage ?? card?.contextUsage ?? null)
+              : (card?.contextUsage ?? null);
+            const snapshot = buildComposerStatusSnapshot({
+              threadId: s.threadId,
+              cwd: s.cwd,
+              providers: s.providers,
+              card,
+              contextUsage: liveUsage,
+              connection: clientSnap?.connection ?? null,
+              demo: clientSnap?.demo ?? null,
+              override: s.statusSnapshotOverride,
+            });
+            openComposerStatusSheet(
+              composerStatusScopeKey(s.threadId, card?.kind === "bot"),
+              snapshot,
+            );
+            s.onOpenStatusSheet?.(snapshot);
           }
           break;
       }
@@ -330,6 +381,27 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       const s = stateRef.current;
       const liveTrigger = triggerState.getActiveTrigger();
       const isOpen = !s.suspended && liveTrigger !== null;
+      if (
+        !isOpen &&
+        event.key === "Escape" &&
+        !event.isComposing &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        const clientSnap = s.client?.getSnapshot();
+        const card = s.threadId
+          ? (s.cardsOverride?.[s.threadId] ?? clientSnap?.state?.cards?.[s.threadId] ?? null)
+          : null;
+        const scopeKey = composerStatusScopeKey(s.threadId, card?.kind === "bot");
+        if (hasOpenComposerStatusSheet(scopeKey)) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeComposerStatusSheet(scopeKey);
+          return true;
+        }
+      }
       const action = routeTriggerMenuKeyDown({
         open: isOpen,
         event,

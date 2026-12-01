@@ -4,8 +4,22 @@
 // resting TipTap editor (`min-h-[22px] leading-[22px] max-h-52`) that grows naturally with content, and row 2 footer
 // controls (:3747-3790) in v1's exact order: +, runtime mode (variant="thread"), flexible spacer, ModelChip +
 // ContextUsageRing, and Send / Stop. No single-row pill mode; no visible stash/bookmark button (42a33f90694).
-import { useCallback, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type DragEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type { RuntimeMode } from "@goat/contracts";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import { selectUsage, type UsageSelection } from "../../../../agents/usageSelection.ts";
+import { deriveComposerUsageThreshold } from "../../../../composer/usageThreshold.ts";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useProviderEntries, useProviderFeed } from "../../../../providers/context.tsx";
 import { ComposerSurface } from "../../../components/chat/ComposerSurface";
 import { ComposerAttachAction, ComposerAttachButton } from "../../../components/chat/ComposerAttachAction";
 import { ComposerFooterModeControls, type RuntimeModeOption } from "../../../components/chat/ComposerFooterControls";
@@ -20,8 +34,30 @@ import { V1Boundary } from "../../V1Boundary.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { ComposerUploads } from "../useComposerAttachmentUploads.ts";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip.tsx";
+import { ComposerStatusSheet } from "./composerStatusSheet.ts";
+import {
+  includeActiveRuntimeMode,
+  resolveProviderSupportedRuntimeModes,
+} from "./providerExecutionModes.ts";
 
 const noop = () => {};
+const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
+const NOOP_SUBSCRIBE = () => () => {};
+const GET_NULL_SNAPSHOT = () => null;
+
+function useOptionalHostCards(): Readonly<Record<string, ThreadCard>> {
+  const client = useOptionalHostClient();
+  const hasStore =
+    client !== null &&
+    typeof client.subscribe === "function" &&
+    typeof client.getSnapshot === "function";
+  const snapshot = useSyncExternalStore(
+    hasStore ? client.subscribe : NOOP_SUBSCRIBE,
+    hasStore ? client.getSnapshot : GET_NULL_SNAPSHOT,
+    GET_NULL_SNAPSHOT,
+  );
+  return snapshot?.state.cards ?? EMPTY_CARDS;
+}
 
 /** MIME type accepted on HTML5 drag-and-drop alongside v1 pointer-based thread context drag. */
 export const THREAD_CONTEXT_DRAG_MIME = "application/x-goat-thread-context";
@@ -78,6 +114,11 @@ export function V1ThreadComposer(props: {
   readonly footerExtra?: ReactNode;
   readonly runtimeMode?: string | undefined;
   readonly onRuntimeModeChange?: ((mode: RuntimeMode) => void) | null | undefined;
+  readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode> | undefined;
+  readonly providerDriver?: string | null | undefined;
+  readonly providerInstanceId?: string | null | undefined;
+  readonly providerUsage?: UsageSelection | null | undefined;
+  readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
@@ -89,14 +130,77 @@ export function V1ThreadComposer(props: {
   const variant = props.variant ?? "thread";
   const showRuntimeMode = variant !== "bot" && props.runtimeMode !== undefined;
   const resolvedRuntimeMode = (props.runtimeMode ?? "full-access") as RuntimeMode;
-  // GOAT 2 provider entries report no supported modes, which v1 reads as "all" (runtimeModeConfig.ts:40-42).
-  const { options } = resolveCompatibleRuntimeMode(resolvedRuntimeMode, undefined);
+
+  const cards = useOptionalHostCards();
+  const providerEntries = useProviderEntries();
+  const providerFeed = useProviderFeed();
+  const statusScopeKey =
+    variant === "bot"
+      ? "bot"
+      : props.dropTargetKey?.startsWith("thread:")
+        ? props.dropTargetKey
+        : "thread:new";
+  const threadId =
+    props.dropTargetKey?.startsWith("thread:") && props.dropTargetKey !== "thread:new"
+      ? props.dropTargetKey.slice("thread:".length)
+      : null;
+  const activeCard = threadId ? cards[threadId] : undefined;
+  const activeInstanceId =
+    props.providerInstanceId ?? activeCard?.engine?.providerInstanceId ?? null;
+  const activeProviderEntry =
+    (activeInstanceId
+      ? providerEntries?.find((entry) => entry.instanceId === activeInstanceId)
+      : undefined) ??
+    (props.providerDriver
+      ? providerEntries?.find((entry) => entry.driver === props.providerDriver)
+      : undefined) ??
+    null;
+
+  const effectiveSupportedModes = resolveProviderSupportedRuntimeModes({
+    supportedRuntimeModes: props.supportedRuntimeModes,
+    providerDriver: props.providerDriver,
+    providerEntry: activeProviderEntry,
+  });
+  // Always keep the thread's real active runtimeMode selectable and displayed truthfully so the footer
+  // never shows a stricter label (e.g. Supervised) while the thread actually runs in Full access.
+  const optionsSupportedModes = includeActiveRuntimeMode(resolvedRuntimeMode, effectiveSupportedModes);
+  const { options } = resolveCompatibleRuntimeMode(resolvedRuntimeMode, optionsSupportedModes);
   const modeOptions: ReadonlyArray<RuntimeModeOption> = options;
+
+  const activeModelId = activeCard?.engine?.modelSelection?.model ?? null;
+  const liveUsageSource =
+    activeProviderEntry?.usage?.providerInstanceId === activeProviderEntry?.instanceId
+      ? activeProviderEntry?.usage
+      : undefined;
+  const autoUsageSelection: UsageSelection | null =
+    liveUsageSource && activeModelId
+      ? (() => {
+          const selected = selectUsage(liveUsageSource, activeModelId);
+          if (providerFeed?.status === "refused") {
+            return { ...selected, state: "unavailable" as const };
+          }
+          if (providerFeed && providerFeed.status !== "live") {
+            return { ...selected, stale: true };
+          }
+          return selected;
+        })()
+      : null;
+  const resolvedUsage: UsageSelection | null =
+    props.providerUsage !== undefined ? props.providerUsage : autoUsageSelection;
+  const usageThreshold = deriveComposerUsageThreshold(resolvedUsage);
 
   const formRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [isHtmlThreadDragOver, setIsHtmlThreadDragOver] = useState(false);
+
+  const handleUsageChipClick = () => {
+    if (props.onSwitchModel) {
+      props.onSwitchModel();
+      return;
+    }
+    formRef.current?.querySelector<HTMLButtonElement>("[data-model-chip] button")?.click();
+  };
 
   const focusEditor = () => {
     const editor = formRef.current?.querySelector<HTMLElement>('[data-testid="composer-editor"]');
@@ -259,6 +363,7 @@ export function V1ThreadComposer(props: {
                 data-chat-composer-form="true"
               >
                 {props.triggerMenu}
+                <ComposerStatusSheet scopeKey={statusScopeKey} />
                 {props.banner}
                 {props.stashMenu}
                 <div className="relative">
@@ -348,6 +453,31 @@ export function V1ThreadComposer(props: {
                           data-chat-composer-actions="right"
                           className="ms-1 flex shrink-0 flex-nowrap items-center justify-end gap-2"
                         >
+                          {usageThreshold ? (
+                            <button
+                              type="button"
+                              data-composer-usage-chip={usageThreshold.level}
+                              aria-label={usageThreshold.detail}
+                              onClick={handleUsageChipClick}
+                              className={cn(
+                                "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                                usageThreshold.level === "exhausted"
+                                  ? "border-destructive/35 bg-destructive/10 text-destructive hover:bg-destructive/15"
+                                  : "border-warning/35 bg-warning/10 text-warning-foreground hover:bg-warning/15",
+                              )}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={cn(
+                                  "size-1.5 shrink-0 rounded-full",
+                                  usageThreshold.level === "exhausted"
+                                    ? "bg-destructive"
+                                    : "bg-warning-foreground",
+                                )}
+                              />
+                              <span>{usageThreshold.label}</span>
+                            </button>
+                          ) : null}
                           {props.footerExtra}
                           {props.send}
                         </div>

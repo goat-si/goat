@@ -2,6 +2,9 @@
 import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuntimeMode } from "@goat/contracts";
+import type { ServerProviderEntry } from "@goat2/contracts-rs";
+import type { UsageSelection } from "../../../../agents/usageSelection.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { ComposerStashBadge } from "./ComposerStashControls.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
@@ -10,6 +13,11 @@ import type { ComposerUploadItem, ComposerUploads } from "../useComposerAttachme
 import { __resetComposerDraftStoreForTests } from "./composerDraftStore.ts";
 import { __resetPromptHistoryForTests } from "./composerPromptHistory.ts";
 import { __resetPromptStashForTests } from "./promptStashStore.ts";
+import {
+  __resetComposerStatusSheetForTests,
+  openComposerStatusSheet,
+} from "./composerStatusSheet.ts";
+import { resolveProviderSupportedRuntimeModes } from "./providerExecutionModes.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -21,6 +29,7 @@ beforeEach(() => {
   __resetComposerDraftStoreForTests();
   __resetPromptHistoryForTests();
   __resetPromptStashForTests();
+  __resetComposerStatusSheetForTests();
 
   if (typeof window.matchMedia !== "function") {
     Object.defineProperty(window, "matchMedia", {
@@ -464,5 +473,231 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     act(() => removeBtn.click());
     expect(removed).toEqual(["img-1"]);
     expect(host.querySelector('[data-composer-attachment="img-1"]')).toBeNull();
+  });
+
+  it("filters runtime mode dropdown options per provider driver while always preserving the thread's real active runtimeMode truthfully", () => {
+    // Pure capability matrix checks (including fx full-access support in GOAT 2 & forward-compatible entry fields)
+    expect(resolveProviderSupportedRuntimeModes({ providerDriver: "muse" })).toEqual([
+      "approval-required",
+      "full-access",
+    ]);
+    expect(resolveProviderSupportedRuntimeModes({ providerDriver: "grok" })).toEqual([
+      "approval-required",
+      "auto",
+      "full-access",
+    ]);
+    expect(resolveProviderSupportedRuntimeModes({ providerDriver: "pi" })).toEqual([
+      "approval-required",
+      "auto-accept-edits",
+      "full-access",
+    ]);
+    expect(resolveProviderSupportedRuntimeModes({ providerDriver: "cursorCloud" })).toEqual([
+      "full-access",
+    ]);
+    expect(resolveProviderSupportedRuntimeModes({ providerDriver: "claudeCloud" })).toEqual([
+      "approval-required",
+    ]);
+    expect(
+      resolveProviderSupportedRuntimeModes({
+        providerDriver: "fx",
+        providerEntry: {
+          driver: "fx",
+          probe: { message: "This agent has no full-access mode." },
+        } as unknown as ServerProviderEntry,
+      }),
+    ).toEqual(["approval-required", "auto", "full-access"]);
+    expect(
+      resolveProviderSupportedRuntimeModes({
+        providerEntry: {
+          driver: "codex",
+          supportedRuntimeModes: ["approval-required", "auto"],
+        } as unknown as ServerProviderEntry,
+      }),
+    ).toEqual(["approval-required", "auto"]);
+
+    let renderSeq = 0;
+    const renderModeDropdown = (props: {
+      runtimeMode: string;
+      providerDriver?: string;
+      supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
+    }) => {
+      renderSeq += 1;
+      act(() =>
+        root.render(
+          createElement(V1ThreadComposer, {
+            key: `mode-case-${renderSeq}`,
+            variant: "thread",
+            runtimeMode: props.runtimeMode,
+            onRuntimeModeChange: () => {},
+            providerDriver: props.providerDriver,
+            supportedRuntimeModes: props.supportedRuntimeModes,
+            picker: createElement("span", null, "Model"),
+            send: createElement("button", { type: "button" }, "Send"),
+            input: createElement(ComposerPromptEditor, {
+              value: "",
+              placeholder: "Message",
+              onChange: () => {},
+              onSubmit: () => {},
+            }),
+          }),
+        ),
+      );
+      const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Runtime mode"]')!;
+      expect(trigger).not.toBeNull();
+      const triggerText = trigger.textContent?.trim() ?? "";
+      const triggerClassName = trigger.className;
+      act(() => trigger.click());
+      const optionLabels = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).map(
+        (el) => el.querySelector("span")?.textContent?.trim() ?? el.textContent?.trim() ?? "",
+      );
+      return { triggerText, triggerClassName, optionLabels };
+    };
+
+    // muse in supported "full-access" -> only Supervised + Full access
+    const muse = renderModeDropdown({ runtimeMode: "full-access", providerDriver: "muse" });
+    expect(muse.triggerText).toBe("Full access");
+    expect(muse.triggerClassName).toContain("text-warning-foreground");
+    expect(muse.optionLabels).toEqual(["Supervised", "Full access"]);
+
+    // grok in supported "auto" -> omits Auto-accept edits
+    const grok = renderModeDropdown({ runtimeMode: "auto", providerDriver: "grok" });
+    expect(grok.triggerText).toBe("Auto");
+    expect(grok.optionLabels).toEqual(["Supervised", "Auto", "Full access"]);
+
+    // pi in supported "auto-accept-edits" -> omits Auto
+    const pi = renderModeDropdown({ runtimeMode: "auto-accept-edits", providerDriver: "pi" });
+    expect(pi.triggerText).toBe("Auto-accept edits");
+    expect(pi.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Full access"]);
+
+    // cursorCloud in "full-access" -> only Full access
+    const cursorCloud = renderModeDropdown({
+      runtimeMode: "full-access",
+      providerDriver: "cursorCloud",
+    });
+    expect(cursorCloud.triggerText).toBe("Full access");
+    expect(cursorCloud.optionLabels).toEqual(["Full access"]);
+
+    // P1 regression guard: when a thread is ALREADY running in "full-access" (or another mode outside
+    // the provider's supported list, e.g. forked thread), NEVER disguise it as "Supervised" — display
+    // the real active mode with its warning styling while restricting other choices to supported modes.
+    const preservedFullAccess = renderModeDropdown({
+      runtimeMode: "full-access",
+      providerDriver: "codex",
+      supportedRuntimeModes: ["approval-required", "auto"],
+    });
+    expect(preservedFullAccess.triggerText).toBe("Full access");
+    expect(preservedFullAccess.triggerClassName).toContain("text-warning-foreground");
+    expect(preservedFullAccess.optionLabels).toEqual(["Supervised", "Auto", "Full access"]);
+
+    // muse thread inheriting "auto" keeps showing "Auto" rather than falsely showing "Supervised"
+    const museInheritedAuto = renderModeDropdown({ runtimeMode: "auto", providerDriver: "muse" });
+    expect(museInheritedAuto.triggerText).toBe("Auto");
+    expect(museInheritedAuto.optionLabels).toEqual(["Supervised", "Auto", "Full access"]);
+  });
+
+  it("keeps composer usage chip silent below 80% or when stale, surfaces calm warning/exhausted chips at threshold, and routes click to model switch", () => {
+    const makeUsage = (overrides: Partial<UsageSelection>): UsageSelection => ({
+      state: "value",
+      stale: false,
+      checkedAt: "2026-12-01T12:00:00Z",
+      label: "5-hour window",
+      kind: "primary",
+      remainingPercent: 50,
+      low: false,
+      exhausted: false,
+      resetsAt: null,
+      ...overrides,
+    });
+
+    const onSwitchModel = vi.fn();
+    const modelChipClick = vi.fn();
+
+    const renderWithUsage = (
+      providerUsage: UsageSelection | null,
+      opts?: { readonly includeSwitchHandler?: boolean; readonly dropTargetKey?: string },
+    ) => {
+      act(() =>
+        root.render(
+          createElement(V1ThreadComposer, {
+            variant: "thread",
+            dropTargetKey: opts?.dropTargetKey,
+            runtimeMode: "full-access",
+            onRuntimeModeChange: () => {},
+            providerUsage,
+            onSwitchModel: opts?.includeSwitchHandler === false ? undefined : onSwitchModel,
+            picker: createElement(
+              "span",
+              { "data-model-chip": "true" },
+              createElement(
+                "button",
+                { type: "button", onClick: modelChipClick },
+                "GPT-5.4",
+              ),
+            ),
+            send: createElement("button", { type: "button" }, "Send"),
+            input: createElement(ComposerPromptEditor, {
+              value: "",
+              placeholder: "Message",
+              onChange: () => {},
+              onSubmit: () => {},
+            }),
+          }),
+        ),
+      );
+    };
+
+    // 0%, 50%, 79% used, and stale 95% used -> 100% silent
+    for (const usage of [
+      null,
+      makeUsage({ remainingPercent: 100 }),
+      makeUsage({ remainingPercent: 50 }),
+      makeUsage({ remainingPercent: 21 }),
+      makeUsage({ remainingPercent: 5, stale: true }),
+    ]) {
+      renderWithUsage(usage);
+      expect(host.querySelector("[data-composer-usage-chip]")).toBeNull();
+      expect(host.querySelector("[data-provider-quota-ring]")).toBeNull();
+    }
+
+    // 80% used (20% remaining) -> warning chip
+    renderWithUsage(makeUsage({ remainingPercent: 20 }));
+    const warnChip = host.querySelector<HTMLButtonElement>('[data-composer-usage-chip="warning"]');
+    expect(warnChip).not.toBeNull();
+    expect(warnChip?.textContent).toContain("80% quota");
+    expect(warnChip?.getAttribute("title")).toBeNull();
+    expect(warnChip?.getAttribute("aria-label")).toContain("80% used");
+    expect(host.querySelector("[data-provider-quota-ring]")).toBeNull();
+
+    act(() => warnChip!.click());
+    expect(onSwitchModel).toHaveBeenCalledTimes(1);
+
+    // 100% used -> exhausted chip
+    renderWithUsage(makeUsage({ remainingPercent: 0 }), { includeSwitchHandler: false });
+    const exhaustedByPercent = host.querySelector<HTMLButtonElement>(
+      '[data-composer-usage-chip="exhausted"]',
+    );
+    expect(exhaustedByPercent).not.toBeNull();
+    expect(exhaustedByPercent?.textContent).toContain("Quota reached");
+
+    // Clicking without onSwitchModel falls back to clicking [data-model-chip] button
+    act(() => exhaustedByPercent!.click());
+    expect(modelChipClick).toHaveBeenCalledTimes(1);
+
+    // exhausted: true even with nonzero remainingPercent -> exhausted chip
+    renderWithUsage(makeUsage({ remainingPercent: 40, exhausted: true }), {
+      dropTargetKey: "thread:t-status-1",
+    });
+    expect(host.querySelector('[data-composer-usage-chip="exhausted"]')).not.toBeNull();
+
+    // Opening /status sheet for this composer's scopeKey mounts ComposerStatusSheet inside form
+    act(() => {
+      openComposerStatusSheet("thread:t-status-1", {
+        providerModel: "Codex · gpt-5.4",
+        machine: "Local host · connected",
+        workspace: "/repo",
+        contextUsage: "25% used (50k / 200k tokens)",
+      });
+    });
+    expect(host.querySelector('[data-composer-status-sheet="true"]')).not.toBeNull();
   });
 });

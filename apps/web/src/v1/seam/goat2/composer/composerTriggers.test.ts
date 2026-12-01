@@ -3,7 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TextSelection } from "@tiptap/pm/state";
-import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
+import type {
+  GlobalSkillEntry,
+  ProjectSearchEntriesInput,
+  ServerProviderEntry,
+  ThreadCard,
+} from "@goat2/contracts-rs";
+import { HostClient } from "../../../../host/client.ts";
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import { FakeHost } from "../../../../host/fakeHost.ts";
+import { memoryStorage } from "../../../../host/outbox.ts";
 import {
   COMPOSER_CHIP_EXTENSIONS,
   createMentionChipAttrs,
@@ -29,7 +38,9 @@ import {
   buildSlashCommandItems,
   buildSlashMenuItems,
   buildThreadMentionItems,
-  createBfsWorkspacePathSearchPort,
+  createHostWorkspacePathSearchPort,
+  HOST_WORKSPACE_SEARCH_LIMIT,
+  HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS,
 } from "./useComposerTriggerSources.ts";
 
 function createChipEditor(markdown: string, richText = true): Editor {
@@ -350,94 +361,183 @@ describe("composerChipNodes + composerMarkdown — round-trip, serialization gua
   });
 });
 
-describe("useComposerTriggerSources — BFS file search, models, threads, tabs, skills, slash & PRs", () => {
-  it("runs bounded per-cwd cached BFS skipping node_modules/.git/target/dist and supports cancellation", async () => {
-    const tree: Record<string, Array<{ path: string; kind: "file" | "directory"; ignored?: boolean }>> = {
-      "": [
-        { path: "README.md", kind: "file" },
-        { path: "src", kind: "directory" },
-        { path: "node_modules", kind: "directory" },
-        { path: ".git", kind: "directory" },
-        { path: "target", kind: "directory" },
-        { path: "dist", kind: "directory" },
-      ],
-      src: [
-        { path: "src/App.tsx", kind: "file" },
-        { path: "src/deep", kind: "directory" },
-      ],
-      "src/deep": [
-        { path: "src/deep/level2.ts", kind: "file" },
-        { path: "src/deep/too-deep", kind: "directory" },
-      ],
-      "src/deep/too-deep": [{ path: "src/deep/too-deep/hidden.ts", kind: "file" }],
-    };
-
-    const listDir = vi.fn(async (_cwd: string, dir: string) => ({
+describe("useComposerTriggerSources — host workspace_search_entries, models, threads, tabs, skills, slash & PRs", () => {
+  it("delegates to host workspace_search_entries with trimmed/clamped query, filters ignored, deduplicates, and caches within TTL", async () => {
+    let clock = 1_000;
+    const searchEntries = vi.fn(async (_input: ProjectSearchEntriesInput) => ({
       ok: true,
-      entries: tree[dir] ?? [],
-      truncated: false,
+      value: {
+        workspaceSearchEntries: {
+          entries: [
+            { path: "/src/App.tsx", kind: "file" },
+            { path: "src/App.tsx/", kind: "file" },
+            { path: "src/components/", kind: "directory" },
+            { path: "node_modules/pkg/index.js", kind: "file", ignored: true },
+            { path: "///", kind: "file" },
+          ],
+          truncated: true,
+        },
+      },
     }));
 
-    const port = createBfsWorkspacePathSearchPort(listDir, { maxDepth: 3, maxDirs: 40 });
-    const first = await port.search({ cwd: "/repo", query: "" });
-    const paths = first.entries.map((e) => e.path);
-
-    expect(paths).toContain("README.md");
-    expect(paths).toContain("src/App.tsx");
-    expect(paths).toContain("src/deep/level2.ts");
-    // Heavy directories skipped
-    expect(paths).not.toContain("node_modules");
-    expect(paths).not.toContain(".git");
-    expect(paths).not.toContain("target");
-    expect(paths).not.toContain("dist");
-    // Depth 4 skipped because maxDepth = 3 (depth 0 = root, 1 = src, 2 = src/deep)
-    expect(paths).not.toContain("src/deep/too-deep/hidden.ts");
-    expect(listDir).toHaveBeenCalledTimes(3);
-
-    // Second search for same cwd hits cache (0 extra RPCs)
-    const second = await port.search({ cwd: "/repo", query: "app" });
-    expect(second.entries[0]?.path).toBe("src/App.tsx");
-    expect(listDir).toHaveBeenCalledTimes(3);
-
-    // Cancellation via AbortSignal
-    const abort = new AbortController();
-    abort.abort();
-    await expect(port.search({ cwd: "/repo-2", query: "", signal: abort.signal })).rejects.toThrow();
-  });
-
-  it("P1-3: never poisons workspaceIndexCache when root listDir fails or throws", async () => {
-    let attempt = 0;
-    const listDir = vi.fn(async (_cwd: string, dir: string) => {
-      attempt += 1;
-      if (attempt === 1) return { ok: false };
-      if (attempt === 2) throw new Error("Disconnected");
-      if (dir === "") {
-        return { ok: true, entries: [{ path: "README.md", kind: "file" as const }], truncated: false };
-      }
-      return { ok: true, entries: [], truncated: false };
+    const port = createHostWorkspacePathSearchPort(searchEntries, {
+      limit: 25,
+      cacheTtlMs: 2_000,
+      now: () => clock,
     });
 
-    const port = createBfsWorkspacePathSearchPort(listDir);
+    const first = await port.search({ cwd: "/repo", query: "  app  " });
+    expect(searchEntries).toHaveBeenCalledTimes(1);
+    expect(searchEntries).toHaveBeenLastCalledWith({ cwd: "/repo", query: "app", limit: 25 });
+    expect(first).toEqual({
+      entries: [
+        { path: "src/App.tsx", kind: "file" },
+        { path: "src/components", kind: "directory" },
+      ],
+      truncated: true,
+    });
+
+    // Repeat within TTL hits cache (0 extra RPCs)
+    clock += 1_500;
+    const cached = await port.search({ cwd: "/repo", query: "app" });
+    expect(cached).toEqual(first);
+    expect(searchEntries).toHaveBeenCalledTimes(1);
+
+    // After TTL expires, performs a fresh RPC
+    clock += 1_000;
+    await port.search({ cwd: "/repo", query: "app" });
+    expect(searchEntries).toHaveBeenCalledTimes(2);
+
+    // Clearing caches forces a fresh RPC even within TTL
+    __resetComposerTriggerCachesForTests();
+    await port.search({ cwd: "/repo", query: "app" });
+    expect(searchEntries).toHaveBeenCalledTimes(3);
+
+    // Overlong query is clamped to HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS (256 UTF-16 chars)
+    const longQuery = "a".repeat(HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS + 40);
+    await port.search({ cwd: "/repo", query: `  ${longQuery}  ` });
+    expect(searchEntries).toHaveBeenLastCalledWith({
+      cwd: "/repo",
+      query: "a".repeat(HOST_WORKSPACE_SEARCH_MAX_QUERY_CHARS),
+      limit: 25,
+    });
+  });
+
+  it("never caches failed, missing-payload, or thrown host searches and respects AbortSignal before and during RPC", async () => {
+    let attempt = 0;
+    const searchEntries = vi.fn(async (_input: ProjectSearchEntriesInput) => {
+      attempt += 1;
+      if (attempt === 1) return { ok: false };
+      if (attempt === 2) return { ok: true, value: {} };
+      if (attempt === 3) throw new Error("Disconnected");
+      return {
+        ok: true,
+        value: {
+          workspaceSearchEntries: {
+            entries: [{ path: "README.md", kind: "file" }],
+            truncated: false,
+          },
+        },
+      };
+    });
+
+    const port = createHostWorkspacePathSearchPort(searchEntries);
 
     // Attempt 1: ok: false -> empty, NOT cached
-    const r1 = await port.search({ cwd: "/flaky", query: "" });
-    expect(r1.entries).toEqual([]);
-    expect(listDir).toHaveBeenCalledTimes(1);
+    expect(await port.search({ cwd: "/flaky", query: "" })).toEqual({ entries: [], truncated: false });
+    expect(searchEntries).toHaveBeenCalledTimes(1);
 
-    // Attempt 2: throws -> empty, NOT cached
-    const r2 = await port.search({ cwd: "/flaky", query: "" });
-    expect(r2.entries).toEqual([]);
-    expect(listDir).toHaveBeenCalledTimes(2);
+    // Attempt 2: missing payload -> empty, NOT cached
+    expect(await port.search({ cwd: "/flaky", query: "" })).toEqual({ entries: [], truncated: false });
+    expect(searchEntries).toHaveBeenCalledTimes(2);
 
-    // Attempt 3: succeeds immediately and now caches
-    const r3 = await port.search({ cwd: "/flaky", query: "" });
-    expect(r3.entries.map((e) => e.path)).toEqual(["README.md"]);
-    expect(listDir).toHaveBeenCalledTimes(3);
+    // Attempt 3: throws -> empty, NOT cached
+    expect(await port.search({ cwd: "/flaky", query: "" })).toEqual({ entries: [], truncated: false });
+    expect(searchEntries).toHaveBeenCalledTimes(3);
 
-    // Attempt 4: hits cache (0 extra RPCs)
-    const r4 = await port.search({ cwd: "/flaky", query: "readme" });
-    expect(r4.entries.map((e) => e.path)).toEqual(["README.md"]);
-    expect(listDir).toHaveBeenCalledTimes(3);
+    // Attempt 4: succeeds and now caches
+    const okResult = await port.search({ cwd: "/flaky", query: "" });
+    expect(okResult).toEqual({
+      entries: [{ path: "README.md", kind: "file" }],
+      truncated: false,
+    });
+    expect(searchEntries).toHaveBeenCalledTimes(4);
+
+    // Attempt 5: hits cache (0 extra RPCs)
+    expect(await port.search({ cwd: "/flaky", query: "" })).toEqual(okResult);
+    expect(searchEntries).toHaveBeenCalledTimes(4);
+
+    // Pre-aborted signal rejects before calling RPC
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      port.search({ cwd: "/abort-before", query: "src", signal: preAborted.signal }),
+    ).rejects.toThrow();
+    expect(searchEntries).toHaveBeenCalledTimes(4);
+
+    // In-flight abort rejects after await and NEVER caches
+    let resolvePending!: () => void;
+    const slowSearch = vi.fn(
+      () =>
+        new Promise<{
+          readonly ok: boolean;
+          readonly value: {
+            readonly workspaceSearchEntries: {
+              readonly entries: ReadonlyArray<{ readonly path: string; readonly kind: string }>;
+              readonly truncated: boolean;
+            };
+          };
+        }>((resolve) => {
+          resolvePending = () =>
+            resolve({
+              ok: true,
+              value: {
+                workspaceSearchEntries: {
+                  entries: [{ path: "src/late.ts", kind: "file" }],
+                  truncated: false,
+                },
+              },
+            });
+        }),
+    );
+    const slowPort = createHostWorkspacePathSearchPort(slowSearch);
+    const midAbort = new AbortController();
+    const pending = slowPort.search({ cwd: "/abort-mid", query: "late", signal: midAbort.signal });
+    midAbort.abort();
+    resolvePending();
+    await expect(pending).rejects.toThrow();
+    expect(slowSearch).toHaveBeenCalledTimes(1);
+
+    // Follow-up search for same key is NOT cached from the aborted call
+    const followUp = slowPort.search({ cwd: "/abort-mid", query: "late" });
+    resolvePending();
+    expect(await followUp).toEqual({
+      entries: [{ path: "src/late.ts", kind: "file" }],
+      truncated: false,
+    });
+    expect(slowSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("integrates end-to-end with FakeHost + HostClient.workspaceSearchEntries", async () => {
+    const fake = new FakeHost(demoWorld(), { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const port = createHostWorkspacePathSearchPort((input) => client.workspaceSearchEntries(input));
+    const result = await port.search({ cwd: "/demo", query: "format" });
+    expect(result.entries.map((e) => e.path)).toContain("src/lib/format.ts");
+    expect(result.entries.every((e) => !e.path.startsWith("node_modules"))).toBe(true);
+
+    const sent = fake.received.filter(
+      (frame) => (frame as { type?: string }).type === "workspace_search_entries",
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      type: "workspace_search_entries",
+      input: { cwd: "/demo", query: "format", limit: HOST_WORKSPACE_SEARCH_LIMIT },
+    });
+
+    client.close();
   });
 
   it("filters @ models (enabled, non-disabled probe, non-legacy, >= 2 chars), threads, and open browser tabs", () => {
@@ -525,13 +625,13 @@ describe("useComposerTriggerSources — BFS file search, models, threads, tabs, 
     expect(items.map((i) => i.name)).toEqual(["goat:review", "goat-discipline"]);
   });
 
-  it("gates / commands (/side, /model, /fork) and supports pluggable # pull requests", () => {
+  it("gates / commands (/side, /model, /fork, /status) and supports pluggable # pull requests", () => {
     expect(
       buildSlashCommandItems({ query: "", sideChatAvailable: true, canFork: true }).map((c) => c.command),
-    ).toEqual(["side", "model", "fork"]);
+    ).toEqual(["side", "model", "fork", "status"]);
     expect(
       buildSlashCommandItems({ query: "", sideChatAvailable: false, canFork: false }).map((c) => c.command),
-    ).toEqual(["model"]);
+    ).toEqual(["model", "status"]);
     expect(
       buildSlashCommandItems({ query: "fo", sideChatAvailable: true, canFork: true }).map((c) => c.command),
     ).toEqual(["fork"]);
@@ -569,6 +669,7 @@ describe("useComposerTriggerSources — BFS file search, models, threads, tabs, 
       "slash:side",
       "slash:model",
       "slash:fork",
+      "slash:status",
       "skill:global:goat-discipline",
       "skill:global:goat:review-pr",
       "skill:builtin:goat-docs",
@@ -614,6 +715,7 @@ describe("useComposerTriggerSources — BFS file search, models, threads, tabs, 
     });
     expect(sMatch.map((item) => [item.category, item.id])).toEqual([
       ["Commands", "slash:side"],
+      ["Commands", "slash:status"],
       ["Global skills", "skill:global:goat:style-lint"],
       ["Global skills", "skill:global:goat:deploy-app"],
       ["Built-in skills", "skill:builtin:goat-docs"],
@@ -630,6 +732,11 @@ describe("useComposerTriggerSources — BFS file search, models, threads, tabs, 
       disabledGlobalSkills: [],
       disabledBuiltInSkills: [],
     });
-    expect(withoutSkills.map((item) => item.id)).toEqual(["slash:side", "slash:model", "slash:fork"]);
+    expect(withoutSkills.map((item) => item.id)).toEqual([
+      "slash:side",
+      "slash:model",
+      "slash:fork",
+      "slash:status",
+    ]);
   });
 });

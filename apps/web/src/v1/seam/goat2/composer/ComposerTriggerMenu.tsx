@@ -15,6 +15,7 @@ import {
   GitForkIcon,
   GitPullRequestArrowIcon,
   GlobeIcon,
+  InfoIcon,
   LayersIcon,
   LoaderCircleIcon,
   MessagesSquareIcon,
@@ -160,6 +161,9 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       }
       if (item.command === "fork") {
         return <GitForkIcon className={iconClass} aria-hidden="true" />;
+      }
+      if (item.command === "status") {
+        return <InfoIcon className={iconClass} aria-hidden="true" />;
       }
       return <TerminalIcon className={iconClass} aria-hidden="true" />;
     case "provider-slash-command":
