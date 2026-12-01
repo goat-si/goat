@@ -141,10 +141,8 @@ pub fn start(
         updates,
         move |flow| async move {
             let profile = factory.flavor().account_profile();
-            crate::usage_antigravity::clear_cached_token(&profile);
             if uses_browser {
                 let login = code_login(&flow, &runtime.executable, &command, &profile).await;
-                crate::usage_antigravity::clear_cached_token(&profile);
                 login?;
             }
             // v1 onAuthenticated -> publishCatalog: a session confirms the account and its models.
@@ -203,7 +201,6 @@ pub async fn logout(
         }
     };
     let profile = factory.flavor().account_profile();
-    crate::usage_antigravity::clear_cached_token(&profile);
     let cwd = if profile.as_os_str().is_empty() {
         crate::probe::support::safe_process_cwd().unwrap_or_else(|| PathBuf::from("."))
     } else {
@@ -221,7 +218,6 @@ pub async fn logout(
         run_on_agent(&factory, &logout_target, &cwd, &BTreeMap::new(), run, None),
     )
     .await;
-    crate::usage_antigravity::clear_cached_token(&profile);
     let outcome = outcome.map_err(|_| EngineError::Unavailable(LOGOUT_TIMED_OUT.to_owned()))?;
     match outcome {
         Ok(Some(SignInOutcome::SignedOut)) => {

@@ -297,7 +297,8 @@ const PROBE_FULL_ENVELOPE: std::time::Duration = std::time::Duration::from_secs(
 /// Minimum remaining budget to attempt an optional usage fetch.
 const MIN_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 /// Maximum optional usage budget per provider.
-const ANTIGRAVITY_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+/// The agy CLI's `/usage` takes 2-5 s (agy 1.5.20); its own limit is 15 s.
+const ANTIGRAVITY_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(16);
 const GROK_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// `EngineFactory::probe_instance_full`: [probe_instance_with] plus provider-specific usage
@@ -321,6 +322,7 @@ pub async fn probe_instance_full(
             } else {
                 crate::usage_antigravity::probe_antigravity_usage(
                     &factory,
+                    &config,
                     &target.instance_id,
                     &probe,
                     remaining.min(ANTIGRAVITY_MAX_USAGE_BUDGET),
