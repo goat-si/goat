@@ -15,7 +15,7 @@ import {
 } from "./noise.ts";
 import { respond } from "./testing/noiseResponder.ts";
 import { HTTP1_LIMITS } from "./http1.ts";
-import { PAIR_LINK_SCHEMES } from "./pairing.ts";
+import { LEGACY_PAIR_LINK_SCHEMES, PAIR_LINK_SCHEMES } from "./pairing.ts";
 import { FETCH_LIMITS } from "./penFetch.ts";
 import { PEN_WEBSOCKET_LIMITS } from "./penWebSocket.ts";
 import { RACE_LIMITS } from "./race.ts";
@@ -56,6 +56,7 @@ describe("Noise initiator against vectors/session.json (CONTRACT Sessions, Recor
       Kind,
       Opcode,
       PAIR_LINK_SCHEMES,
+      LEGACY_PAIR_LINK_SCHEMES,
       HTTP1_LIMITS,
       FETCH_LIMITS,
       PEN_WEBSOCKET_LIMITS,

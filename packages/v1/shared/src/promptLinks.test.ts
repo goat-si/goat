@@ -91,7 +91,7 @@ describe("thread links", () => {
 });
 
 describe("link round trips", () => {
-  it.each(["goat", "goat-dev", "t3code", "t3code-dev"])(
+  it.each(["goat2", "goat2-dev", "goat2-preview", "goat", "goat-dev", "t3code", "t3code-dev"])(
     "round-trips new-thread and existing-thread links through %s",
     (scheme) => {
       for (const path of ["/new?prompt=Fix+it", "/env-1/thread-1?prompt=Fix+it&panel=diff"]) {
@@ -110,7 +110,7 @@ describe("link round trips", () => {
       model: "opus",
     });
     // Without a hosted app the link opens GOAT directly.
-    expect(link.startsWith("goat://new?")).toBe(true);
+    expect(link.startsWith("goat2://new?")).toBe(true);
     const path = promptLinkAppPath(link);
     expect(path).toBe("/new" + new URL(link).search);
     const parsed = parseNewThreadLink(new URL(link).search);
@@ -120,14 +120,18 @@ describe("link round trips", () => {
   });
 
   it("maps app scheme and hosted links to in-app paths, and nothing else", () => {
-    expect(promptLinkAppPath("t3code://new?prompt=hi")).toBe("/new?prompt=hi");
+    expect(promptLinkAppPath("goat2://new?prompt=hi")).toBe("/new?prompt=hi");
+    expect(promptLinkAppPath("goat2-dev://threads/env-1/thread-1")).toBe("/env-1/thread-1");
     expect(promptLinkAppPath("goat://new?prompt=hi")).toBe("/new?prompt=hi");
+    expect(promptLinkAppPath("t3code://new?prompt=hi")).toBe("/new?prompt=hi");
     expect(promptLinkAppPath("t3code-dev://threads/env-1/thread-1")).toBe("/env-1/thread-1");
     // Share links written before GOAT dropped the hosted app default still open.
     const legacyThread = "https://app.t3.codes/env-1/thread-1?prompt=go"; // goat-rename: legacy
     expect(promptLinkAppPath(legacyThread)).toBe("/env-1/thread-1?prompt=go");
     expect(promptLinkAppPath("https://app.t3.codes/settings/general")).toBeNull(); // goat-rename: legacy
     expect(promptLinkAppPath("https://evil.test/new?prompt=hi")).toBeNull();
+    expect(promptLinkAppPath("goat2://app/index.html")).toBeNull();
     expect(promptLinkAppPath("t3code://app/index.html")).toBeNull();
+    expect(promptLinkAppPath("goat3://new?prompt=hi")).toBeNull();
   });
 });

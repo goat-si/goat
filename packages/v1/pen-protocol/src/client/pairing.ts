@@ -3,8 +3,18 @@ import { asciiEncode, concatBytes, fromBase64Url, toBase64Url } from "./bytes.ts
 import { hkdfSha256, sha256 } from "./crypto.ts";
 import { PenError } from "./errors.ts";
 
-/** The schemes a GOAT app build registers (packages/shared/src/mobileAppIdentity.ts APP_SCHEMES). */
-export const PAIR_LINK_SCHEMES = Object.freeze(["goat", "goat-dev", "goat-preview"] as const);
+/** The schemes a GOAT 2 app build registers (packages/v1/shared/src/mobileAppIdentity.ts APP_SCHEMES). */
+export const PAIR_LINK_SCHEMES = Object.freeze(["goat2", "goat2-dev", "goat2-preview"] as const);
+/** Legacy GOAT 1 schemes still accepted on scanned QR links while desktop/host binaries migrate. */
+export const LEGACY_PAIR_LINK_SCHEMES = Object.freeze([
+  "goat",
+  "goat-dev",
+  "goat-preview",
+] as const);
+const ACCEPTED_PAIR_LINK_SCHEMES: ReadonlyArray<string> = Object.freeze([
+  ...PAIR_LINK_SCHEMES,
+  ...LEGACY_PAIR_LINK_SCHEMES,
+]);
 export const PAIR_QR_VERSION = 1;
 export const PAIR_QR_MIN = 88;
 export const PAIR_QR_MAX = 216;
@@ -124,18 +134,14 @@ function payloadOf(input: string | Uint8Array): Uint8Array {
   if (input instanceof Uint8Array) return input;
   // A scanned link is bounded before anything is matched or decoded: a long one costs nothing to refuse.
   const prefixMax =
-    Math.max(...PAIR_LINK_SCHEMES.map((scheme) => scheme.length)) + "://pair?pen=".length;
+    Math.max(...ACCEPTED_PAIR_LINK_SCHEMES.map((scheme) => scheme.length)) + "://pair?pen=".length;
   if (input.length > prefixMax + PAIR_LINK_PAYLOAD_MAX) {
     throw qrError("length", "a pairing QR is 88 to 216 bytes");
   }
-  const match = /^([a-z-]+):\/\/pair\?pen=([A-Za-z0-9_-]+)$/.exec(input);
+  const match = /^([a-z0-9-]+):\/\/pair\?pen=([A-Za-z0-9_-]+)$/.exec(input);
   const scheme = match?.[1];
   const bytes = match?.[2] === undefined ? null : fromBase64Url(match[2]);
-  if (
-    scheme === undefined ||
-    !(PAIR_LINK_SCHEMES as ReadonlyArray<string>).includes(scheme) ||
-    bytes === null
-  ) {
+  if (scheme === undefined || !ACCEPTED_PAIR_LINK_SCHEMES.includes(scheme) || bytes === null) {
     throw qrError("link", "not a GOAT Pen pairing link");
   }
   return bytes;

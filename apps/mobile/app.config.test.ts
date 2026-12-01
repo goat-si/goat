@@ -38,10 +38,10 @@ it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", 
 });
 
 it.each([
-  [undefined, "GOAT 2", "goat", "si.goat.goat2.mobile"],
-  ["development", "GOAT 2 Dev", "goat-dev", "si.goat.goat2.mobile.dev"],
-  ["preview", "GOAT 2 Preview", "goat-preview", "si.goat.goat2.mobile.preview"],
-  ["production", "GOAT 2", "goat", "si.goat.goat2.mobile"],
+  [undefined, "GOAT 2", "goat2", "si.goat.goat2.mobile"],
+  ["development", "GOAT 2 Dev", "goat2-dev", "si.goat.goat2.mobile.dev"],
+  ["preview", "GOAT 2 Preview", "goat2-preview", "si.goat.goat2.mobile.preview"],
+  ["production", "GOAT 2", "goat2", "si.goat.goat2.mobile"],
 ])(
   "sets GOAT 2 identity, icons, and identifiers for APP_VARIANT=%j",
   async (value, expectedName, expectedScheme, identifier) => {
@@ -50,6 +50,7 @@ it.each([
     expect(config.slug).toBe("goat2");
     expect(config.version).toBe("1.0.0");
     expect(config.scheme).toBe(expectedScheme);
+    expect(["goat", "goat-dev", "goat-preview"]).not.toContain(config.scheme);
     expect(config.ios?.bundleIdentifier).toBe(identifier);
     expect(config.android?.package).toBe(identifier);
     expect(config.ios?.appleTeamId).toBe("U9ATA49N28");

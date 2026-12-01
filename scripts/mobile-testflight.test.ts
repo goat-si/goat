@@ -111,7 +111,7 @@ describe("exportOptionsPlist", () => {
 describe("archiveProblems", () => {
   const expected = {
     appName: "GOAT 2",
-    scheme: "goat",
+    scheme: "goat2",
     bundleId: "si.goat.goat2.mobile",
     buildNumber: "29866666",
   };
@@ -134,7 +134,7 @@ describe("archiveProblems", () => {
     bundles: [appBundle, widgetsBundle, sharingBundle],
     embedded: {
       name: "GOAT 2",
-      scheme: "goat",
+      scheme: "goat2",
       ios: { bundleIdentifier: "si.goat.goat2.mobile" },
     },
   };
@@ -163,6 +163,7 @@ describe("archiveProblems", () => {
         "app bundle id is si.goat.mobile",
         "ExpoWidgetsTarget.appex bundle id is si.goat.mobile.widgets",
         "embedded name is GOAT",
+        "embedded scheme is goat",
         "embedded bundle id is si.goat.mobile",
       ],
     );
@@ -179,7 +180,7 @@ describe("archiveProblems", () => {
           ],
           embedded: {
             name: "GOAT 2",
-            scheme: "goat",
+            scheme: "goat2",
             ios: { bundleIdentifier: "si.goat.goat2.mobile.preview" },
           },
         },
@@ -212,25 +213,28 @@ describe("archiveProblems", () => {
           bundles: [appBundle, widgetsBundle, sharingBundle],
           embedded: {
             name: "GOAT 2 Preview",
-            scheme: "goat-preview",
+            scheme: "goat2-preview",
             ios: { bundleIdentifier: "si.goat.goat2.mobile" },
           },
         },
         expected,
       ),
-      ["embedded name is GOAT 2 Preview", "embedded scheme is goat-preview"],
+      ["embedded name is GOAT 2 Preview", "embedded scheme is goat2-preview"],
     );
   });
 });
 
 describe("MOBILE_APP_IDENTITY for GOAT 2", () => {
-  it("exposes GOAT 2 production and preview identities and default team ID", () => {
+  it("exposes GOAT 2 production, preview, and development identities and default team ID", () => {
     assert.equal(DEFAULT_IOS_TEAM_ID, "U9ATA49N28");
     assert.equal(MOBILE_APP_IDENTITY.production.appName, "GOAT 2");
+    assert.equal(MOBILE_APP_IDENTITY.production.scheme, "goat2");
     assert.equal(MOBILE_APP_IDENTITY.production.iosBundleIdentifier, "si.goat.goat2.mobile");
     assert.equal(MOBILE_APP_IDENTITY.production.xcodeName, "GOAT2");
     assert.equal(MOBILE_APP_IDENTITY.preview.appName, "GOAT 2 Preview");
+    assert.equal(MOBILE_APP_IDENTITY.preview.scheme, "goat2-preview");
     assert.equal(MOBILE_APP_IDENTITY.preview.iosBundleIdentifier, "si.goat.goat2.mobile.preview");
     assert.equal(MOBILE_APP_IDENTITY.preview.xcodeName, "GOAT2Preview");
+    assert.equal(MOBILE_APP_IDENTITY.development.scheme, "goat2-dev");
   });
 });

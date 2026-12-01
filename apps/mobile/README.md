@@ -12,14 +12,14 @@
 This app has three GOAT 2 variants, isolated from GOAT 1 (`si.goat.mobile*`) so both apps can be
 installed side-by-side:
 
-| Variant       | App name         | iOS bundle ID                  | Android package                | Xcode name     |
-| ------------- | ---------------- | ------------------------------ | ------------------------------ | -------------- |
-| `development` | `GOAT 2 Dev`     | `si.goat.goat2.mobile.dev`     | `si.goat.goat2.mobile.dev`     | `GOAT2Dev`     |
-| `preview`     | `GOAT 2 Preview` | `si.goat.goat2.mobile.preview` | `si.goat.goat2.mobile.preview` | `GOAT2Preview` |
-| `production`  | `GOAT 2`         | `si.goat.goat2.mobile`         | `si.goat.goat2.mobile`         | `GOAT2`        |
+| Variant       | App name         | URL scheme      | iOS bundle ID                  | Android package                | Xcode name     |
+| ------------- | ---------------- | --------------- | ------------------------------ | ------------------------------ | -------------- |
+| `development` | `GOAT 2 Dev`     | `goat2-dev`     | `si.goat.goat2.mobile.dev`     | `si.goat.goat2.mobile.dev`     | `GOAT2Dev`     |
+| `preview`     | `GOAT 2 Preview` | `goat2-preview` | `si.goat.goat2.mobile.preview` | `si.goat.goat2.mobile.preview` | `GOAT2Preview` |
+| `production`  | `GOAT 2`         | `goat2`         | `si.goat.goat2.mobile`         | `si.goat.goat2.mobile`         | `GOAT2`        |
 
-Names, URL schemes (`goat`, `goat-preview`, `goat-dev`, retained until Wave 2 `W2-6`), and bundle
-identifiers live in
+Names, URL schemes (`goat2`, `goat2-preview`, `goat2-dev`, isolated from GOAT 1's `goat*` schemes),
+and bundle identifiers live in
 [`packages/v1/shared/src/mobileAppIdentity.ts`](../../packages/v1/shared/src/mobileAppIdentity.ts).
 
 Run commands from `apps/mobile`.

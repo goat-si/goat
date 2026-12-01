@@ -1,10 +1,20 @@
-import { decodePairQr, filterRelays } from "../../../../packages/v1/pen-protocol/src/client/pairing";
+import {
+  decodePairQr,
+  filterRelays,
+  LEGACY_PAIR_LINK_SCHEMES,
+  PAIR_LINK_SCHEMES,
+} from "../../../../packages/v1/pen-protocol/src/client/pairing";
 
-const PEN_PAIRING_QR_LINK_PATTERN = /^(goat|goat-dev|goat-preview):\/\/pair\?pen=[A-Za-z0-9_-]+$/;
+const PEN_PAIRING_QR_SCHEMES = new Set<string>([
+  ...PAIR_LINK_SCHEMES,
+  ...LEGACY_PAIR_LINK_SCHEMES,
+]);
+const PEN_PAIRING_QR_LINK_PATTERN = /^([a-z0-9-]+):\/\/pair\?pen=[A-Za-z0-9_-]+$/;
 
 /** Matches a GOAT Pen pairing QR link (matching packages/v1/pen-protocol/src/client/pairing.ts). */
 export function isPenPairingQrPayload(input: string): boolean {
-  return PEN_PAIRING_QR_LINK_PATTERN.test(input.trim());
+  const match = PEN_PAIRING_QR_LINK_PATTERN.exec(input.trim());
+  return match?.[1] !== undefined && PEN_PAIRING_QR_SCHEMES.has(match[1]);
 }
 
 // A caller that has not loaded the native channel list trusts no relays.

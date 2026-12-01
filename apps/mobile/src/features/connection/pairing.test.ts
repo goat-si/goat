@@ -44,6 +44,12 @@ describe("extractPairingUrlFromQrPayload", () => {
     expect(extractPairingUrlFromQrPayload(buildMobilePairingLink(pairingUrl))).toBe(pairingUrl);
     expect(
       extractPairingUrlFromQrPayload(
+        "goat2://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token",
+      ),
+    ).toBe("https://remote.example.com/pair#token=pairing-token");
+    // Legacy GOAT 1 QR codes still pair.
+    expect(
+      extractPairingUrlFromQrPayload(
         "goat://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token",
       ),
     ).toBe("https://remote.example.com/pair#token=pairing-token");

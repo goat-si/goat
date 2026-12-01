@@ -1,4 +1,5 @@
 import { parseUrl } from "./parseUrl.ts";
+import { PRODUCTION_SCHEME } from "./mobileAppIdentity.ts";
 import { LEGACY_HOSTED_APP_ORIGIN } from "@goat/contracts/legacyT3Names";
 
 export const PROMPT_LINK_MAX_PROMPT_LENGTH = 8_000;
@@ -181,12 +182,12 @@ export function buildNewThreadLink(input: {
   if (input.provider && input.model) url.searchParams.set("model", input.model);
   // GOAT has no hosted web app, so without a configured origin the link opens the app directly.
   return input.origin === undefined
-    ? promptLinkDeepLink(`/new${url.search}`, "goat")
+    ? promptLinkDeepLink(`/new${url.search}`, PRODUCTION_SCHEME)
     : url.toString();
 }
 
-// `goat` is registered with the OS since the desktop renderer moved to goat://app (D13).
-const APP_SCHEME = /^(?:t3code|goat)(?:-[a-z]+)?:$/;
+// `goat2` is the GOAT 2 scheme; legacy `goat` (GOAT 1) and `t3code` links remain accepted.
+const APP_SCHEME = /^(?:t3code|goat2?)(?:-[a-z]+)?:$/;
 const THREAD_PATH = /^\/([^/]+)\/([^/]+)\/?$/;
 
 export function promptLinkAppPath(
@@ -209,7 +210,7 @@ export function promptLinkAppPath(
   return thread ? `/${thread[1]}/${thread[2]}${url.search}` : null;
 }
 
-export function promptLinkDeepLink(appPath: string, scheme = "goat"): string {
+export function promptLinkDeepLink(appPath: string, scheme: string = PRODUCTION_SCHEME): string {
   const url = new URL(appPath, "https://app.invalid");
   const host = url.pathname === "/new" ? "new" : `threads${url.pathname}`;
   return `${scheme}://${host}${url.search}`;

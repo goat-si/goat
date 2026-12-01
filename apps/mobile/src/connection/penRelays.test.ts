@@ -43,10 +43,14 @@ describe("mobile Pen relay allowlist", () => {
 
 describe("isPenPairingQrPayload", () => {
   it.each([
+    "goat2://pair?pen=abc123_DEF-456",
+    "goat2-dev://pair?pen=payload_01-AZ",
+    "goat2-preview://pair?pen=XYZ789",
+    "  goat2://pair?pen=trimmedPayload_1-2 \n",
     "goat://pair?pen=abc123_DEF-456",
     "goat-dev://pair?pen=payload_01-AZ",
     "goat-preview://pair?pen=XYZ789",
-    "  goat://pair?pen=trimmedPayload_1-2 \n",
+    "  goat://pair?pen=trimmedLegacyPayload_1-2 \n",
   ])("accepts valid Pen pairing QR link: %s", (input) => {
     expect(isPenPairingQrPayload(input)).toBe(true);
   });
@@ -54,14 +58,20 @@ describe("isPenPairingQrPayload", () => {
   it.each([
     "",
     "   ",
+    "goat2://pair?pairingUrl=https://192.168.1.10:3773#token=abc",
     "goat://pair?pairingUrl=https://192.168.1.10:3773#token=abc",
     "https://192.168.1.10:3773/pair#token=abc",
     "http://100.82.53.91:3773",
     "t3code://pair?pen=abc123",
+    "goat2://pair?pen=",
     "goat://pair?pen=",
+    "goat2://pair?pen=abc+def=",
     "goat://pair?pen=abc+def=",
+    "goat2://pair?pen=abc123&extra=1",
     "goat://pair?pen=abc123&extra=1",
+    "goat2://other?pen=abc123",
     "goat://other?pen=abc123",
+    "goat2-beta://pair?pen=abc123",
     "goat-beta://pair?pen=abc123",
   ])("rejects non-Pen or malformed payload: %s", (input) => {
     expect(isPenPairingQrPayload(input)).toBe(false);

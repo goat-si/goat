@@ -17,6 +17,7 @@ import {
   decodePairQr,
   encodePairQr,
   filterRelays,
+  LEGACY_PAIR_LINK_SCHEMES,
   PAIR_LINK_SCHEMES,
   pairingCode,
   pairingSas,
@@ -39,7 +40,7 @@ const fields: PairQrFields = {
   relays: [RELAY_A, RELAY_B],
 };
 const options = { compiledRelays, nowSeconds: now };
-const link = (bytes: Uint8Array, scheme = "goat") => scheme + "://pair?pen=" + toBase64Url(bytes);
+const link = (bytes: Uint8Array, scheme = "goat2") => scheme + "://pair?pen=" + toBase64Url(bytes);
 const refusal = (input: string | Uint8Array, opts = options) => {
   try {
     decodePairQr(input, opts);
@@ -157,29 +158,43 @@ describe("pairing QR (design 9.1, 9.3)", () => {
   it("a link of the largest QR (288 payload characters) decodes; a longer or very long link is refused as too long", () => {
     const long = (label: string) => "https://" + label + "x".repeat(53 - label.length) + ".io";
     const largest = encodePairQr({ ...fields, relays: [long("a"), long("b")] });
-    const largestLink = link(largest, "goat-preview");
-    expect(largestLink.length).toBe("goat-preview://pair?pen=".length + 288);
+    const largestLink = link(largest, "goat2-preview");
+    expect(largestLink.length).toBe("goat2-preview://pair?pen=".length + 288);
     expect(
       decodePairQr(largestLink, { ...options, compiledRelays: [long("a"), long("b")] }).relays,
     ).toHaveLength(2);
     expect(refusal(link(Uint8Array.of(...largest, 0)))).toBe("qr/length");
+    expect(refusal(link(Uint8Array.of(...largest, 0), "goat"))).toBe("qr/length");
+    expect(refusal("goat2://pair?pen=" + "A".repeat(4_000_000))).toBe("qr/length");
     expect(refusal("goat://pair?pen=" + "A".repeat(4_000_000))).toBe("qr/length");
   });
 
   it.each([
-    ["the pairingUrl link of Tailscale pairing", "goat://pair?pairingUrl=https%3A%2F%2Fhost"],
+    [
+      "the GOAT 2 pairingUrl link of Tailscale pairing",
+      "goat2://pair?pairingUrl=https%3A%2F%2Fhost",
+    ],
+    [
+      "the legacy pairingUrl link of Tailscale pairing",
+      "goat://pair?pairingUrl=https%3A%2F%2Fhost",
+    ],
     ["both parameters", link(layout({})) + "&pairingUrl=x"],
     ["the legacy t3code scheme", link(layout({}), "t3code")],
-    ["an unknown channel suffix", link(layout({}), "goat-x")],
+    ["an unknown legacy channel suffix", link(layout({}), "goat-x")],
+    ["an unknown GOAT 2 channel suffix", link(layout({}), "goat2-x")],
     ["padded base64url", link(layout({})) + "="],
     ["another host", link(layout({})).replace("://pair", "://pairing")],
   ])("is not a Pen QR: %s", (_name, text) => {
     expect(refusal(text)).toBe("qr/link");
   });
 
-  it("accepts exactly the app's own schemes", () => {
+  it("accepts the app's own schemes and legacy GOAT 1 schemes", () => {
     expect([...PAIR_LINK_SCHEMES].sort()).toEqual([...APP_SCHEMES].sort());
+    expect(PAIR_LINK_SCHEMES).toEqual(["goat2", "goat2-dev", "goat2-preview"]);
+    expect(LEGACY_PAIR_LINK_SCHEMES).toEqual(["goat", "goat-dev", "goat-preview"]);
     for (const scheme of PAIR_LINK_SCHEMES)
+      expect(refusal(link(layout({}), scheme))).toBe("accepted");
+    for (const scheme of LEGACY_PAIR_LINK_SCHEMES)
       expect(refusal(link(layout({}), scheme))).toBe("accepted");
   });
 

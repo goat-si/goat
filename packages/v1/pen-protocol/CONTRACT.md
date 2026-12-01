@@ -337,7 +337,7 @@ Nothing may follow the last relay. Each relay URL must consist of bytes 0x21 to 
 
 The expiry is for display and early refusal only (the node enforces the real one): a QR is accepted until 60 s after its expiry.
 
-As a link, the QR is `<scheme>://pair?pen=<b64u payload>` with scheme `goat`, `goat-dev` or `goat-preview`. A link longer than the longest scheme plus `://pair?pen=` plus 288 characters (b64u of 216 bytes) is refused before any matching or decoding.
+As a link, the QR is `<scheme>://pair?pen=<b64u payload>` with GOAT 2 scheme `goat2`, `goat2-dev` or `goat2-preview` (legacy GOAT 1 schemes `goat`, `goat-dev` and `goat-preview` are also accepted while hosts migrate). A link longer than the longest accepted scheme plus `://pair?pen=` plus 288 characters (b64u of 216 bytes) is refused before any matching or decoding.
 
 A relay list offered later (not from a QR) is filtered the same way: each URL is normalised and kept only if it is on the compiled list, duplicates are dropped, and an empty result keeps the current list.
 

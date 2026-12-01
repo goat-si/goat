@@ -50,29 +50,29 @@ describe("GOAT 2 Muse dock and 4-tab shell", () => {
   });
 
   it("fails closed outside dev/showcase and parses demo deep links in dev mode", () => {
-    expect(parseDemoDeepLink("goat-dev://demo?tab=inbox")).toBeNull();
+    expect(parseDemoDeepLink("goat2-dev://demo?tab=inbox")).toBeNull();
     vi.stubGlobal("__DEV__", true);
     try {
-      expect(parseDemoDeepLink("goat-dev://demo?tab=inbox")).toEqual({
+      expect(parseDemoDeepLink("goat2-dev://demo?tab=inbox")).toEqual({
         tab: "inbox",
         empty: false,
         accountMenuOpen: false,
         librarySegment: undefined,
       });
-      expect(parseDemoDeepLink("goat-dev://demo?tab=library&segment=files")).toEqual({
+      expect(parseDemoDeepLink("goat2-dev://demo?tab=library&segment=files")).toEqual({
         tab: "library",
         empty: false,
         accountMenuOpen: false,
         librarySegment: "files",
       });
-      expect(parseDemoDeepLink("goat-dev://demo?tab=bots&menu=1")).toEqual({
+      expect(parseDemoDeepLink("goat2-dev://demo?tab=bots&menu=1")).toEqual({
         tab: "bots",
         empty: false,
         accountMenuOpen: true,
         librarySegment: undefined,
       });
-      expect(parseDemoDeepLink("goat-dev://demo?reset=1")).toEqual({ reset: true });
-      expect(parseDemoDeepLink("goat-dev://threads/env/123")).toBeNull();
+      expect(parseDemoDeepLink("goat2-dev://demo?reset=1")).toEqual({ reset: true });
+      expect(parseDemoDeepLink("goat2-dev://threads/env/123")).toBeNull();
 
       setMobilePreviewDemoState({});
       const before = getMobilePreviewDemoState();

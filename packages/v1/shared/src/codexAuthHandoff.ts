@@ -1,5 +1,6 @@
 import { EnvironmentId, ProviderInstanceId } from "@goat/contracts";
 import * as Schema from "effect/Schema";
+import { MOBILE_APP_IDENTITY } from "./mobileAppIdentity.ts";
 import { providerAuthReturnUrl } from "./providerAuthReturnUrl.ts";
 
 export const CodexAuthHandoff = Schema.Struct({
@@ -87,7 +88,10 @@ export function codexCallbackUrl(value: string, redirectUri: string, state: stri
 }
 
 export function codexAuthHandoffUrl(input: CodexAuthHandoff, development = false) {
-  const url = new URL(`${development ? "t3code-dev" : "t3code"}://auth/codex`);
+  const scheme = development
+    ? MOBILE_APP_IDENTITY.development.scheme
+    : MOBILE_APP_IDENTITY.production.scheme;
+  const url = new URL(`${scheme}://auth/codex`);
   url.searchParams.set("request", encodeHandoff(input));
   return url.toString();
 }
@@ -97,8 +101,10 @@ export function readCodexAuthHandoff(value: string, development: boolean) {
     const url = new URL(value);
     if (
       value.length > 32_768 ||
-      // goat: since the desktop moved to goat://app; t3code: for links built by older servers.
-      !(development ? ["goat-dev:", "t3code-dev:"] : ["goat:", "t3code:"]).includes(url.protocol) ||
+      // goat2: is the GOAT 2 scheme; goat: and t3code: remain accepted for links built by older servers.
+      !(
+        development ? ["goat2-dev:", "goat-dev:", "t3code-dev:"] : ["goat2:", "goat:", "t3code:"]
+      ).includes(url.protocol) ||
       url.host !== "auth" ||
       url.pathname !== "/codex" ||
       url.username ||

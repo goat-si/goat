@@ -8,17 +8,17 @@ names, and Xcode scheme names come from
 
 ## App identity
 
-| Variant       | App name         | iOS bundle ID                   | Xcode name     | Extensions                  | App group                               |
-| ------------- | ---------------- | ------------------------------- | -------------- | --------------------------- | --------------------------------------- |
-| `production`  | `GOAT 2`         | `si.goat.goat2.mobile`          | `GOAT2`        | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile`            |
-| `preview`     | `GOAT 2 Preview` | `si.goat.goat2.mobile.preview`  | `GOAT2Preview` | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile.preview`    |
-| `development` | `GOAT 2 Dev`     | `si.goat.goat2.mobile.dev`      | `GOAT2Dev`     | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile.dev`        |
+| Variant       | App name         | URL scheme      | iOS bundle ID                   | Xcode name     | Extensions                  | App group                               |
+| ------------- | ---------------- | --------------- | ------------------------------- | -------------- | --------------------------- | --------------------------------------- |
+| `production`  | `GOAT 2`         | `goat2`         | `si.goat.goat2.mobile`          | `GOAT2`        | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile`            |
+| `preview`     | `GOAT 2 Preview` | `goat2-preview` | `si.goat.goat2.mobile.preview`  | `GOAT2Preview` | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile.preview`    |
+| `development` | `GOAT 2 Dev`     | `goat2-dev`     | `si.goat.goat2.mobile.dev`      | `GOAT2Dev`     | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile.dev`        |
 
 - **Zero collision with GOAT 1**: GOAT 2 uses the `si.goat.goat2.mobile*` bundle identifier and app
   group namespace, so it installs side-by-side with GOAT 1 (`si.goat.mobile*`) on the same device
   and has a separate App Store Connect record.
-- **URL schemes**: Deep-link URL schemes (`goat`, `goat-preview`, `goat-dev`) intentionally stay
-  unchanged until Wave 2 (`W2-6`).
+- **URL schemes**: GOAT 2 uses `goat2`, `goat2-preview`, and `goat2-dev` (zero collision with GOAT 1
+  `goat*` schemes).
 - **iOS app icon**: Uses the opaque RGB 1024×1024 icon at
   [`assets/goat2/goat2-ios-1024.png`](../../assets/goat2/goat2-ios-1024.png) (no alpha channel, as
   required by App Store Connect).

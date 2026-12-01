@@ -23,7 +23,7 @@ const authorizationUrl = () => {
 };
 const input = {
   authorizationUrl: authorizationUrl(),
-  returnUrl: "goat://app/welcome#agents:remote-environment",
+  returnUrl: "goat2://app/welcome#agents:remote-environment",
   environmentId: EnvironmentId.make("remote-environment"),
   instanceId: ProviderInstanceId.make("work-codex"),
   flowId: "flow-one",
@@ -32,7 +32,9 @@ const callbackUrl = `http://127.0.0.1:54213/auth/callback?state=${"a".repeat(43)
 
 describe("Codex desktop handoff", () => {
   it("keeps the hosted return route, account, and environment with the code in a fragment", () => {
-    expect(readCodexAuthHandoff(codexAuthHandoffUrl(input), false)).toEqual(input);
+    const handoff = codexAuthHandoffUrl(input);
+    expect(handoff.startsWith("goat2://auth/codex?")).toBe(true);
+    expect(readCodexAuthHandoff(handoff, false)).toEqual(input);
     const delivery = codexAuthDeliveryUrl(input, callbackUrl);
     expect(new URL(delivery).search).toBe("");
     expect(readCodexAuthDelivery(delivery)).toEqual({
@@ -44,12 +46,26 @@ describe("Codex desktop handoff", () => {
       returnUrl: input.returnUrl,
     });
   });
-  it("reads handoff links on the goat scheme as well as the t3code scheme older servers write", () => {
-    const link = codexAuthHandoffUrl(input);
-    expect(readCodexAuthHandoff(link.replace(/^t3code:/, "goat:"), false)).toEqual(input);
+  it("reads handoff links on goat2 as well as legacy goat and t3code schemes", () => {
+    const prod = codexAuthHandoffUrl(input);
+    expect(prod.startsWith("goat2://auth/codex?")).toBe(true);
+    expect(readCodexAuthHandoff(prod, false)).toEqual(input);
+    expect(readCodexAuthHandoff(prod.replace(/^goat2:/, "goat:"), false)).toEqual(input);
+    expect(readCodexAuthHandoff(prod.replace(/^goat2:/, "t3code:"), false)).toEqual(input);
+
     const dev = codexAuthHandoffUrl(input, true);
-    expect(readCodexAuthHandoff(dev.replace(/^t3code-dev:/, "goat-dev:"), true)).toEqual(input);
-    expect(readCodexAuthHandoff(dev.replace(/^t3code-dev:/, "goat-dev:"), false)).toBeUndefined();
+    expect(dev.startsWith("goat2-dev://auth/codex?")).toBe(true);
+    expect(readCodexAuthHandoff(dev, true)).toEqual(input);
+    expect(readCodexAuthHandoff(dev.replace(/^goat2-dev:/, "goat-dev:"), true)).toEqual(input);
+    expect(readCodexAuthHandoff(dev.replace(/^goat2-dev:/, "t3code-dev:"), true)).toEqual(input);
+
+    // Reject cross-channel mismatches.
+    expect(readCodexAuthHandoff(prod, true)).toBeUndefined();
+    expect(readCodexAuthHandoff(prod.replace(/^goat2:/, "goat:"), true)).toBeUndefined();
+    expect(readCodexAuthHandoff(prod.replace(/^goat2:/, "t3code:"), true)).toBeUndefined();
+    expect(readCodexAuthHandoff(dev, false)).toBeUndefined();
+    expect(readCodexAuthHandoff(dev.replace(/^goat2-dev:/, "goat-dev:"), false)).toBeUndefined();
+    expect(readCodexAuthHandoff(dev.replace(/^goat2-dev:/, "t3code-dev:"), false)).toBeUndefined();
   });
   it("rejects other handlers, schemes, arbitrary return sites, and non-OpenAI authorization", () => {
     const link = codexAuthHandoffUrl(input);

@@ -115,7 +115,7 @@ function WorkspaceRootContent() {
   const workspace = useWorkspaceTabs()!;
   const { state, dispatch } = workspace;
 
-  // Dev/showcase deep-link and file-trigger controller (goat-dev://demo?... or Library/Caches/GoatShowcaseScene)
+  // Dev/showcase deep-link and file-trigger controller (goat2-dev://demo?... or Library/Caches/GoatShowcaseScene)
   useEffect(() => {
     if (!isMobilePreviewDemoAllowed()) return;
     const applyParsed = (parsed: ReturnType<typeof parseDemoDeepLink>) => {

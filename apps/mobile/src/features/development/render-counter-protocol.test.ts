@@ -25,8 +25,8 @@ describe("measurement script and running app compatibility", () => {
       NodeVM.runInNewContext(renderCounterCall("start"), context);
       expect(NodeVM.runInNewContext(renderCounterCall("stop"), context)).toEqual({ commits: 1 });
       expect(
-        NodeVM.runInNewContext(renderCounterCall("open", "goat-dev://threads/1"), context),
-      ).toBe("goat-dev://threads/1");
+        NodeVM.runInNewContext(renderCounterCall("open", "goat2-dev://threads/1"), context),
+      ).toBe("goat2-dev://threads/1");
     },
   );
 
@@ -105,9 +105,9 @@ describe("measurement script and running app compatibility", () => {
 
 describe("measurement link scheme", () => {
   it.each([
-    ["si.goat.goat2.mobile.dev", "goat-dev"],
-    ["si.goat.goat2.mobile.preview", "goat-preview"],
-    ["si.goat.goat2.mobile", "goat"],
+    ["si.goat.goat2.mobile.dev", "goat2-dev"],
+    ["si.goat.goat2.mobile.preview", "goat2-preview"],
+    ["si.goat.goat2.mobile", "goat2"],
     ["com.t3tools.t3code.dev", "t3code-dev"],
   ])("opens the discovered %s app with its registered scheme", (appId, scheme) => {
     expect(renderCounterScheme(appId!)).toBe(scheme);

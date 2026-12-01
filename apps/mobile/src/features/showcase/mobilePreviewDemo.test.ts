@@ -47,7 +47,7 @@ describe("mobilePreviewDemo strict production gating", () => {
 
     expect(isMobilePreviewDemoAllowed()).toBe(false);
     expect(parseDemoSceneSpec("demo:bots")).toBeNull();
-    expect(parseDemoDeepLink("goat-dev://demo?tab=threads")).toBeNull();
+    expect(parseDemoDeepLink("goat2-dev://demo?tab=threads")).toBeNull();
 
     setMobilePreviewDemoState({ librarySegment: "files" });
     const state = getMobilePreviewDemoState();

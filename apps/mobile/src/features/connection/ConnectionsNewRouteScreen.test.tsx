@@ -550,7 +550,7 @@ it("routes a scanned Pen QR through createMobilePenPairing, shows PairingView st
   screen.rerender({ intent: "hub" });
   expect(harness.onBarcodeScanned).not.toBeNull();
 
-  const penQr = "goat://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+  const penQr = "goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
   await act(async () => {
     harness.onBarcodeScanned?.({ data: penQr });
     await Promise.resolve();
@@ -623,7 +623,7 @@ it("displays a calm busy message when PenPairingBusyError is thrown", async () =
   });
 
   await act(async () => {
-    screen.edit("Address", "goat://pair?pen=busyTestPayload_123");
+    screen.edit("Address", "goat2://pair?pen=busyTestPayload_123");
     await Promise.resolve();
     await Promise.resolve();
   });
@@ -643,7 +643,7 @@ it("shows refused and not-paired reasons and lets the user scan again", async ()
 
   screen.rerender({ intent: "hub" });
   await act(async () => {
-    harness.onBarcodeScanned?.({ data: "goat://pair?pen=declinedPayload_123" });
+    harness.onBarcodeScanned?.({ data: "goat2://pair?pen=declinedPayload_123" });
     await Promise.resolve();
     await Promise.resolve();
   });
@@ -662,12 +662,44 @@ it("shows refused and not-paired reasons and lets the user scan again", async ()
   });
 
   await act(async () => {
-    harness.onBarcodeScanned?.({ data: "goat://pair?pen=unreachablePayload_123" });
+    harness.onBarcodeScanned?.({ data: "goat2://pair?pen=unreachablePayload_123" });
     await Promise.resolve();
     await Promise.resolve();
   });
 
   expect(screen.container.textContent).toContain("could not reach the server for pairing");
+});
+
+it("still triggers Pen pairing for legacy goat:// QR scans and pasted Pen links", async () => {
+  using screen = setup();
+  harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
+
+  const scanPairFn = vi.fn(async () => ({ tag: "not-paired" as const, reason: "timed out" }));
+  const pastePairFn = vi.fn(async () => ({ tag: "not-paired" as const, reason: "timed out" }));
+  harness.createMobilePenPairing
+    .mockResolvedValueOnce({ pair: scanPairFn, identified: vi.fn(async () => undefined) })
+    .mockResolvedValueOnce({ pair: pastePairFn, identified: vi.fn(async () => undefined) });
+
+  screen.rerender({ intent: "hub" });
+  const legacyScanQr = "goat://pair?pen=legacyScanPayload_123";
+  await act(async () => {
+    harness.onBarcodeScanned?.({ data: legacyScanQr });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(scanPairFn).toHaveBeenCalledWith(legacyScanQr);
+  expect(harness.connect).not.toHaveBeenCalled();
+
+  const legacyPasteQr = "goat://pair?pen=legacyPastePayload_456";
+  await act(async () => {
+    screen.edit("Pen link", legacyPasteQr);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(pastePairFn).toHaveBeenCalledWith(legacyPasteQr);
+  expect(harness.connect).not.toHaveBeenCalled();
 });
 
 it("renders paired machines from getMobilePenMachines and retries identity recovery", async () => {

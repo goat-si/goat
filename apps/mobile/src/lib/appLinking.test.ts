@@ -149,7 +149,7 @@ describe("pairing links", () => {
 });
 
 describe("shouldHandleAppLink", () => {
-  it.each(["goat://", "goat:///", "goat-dev://", "goat-preview://"])(
+  it.each(["goat2://", "goat2:///", "goat2-dev://", "goat2-preview://"])(
     "ignores scheme-only URL %s",
     (url) => {
       expect(shouldHandleAppLink(url, true)).toBe(false);
@@ -157,16 +157,17 @@ describe("shouldHandleAppLink", () => {
   );
 
   it.each([
-    "goat://threads/env-1/thread-1",
-    "goat://pair?pairingUrl=x",
-    "goat-dev://settings/usage?tab=limits",
-    // Another app's bare scheme is not ours to swallow.
+    "goat2://threads/env-1/thread-1",
+    "goat2://pair?pairingUrl=x",
+    "goat2-dev://settings/usage?tab=limits",
+    // Other apps' bare schemes (including GOAT 1) are not ours to swallow.
+    "goat://",
     "t3code://",
   ])("handles path-bearing URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(true);
   });
 
-  it.each(["goat://expo-development-client/?url=x", "goat://expo-sharing/anything"])(
+  it.each(["goat2://expo-development-client/?url=x", "goat2://expo-sharing/anything"])(
     "ignores lifecycle URL %s",
     (url) => {
       expect(shouldHandleAppLink(url, true)).toBe(false);
@@ -176,6 +177,10 @@ describe("shouldHandleAppLink", () => {
 
 describe("cloud-only deep links", () => {
   it.each([
+    "goat2://connect-onboarding",
+    "goat2-dev://connect-onboarding/?source=x",
+    "goat2://settings/waitlist",
+    "goat2://settings/auth",
     "t3code://connect-onboarding",
     "t3code-dev://connect-onboarding/?source=x",
     "t3code://settings/waitlist",
@@ -187,6 +192,11 @@ describe("cloud-only deep links", () => {
   });
 
   it.each([
+    "goat2://settings",
+    "goat2://settings/authors",
+    "goat2://pair?next=settings/auth",
+    "goat2://threads/env/thread/files/scripts/connect-onboarding",
+    "goat2://new/draft/files/settings/auth",
     "t3code://settings",
     "t3code://settings/authors",
     "t3code://pair?next=settings/auth",

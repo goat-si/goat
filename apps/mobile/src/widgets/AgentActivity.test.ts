@@ -80,4 +80,37 @@ describe("AgentActivity", () => {
     expect(expandedLeading).not.toContain('"children":"2"');
     expect(expandedLeading).toContain('"children":"Out of date"');
   });
+
+  it("emits goat2:// widget URLs and never goat:// across Live Activity regions", () => {
+    const layout = render(
+      {
+        title: "Agents",
+        subtitle: "",
+        activeCount: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [row({})],
+      },
+      {
+        colorScheme: "dark",
+        isLuminanceReduced: false,
+        isLiquidGlassAvailable: false,
+        isStale: false,
+        widgetRenderingMode: "fullColor",
+      },
+    );
+
+    const regions = [
+      layout.banner,
+      layout.compactLeading,
+      layout.compactTrailing,
+      layout.minimal,
+      layout.expandedBottom,
+    ];
+    for (const region of regions) {
+      const serialized = JSON.stringify(region);
+      expect(serialized).toContain("goat2://threads/env-1/thread-1");
+      expect(serialized).not.toContain("goat://");
+    }
+    expect(JSON.stringify(layout)).not.toContain("goat://");
+  });
 });

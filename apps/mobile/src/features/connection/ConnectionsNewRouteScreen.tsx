@@ -413,7 +413,7 @@ export function ConnectionsNewRouteScreen({
       void startPenPairing(trimmed);
     } else {
       setPenPairingView(null);
-      setPenPairingError("Paste a valid GOAT Pen pairing link (goat://pair?pen=…).");
+      setPenPairingError("Paste a valid GOAT Pen pairing link (goat2://pair?pen=…).");
     }
   };
 
@@ -722,7 +722,7 @@ export function ConnectionsNewRouteScreen({
                   <PairingInputRow
                     label="Pen link"
                     keyboardType="url"
-                    placeholder="goat://pair?pen=…"
+                    placeholder="goat2://pair?pen=…"
                     returnKeyType="go"
                     value={penLinkInput}
                     onChangeText={handlePenLinkChange}
@@ -730,7 +730,7 @@ export function ConnectionsNewRouteScreen({
                   />
                 </View>
                 <Text className="px-4 text-sm leading-normal text-foreground-muted">
-                  Paste a goat://pair?pen=… link from GOAT Desktop to verify a 6-digit code without
+                  Paste a goat2://pair?pen=… link from GOAT Desktop to verify a 6-digit code without
                   using the camera.
                 </Text>
               </>
