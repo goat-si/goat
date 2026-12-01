@@ -70,6 +70,9 @@ export function useSettingsScope(): SettingsScopeValue {
           label: GOAT2_ENVIRONMENT_LABEL,
           platform: goat2Platform(),
           capabilities: {
+            storageUsage: true,
+            // GOAT 2 reads free space from host_status but has no storage scan / clean-up command (P5-U2, lane F review).
+            storageScan: false,
             modelCatalogRefresh: true,
             projectProviderInstanceOverrides: false,
             providerInstancePreconditions: false,

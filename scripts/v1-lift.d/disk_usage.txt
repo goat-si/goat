@@ -1,0 +1,6 @@
+# Disk usage and disk pressure notifications from GOAT 1 at 916b5ccc1b2
+adapted:apps/web/src/components/settings/DiskUsageSettings.tsx 6f5dda5ddf63df406b240ff9e61070bc33aa892e6fff35479c75a633c1d59015
+apps/web/src/components/settings/DiskUsageSettings.logic.ts
+apps/web/src/components/DiskPressureNotificationCoordinator.tsx
+apps/web/src/components/diskPressureNotifications.logic.ts
+apps/web/src/lib/formatBytes.ts

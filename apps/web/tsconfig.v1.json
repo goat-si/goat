@@ -13,6 +13,8 @@
   "files": [
     "src/v1/seam/goat2/globals.d.ts",
     "src/v1/seam/goat2/surfaces.ts",
+    "src/v1/components/settings/DiskUsageSettings.tsx",
+    "src/v1/components/DiskPressureNotificationCoordinator.tsx",
     "src/v1/lib/attachmentUploadQueue.ts",
     "src/v1/seam/components/ProviderAuthTerminal.browser.test.tsx",
     "src/v1/components/terminalDrawerLayout.ts",

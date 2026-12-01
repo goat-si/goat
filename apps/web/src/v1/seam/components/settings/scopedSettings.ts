@@ -13,8 +13,8 @@ export interface ScopedSettingsEnvironment {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: {
     readonly settings: ServerSettings;
-    readonly environment?: {
-      readonly capabilities: { readonly projectSettingsOverrides?: boolean | undefined };
+    readonly environment: {
+      readonly capabilities: { readonly projectSettingsOverrides?: boolean | undefined; readonly storageUsage?: boolean; readonly storageScan?: boolean };
     };
   } | null;
 }

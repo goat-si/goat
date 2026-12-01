@@ -1,3 +1,4 @@
+import { diskPressureAtom, storageUsageAtom, scanStorage, cleanUpStorageItems } from "../goat2/diskUsage";
 // Seam for v1 apps/web/src/state/server.ts + packages/client-runtime/src/state/server.ts (goat 916b5ccc1b2): the
 // serverEnvironment members the lifted provider screens use, answered by the GOAT 2 provider port. Each command keeps
 // v1's label, input shape ({environmentId, input}) and result schema; results are decoded with the lifted v1 schemas.
@@ -313,6 +314,8 @@ export interface Goat2ServerConfig {
     readonly platform: ExecutionEnvironmentPlatform;
     /** v1 ServerCapabilities the provider screens read; GOAT 2 has no project overrides or write preconditions. */
     readonly capabilities: {
+      readonly storageUsage?: boolean;
+      readonly storageScan?: boolean;
       readonly modelCatalogRefresh: boolean;
       readonly projectProviderInstanceOverrides: boolean;
       readonly providerInstancePreconditions: boolean;
@@ -392,6 +395,7 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
         label: GOAT2_ENVIRONMENT_LABEL,
         platform: goat2Platform(),
         capabilities: {
+          storageUsage: true,
           modelCatalogRefresh: true,
           projectProviderInstanceOverrides: false,
           providerInstancePreconditions: false,
@@ -447,6 +451,10 @@ const respondCleanup: EnvironmentAtomCommand<Target<{ previewId: string; respons
 };
 
 export const serverEnvironment = {
+  diskPressure: (target: Target<object>) => diskPressureAtom(target.environmentId),
+  storageUsage: (_target: Target<object>) => storageUsageAtom(),
+  scanStorage,
+  cleanUpStorageItems,
   threadWorkspaceStatus: (target: Target<ThreadWorkspaceStatusInput>) => workspaceStatusAtom(target.environmentId, target.input.threadId),
   restoreThreadWorkspace: {
     label: "environment-data:server:restore-thread-workspace",

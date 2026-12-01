@@ -38,7 +38,7 @@ import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settin
 import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useFollowUpBehavior, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle } from "@v1/surfaces";
+import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useFollowUpBehavior, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -79,8 +79,8 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   // App-root overlays (ToastProvider, AnchoredToastProvider, ConfirmDialogHost) stay mounted across every mode inside
   // a sibling [data-v1] boundary, while a non-DOM context tells sub-screens on render 1 not to mount duplicate toasts.
   return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} />
-    {/* v1 routes/__root.tsx:274: keep the cleanup notice mounted in every mode. */}
-    <V1Boundary style={{ display: "contents" }}><V1WorktreeCleanupNotice /></V1Boundary>
+    {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
+    <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><Goat2BrowserHost /></V1Boundary>
     <Workspace ui={store} scene={scene} /></V1AppRootOverlay></WithProviders>;
 }
@@ -103,6 +103,7 @@ function WithProviders({ children }: { children: ReactNode }) {
   useEffect(() => {
     const p = hostProviderPort(client);
     installProviderPort(p);
+    installDiskUsagePort({ watch: (cb) => client.watchHostStatus(cb) });
     installWorkspaceRestorePort({ status: (threadId) => client.getThreadWorkspaceStatus(threadId), restore: (threadId, mode) => client.restoreThreadWorkspace(threadId, mode) });
     installCleanupPort({
       watch: (cb) => client.watchStorageCleanup(cb),
@@ -110,7 +111,7 @@ function WithProviders({ children }: { children: ReactNode }) {
     });
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
     setPort(p);
-    return () => { installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
+    return () => { installDiskUsagePort(null); installStorageCleanupSettingsWrite(null); installWorkspaceRestorePort(null); installCleanupPort(null); installProviderPort(null); setPort(null); p.dispose(); };
   }, [client]);
   return <ProvidersProvider port={port}>{children}</ProvidersProvider>;
 }

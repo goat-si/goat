@@ -264,11 +264,17 @@ export class FakeHost implements Transport {
     this.phonePairings.delete(pairingId);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing_ended", subId, pairingId, outcome });
   }
+  private diskUsageSceneLevel: "ok" | "elevated" | "critical" | null = null;
+  enableDiskUsageScene() { this.setDiskUsageSceneLevel("elevated"); }
+  setDiskUsageSceneLevel(level: "ok" | "elevated" | "critical") {
+    this.diskUsageSceneLevel = level;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   private emitHostStatus(subId: string) {
     const since = this.opts.now();
     this.emit({ type: "host_status", subId,
       pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
-      disk: { level: "ok", since, availableBytes: 0, totalBytes: 0 },
+      disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}) });

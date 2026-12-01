@@ -102,5 +102,5 @@ export function useEnvironmentHttpBaseUrl(environmentId: EnvironmentId | null): 
 
 /** v1 environments.ts: one identity for the local GOAT 2 host. */
 export function useEnvironmentIdentities() {
-  return [{ environmentId: GOAT2_ENVIRONMENT_ID }];
+  return [{ environmentId: GOAT2_ENVIRONMENT_ID, label: GOAT2_ENVIRONMENT_LABEL }];
 }
