@@ -189,6 +189,10 @@ type Body struct {
 	Via       *string `json:"via,omitempty"`
 	Email     *string `json:"email,omitempty"`
 	Assertion *string `json:"assertion,omitempty"`
+	// owner: mesh owner metadata (Pen 2 / EpochShared).
+	OwnerName *string `json:"ownerName,omitempty"`
+	Lamport   *uint64 `json:"lamport,omitempty"`
+	UpdatedAt *int64  `json:"updatedAt,omitempty"`
 }
 
 // LoginKey is a login service key an account record trusts.
@@ -294,7 +298,7 @@ func (r *Record) Verify() error {
 }
 
 var knownTypes = map[string]bool{TypeFound: true, TypeAdmit: true, TypeRevoke: true, TypeName: true,
-	TypeHostKeys: true, TypeAccount: true, TypeLock: true, TypeAddrs: true}
+	TypeHostKeys: true, TypeAccount: true, TypeLock: true, TypeAddrs: true, TypeOwner: true}
 
 var bodyNames = strictjson.Names(&Body{})
 
@@ -384,8 +388,10 @@ func checkBody(b *Body, raw []byte) error {
 	hasVia := b.Via != nil || b.Email != nil || b.Assertion != nil
 	// Presence, not the decoded slice: "addrs":null decodes to nil but is still a member of another type's body.
 	hasAddrs := b.Addrs != nil || bytesHasMember(raw, "addrs")
+	hasOwner := b.OwnerName != nil || b.Lamport != nil || b.UpdatedAt != nil ||
+		bytesHasMember(raw, "ownerName") || bytesHasMember(raw, "lamport") || bytesHasMember(raw, "updatedAt")
 	extras := 0
-	for _, x := range []bool{hasCard, hasRevoke, hasName, hasKeys, hasAccount, hasLock, hasAddrs} {
+	for _, x := range []bool{hasCard, hasRevoke, hasName, hasKeys, hasAccount, hasLock, hasAddrs, hasOwner} {
 		if x {
 			extras++
 		}
@@ -474,13 +480,29 @@ func checkBody(b *Body, raw []byte) error {
 			}
 			seen[a] = true
 		}
+	case TypeOwner:
+		if b.V < EpochShared {
+			return ErrOwnerRequiresV2
+		}
+		if b.OwnerName == nil || b.Lamport == nil || b.UpdatedAt == nil {
+			return errors.New("mesh: owner needs ownerName, lamport and updatedAt")
+		}
+		if !ValidOwnerName(*b.OwnerName) {
+			return errors.New("mesh: invalid owner name")
+		}
+		if *b.Lamport < 1 {
+			return errors.New("mesh: owner lamport must be at least 1")
+		}
+		if *b.UpdatedAt < 0 {
+			return errors.New("mesh: owner updatedAt must be non-negative")
+		}
 	default:
 		return fmt.Errorf("mesh: unknown record type %q", b.Type)
 	}
 	isCardType := b.Type == TypeFound || b.Type == TypeAdmit
 	if (!isCardType && hasCard) || (b.Type != TypeRevoke && hasRevoke) || (b.Type != TypeName && hasName) || (b.Type != TypeHostKeys && hasKeys) ||
 		(b.Type != TypeAccount && hasAccount) || (b.Type != TypeLock && hasLock) || (b.Type != TypeAdmit && hasVia) ||
-		(b.Type != TypeAddrs && hasAddrs) {
+		(b.Type != TypeAddrs && hasAddrs) || (b.Type != TypeOwner && hasOwner) {
 		return errors.New("mesh: field does not belong to this record type")
 	}
 	return nil
@@ -609,6 +631,10 @@ type Fields struct {
 	Addrs []string
 	// Via, Email and Assertion mark an admit made for a Google account assertion.
 	Via, Email, Assertion string
+	// OwnerName, Lamport and UpdatedAt are an owner record's fields.
+	OwnerName string
+	Lamport   uint64
+	UpdatedAt int64
 }
 
 // EpochShared is the body version of every record of a mesh that shares its record space out by
@@ -697,6 +723,26 @@ func SignV(version int, id *ident.Identity, mesh, typ string, n uint64, prev []s
 			bodyHead
 			Addrs []string `json:"addrs"`
 		}{h, addrs}
+	case TypeOwner:
+		if version < EpochShared {
+			return nil, ErrOwnerRequiresV2
+		}
+		if !ValidOwnerName(f.OwnerName) {
+			return nil, errors.New("mesh: invalid owner name")
+		}
+		if f.Lamport < 1 {
+			return nil, errors.New("mesh: owner lamport must be at least 1")
+		}
+		updatedAt := f.UpdatedAt
+		if updatedAt == 0 {
+			updatedAt = at
+		}
+		v = struct {
+			bodyHead
+			OwnerName string `json:"ownerName"`
+			Lamport   uint64 `json:"lamport"`
+			UpdatedAt int64  `json:"updatedAt"`
+		}{h, f.OwnerName, f.Lamport, updatedAt}
 	default:
 		return nil, fmt.Errorf("mesh: unknown record type %q", typ)
 	}

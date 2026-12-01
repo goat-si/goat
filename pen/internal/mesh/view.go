@@ -42,6 +42,9 @@ type View struct {
 	// Account is the mesh's binding (nil when unbound); Locked is lock mode.
 	Account *Account
 	Locked  bool
+	// Owner is the mesh's owner metadata (nil when unset; Pen 2 / EpochShared).
+	Owner       *Owner
+	ownerRecord *Record
 	// admission is, by signPub, the found or admit record that made the key a member.
 	admission map[string]string
 }
@@ -200,9 +203,9 @@ func compute(meshID string, recs []*Record, bare map[string]bool, direct bool) *
 	usedNonces := map[string]bool{}
 	admitted := map[string][]string{}
 	// compromised are keys revoked as compromised, directly or as admits of such a key; their
-	// account and lock records lose effect.
+	// account, lock and owner records lose effect.
 	compromised := map[string]bool{}
-	var accounts, locksOn, locksOff []int
+	var accounts, locksOn, locksOff, owners []int
 
 	revoke := func(k string) {
 		if m, ok := v.Members[k]; ok {
@@ -344,6 +347,11 @@ func compute(meshID string, recs []*Record, bare map[string]bool, direct bool) *
 			} else {
 				locksOff = append(locksOff, i)
 			}
+		case TypeOwner:
+			if b.V < EpochShared {
+				continue
+			}
+			owners = append(owners, i)
 		}
 		v.Effective[r.Hash] = true
 	}
@@ -359,6 +367,17 @@ func compute(meshID string, recs []*Record, bare map[string]bool, direct bool) *
 	// The binding is the last account record whose signer was not revoked as compromised.
 	if acc := kept(accounts); len(acc) > 0 {
 		v.Account, _ = accountOf(&order[acc[len(acc)-1]].B)
+	}
+	// The owner is the winning non-compromised owner record under ownerBetter.
+	if keptOwners := kept(owners); len(keptOwners) > 0 {
+		best := order[keptOwners[0]]
+		for _, idx := range keptOwners[1:] {
+			if cand := order[idx]; ownerBetter(cand, best) {
+				best = cand
+			}
+		}
+		v.ownerRecord = best
+		v.Owner = ownerFromRecord(best)
 	}
 	// Locked unless an unlock has every lock in its past. A compromised key's locks keep effect
 	// (revoking a stolen machine must not reopen auto-admission); only its unlocks are dropped.

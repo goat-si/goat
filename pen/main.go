@@ -24,12 +24,12 @@ var taskXML string
 
 const usage = `usage: goat2-pen <command> [flags]
 
-  up [--relay URL]... [--name N] [--foreground] [--no-service]   start this node (founds a mesh the first time)
+  up [--relay URL]... [--name N] [--owner NAME] [--foreground] [--no-service]   start this node (founds a mesh the first time)
   down                                    stop this node
   invite [--ttl 10m] [--auto]             print a single-use join token
   join <token> [--name N]                 join the mesh a token invites to
   identity [--json]                       make this node's keys without joining and print them (goat2-pen join keeps them)
-  login [--relay URL]... [--name N] [--yes]   sign in with Google: found and bind a mesh, or join the account's mesh
+  login [--relay URL]... [--name N] [--owner NAME] [--yes]   sign in with Google: found and bind a mesh, or join the account's mesh
   logout                                  forget this node at the login service (it stays in its mesh)
   lock on|off                             make machines that sign in wait for goat2-pen approve
   approve [<id>|'<fingerprint>']          list pending requests, or admit one

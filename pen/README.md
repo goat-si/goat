@@ -31,6 +31,18 @@ A bare install puts `goat2-pen` (Dev: `goat2-dev-pen`) in `~/.local/bin` and pri
 machine for `--join`, `--login` or `--up`. When `~/.local/bin` is missing from PATH, install.sh adds one marked line to
 the shell's startup files (`GOAT2_PEN_NO_MODIFY_PATH=1` skips it), as install.ps1 adds its folder to the user PATH.
 
+## Mesh owner
+
+When founding a new mesh, pass `--owner <name>` to set the mesh owner metadata:
+
+```sh
+goat2-pen up --owner <name>
+```
+
+`goat2-pen login --owner <name>` also accepts `--owner` when founding a new mesh. The flag is rejected when joining an existing mesh or when a mesh already exists locally.
+
+Owner metadata is stored in a Pen 2 (`v: 2`) signed `"owner"` record (1–64 Unicode characters, excluding control, format, and line/paragraph separator characters). Concurrent updates resolve by `(lamport, updatedAt, signerNodeId)`, and shared-epoch singleton compaction keeps only the winning `owner` record across the mesh within its signer lineage's 160-record ordinary cap.
+
 ## Join a machine
 
 On a member: `goat2-pen invite --auto` prints a single-use token. On the new machine:

@@ -83,10 +83,15 @@ func RunLogin(args []string, stdout, stderr io.Writer) int {
 	var relayURLs multiFlag
 	fs.Var(&relayURLs, "relay", "relay URL (https://...); repeat for several relays")
 	name := fs.String("name", "", "this node's name")
+	owner := fs.String("owner", "", "mesh owner name (only when initializing a new mesh)")
 	noService := fs.Bool("no-service", false, "never install a systemd or launchd service")
 	yes := fs.Bool("yes", false, "found or join without asking (for scripts)")
 	if _, err := parse(fs, args); err != nil {
 		return 2
+	}
+	ownerSet := flagPassed(fs, "owner")
+	if ownerSet && !mesh.ValidOwnerName(*owner) {
+		return fail(stderr, fmt.Errorf("invalid --owner %q: must be 1 to 64 characters, non-empty, and contain no control characters", *owner))
 	}
 	if *loginURL == "" {
 		fmt.Fprintln(stderr, login.NoServiceYet)
@@ -95,6 +100,13 @@ func RunLogin(args []string, stdout, stderr io.Writer) int {
 	st, err := openState()
 	if err != nil {
 		return fail(stderr, err)
+	}
+	if ownerSet {
+		if _, err := mesh.Load(st); err == nil {
+			return fail(stderr, errors.New("--owner can only be used when initializing a new mesh"))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fail(stderr, err)
+		}
 	}
 	// As goat2-pen join: the left marker goes in the same state-lock hold that makes the identity.
 	id, _, err := st.EnsureIdentityClearing(daemon.LeftMarker)
@@ -107,7 +119,7 @@ func RunLogin(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	l := &loginRun{st: st, id: id, name: cfg.Name, relays: cfg.RelayList(), noService: *noService, yes: *yes,
+	l := &loginRun{st: st, id: id, name: cfg.Name, relays: cfg.RelayList(), owner: *owner, ownerSet: ownerSet, noService: *noService, yes: *yes,
 		lc: newLoginClient(*loginURL), stdout: stdout, stderr: stderr}
 	if err := l.run(ctx); err != nil {
 		return fail(stderr, err)
@@ -120,6 +132,8 @@ type loginRun struct {
 	id        *ident.Identity
 	name      string
 	relays    []string
+	owner     string
+	ownerSet  bool
 	noService bool
 	yes       bool
 	lc        *login.Client
@@ -148,6 +162,9 @@ func (l *loginRun) run(ctx context.Context) error {
 	}
 	if tok.Mesh == nil || tok.Mesh.MeshID == "" {
 		return l.foundAndBind(ctx, cur)
+	}
+	if l.ownerSet {
+		return errors.New("--owner cannot be used when joining an existing mesh")
 	}
 	if cur != nil && cur.MeshID == tok.Mesh.MeshID {
 		if _, ok := cur.View().Members[ident.B64.EncodeToString(l.id.SignPub)]; ok {
@@ -214,6 +231,9 @@ func otherAccountWarning(meshID, sub string) string {
 
 // foundAndBind binds this node's mesh (founding one if there is none) to the account.
 func (l *loginRun) foundAndBind(ctx context.Context, cur *mesh.Store) error {
+	if cur != nil && l.ownerSet {
+		return errors.New("--owner can only be used when initializing a new mesh")
+	}
 	q := fmt.Sprintf("No mesh is registered for %s. Found a mesh with this machine and bind it to %s?", safe(l.tok.Account.Email), safe(l.tok.Account.Email))
 	if cur != nil {
 		v := cur.View()
@@ -229,7 +249,11 @@ func (l *loginRun) foundAndBind(ctx context.Context, cur *mesh.Store) error {
 		return errors.New("nothing changed")
 	}
 	if cur == nil {
-		if _, err := mesh.FoundV(mesh.EpochShared, l.st, l.id, l.name, time.Now().UnixMilli()); err != nil {
+		if l.ownerSet {
+			if _, err := mesh.FoundWithOwner(l.st, l.id, l.name, l.owner, time.Now().UnixMilli()); err != nil {
+				return err
+			}
+		} else if _, err := mesh.FoundV(mesh.EpochShared, l.st, l.id, l.name, time.Now().UnixMilli()); err != nil {
 			return err
 		}
 	}

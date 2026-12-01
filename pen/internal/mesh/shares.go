@@ -59,6 +59,7 @@ func selectShares(meshID string, cands []*Record) (map[string]*Record, map[strin
 	}
 	groups := map[share][]*Record{}
 	revokes := map[revokeSlot]*Record{}
+	var owners []*Record
 	for _, r := range cands {
 		// An admit this version cannot read introduces nobody; it is an ordinary record of its signer.
 		if (r.B.Type == TypeFound || r.B.Type == TypeAdmit) && !r.Opaque {
@@ -79,6 +80,10 @@ func selectShares(meshID string, cands []*Record) (map[string]*Record, map[strin
 			}
 			continue
 		}
+		if r.B.Type == TypeOwner && !r.Opaque && r.B.V >= EpochShared {
+			owners = append(owners, r)
+			continue
+		}
 		key := share{k.lineage, r.B.Type == TypeLock && !r.Opaque}
 		groups[key] = append(groups[key], r)
 	}
@@ -96,15 +101,97 @@ func selectShares(meshID string, cands []*Record) (map[string]*Record, map[strin
 	}
 	for key, rs := range groups {
 		sortByHash(rs)
-		n := ShareOrdinary
 		if key.lock {
-			n = ShareLocks
-		}
-		for _, r := range rs[:min(n, len(rs))] {
-			kept[r.Hash] = r
+			for _, r := range rs[:min(ShareLocks, len(rs))] {
+				kept[r.Hash] = r
+			}
 		}
 	}
-	return kept, keys
+	if len(owners) == 0 {
+		for key, rs := range groups {
+			if key.lock {
+				continue
+			}
+			for _, r := range rs[:min(ShareOrdinary, len(rs))] {
+				kept[r.Hash] = r
+			}
+		}
+		return kept, keys
+	}
+	// Singleton compaction for TypeOwner: keep only the winning effective owner record,
+	// charging its single slot against its signer's ShareOrdinary budget (1 + <=159 <= 160).
+	excluded := map[string]bool{}
+	for {
+		evalMap := make(map[string]*Record, len(kept)+len(owners))
+		for h, r := range kept {
+			evalMap[h] = r
+		}
+		for key, rs := range groups {
+			if key.lock {
+				continue
+			}
+			for _, r := range rs[:min(ShareOrdinary, len(rs))] {
+				evalMap[r.Hash] = r
+			}
+		}
+		anyOwner := false
+		for _, r := range owners {
+			if !excluded[r.Hash] {
+				evalMap[r.Hash] = r
+				anyOwner = true
+			}
+		}
+		var winner *Record
+		if anyOwner {
+			ev := compute(meshID, mapValues(evalMap), bareOf(evalMap), true)
+			winner = ev.ownerRecord
+		}
+		if winner == nil {
+			for key, rs := range groups {
+				if key.lock {
+					continue
+				}
+				for _, r := range rs[:min(ShareOrdinary, len(rs))] {
+					kept[r.Hash] = r
+				}
+			}
+			return kept, keys
+		}
+		winnerLineage := keys[winner.B.By].lineage
+		trial := make(map[string]*Record, len(kept)+1)
+		for h, r := range kept {
+			trial[h] = r
+		}
+		trial[winner.Hash] = winner
+		for key, rs := range groups {
+			if key.lock {
+				continue
+			}
+			limit := ShareOrdinary
+			if key.lineage == winnerLineage {
+				limit = ShareOrdinary - 1
+			}
+			for _, r := range rs[:min(limit, len(rs))] {
+				trial[r.Hash] = r
+			}
+		}
+		if len(owners) == 1 && len(groups[share{winnerLineage, false}]) < ShareOrdinary {
+			return trial, keys
+		}
+		check := compute(meshID, mapValues(trial), bareOf(trial), true)
+		if check.ownerRecord != nil && check.ownerRecord.Hash == winner.Hash {
+			return trial, keys
+		}
+		excluded[winner.Hash] = true
+	}
+}
+
+func mapValues(m map[string]*Record) []*Record {
+	out := make([]*Record, 0, len(m))
+	for _, r := range m {
+		out = append(out, r)
+	}
+	return out
 }
 
 // mergeShared stores recs under shares: a record's parents need not be present (a hash a kept record

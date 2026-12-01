@@ -85,6 +85,17 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
+// flagPassed reports whether name was explicitly set on fs (even to its zero value, e.g. --owner "").
+func flagPassed(fs *flag.FlagSet, name string) bool {
+	passed := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			passed = true
+		}
+	})
+	return passed
+}
+
 func openState() (*state.Store, error) { return state.Open() }
 
 // defaultName derives a node name from the host name.

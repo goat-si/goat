@@ -669,6 +669,10 @@ func (s *Store) appendLocked(id *ident.Identity, typ string, at int64, f Fields)
 		s.mu.Unlock()
 		return nil, ErrNotMember
 	}
+	if typ == TypeOwner && (!s.shares || s.version < EpochShared) {
+		s.mu.Unlock()
+		return nil, ErrOwnerRequiresV2
+	}
 	limit := maxPrev
 	if f.Via != "" {
 		// An admit for an account names at most 8 heads, so its body stays within 2048 bytes.

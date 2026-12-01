@@ -18,10 +18,14 @@ import (
 func RunJoin(args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("join", stderr)
 	name := fs.String("name", "", "this node's name")
+	fs.String("owner", "", "not allowed when joining an existing mesh")
 	noService := fs.Bool("no-service", false, "never install a systemd or launchd service")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return 2
+	}
+	if flagPassed(fs, "owner") {
+		return fail(stderr, errors.New("--owner cannot be used when joining an existing mesh"))
 	}
 	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "usage: goat2-pen join <token> [--name N]")

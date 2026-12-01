@@ -344,7 +344,7 @@ Close codes travel outside Noise. A code seen on a direct-listener socket is nev
 
 ## Mesh
 
-A mesh is a set of signed records that its members exchange. Each node replays the records it holds into a **view**: who is a member, their names, keys, host keys and addresses, the account binding and lock mode. There is no server; members converge by syncing record sets with each other.
+A mesh is a set of signed records that its members exchange. Each node replays the records it holds into a **view**: who is a member, their names, keys, host keys and addresses, the account binding, lock mode and owner metadata. There is no server; members converge by syncing record sets with each other.
 
 ### Records
 
@@ -373,12 +373,12 @@ The type's own members follow (section "Mesh records"). Signers emit exactly thi
 **Checks every record passes** (contract of `Record.Verify`):
 
 1. Body at most 2048 bytes and valid UTF-8; signature 64 bytes.
-2. Member names: a duplicate name, or a name that differs from a known name only by letter case, makes the record invalid. Known names are `v mesh type by n prev at card subjects compromised subject name keys user addrs loginUrl loginKey sub on via email assertion`.
+2. Member names: a duplicate name, or a name that differs from a known name only by letter case, makes the record invalid. Known names are `v mesh type by n prev at card subjects compromised subject name keys user addrs loginUrl loginKey sub on via email assertion ownerName lamport updatedAt`.
 3. `v` is 1 or 2, `n` is at least 1, `prev` is present, every `prev` entry is a valid 43-character hash, and no entry repeats.
 4. A `found` has `mesh` `"-"`, an empty `prev` and `n` 1. Any other record has a `mesh` other than `"-"` and 1 to 64 `prev` entries.
 5. The signature verifies under `by`.
 
-**Opaque records.** A record whose `type` is not one of the eight types below, or whose body has a member name this version does not know, is **opaque**: it is accepted if it passes the checks above (its type must be non-empty and not `found`, its mesh not `"-"` or empty, `prev` 1 to 64 entries), stored and forwarded, and has no effect on the view. A `found` is never opaque, since the mesh id hashes it. Opaque records still occupy their signer's counter (section "Counters, prev and forks").
+**Opaque records.** A record whose `type` is not one of the nine types below, or whose body has a member name this version does not know, is **opaque**: it is accepted if it passes the checks above (its type must be non-empty and not `found`, its mesh not `"-"` or empty, `prev` 1 to 64 entries), stored and forwarded, and has no effect on the view. A `found` is never opaque, since the mesh id hashes it. Opaque records still occupy their signer's counter (section "Counters, prev and forks").
 
 **Typed records** are decoded strictly: the body may carry only the head and the members of its own type, and members of two types make it invalid. The decoder treats a member that is present with value `null` as present (an `"addrs":null` in another type's body is a mixed body).
 
@@ -408,10 +408,11 @@ The card signature is `Ed25519-sign(member, P + "-mesh/1 card" || SHA-256(cardBo
 | `account` | `loginUrl`, `loginKey`, `sub`; or `sub` alone as `null` | `sub` a string of 1 to 255 bytes; `loginUrl` at most 256 bytes, `https` (or `http` to a loopback host), no path beyond `/`, no query, fragment or user info; `loginKey` is `{"kid","pub"}` with `kid = Kid(pub)` (section "Login service"). `{"sub":null}` with no other type member unbinds | the mesh's account binding |
 | `lock` | `on` | boolean | lock mode |
 | `addrs` | `addrs` | a list (never `null`) of 0 to 8 distinct canonical `ip:port` texts (section "Direct listener") | the signer's direct addresses |
+| `owner` | `ownerName`, `lamport`, `updatedAt` | Pen 2 (`v: 2`, shared-epoch) only; `ownerName` 1 to 64 Unicode characters (runes), valid UTF-8, not empty or whitespace-only, no ASCII/Unicode control (`Cc`), format (`Cf`), or line/paragraph separator (`Zl`, `Zp`) characters; `lamport` integer >= 1; `updatedAt` integer >= 0 (Unix ms) | the mesh's owner metadata |
 
 Signers emit a hostkeys record as `"keys":[...]` with `"user"` only when set, an addrs record always with its list, an admit with `via`/`email`/`assertion` only for Google admits, and an unbind as exactly `"sub":null`. A signer refuses to sign an `email` or `sub` containing a C0 control character or DEL; records signed by older nodes with such text are still accepted.
 
-**Who signs what.** A node signs a `found` when it starts a mesh, an `admit` when it serves a join or an account join (or a member approves a queued request), a `revoke` for `goat2-pen revoke` and for its own leave (subject: its own key), a `name` for itself when renamed, a `hostkeys` when its local sshd keys or login user change (checked hourly), an `addrs` when its stable addresses change (checked hourly and when it joins another mesh), and `account` and `lock` records on request (section "Accounts").
+**Who signs what.** A node signs a `found` when it starts a mesh, an `admit` when it serves a join or an account join (or a member approves a queued request), a `revoke` for `goat2-pen revoke` and for its own leave (subject: its own key), a `name` for itself when renamed, a `hostkeys` when its local sshd keys or login user change (checked hourly), an `addrs` when its stable addresses change (checked hourly and when it joins another mesh), `account` and `lock` records on request (section "Accounts"), and an `owner` record for an initial `--owner <name>` on mesh founding or subsequent owner updates on Pen 2 shared-epoch meshes.
 
 ### Counters, prev and forks
 
@@ -447,12 +448,13 @@ Replay walks the records in canonical order, skipping forks, records that break 
 - **name**: renames the subject if it is a current member.
 - **hostkeys**: replaces the signer's host keys and login user (absent `user` clears it).
 - **addrs**: the signer's addrs record with the highest `n` wins, whatever order replay meets them in.
-- **account** and **lock** records are collected.
+- **account**, **lock** and (only when `v` is 2) **owner** records are collected.
 
 After the walk:
 
 - **Account binding**: the last collected `account` record (in canonical order) whose signer is not marked compromised; `{"sub":null}` means unbound.
 - **Lock mode**: locked when any `lock` with `on: true` took effect, unless some `lock` with `on: false` by a signer not marked compromised has every effective lock-on record in its past. A compromised signer's lock-on records keep their effect; only its unlocks are dropped.
+- **Owner**: the winning effective `owner` record (only when `v` is 2) whose signer is not marked compromised, chosen by highest `(lamport, updatedAt, signerNodeId)` where `signerNodeId = nodeId(by)` (with signer counter `n`, then raw SHA-256 hash as final total-order fallback if one signer produced two records with the same tuple).
 
 ### Shared epoch
 
@@ -471,7 +473,8 @@ A mesh whose `found` record has `v: 2` is of the **shared epoch**: every record 
 
 **Kept set.** Of the records whose signer is introduced:
 
-- per lineage, the 16 smallest-hash `lock` records and the 160 smallest-hash records of every other type (opaque admits included);
+- **Owner singleton compaction**: at most one `owner` record (the winning effective, non-compromised one under `(lamport, updatedAt, signerNodeId)`) is kept across the mesh, preserving its exact signed `body` and `sig` bytes for signature verifiability. It occupies 1 slot of its signer lineage's 160-record ordinary share (`ShareOrdinary`), so that lineage keeps at most 159 other ordinary records plus the winning `owner` record (160 total), and all other lineages keep up to 160 ordinary records. Superseded `owner` records are compacted out and any `prev` references to them become bare hashes.
+- per lineage, the 16 smallest-hash `lock` records and the remaining slots of its 160-record ordinary share (159 for the winning `owner` record's lineage, 160 for all other lineages) filled by the smallest-hash records of every other type except `owner` (opaque admits included);
 - for revokes, per (subject, signer's lineage, compromised flag) the smallest-hash revoke, then per lineage the 56 smallest of those.
 
 The found record and the kept admits are kept too. The kept set depends only on the mesh id and the candidate records, so nodes that exchanged their records keep the same set whatever the arrival order. Records of signers not yet introduced wait in the pool; records left out of a share are dropped. Hashes that kept records name in `prev` without holding their record are **bare**: they count as present for canonical order but hold no record and no past. The full shared set stays under 4096 records (16 × 248 + 64 + 1).

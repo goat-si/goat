@@ -27,6 +27,7 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	var relayURLs multiFlag
 	fs.Var(&relayURLs, "relay", "relay URL (https://...); repeat for several relays")
 	name := fs.String("name", "", "this node's name")
+	owner := fs.String("owner", "", "mesh owner name (only when initializing a new mesh)")
 	foreground := fs.Bool("foreground", false, "run the daemon in this process")
 	service := fs.Bool("service", false, "internal: for the systemd and launchd service and the Windows task's daemon; a start it refuses exits 0, so the caller cannot tell it failed")
 	noService := fs.Bool("no-service", false, "never install a service (systemd, launchd or a Windows logon task)")
@@ -35,9 +36,20 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	if _, err := parse(fs, args); err != nil {
 		return 2
 	}
+	ownerSet := flagPassed(fs, "owner")
+	if ownerSet && !mesh.ValidOwnerName(*owner) {
+		return fail(stderr, fmt.Errorf("invalid --owner %q: must be 1 to 64 characters, non-empty, and contain no control characters", *owner))
+	}
 	st, err := openState()
 	if err != nil {
 		return fail(stderr, err)
+	}
+	if ownerSet {
+		if _, err := mesh.Load(st); err == nil {
+			return fail(stderr, errors.New("--owner can only be used when initializing a new mesh"))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fail(stderr, err)
+		}
 	}
 	if *spawnDaemon {
 		return spawnDetached(st, stdout, stderr)
@@ -98,11 +110,17 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 		return refused(err)
 	}
 	if _, err := mesh.Load(st); errors.Is(err, os.ErrNotExist) {
-		if _, err := mesh.FoundV(mesh.EpochShared, st, id, cfg.Name, time.Now().UnixMilli()); err != nil {
+		if ownerSet {
+			if _, err := mesh.FoundWithOwner(st, id, cfg.Name, *owner, time.Now().UnixMilli()); err != nil {
+				return fail(stderr, err)
+			}
+		} else if _, err := mesh.FoundV(mesh.EpochShared, st, id, cfg.Name, time.Now().UnixMilli()); err != nil {
 			return fail(stderr, err)
 		}
 	} else if err != nil {
 		return fail(stderr, err)
+	} else if ownerSet {
+		return fail(stderr, errors.New("--owner can only be used when initializing a new mesh"))
 	}
 
 	if *supervise {
