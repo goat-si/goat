@@ -193,19 +193,21 @@ export function buildSubscriptionUsageSnapshot(
   maxWindowsPerProvider = 6,
   includeAccountBreakdown = false,
 ): SubscriptionUsageSnapshot {
-  const configuredDrivers = new Set(
-    [...presentations.values()].flatMap((presentation) =>
-      (presentation.serverConfig?.providers ?? [])
-        // Servers report default-enabled drivers even when their CLI is missing.
-        .filter(
-          (provider) =>
-            provider.enabled &&
-            provider.installed &&
-            provider.usageLimits?.unavailable?.reason !== "unsupported",
-        )
-        .map((provider) => provider.driver),
-    ),
-  );
+  const configuredDrivers = new Set<string>();
+  for (const presentation of presentations.values()) {
+    const providers = presentation.serverConfig?.providers;
+    if (!providers || providers.length === 0) continue;
+    for (const provider of providers) {
+      // Servers report default-enabled drivers even when their CLI is missing.
+      if (
+        provider.enabled &&
+        provider.installed &&
+        provider.usageLimits?.unavailable?.reason !== "unsupported"
+      ) {
+        configuredDrivers.add(provider.driver);
+      }
+    }
+  }
   return {
     ...subscriptionUsageProps(
       collectLimitAccounts(presentations),
@@ -216,6 +218,64 @@ export function buildSubscriptionUsageSnapshot(
     ),
     url,
   };
+}
+
+export function subscriptionUsageSnapshotsEqual(
+  left: SubscriptionUsageSnapshot,
+  right: SubscriptionUsageSnapshot,
+): boolean {
+  if (left === right) return true;
+  if (
+    left.checkedAt !== right.checkedAt ||
+    left.url !== right.url ||
+    left.providers.length !== right.providers.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < left.providers.length; i += 1) {
+    const lp = left.providers[i];
+    const rp = right.providers[i];
+    if (
+      lp === undefined ||
+      rp === undefined ||
+      lp.name !== rp.name ||
+      lp.detail !== rp.detail ||
+      lp.expiresAt !== rp.expiresAt ||
+      lp.totalWindows !== rp.totalWindows ||
+      lp.windows.length !== rp.windows.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < lp.windows.length; j += 1) {
+      const lw = lp.windows[j];
+      const rw = rp.windows[j];
+      if (
+        lw === undefined ||
+        rw === undefined ||
+        lw.kind !== rw.kind ||
+        lw.label !== rw.label ||
+        lw.remaining !== rw.remaining ||
+        lw.reset !== rw.reset
+      ) {
+        return false;
+      }
+      const la = lw.accounts;
+      const ra = rw.accounts;
+      if ((la?.length ?? 0) !== (ra?.length ?? 0)) return false;
+      if (la && ra) {
+        for (let k = 0; k < la.length; k += 1) {
+          if (
+            la[k]?.name !== ra[k]?.name ||
+            la[k]?.color !== ra[k]?.color ||
+            la[k]?.remaining !== ra[k]?.remaining
+          ) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
 }
 
 export function subscriptionUsageTimeline(snapshot: SubscriptionUsageSnapshot, now: number) {

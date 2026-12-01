@@ -1,7 +1,12 @@
+import { EnvironmentId } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { WorkspaceState } from "../../state/workspaceModel";
-import { workspaceConnectionStatusPresentation } from "./workspace-connection-status";
+import {
+  QUIET_RESUME_MS,
+  SYNC_STATUS_DELAY_MS,
+  workspaceConnectionStatusPresentation,
+} from "./workspace-connection-status";
 
 function workspaceState(overrides: Partial<WorkspaceState> = {}): WorkspaceState {
   return {
@@ -21,12 +26,12 @@ function workspaceState(overrides: Partial<WorkspaceState> = {}): WorkspaceState
   };
 }
 
-describe("workspace connection status", () => {
+describe("workspace connection status (focused/Hub ambient pill)", () => {
   it.each([
     ["reconnecting", "Could not reach sleeping laptop"],
     ["error", "Could not reach sleeping laptop"],
   ] as const)(
-    "keeps the brand while a secondary environment is %s (%s)",
+    "keeps the navbar quiet while a secondary environment is %s (%s)",
     (connectionState, connectionError) => {
       const state = workspaceState({
         hasConnectingEnvironment: connectionState !== "error",
@@ -53,7 +58,7 @@ describe("workspace connection status", () => {
     },
   );
 
-  it("shows connected shell catch-up even while a secondary environment is unreachable", () => {
+  it("shows subtle non-blocking Syncing… strip after 800ms during primary shell catch-up", () => {
     const state = workspaceState({
       hasSyncingConnectedEnvironment: true,
       hasPendingShellSnapshot: true,
@@ -74,8 +79,140 @@ describe("workspace connection status", () => {
     });
 
     expect(workspaceConnectionStatusPresentation(state)).toEqual({
-      label: "Syncing threads...",
-      showsProgress: true,
+      label: "Syncing…",
+      showsProgress: false,
+      kind: "syncing",
+      delayMs: SYNC_STATUS_DELAY_MS,
+    });
+  });
+
+  it("never emits 'Reconnecting N environments' and holds degraded ambient pill for QUIET_RESUME_MS = 5000ms", () => {
+    const connecting = Array.from({ length: 29 }, (_, index) => ({
+      environmentId: `host-${index}` as never,
+      environmentLabel: `Host ${index}`,
+      displayUrl: "",
+      isRelayManaged: false,
+      isEnabled: true,
+      connectionState: "reconnecting" as const,
+      connectionError: null,
+      connectionErrorTraceId: null,
+    }));
+
+    const degraded = workspaceConnectionStatusPresentation(
+      workspaceState({
+        hasReadyEnvironment: false,
+        hasConnectingEnvironment: true,
+        connectingEnvironments: connecting,
+        connectionState: "reconnecting",
+      }),
+    );
+
+    expect(degraded).toEqual({
+      label: "Reconnecting hub…",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
+    });
+    expect(degraded?.label).not.toContain("29 environments");
+    expect(degraded?.label).not.toContain("...");
+    expect(QUIET_RESUME_MS).toBe(5_000);
+  });
+
+  it("uses QUIET_RESUME_MS when offline", () => {
+    const offline = workspaceConnectionStatusPresentation(
+      workspaceState({
+        networkStatus: "offline",
+        hasReadyEnvironment: false,
+        connectionState: "offline",
+      }),
+    );
+
+    expect(offline).toEqual({
+      label: "Offline",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
+    });
+  });
+
+  it("uses 'Reconnecting…' and 'Machine unreachable' when a focused non-Hub machine is degraded", () => {
+    const hubId = EnvironmentId.make("hub-home");
+    const gpuId = EnvironmentId.make("gpu-box");
+    const workerId = EnvironmentId.make("worker-2");
+
+    const reconnectingNonHub = workspaceConnectionStatusPresentation(
+      workspaceState({
+        hasReadyEnvironment: false,
+        hasConnectingEnvironment: true,
+        connectingEnvironments: [
+          {
+            environmentId: gpuId,
+            environmentLabel: "GPU Box",
+            displayUrl: "",
+            isRelayManaged: false,
+            isEnabled: true,
+            connectionState: "reconnecting",
+            connectionError: null,
+            connectionErrorTraceId: null,
+          },
+          {
+            environmentId: workerId,
+            environmentLabel: "Worker 2",
+            displayUrl: "",
+            isRelayManaged: false,
+            isEnabled: true,
+            connectionState: "reconnecting",
+            connectionError: null,
+            connectionErrorTraceId: null,
+          },
+        ],
+        connectionState: "reconnecting",
+      }),
+      { hubEnvironmentId: hubId, focusedEnvironmentId: gpuId },
+    );
+
+    expect(reconnectingNonHub).toEqual({
+      label: "Reconnecting…",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
+    });
+
+    const unreachableNonHub = workspaceConnectionStatusPresentation(
+      workspaceState({
+        hasReadyEnvironment: false,
+        hasConnectingEnvironment: false,
+        connectingEnvironments: [],
+        connectionState: "error",
+        connectionError: "Connection refused",
+      }),
+      { hubEnvironmentId: hubId, focusedEnvironmentId: gpuId },
+    );
+
+    expect(unreachableNonHub).toEqual({
+      label: "Machine unreachable",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
+    });
+
+    // When the Hub itself is focused/degraded, keep Hub-specific copy.
+    const unreachableHub = workspaceConnectionStatusPresentation(
+      workspaceState({
+        hasReadyEnvironment: false,
+        hasConnectingEnvironment: false,
+        connectingEnvironments: [],
+        connectionState: "error",
+        connectionError: "Connection refused",
+      }),
+      { hubEnvironmentId: hubId, focusedEnvironmentId: hubId },
+    );
+
+    expect(unreachableHub).toEqual({
+      label: "Hub unreachable",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
     });
   });
 });

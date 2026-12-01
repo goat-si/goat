@@ -168,10 +168,12 @@ describe("PairingViewCard", () => {
     expect(input?.maxLength).toBe(6);
 
     setInputValue(input!, "482917");
-    expect(rendered.container.textContent).toContain("Codes match — approve on GOAT Desktop");
+    expect(rendered.container.textContent).toContain("Codes match. Approve on GOAT Desktop.");
 
     setInputValue(input!, "111222");
-    expect(rendered.container.textContent).toContain("Code does not match — decline on GOAT Desktop");
+    expect(rendered.container.textContent).toContain(
+      "Code does not match. Decline on GOAT Desktop.",
+    );
   });
 
   it("renders checking state with spinner", () => {
@@ -185,8 +187,8 @@ describe("PairingViewCard", () => {
   it.each<[PenIdentityState, string]>([
     ["identifying", "Finishing machine setup…"],
     ["completed", "Ready to connect"],
-    ["pending", "Paired — will finish naming on next connection"],
-    ["refused", "Machine refused this key — scan QR again"],
+    ["pending", "Paired. Will finish naming on next connection."],
+    ["refused", "Machine refused this key. Scan the QR code again."],
   ])("renders paired state with %s identity status and Done button", (identityState, expectedCopy) => {
     const onDone = vi.fn();
     using rendered = render(

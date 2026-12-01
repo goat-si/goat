@@ -8,7 +8,13 @@ import {
   Persistence,
   makeStoredShellSnapshotEncoder,
 } from "@goat/client-runtime/platform";
-import { type EnvironmentId, ServerConfig, VcsListRefsResult } from "@goat/contracts";
+import {
+  type EnvironmentId,
+  type OrchestrationV2ThreadDetailSnapshot,
+  ServerConfig,
+  type ThreadId,
+  VcsListRefsResult,
+} from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -98,10 +104,96 @@ function loadDecodedCache<A, B>(input: {
   );
 }
 
-export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
+export const DEFAULT_PRUNE_EVERY_WRITES = 25;
+export const DEFAULT_PRUNE_INTERVAL_MS = 60_000;
+
+export interface ProtectedThreadKeysProvider {
+  readonly pinnedBotThreadKeys?: Iterable<string>;
+  readonly needsYouThreadKeys?: Iterable<string>;
+  readonly queuedOutboxThreadKeys?: Iterable<string>;
+}
+
+export interface MakeEnvironmentCacheStoreOptions {
+  readonly pruneEveryWrites?: number;
+  readonly pruneIntervalMs?: number;
+  readonly maxBytes?: number;
+  readonly maxThreads?: number;
+  readonly now?: () => number;
+  readonly getProtectedThreadKeys?: () => ProtectedThreadKeysProvider;
+}
+
+export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
+  options?: MakeEnvironmentCacheStoreOptions,
+) {
   const database = yield* MobileDatabase.MobileDatabase;
   attachProjectFaviconDatabase(database);
   const encodeStoredShellSnapshot = makeStoredShellSnapshotEncoder();
+
+  const pruneEveryWrites = Math.max(1, Math.floor(options?.pruneEveryWrites ?? DEFAULT_PRUNE_EVERY_WRITES));
+  const pruneIntervalMs = Math.max(0, Math.floor(options?.pruneIntervalMs ?? DEFAULT_PRUNE_INTERVAL_MS));
+  const now = options?.now ?? Date.now;
+  let writesSincePrune = 0;
+  let lastPruneAtMs = now();
+  let pruning = false;
+
+  const pinnedKeysByEnv = new Map<EnvironmentId, Set<string>>();
+  const needsYouKeysByEnv = new Map<EnvironmentId, Set<string>>();
+
+  const collectProtectedKeys = () => {
+    const pinnedBotThreadKeys = new Set<string>();
+    const needsYouThreadKeys = new Set<string>();
+    const queuedOutboxThreadKeys = new Set<string>();
+
+    for (const keys of pinnedKeysByEnv.values()) {
+      for (const key of keys) pinnedBotThreadKeys.add(key);
+    }
+    for (const keys of needsYouKeysByEnv.values()) {
+      for (const key of keys) needsYouThreadKeys.add(key);
+    }
+    const extra = options?.getProtectedThreadKeys?.();
+    if (extra !== undefined) {
+      for (const key of extra.pinnedBotThreadKeys ?? []) pinnedBotThreadKeys.add(key);
+      for (const key of extra.needsYouThreadKeys ?? []) needsYouThreadKeys.add(key);
+      for (const key of extra.queuedOutboxThreadKeys ?? []) queuedOutboxThreadKeys.add(key);
+    }
+    return { pinnedBotThreadKeys, needsYouThreadKeys, queuedOutboxThreadKeys };
+  };
+
+  const maybePruneAfterWrite = Effect.fn("MobileEnvironmentCache.maybePruneAfterWrite")(
+    function* () {
+      if (database.pruneLruCache === undefined) return;
+      writesSincePrune += 1;
+      const currentMs = now();
+      if (
+        pruning ||
+        (writesSincePrune < pruneEveryWrites && currentMs - lastPruneAtMs < pruneIntervalMs)
+      ) {
+        return;
+      }
+      pruning = true;
+      writesSincePrune = 0;
+      lastPruneAtMs = currentMs;
+      const protectedKeys = collectProtectedKeys();
+      yield* pruneEnvironmentCache(database, {
+        ...(options?.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+        ...(options?.maxThreads !== undefined ? { maxThreads: options.maxThreads } : {}),
+        ...protectedKeys,
+      }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Throttled mobile SQLite cache prune failed.", {
+            cause: String(cause),
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            pruning = false;
+          }),
+        ),
+        Effect.asVoid,
+      );
+    },
+  );
+
   return Persistence.EnvironmentCacheStore.of({
     loadShellMeta: (environmentId) =>
       loadDecodedCache({
@@ -152,6 +244,25 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
             payload,
           )
           .pipe(Effect.mapError(mapDatabaseError("save-shell")));
+        const pinned = new Set<string>();
+        const needsYou = new Set<string>();
+        for (const thread of snapshot.threads) {
+          if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+          const scopedKey = `${environmentId}:${thread.id}`;
+          if (thread.pinnedAt !== null && thread.pinnedAt !== undefined) {
+            pinned.add(scopedKey);
+          }
+          if (
+            thread.pendingRuntimeRequest !== null ||
+            thread.hasActionableProposedPlan ||
+            thread.activityRunStatus === "waiting"
+          ) {
+            needsYou.add(scopedKey);
+          }
+        }
+        pinnedKeysByEnv.set(environmentId, pinned);
+        needsYouKeysByEnv.set(environmentId, needsYou);
+        yield* maybePruneAfterWrite();
       },
     ),
     loadThread: Effect.fn("MobileEnvironmentCache.loadThread")((environmentId, threadId) =>
@@ -178,12 +289,28 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
       yield* database
         .saveCache(environmentId, "thread", threadId, COMPACT_THREAD_CACHE_SCHEMA_VERSION, payload)
         .pipe(Effect.mapError(mapDatabaseError("save-thread")));
+      const scopedKey = `${environmentId}:${threadId}`;
+      const hasPendingRequest = snapshot.projection.runtimeRequests.some(
+        (request) => request.status === "pending",
+      );
+      if (hasPendingRequest) {
+        let envNeedsYou = needsYouKeysByEnv.get(environmentId);
+        if (envNeedsYou === undefined) {
+          envNeedsYou = new Set<string>();
+          needsYouKeysByEnv.set(environmentId, envNeedsYou);
+        }
+        envNeedsYou.add(scopedKey);
+      }
+      yield* maybePruneAfterWrite();
     }),
-    removeThread: Effect.fn("MobileEnvironmentCache.removeThread")((environmentId, threadId) =>
-      database
+    removeThread: Effect.fn("MobileEnvironmentCache.removeThread")((environmentId, threadId) => {
+      const scopedKey = `${environmentId}:${threadId}`;
+      pinnedKeysByEnv.get(environmentId)?.delete(scopedKey);
+      needsYouKeysByEnv.get(environmentId)?.delete(scopedKey);
+      return database
         .removeCache(environmentId, "thread", threadId)
-        .pipe(Effect.mapError(mapDatabaseError("remove-thread"))),
-    ),
+        .pipe(Effect.mapError(mapDatabaseError("remove-thread")));
+    }),
     loadServerConfig: Effect.fn("MobileEnvironmentCache.loadServerConfig")((environmentId) =>
       loadDecodedCache({
         database,
@@ -251,13 +378,148 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
         .clearCacheKind(environmentId, "vcs-refs")
         .pipe(Effect.mapError(mapDatabaseError("clear-vcs-refs"))),
     ),
-    clear: Effect.fn("MobileEnvironmentCache.clear")((environmentId) =>
-      Effect.promise(() => projectFaviconDatabaseCache.clearEnvironment(environmentId)).pipe(
+    clear: Effect.fn("MobileEnvironmentCache.clear")((environmentId) => {
+      pinnedKeysByEnv.delete(environmentId);
+      needsYouKeysByEnv.delete(environmentId);
+      return Effect.promise(() => projectFaviconDatabaseCache.clearEnvironment(environmentId)).pipe(
         Effect.andThen(database.clearEnvironmentCache(environmentId)),
         Effect.mapError(mapDatabaseError("clear-environment")),
-      ),
-    ),
+      );
+    }),
   });
 });
+
+export interface CachedThreadTailEntry {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly updatedAt: number;
+  readonly snapshot: OrchestrationV2ThreadDetailSnapshot;
+}
+
+export interface PruneEnvironmentCacheInput {
+  readonly maxBytes?: number;
+  readonly maxThreads?: number;
+  readonly pinnedBotThreadKeys?: Iterable<string>;
+  readonly needsYouThreadKeys?: Iterable<string>;
+  readonly queuedOutboxThreadKeys?: Iterable<string>;
+}
+
+/**
+ * Loads up to 50 newest cached thread snapshots via the indexed SQLite tail query.
+ */
+export const loadTailThreadPage = Effect.fn("MobileEnvironmentCache.loadTailThreadPage")(
+  function* (
+    database: MobileDatabase.MobileDatabase["Service"],
+    input?: {
+      readonly environmentId?: EnvironmentId;
+      readonly limit?: number;
+      readonly beforeUpdatedAt?: number;
+    },
+  ) {
+    if (database.loadTailCachePage === undefined) {
+      return [] as ReadonlyArray<CachedThreadTailEntry>;
+    }
+    const rows = yield* database
+      .loadTailCachePage({
+        kind: "thread",
+        ...(input?.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+        limit: input?.limit ?? MobileDatabase.SQLITE_TAIL_PAGE_LIMIT,
+        ...(input?.beforeUpdatedAt !== undefined
+          ? { beforeUpdatedAt: input.beforeUpdatedAt }
+          : {}),
+      })
+      .pipe(Effect.mapError(mapDatabaseError("load-thread")));
+
+    const decoded: Array<CachedThreadTailEntry> = [];
+    for (const row of rows) {
+      const parsed = yield* decodeStoredThreadSnapshot(row.payload).pipe(
+        Effect.map(Option.some),
+        Effect.catch(() =>
+          database
+            .removeCache(row.environmentId, "thread", row.cacheKey)
+            .pipe(Effect.catch(() => Effect.void), Effect.as(Option.none())),
+        ),
+      );
+      if (Option.isSome(parsed) && parsed.value.environmentId === row.environmentId) {
+        decoded.push({
+          environmentId: row.environmentId,
+          threadId: parsed.value.threadId,
+          updatedAt: row.updatedAt,
+          snapshot: parsed.value.snapshot,
+        });
+      }
+    }
+    return decoded as ReadonlyArray<CachedThreadTailEntry>;
+  },
+);
+
+export interface CachedThreadTailPage {
+  readonly entries: ReadonlyArray<CachedThreadTailEntry>;
+  readonly nextBeforeUpdatedAt: number | null;
+  readonly hasMore: boolean;
+}
+
+/**
+ * Hydrates a bounded page (default LIMIT 50) of the newest cached thread snapshots from
+ * L2 SQLite via the indexed tail query (`loadTailThreadPage`).
+ */
+export const hydrateCachedThreadTailPage = Effect.fn(
+  "MobileEnvironmentCache.hydrateCachedThreadTailPage",
+)(function* (input?: {
+  readonly environmentId?: EnvironmentId;
+  readonly limit?: number;
+  readonly beforeUpdatedAt?: number;
+}) {
+  const database = yield* MobileDatabase.MobileDatabase;
+  const requestedLimit = Math.max(
+    1,
+    Math.min(
+      MobileDatabase.SQLITE_TAIL_PAGE_LIMIT,
+      Math.floor(input?.limit ?? MobileDatabase.SQLITE_TAIL_PAGE_LIMIT),
+    ),
+  );
+  const entries = yield* loadTailThreadPage(database, {
+    ...(input?.environmentId !== undefined ? { environmentId: input.environmentId } : {}),
+    limit: requestedLimit,
+    ...(input?.beforeUpdatedAt !== undefined ? { beforeUpdatedAt: input.beforeUpdatedAt } : {}),
+  });
+  const last = entries.at(-1);
+  return {
+    entries,
+    nextBeforeUpdatedAt: last?.updatedAt ?? null,
+    hasMore: entries.length >= requestedLimit,
+  } satisfies CachedThreadTailPage;
+});
+
+/**
+ * Prunes the SQLite cache to <= 200 MiB and <= 500 threads while protecting pinned bots,
+ * open needs_you items, and queued outbox entries.
+ */
+export const pruneEnvironmentCache = Effect.fn("MobileEnvironmentCache.pruneEnvironmentCache")(
+  function* (
+    database: MobileDatabase.MobileDatabase["Service"],
+    input?: PruneEnvironmentCacheInput,
+  ) {
+    if (database.pruneLruCache === undefined) {
+      return {
+        evictedThreads: 0,
+        evictedOtherRows: 0,
+        remainingThreads: 0,
+        remainingBytes: 0,
+      } satisfies MobileDatabase.PruneLruCacheResult;
+    }
+    const protectedThreadKeys = new Set<string>();
+    for (const key of input?.pinnedBotThreadKeys ?? []) protectedThreadKeys.add(key);
+    for (const key of input?.needsYouThreadKeys ?? []) protectedThreadKeys.add(key);
+    for (const key of input?.queuedOutboxThreadKeys ?? []) protectedThreadKeys.add(key);
+    return yield* database
+      .pruneLruCache({
+        maxBytes: input?.maxBytes ?? MobileDatabase.SQLITE_LRU_MAX_BYTES,
+        maxThreads: input?.maxThreads ?? MobileDatabase.SQLITE_LRU_MAX_THREADS,
+        protectedThreadKeys,
+      })
+      .pipe(Effect.mapError(mapDatabaseError("clear-environment")));
+  },
+);
 
 export const layer = Layer.effect(Persistence.EnvironmentCacheStore, make());

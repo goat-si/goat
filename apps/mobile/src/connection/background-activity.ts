@@ -11,7 +11,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AppState } from "react-native";
@@ -19,12 +18,10 @@ import { AppState } from "react-native";
 import * as MobileStorage from "../persistence/mobile-storage";
 import {
   observeMobileBackgroundActivitySubscription,
-  onRetainedMobileBackgroundScopesChange,
   retainedMobileBackgroundScopes,
 } from "./background-activity-scopes";
 
-const REPORT_INTERVAL_MS = 25_000;
-// Shorter than the interval, so a report that never settles cannot hold up the next one.
+// Shorter than lease TTL so an unanswered presence report cannot stall subsequent transitions.
 const REPORT_TIMEOUT_MS = 15_000;
 const LEASE_TTL_MS = 45_000;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
@@ -41,6 +38,25 @@ function isForeground(state: string | null | undefined): boolean {
   return state === "active" || state === "inactive";
 }
 
+/**
+ * Selects Socket #1 (primary/home active environment) for presence reporting so
+ * mobile never broadcasts N-way presence RPCs across 30 registered environments.
+ */
+export function selectPrimaryPresenceEnvironmentId(
+  entries: ReadonlyMap<EnvironmentId, { readonly enabled?: boolean }>,
+  preferredEnvironmentId?: EnvironmentId | null,
+): EnvironmentId | null {
+  if (preferredEnvironmentId != null && entries.has(preferredEnvironmentId)) {
+    const preferred = entries.get(preferredEnvironmentId);
+    if (preferred?.enabled !== false) return preferredEnvironmentId;
+  }
+  for (const [environmentId, entry] of entries) {
+    if (entry?.enabled !== false) return environmentId;
+  }
+  const first = entries.keys().next();
+  return first.done ? null : first.value;
+}
+
 export const layerObserver = Layer.succeed(
   EnvironmentRpcSubscriptionObserver,
   EnvironmentRpcSubscriptionObserver.of({
@@ -48,6 +64,11 @@ export const layerObserver = Layer.succeed(
   }),
 );
 
+/**
+ * Emits foreground/away presence once on `AppState` transition over Socket #1
+ * (active primary/home environment). Periodic 25s N-way activity polling is
+ * intentionally absent to preserve cellular RRC battery life at N = 30.
+ */
 export const layerReporter = Layer.effectDiscard(
   Effect.gen(function* () {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
@@ -56,71 +77,71 @@ export const layerReporter = Layer.effectDiscard(
       Effect.map((deviceId) => `mobile-${deviceId}`),
       Effect.orElseSucceed(() => "ephemeral-mobile-client"),
     );
-    const reportRequests = yield* Queue.sliding<void>(1);
-    const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
-    let appState = AppState.currentState;
+    const transitionQueue = yield* Queue.sliding<string | null | undefined>(1);
+    const requestTransitionReport = (state: string | null | undefined) =>
+      Queue.offerUnsafe(transitionQueue, state);
+    let appState: string | null | undefined = AppState.currentState;
+    let lastReportedForeground: boolean | null = null;
+    let lastReportedEnvironmentId: EnvironmentId | null = null;
 
-    const report = Effect.gen(function* () {
-      const observedAtMs = yield* Clock.currentTimeMillis;
-      const foreground = isForeground(appState);
-      const entries = yield* SubscriptionRef.get(registry.entries);
-      yield* Effect.forEach(
-        entries.keys(),
-        (environmentId) =>
-          registry
-            .run(
-              environmentId,
-              request(WS_METHODS.serverReportClientActivity, {
-                environmentId: environmentId as EnvironmentId,
-                clientId,
-                clientKind: "mobile",
-                visible: foreground,
-                focused: foreground,
-                recentlyInteracted: foreground,
-                appState: normalizeAppState(appState),
-                scopes: [
-                  ...BASELINE_SCOPES,
-                  ...retainedMobileBackgroundScopes(environmentId as EnvironmentId),
-                ],
-                ttlMs: LEASE_TTL_MS,
-                observedAt: DateTime.makeUnsafe(observedAtMs),
-              }),
-            )
-            // Not `ignore`: tearing down an environment mid-request interrupts its report,
-            // and an interrupt leaking out here would end the reporting loop for good.
-            // The timeout covers a live connection that never answers, which would stall it.
-            .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause),
-        { concurrency: "unbounded", discard: true },
-      );
-    }).pipe(Effect.withSpan("mobile.backgroundActivity.report"));
+    const reportPresence = (nextState: string | null | undefined) =>
+      Effect.gen(function* () {
+        const foreground = isForeground(nextState);
+        const entries = yield* SubscriptionRef.get(registry.entries);
+        const primaryEnvId = selectPrimaryPresenceEnvironmentId(entries);
+        if (primaryEnvId === null) return;
+        if (
+          lastReportedForeground === foreground &&
+          lastReportedEnvironmentId === primaryEnvId
+        ) {
+          return;
+        }
+        lastReportedForeground = foreground;
+        lastReportedEnvironmentId = primaryEnvId;
+        const observedAtMs = yield* Clock.currentTimeMillis;
+        yield* registry
+          .run(
+            primaryEnvId,
+            request(WS_METHODS.serverReportClientActivity, {
+              environmentId: primaryEnvId,
+              clientId,
+              clientKind: "mobile",
+              visible: foreground,
+              focused: foreground,
+              recentlyInteracted: foreground,
+              appState: normalizeAppState(nextState),
+              scopes: [...BASELINE_SCOPES, ...retainedMobileBackgroundScopes(primaryEnvId)],
+              ttlMs: LEASE_TTL_MS,
+              observedAt: DateTime.makeUnsafe(observedAtMs),
+            }),
+          )
+          // Not `ignore`: tearing down an environment mid-request interrupts its report,
+          // and an interrupt leaking out here would end the transition listener for good.
+          .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause);
+      }).pipe(Effect.withSpan("mobile.backgroundActivity.reportPresence"));
 
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        const removeScopeListener = onRetainedMobileBackgroundScopesChange(requestReport);
         const subscription = AppState.addEventListener("change", (nextState) => {
           const changed = isForeground(appState) !== isForeground(nextState);
           appState = nextState;
-          if (changed) requestReport();
+          if (changed) requestTransitionReport(nextState);
         });
-        return { removeScopeListener, subscription };
+        return { subscription };
       }),
-      ({ removeScopeListener, subscription }) =>
+      ({ subscription }) =>
         Effect.sync(() => {
-          removeScopeListener();
           subscription.remove();
         }),
     );
-    yield* SubscriptionRef.changes(registry.entries).pipe(
-      Stream.runForEach(() => Effect.sync(requestReport)),
-      Effect.forkScoped,
-    );
-    yield* Stream.fromQueue(reportRequests).pipe(
+
+    // Emit initial presence once on startup/primary-environment availability.
+    requestTransitionReport(appState);
+
+    yield* Stream.fromQueue(transitionQueue).pipe(
       Stream.debounce("250 millis"),
-      Stream.runForEach(() => report),
+      Stream.runForEach((state) => reportPresence(state)),
       Effect.forkScoped,
     );
-    yield* Effect.sync(() => {
-      if (isForeground(appState)) requestReport();
-    }).pipe(Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)), Effect.forkScoped);
   }),
 );

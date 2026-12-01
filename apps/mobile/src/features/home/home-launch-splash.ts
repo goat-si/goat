@@ -1,8 +1,14 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * Whether the launch splash still waits for Home's list. A list holds the splash while it
- * has cached rows to lay out, so the first frame after the splash shows them.
+ * Maximum guard bound for Frame-0 Home layout before hiding the native splash screen.
+ * Keeps cached-shell startup strictly under 100ms without waiting on 30-way SQLite reads.
+ */
+export const FRAME_ZERO_SPLASH_GUARD_MS = 80;
+
+/**
+ * Whether the launch splash still waits for Home's list. A list holds the splash briefly while
+ * it lays out synchronous Frame-0 cached rows.
  */
 export function createLaunchSplashHomeRows() {
   let holds = 0;
@@ -61,15 +67,16 @@ export function useLaunchSplashHomeRowsPending(): boolean {
 }
 
 /**
- * Whether the native splash can hide: after the cached shells are read and Home's list has
- * laid out their rows. One limit ends both waits.
+ * Whether the native splash can hide: immediately once appearance preferences and the
+ * synchronous L1 hot-shell snapshot read are ready (never blocking on N-way SQLite reads).
  */
 export function splashCanHide(input: {
   readonly preferencesReady: boolean;
-  readonly shellCachesRead: boolean;
+  readonly hotShellReady?: boolean;
   readonly homeRowsPending: boolean;
-  readonly waitEnded: boolean;
+  readonly waitEnded?: boolean;
 }): boolean {
   if (!input.preferencesReady) return false;
-  return input.waitEnded || (input.shellCachesRead && !input.homeRowsPending);
+  if (input.hotShellReady === false && !input.waitEnded) return false;
+  return Boolean(input.waitEnded) || !input.homeRowsPending;
 }

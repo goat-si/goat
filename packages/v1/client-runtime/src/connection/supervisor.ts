@@ -394,7 +394,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ) {
         yield* Ref.set(suspended, false);
       }
-      if (next.reason === "application-active-long") {
+      if (next.reason === "application-active-long" && (yield* Ref.get(intent)).desired) {
         yield* Ref.set(
           wakeRetryUntil,
           (yield* Clock.monotonicTimeNanos) + BigInt(WAKE_RETRY_WINDOW_MS) * 1_000_000n,
@@ -818,6 +818,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     driver,
     connectedLeaseEnd,
     requestBetterRouteCheck,
+    isActiveSocket: Effect.gen(function* () {
+      if (!(yield* Ref.get(intent)).desired) return false;
+      return Option.isSome(yield* SubscriptionRef.get(session));
+    }),
   });
 
   const runAttempt = Effect.fnUntraced(function* (

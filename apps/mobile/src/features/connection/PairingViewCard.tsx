@@ -52,9 +52,9 @@ function formatIdentityStatus(identityState: PenIdentityState | undefined): stri
     case "completed":
       return "Ready to connect";
     case "pending":
-      return "Paired — will finish naming on next connection";
+      return "Paired. Will finish naming on next connection.";
     case "refused":
-      return "Machine refused this key — scan QR again";
+      return "Machine refused this key. Scan the QR code again.";
     case "idle":
     case undefined:
       return null;
@@ -157,7 +157,7 @@ export function PairingViewCard(props: PairingViewCardProps) {
       content = (
         <View collapsable={false} className="gap-3">
           <View collapsable={false} className="gap-1">
-            <Text className="text-xs font-goat-medium uppercase tracking-wider text-foreground-muted">
+            <Text className="text-xs font-goat-medium text-foreground-muted">
               Verification code
             </Text>
             <Text
@@ -198,8 +198,8 @@ export function PairingViewCard(props: PairingViewCardProps) {
                     )}
                   >
                     {codesMatch
-                      ? "Codes match — approve on GOAT Desktop"
-                      : "Code does not match — decline on GOAT Desktop"}
+                      ? "Codes match. Approve on GOAT Desktop."
+                      : "Code does not match. Decline on GOAT Desktop."}
                   </Text>
                 </View>
               ) : null}

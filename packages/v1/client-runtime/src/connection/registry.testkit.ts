@@ -148,6 +148,7 @@ export const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(func
     readonly holdSshDisconnect?: (target: DesktopSshEnvironmentTarget) => Effect.Effect<void>;
     /** Direct addresses the connected server reports. */
     readonly directEndpoints?: ServerConfig["directEndpoints"];
+    readonly maxConcurrentConnections?: number;
   },
 ) {
   const storedTargets = yield* Ref.make<ReadonlyArray<ConnectionTarget>>(initialTargets);
@@ -447,7 +448,13 @@ export const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(func
   });
 
   const layerCache = Layer.succeed(Persistence.EnvironmentCacheStore, cacheStore);
-  const layer = EnvironmentRegistry.layer.pipe(
+  const layer = (
+    options?.maxConcurrentConnections === undefined
+      ? EnvironmentRegistry.layer
+      : EnvironmentRegistry.layerWithOptions({
+          maxConcurrentConnections: options.maxConcurrentConnections,
+        })
+  ).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(Persistence.ConnectionTargetStore, targetStore),

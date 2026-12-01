@@ -78,14 +78,22 @@ export const watchDiscoveredCompatibility = Effect.fn("connection.watchDiscovere
   },
 );
 
-export function layerWithOptions(options: RpcSession.RpcSessionOptions) {
+export interface ConnectionLayerOptions extends RpcSession.RpcSessionOptions {
+  readonly maxConcurrentConnections?: number;
+}
+
+export function layerWithOptions(options: ConnectionLayerOptions) {
   const layerResolver = ConnectionResolver.layer.pipe(
     Layer.provideMerge(Layer.mergeAll(HubProxyAuthSource.layer, PenMembership.layer)),
   );
   const layerDriver = ConnectionDriver.layerWithOptions(options).pipe(
     Layer.provide(Layer.mergeAll(layerResolver, RpcSession.layer(options))),
   );
-  const layerRegistry = EnvironmentRegistry.layer.pipe(Layer.provide(layerDriver));
+  const layerRegistry = EnvironmentRegistry.layerWithOptions(
+    options.maxConcurrentConnections === undefined
+      ? {}
+      : { maxConcurrentConnections: options.maxConcurrentConnections },
+  ).pipe(Layer.provide(layerDriver));
   const layerOnboarding = ConnectionOnboarding.layer.pipe(Layer.provide(layerRegistry));
   const layerConnectionServices = Layer.mergeAll(
     layerRegistry,

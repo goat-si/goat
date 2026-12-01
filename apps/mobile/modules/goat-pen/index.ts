@@ -1,5 +1,7 @@
 import { requireNativeModule } from "expo";
 
+export type SocketPurpose = "machine" | "pairing";
+
 export interface NodeOptions {
   noiseKey: string;
   requestId: string;
@@ -10,10 +12,11 @@ export interface NodeOptions {
   timeoutMs: number;
 }
 export interface PairOptions extends NodeOptions { inviteSecret: string }
-export interface SocketOptions extends NodeOptions { path: string }
+export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose }
 export interface SocketMessage { socketId: string; text: string }
 export interface SocketClose { socketId: string; code: number; reason: string; clean: boolean; error?: string }
 type Subscription = { remove(): void };
+interface NativeSocketOptions extends NodeOptions { path: string }
 interface NativePen {
   allowedRelays(): Promise<string[]>;
   newIdentity(): Promise<{noiseKey: string; noisePub: string}>;
@@ -22,7 +25,7 @@ interface NativePen {
   pair(options: PairOptions): Promise<{pairingId: string; code: string; sas: string; handshakeHash: string}>;
   pairRequest(id: string, method: string, path: string, body: string, timeoutMs: number): Promise<{status: number; body: string}>;
   closePairing(id: string): Promise<void>;
-  openSocket(options: SocketOptions): Promise<string>;
+  openSocket(options: NativeSocketOptions): Promise<string>;
   sendText(id: string, text: string): Promise<void>;
   closeSocket(id: string, code: number, reason: string): Promise<void>;
   addListener(event: "onSocketMessage", listener: (value: SocketMessage) => void): Subscription;
@@ -44,14 +47,57 @@ function checkNode(options: NodeOptions): void {
 }
 export const newIdentity = () => native.newIdentity();
 export function noisePubFromKey(noiseKey: string) { checkKey(noiseKey, 32); return native.noisePubFromKey(noiseKey); }
+export const MAX_ACTIVE_SOCKETS = 2;
+export const MAX_PAIRING_SOCKETS = 1;
+export const MAX_QUEUED_CHARS = 8 * 1024 * 1024;
+export const BACKPRESSURE_CHUNK_BYTES = 64 * 1024;
+
+export interface SocketBackpressureState {
+  readonly queuedChars: number;
+  readonly highWaterChars: number;
+  readonly maxQueuedChars: number;
+  readonly pressured: boolean;
+}
+
 const inFlight = new Set<string>();
+const inFlightSocketOpens = new Set<string>();
+const activeSockets = new Set<string>();
+const inFlightPairingSocketOpens = new Set<string>();
+const activePairingSockets = new Set<string>();
+const outboundQueuedBytes = new Map<string, number>();
+const outboundChains = new Map<string, Promise<void>>();
+
+export function activeSocketCount(): number {
+  return activeSockets.size + inFlightSocketOpens.size;
+}
+
+export function activePairingSocketCount(): number {
+  return activePairingSockets.size + inFlightPairingSocketOpens.size;
+}
+
+export function getSocketBackpressure(id: string): SocketBackpressureState {
+  const inbound = pendingMessages.get(id)?.bytes ?? 0;
+  const outbound = outboundQueuedBytes.get(id) ?? 0;
+  const queuedChars = inbound + outbound;
+  return {
+    queuedChars,
+    highWaterChars: BACKPRESSURE_CHUNK_BYTES,
+    maxQueuedChars: MAX_QUEUED_CHARS,
+    pressured: queuedChars >= BACKPRESSURE_CHUNK_BYTES,
+  };
+}
+
 function open<T>(requestId: string, start: () => Promise<T>): Promise<T> {
   if (typeof requestId !== "string" || !requestId.trim() || inFlight.has(requestId)) throw new TypeError("requestId must be non-empty and unique while in flight");
   inFlight.add(requestId);
   try { return Promise.resolve(start()).finally(() => { inFlight.delete(requestId); }); }
   catch (error) { inFlight.delete(requestId); throw error; }
 }
-export function cancelOpen(requestId: string) { return native.cancelOpen(requestId); }
+export function cancelOpen(requestId: string) {
+  inFlightSocketOpens.delete(requestId);
+  inFlightPairingSocketOpens.delete(requestId);
+  return native.cancelOpen(requestId);
+}
 export function allowedRelays() { return native.allowedRelays(); }
 export function pair(options: PairOptions) { checkNode(options); checkKey(options.inviteSecret, 32); return open(options.requestId, () => native.pair(options)); }
 export function pairRequest(id: string, method: "GET" | "POST", path: string, body: string, timeoutMs: number) {
@@ -60,8 +106,82 @@ export function pairRequest(id: string, method: "GET" | "POST", path: string, bo
   return native.pairRequest(id, method, path, body, timeoutMs);
 }
 export const closePairing = (id: string) => native.closePairing(id);
-export function openSocket(options: SocketOptions) { checkNode(options); if (!options.path.startsWith("/") || options.path.startsWith("//")) throw new TypeError("invalid path"); return open(options.requestId, () => native.openSocket(options)); }
-export const sendText = (id: string, text: string) => native.sendText(id, text);
+let enforceMachineSocketCap = process.env.EXPO_PUBLIC_GOAT_MOBILE_HYBRID_SOCKET_CAP === "1";
+
+export function isMachineSocketCapEnforced(): boolean {
+  return enforceMachineSocketCap;
+}
+
+export function setEnforceMachineSocketCap(enabled: boolean): void {
+  enforceMachineSocketCap = enabled;
+}
+
+export function openSocket(options: SocketOptions) {
+  checkNode(options);
+  if (!options.path.startsWith("/") || options.path.startsWith("//")) throw new TypeError("invalid path");
+  const { purpose = "machine", ...nativeOptions } = options;
+  const inFlightPool = purpose === "pairing" ? inFlightPairingSocketOpens : inFlightSocketOpens;
+  const activePool = purpose === "pairing" ? activePairingSockets : activeSockets;
+  const limit = purpose === "pairing" ? MAX_PAIRING_SOCKETS : MAX_ACTIVE_SOCKETS;
+  const shouldEnforceLimit = purpose === "pairing" || enforceMachineSocketCap;
+  if (shouldEnforceLimit && activePool.size + inFlightPool.size >= limit) {
+    throw new RangeError(
+      purpose === "pairing"
+        ? `active Pen pairing socket limit reached (max ${limit})`
+        : `active Pen socket limit reached (max ${limit})`,
+    );
+  }
+  inFlightPool.add(options.requestId);
+  try {
+    return open(options.requestId, () => native.openSocket(nativeOptions)).then(
+      (socketId) => {
+        inFlightPool.delete(options.requestId);
+        if (!closed.has(socketId)) {
+          activePool.add(socketId);
+        }
+        return socketId;
+      },
+      (error: unknown) => {
+        inFlightPool.delete(options.requestId);
+        throw error;
+      },
+    );
+  } catch (error) {
+    inFlightPool.delete(options.requestId);
+    throw error;
+  }
+}
+export function sendText(id: string, text: string): Promise<void> {
+  const byteLength = utf8Length(text);
+  const queued = outboundQueuedBytes.get(id) ?? 0;
+  if (queued + byteLength > MAX_QUEUED_CHARS) {
+    return Promise.reject(new RangeError("outbound socket queue exceeded 8 MiB limit"));
+  }
+  const nextQueued = queued + byteLength;
+  outboundQueuedBytes.set(id, nextQueued);
+  const runSend = (): Promise<void> =>
+    native.sendText(id, text).finally(() => {
+      const remaining = (outboundQueuedBytes.get(id) ?? byteLength) - byteLength;
+      if (remaining <= 0) outboundQueuedBytes.delete(id);
+      else outboundQueuedBytes.set(id, remaining);
+    });
+  // Fast path under 64 KiB chunk watermark; serialize & apply backpressure above 64 KiB.
+  if (queued === 0 && byteLength <= BACKPRESSURE_CHUNK_BYTES && !outboundChains.has(id)) {
+    return runSend();
+  }
+  const previous = outboundChains.get(id) ?? Promise.resolve();
+  const nextChain = previous.then(runSend, runSend);
+  const tracked = nextChain.then(
+    () => {
+      if (outboundChains.get(id) === tracked) outboundChains.delete(id);
+    },
+    () => {
+      if (outboundChains.get(id) === tracked) outboundChains.delete(id);
+    },
+  );
+  outboundChains.set(id, tracked);
+  return nextChain;
+}
 /** Bytes of a string as UTF-8, without TextEncoder (counts surrogate pairs as 4 bytes). */
 function utf8Length(value: string): number {
   let bytes = 0;
@@ -78,6 +198,10 @@ function utf8Length(value: string): number {
 export function closeSocket(id: string, code: number, reason: string) {
   if (!Number.isInteger(code) || (code !== 1000 && (code < 3000 || code > 4999))) throw new RangeError("close code must be 1000 or 3000-4999");
   if (typeof reason !== "string" || utf8Length(reason) > 123) throw new RangeError("close reason must be at most 123 UTF-8 bytes");
+  activeSockets.delete(id);
+  activePairingSockets.delete(id);
+  outboundQueuedBytes.delete(id);
+  outboundChains.delete(id);
   return native.closeSocket(id, code, reason);
 }
 
@@ -86,11 +210,11 @@ export function closeSocket(id: string, code: number, reason: string) {
 // gets exactly one close event: the first one wins, later native closes for it are dropped.
 const messageListeners = new Map<string, Set<(event: SocketMessage) => void>>();
 const closeListeners = new Map<string, Set<(event: SocketClose) => void>>();
-const pendingMessages = new Map<string, { events: SocketMessage[]; chars: number }>();
+const pendingMessages = new Map<string, { events: SocketMessage[]; bytes: number }>();
 const pendingCloses = new Map<string, SocketClose>();
 const closed = new Set<string>();
-// Host frames up to 128 MiB (v1's phone socket limit, go/socket.go maxReceiveBytes); the queue holds as much for one socket.
-const maxQueuedChars = 128 * 1024 * 1024;
+// Bounded 8 MiB per-socket receive queue (UTF-8 byte cap, 64 KiB backpressure watermark).
+const maxQueuedBytes = MAX_QUEUED_CHARS;
 
 function flushClose(id: string): void {
   const event = pendingCloses.get(id);
@@ -103,6 +227,10 @@ function flushClose(id: string): void {
 function deliverClose(event: SocketClose): void {
   if (closed.has(event.socketId)) return;
   closed.add(event.socketId);
+  activeSockets.delete(event.socketId);
+  activePairingSockets.delete(event.socketId);
+  outboundQueuedBytes.delete(event.socketId);
+  outboundChains.delete(event.socketId);
   pendingCloses.set(event.socketId, event);
   flushClose(event.socketId);
 }
@@ -111,9 +239,12 @@ native.addListener("onSocketMessage", (event) => {
   if (closed.has(event.socketId)) return;
   const listeners = messageListeners.get(event.socketId);
   if (listeners?.size && !pendingMessages.get(event.socketId)?.events.length) { listeners.forEach((listener) => listener(event)); return; }
-  const queue = pendingMessages.get(event.socketId) ?? { events: [], chars: 0 };
-  if (queue.chars + event.text.length > maxQueuedChars) {
+  const queue = pendingMessages.get(event.socketId) ?? { events: [], bytes: 0 };
+  const byteLength = utf8Length(event.text);
+  if (queue.bytes + byteLength > maxQueuedBytes) {
     pendingMessages.delete(event.socketId);
+    activeSockets.delete(event.socketId);
+    activePairingSockets.delete(event.socketId);
     const failure: SocketClose = { socketId: event.socketId, code: 1009, reason: "", clean: false, error: "socket message queue exceeded limit" };
     // Mark closed first so the native close that follows is not a second event; report once the close request settles.
     closed.add(event.socketId);
@@ -124,7 +255,7 @@ native.addListener("onSocketMessage", (event) => {
     void native.closeSocket(event.socketId, 1009, "receive queue exceeded").then(() => report(), (error: unknown) => report(String(error)));
     return;
   }
-  queue.events.push(event); queue.chars += event.text.length;
+  queue.events.push(event); queue.bytes += byteLength;
   pendingMessages.set(event.socketId, queue);
 });
 native.addListener("onSocketClose", (event) => deliverClose(event));
@@ -135,7 +266,9 @@ export function onSocketMessage(id: string, listener: (event: SocketMessage) => 
   listeners.add(listener);
   const queued = pendingMessages.get(id)?.events ?? [];
   pendingMessages.delete(id);
-  queued.forEach(listener);
+  for (const event of queued) {
+    listener(event);
+  }
   flushClose(id);
   return { remove() { listeners.delete(listener); if (!listeners.size) messageListeners.delete(id); } };
 }

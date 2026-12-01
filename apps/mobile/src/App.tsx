@@ -15,7 +15,6 @@ import {
   getStateFromPath,
 } from "@react-navigation/native";
 
-import { useAtomValue } from "@effect/atom-react";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
 import * as Dialog from "./components/ui/Dialog";
@@ -31,7 +30,9 @@ import { mobileKeptSummaryPersistence } from "./features/goat-bot/keptSummaryPer
 import { followKeptPerComputerCatalog } from "./features/goat-bot/useKeptPerComputer";
 import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
-import { environmentShell, shellCachesReadAtom } from "./state/shell";
+import { environmentShell, installHotShellPersistence } from "./state/shell";
+import { readHotShellSnapshotSync } from "./persistence/hot-shell-store";
+import { markInteractive } from "./lib/startupMetrics";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import {
   shouldHandleAppLink,
@@ -52,6 +53,7 @@ import { SubscriptionUsageCoordinator } from "./widgets/SubscriptionUsageCoordin
 import { VoiceInputProvider } from "./features/voice-input/VoiceInputProvider";
 import { GlobalVoiceInputControl } from "./features/voice-input/GlobalVoiceInputControl";
 import {
+  FRAME_ZERO_SPLASH_GUARD_MS,
   launchSplashHomeRowsPending,
   settleLaunchSplashHomeRows,
   splashCanHide,
@@ -121,34 +123,36 @@ const appServiceDisposers = [
   installKeptSummaryPersistence(appAtomRegistry, mobileKeptSummaryPersistence),
   installCloudAccountService(),
   followKeptPerComputerCatalog(appAtomRegistry),
+  installHotShellPersistence(appAtomRegistry),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
   for (const dispose of appServiceDisposers) dispose();
 });
 
-// Cached shells are local reads that end in a fraction of this time; the limit keeps a failed
-// read, or a list that does not lay out, from holding the splash screen.
-const SPLASH_WAIT_MS = 1_500;
+// Defer non-critical widget publishing past Frame-0 first paint.
+const SUBSCRIPTION_USAGE_DEFER_MS = 150;
 
 function SplashScreenCoordinator() {
   const { isReady } = useAppearancePreferences();
-  const shellCachesRead = useAtomValue(shellCachesReadAtom);
+  // Synchronous L1 hot-shell read (0 awaits) warms the cache before first paint.
+  const [hotShellReady] = useState(() => {
+    readHotShellSnapshotSync();
+    return true;
+  });
   const homeRowsPending = useLaunchSplashHomeRowsPending();
   const [waitEnded, setWaitEnded] = useState(false);
   const hidden = useRef(false);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- bounds how long the native splash screen waits for cached shells and their rows
+  // oxlint-disable-next-line goat/react-effect-budget -- short Frame-0 guard (<100ms) so an unmounted list cannot hold the native splash
   useEffect(() => {
-    const timer = setTimeout(() => setWaitEnded(true), SPLASH_WAIT_MS);
+    const timer = setTimeout(() => setWaitEnded(true), FRAME_ZERO_SPLASH_GUARD_MS);
     return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {
     const canHide = splashCanHide({
       preferencesReady: isReady,
-      shellCachesRead,
-      // Home holds the splash in a layout effect of the commit that gives it rows. That can be
-      // this commit, after this render read the store.
+      hotShellReady,
       homeRowsPending: homeRowsPending || launchSplashHomeRowsPending(),
       waitEnded,
     });
@@ -156,9 +160,21 @@ function SplashScreenCoordinator() {
     hidden.current = true;
     settleLaunchSplashHomeRows();
     void SplashScreen.hide();
-  }, [isReady, shellCachesRead, homeRowsPending, waitEnded]);
+  }, [isReady, hotShellReady, homeRowsPending, waitEnded]);
 
   return null;
+}
+
+function DeferredSubscriptionUsageCoordinator() {
+  const [mounted, setMounted] = useState(false);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- defers subscription usage widget work >= 100ms past Frame-0 interactive paint
+  useEffect(() => {
+    const timer = setTimeout(() => setMounted(true), SUBSCRIPTION_USAGE_DEFER_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  return mounted ? <SubscriptionUsageCoordinator /> : null;
 }
 
 export default function App() {
@@ -197,7 +213,7 @@ function AppContent() {
   return (
     <>
       <SplashScreenCoordinator />
-      <SubscriptionUsageCoordinator />
+      <DeferredSubscriptionUsageCoordinator />
       <GestureHandlerRootView className="flex-1">
         <KeyboardProvider statusBarTranslucent>
           <SafeAreaProvider>
@@ -214,8 +230,10 @@ function AppContent() {
                         const state = navigationRef.getRootState();
                         recordWorkspaceSelections(state);
                         // A launch that opens another route has no Home rows for the splash to wait for.
-                        if (state && state.routes[state.index]?.name !== "Home")
+                        if (state && state.routes[state.index]?.name !== "Home") {
                           settleLaunchSplashHomeRows();
+                          markInteractive({ source: "navigation-ready-non-home" });
+                        }
                         if (state) {
                           pruneNewTaskFlowStates(state);
                           pruneNewTaskBranchCheckouts(state);
@@ -225,8 +243,9 @@ function AppContent() {
                       onStateChange={(state) => {
                         recordWorkspaceSelections(state);
                         // A launch that opens another route has no Home rows for the splash to wait for.
-                        if (state && state.routes[state.index]?.name !== "Home")
+                        if (state && state.routes[state.index]?.name !== "Home") {
                           settleLaunchSplashHomeRows();
+                        }
                         if (state) {
                           pruneNewTaskFlowStates(state);
                           pruneNewTaskBranchCheckouts(state);

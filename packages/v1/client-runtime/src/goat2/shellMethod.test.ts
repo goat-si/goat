@@ -20,7 +20,13 @@ import * as Loader from "../state/shellSnapshotHttp.ts";
 import { makeEnvironmentShellState } from "../state/shell.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeGoat2Wire } from "./wire.ts";
-import { CARD_UPDATE_BATCH_MS, createGoat2ShellCursorStore, subscribeGoat2Shell } from "./shellMethod.ts";
+import {
+  CARD_UPDATE_BATCH_MS,
+  createGoat2ShellCursorStore,
+  decodeRemoteMachineThreadId,
+  encodeRemoteMachineThreadId,
+  subscribeGoat2Shell,
+} from "./shellMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 
 const at = "2026-11-01T00:00:00Z";
@@ -465,5 +471,206 @@ describe("GOAT 2 shell stream", () => {
     );
     expect(host2.sent.find((f) => f.type === "subscribe_cards")).toMatchObject({ after: { epoch: "ep-1", cardSeq: 2 } });
     expect(resumed[0]).toMatchObject({ kind: "snapshot", snapshot: { threads: [expect.objectContaining({ id: "one", title: "Before CaughtUp" })] } });
+  });
+
+  it("defaults to includeRemote: false, scopes remote cards under machine.nodeId when opted in, and only sends persisted after with matching baseline", async () => {
+    const remoteMachine = { nodeId: "remote-1", name: "Mac Studio" };
+
+    // 1. Default includeRemote: false ignores remote cards and sends after: null on cold start even when loadCursor has a saved cursor!
+    const persistedCursor: import("@goat2/contracts-rs").CardCursor = {
+      epoch: "ep-hub",
+      cardSeq: 10,
+      remotes: [{ nodeId: "remote-1", epoch: "ep-r1", cardSeq: 4 }],
+    };
+    const allLocalCards = [
+      { ...card("local-1"), cardSeq: 5 },
+      { ...card("shared-id"), title: "Local Shared", cardSeq: 10 },
+      { ...card("local-2"), cardSeq: 11 },
+    ];
+    const allRemoteCards = [
+      { ...card("shared-id"), title: "Remote Shared", machine: remoteMachine, cardSeq: 4 },
+      { ...card("remote-thread-1"), machine: remoteMachine, cardSeq: 5 },
+    ];
+    const realisticSubscribeCards = (
+      frame: Extract<import("./frames.ts").ClientFrame, { type: "subscribe_cards" }>,
+    ) => {
+      const localAfter = frame.after?.cardSeq ?? 0;
+      const remoteAfter = frame.after?.remotes?.find((r) => r.nodeId === "remote-1")?.cardSeq ?? 0;
+      const out: Array<Record<string, unknown>> = [];
+      for (const c of allLocalCards) {
+        if (c.cardSeq > localAfter) out.push({ type: "card_changed", card: c });
+      }
+      if (frame.includeRemote) {
+        for (const c of allRemoteCards) {
+          if (c.cardSeq > remoteAfter) out.push({ type: "card_changed", card: c });
+        }
+      }
+      out.push({
+        type: "cards_caught_up",
+        cursor: {
+          epoch: "ep-hub",
+          cardSeq: 11,
+          ...(frame.includeRemote
+            ? { remotes: [{ nodeId: "remote-1", epoch: "ep-r1", cardSeq: 5 }] }
+            : {}),
+        },
+      });
+      return out as never;
+    };
+
+    const coldStore = createGoat2ShellCursorStore();
+    const coldHost = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: realisticSubscribeCards,
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const coldOutcome = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(coldHost.socket);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Shell(wire, {}, {
+                  cursorStore: coldStore,
+                  loadCursor: async () => persistedCursor,
+                }),
+                2,
+              ),
+            ),
+          );
+          return { sub: coldHost.sent.find((f) => f.type === "subscribe_cards"), items };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    // Default is includeRemote: false AND cold start without baseline sends after: null -> full snapshot!
+    expect(coldOutcome.sub).toMatchObject({
+      type: "subscribe_cards",
+      includeRemote: false,
+      after: null,
+    });
+    const coldSnap = coldOutcome.items[0];
+    expect(coldSnap?.kind).toBe("snapshot");
+    if (coldSnap?.kind === "snapshot") {
+      expect(coldSnap.snapshot.threads.map((t) => t.id).sort()).toEqual(["local-1", "local-2", "shared-id"]);
+    }
+
+    // 2. Explicit includeRemote: true + restored matching initialCards baseline sends after: persistedCursor,
+    //    merges ONLY deltas from host without losing prior cards, and tags remote cards with machine.nodeId!
+    const muxStore = createGoat2ShellCursorStore();
+    const persistedCursors: Array<import("@goat2/contracts-rs").CardCursor | null> = [];
+    const muxHost = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: realisticSubscribeCards,
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+
+    const outcome = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(muxHost.socket);
+          const q = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Shell(
+                wire,
+                {},
+                {
+                  cursorStore: muxStore,
+                  cardUpdateBatchMs: 20,
+                  includeRemote: true,
+                  initialCards: {
+                    cursor: persistedCursor,
+                    cards: [allLocalCards[0]!, allLocalCards[1]!, allRemoteCards[0]!],
+                  },
+                  loadCursor: async () => persistedCursor,
+                  saveCursor: (_envId, cursor) => {
+                    persistedCursors.push(cursor);
+                  },
+                },
+              ),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          const initial = yield* Queue.take(q);
+          yield* Queue.take(q); // synchronized
+          const sub = muxHost.sent.find((f) => f.type === "subscribe_cards");
+          if (!sub || sub.type !== "subscribe_cards") throw new Error("missing subscribe_cards");
+
+          // Machine-scoped reset removes ONLY remote-1 cards and keeps local cards (including local "shared-id") alive!
+          muxHost.push({
+            type: "cards_reset",
+            subId: sub.subId,
+            machine: remoteMachine,
+            reason: "epoch_changed",
+            epoch: "ep-r1-new",
+          });
+          const resetItems = [yield* Queue.take(q), yield* Queue.take(q), yield* Queue.take(q)];
+
+          // Remote card_changed arrives on the same Home/Hub socket and emits scoped under remote-1.
+          muxHost.push({
+            type: "card_changed",
+            subId: sub.subId,
+            card: { ...card("remote-thread-2"), machine: remoteMachine, title: "Remote Fresh", cardSeq: 1 },
+          });
+          const remoteFolderAdded = yield* Queue.take(q);
+          const remoteAdded = yield* Queue.take(q);
+
+          yield* Fiber.interrupt(fiber);
+          return { sub, initial, resetItems, remoteFolderAdded, remoteAdded };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    const remoteSharedId = encodeRemoteMachineThreadId("remote-1", "shared-id");
+    const remoteThread1Id = encodeRemoteMachineThreadId("remote-1", "remote-thread-1");
+    const remoteThread2Id = encodeRemoteMachineThreadId("remote-1", "remote-thread-2");
+    expect(decodeRemoteMachineThreadId(remoteThread2Id)).toEqual({
+      nodeId: "remote-1",
+      threadId: "remote-thread-2",
+    });
+    expect(outcome.sub).toMatchObject({
+      type: "subscribe_cards",
+      includeRemote: true,
+      after: persistedCursor,
+    });
+    // Baseline (local-1, local shared-id, remote shared-id) + deltas (local-2, remote-thread-1) ALL present!
+    expect(outcome.initial).toMatchObject({
+      kind: "snapshot",
+      snapshot: {
+        threads: expect.arrayContaining([
+          expect.objectContaining({ id: "local-1" }),
+          expect.objectContaining({ id: "local-2" }),
+          expect.objectContaining({ id: "shared-id", title: "Local Shared" }),
+          expect.objectContaining({ id: remoteSharedId, title: "Remote Shared" }),
+          expect.objectContaining({ id: remoteThread1Id }),
+        ]),
+      },
+    });
+    // Machine-scoped reset removed ONLY remote-1 threads and remote-1's synthetic folder (local shared-id untouched).
+    expect(outcome.resetItems).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "thread.removed", threadId: remoteSharedId }),
+        expect.objectContaining({ kind: "thread.removed", threadId: remoteThread1Id }),
+        expect.objectContaining({ kind: "project.removed", projectId: "goat2-folder:remote:remote-1:/repo" }),
+      ]),
+    );
+    expect(outcome.remoteFolderAdded).toMatchObject({
+      kind: "project.updated",
+      project: { id: "goat2-folder:remote:remote-1:/repo" },
+    });
+    expect(outcome.remoteAdded).toMatchObject({
+      kind: "thread.updated",
+      thread: { id: remoteThread2Id, title: "Remote Fresh", projectId: "goat2-folder:remote:remote-1:/repo" },
+    });
+    expect(persistedCursors.at(-1)).toEqual({
+      epoch: "ep-hub",
+      cardSeq: 11,
+      remotes: [{ nodeId: "remote-1", epoch: "ep-r1", cardSeq: 5 }],
+    });
   });
 });

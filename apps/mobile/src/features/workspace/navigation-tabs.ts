@@ -17,7 +17,7 @@ export const WORKSPACE_TAB_LABELS: Readonly<Record<NavigationTab, string>> = {
 };
 
 export const NAVIGATION_TAB_ICONS = {
-  bots: "sparkles",
+  bots: "bubble.left.and.bubble.right",
   threads: "text.alignleft",
   inbox: "tray",
   library: "square.grid.2x2",

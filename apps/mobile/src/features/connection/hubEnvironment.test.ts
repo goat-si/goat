@@ -27,8 +27,13 @@ vi.mock("expo-secure-store", () => ({
 }));
 
 import * as MobileSecureStorage from "../../persistence/mobile-secure-storage";
+import type { HotShellKvStore } from "../../persistence/hot-shell-store";
 import * as ConnectionStorage from "../../connection/storage";
-import { CONNECTION_CATALOG_KEY, LEGACY_CONNECTIONS_KEY } from "../../connection/catalog-store";
+import {
+  CATALOG_METADATA_KEY,
+  CONNECTION_CATALOG_KEY,
+  LEGACY_CONNECTIONS_KEY,
+} from "../../connection/catalog-store";
 import {
   loadHubEnvironmentId,
   rememberHubEnvironment,
@@ -57,6 +62,7 @@ function registration(environmentId: EnvironmentId) {
 function makeStorage(document = EMPTY_CONNECTION_CATALOG_DOCUMENT) {
   const schema = Schema.fromJsonString(ConnectionCatalogDocument);
   const values = new Map([[CONNECTION_CATALOG_KEY, Schema.encodeSync(schema)(document)]]);
+  const localValues = new Map<string, string>();
   let failWrites = false;
   const storage = MobileSecureStorage.MobileSecureStorage.of({
     getItem: (key) => Effect.sync(() => values.get(key) ?? null),
@@ -76,16 +82,39 @@ function makeStorage(document = EMPTY_CONNECTION_CATALOG_DOCUMENT) {
         values.delete(key);
       }),
   });
+  const localStore: HotShellKvStore = {
+    getStringSync: (key) => localValues.get(key) ?? null,
+    setStringSync: (key, value) => {
+      if (failWrites) {
+        throw new Error("local storage unavailable");
+      }
+      localValues.set(key, value);
+    },
+    deleteKeySync: (key) => {
+      localValues.delete(key);
+    },
+    clearAllSync: () => {
+      localValues.clear();
+    },
+  };
   return {
     values,
+    localValues,
     failWrites: () => {
       failWrites = true;
     },
     build: () =>
-      Layer.build(ConnectionStorage.layer).pipe(
+      Layer.build(ConnectionStorage.makeLayer({ localStore })).pipe(
         Effect.provideService(MobileSecureStorage.MobileSecureStorage, storage),
       ),
-    read: () => Schema.decodeSync(schema)(values.get(CONNECTION_CATALOG_KEY)!),
+    read: () => {
+      const localRaw = localValues.get(CATALOG_METADATA_KEY);
+      if (localRaw !== undefined) {
+        const envelope = JSON.parse(localRaw) as { readonly metadataDocumentRaw: string };
+        return Schema.decodeSync(schema)(envelope.metadataDocumentRaw);
+      }
+      return Schema.decodeSync(schema)(values.get(CONNECTION_CATALOG_KEY)!);
+    },
   };
 }
 
@@ -192,7 +221,7 @@ describe("catalog-backed hub identity", () => {
         const entry = registration(a);
         yield* registrations.register(entry, [entry.target]);
         yield* rememberHubEnvironment({ intent: "hub", pairedEnvironmentId: a });
-        const saved = memory.values.get(CONNECTION_CATALOG_KEY);
+        const saved = memory.localValues.get(CATALOG_METADATA_KEY);
         memory.failWrites();
         const error = yield* rememberHubEnvironment({
           intent: "change-hub",
@@ -200,7 +229,7 @@ describe("catalog-backed hub identity", () => {
         }).pipe(Effect.flip);
         expect(error._tag).toBe("ConnectionTransientError");
         expect(yield* loadHubEnvironmentId()).toBe(a);
-        expect(memory.values.get(CONNECTION_CATALOG_KEY)).toBe(saved);
+        expect(memory.localValues.get(CATALOG_METADATA_KEY)).toBe(saved);
         expect(memory.read().targets.map((target) => target.environmentId)).toEqual([a]);
       }).pipe(Effect.provide(context));
     }).pipe(Effect.scoped),
@@ -214,10 +243,10 @@ describe("catalog-backed hub identity", () => {
         const context = yield* memory.build();
         yield* Effect.gen(function* () {
           yield* rememberHubEnvironment({ intent: "hub", pairedEnvironmentId: a });
-          const before = memory.values.get(CONNECTION_CATALOG_KEY);
+          const before = memory.localValues.get(CATALOG_METADATA_KEY);
           yield* rememberHubEnvironment({ intent, pairedEnvironmentId: b });
           expect(yield* loadHubEnvironmentId()).toBe(a);
-          expect(memory.values.get(CONNECTION_CATALOG_KEY)).toBe(before);
+          expect(memory.localValues.get(CATALOG_METADATA_KEY)).toBe(before);
         }).pipe(Effect.provide(context));
       }).pipe(Effect.scoped),
   );

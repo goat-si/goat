@@ -14,9 +14,12 @@ import { cn } from "../../lib/cn";
 export type AppTextProps = RNTextProps & {
   readonly className?: string;
   readonly textRole?: keyof typeof MOBILE_TEXT_CLASSES;
+  readonly tabular?: boolean;
 };
 
-export function AppText({ className, textRole, ...props }: AppTextProps) {
+const TABULAR_NUMS_STYLE = { fontVariant: ["tabular-nums"] } as const;
+
+export function AppText({ className, textRole, tabular, style, ...props }: AppTextProps) {
   return (
     <RNText
       className={cn(
@@ -25,6 +28,7 @@ export function AppText({ className, textRole, ...props }: AppTextProps) {
         className,
       )}
       selectionColorClassName={Platform.OS === "android" ? "accent-focus/32" : undefined}
+      style={tabular ? [TABULAR_NUMS_STYLE, style] : style}
       {...props}
     />
   );

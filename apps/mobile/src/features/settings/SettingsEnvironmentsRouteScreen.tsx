@@ -16,6 +16,14 @@ import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
 import { LocalEnvironmentList } from "../connection/LocalEnvironmentList";
 import { PullRequestRoutingSettings } from "../connection/PullRequestRoutingSettings";
 import { splitEnvironmentSections } from "../connection/environmentSections";
+import {
+  computeFleetCounts,
+  togglePinFleetMachine,
+  useFleetUiState,
+} from "../fleet/fleetModel";
+import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
+import { MachinePill } from "../fleet/MachinePill";
+import { useFleetMachines } from "../fleet/useFleetMachines";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { selectHubEnvironmentId } from "../connection/hubEnvironment";
@@ -68,7 +76,20 @@ export function SettingsEnvironmentsRouteScreen() {
     "relay environment refresh",
   );
   const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
+  const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
+  const fleetUi = useFleetUiState();
   const cloudRefreshPendingRef = useRef(false);
+  const fleetMachines = useFleetMachines({
+    environments: localEnvironments.map((environment) => ({
+      environmentId: environment.environmentId,
+      label: environment.environmentLabel,
+      connectionState: environment.connectionState,
+      isEnabled: environment.isEnabled,
+      displayUrl: environment.displayUrl,
+    })),
+  });
+  const fleetCounts = computeFleetCounts(fleetMachines);
+  const onlineLocalCount = fleetCounts.online;
   async function refreshCloudEnvironments() {
     if (!relaySession || cloudRefreshPendingRef.current) return;
     cloudRefreshPendingRef.current = true;
@@ -211,6 +232,20 @@ export function SettingsEnvironmentsRouteScreen() {
             />
           ) : null}
         </View>
+        {localEnvironments.length > 1 ? (
+          <View className="mb-3 flex-row items-center justify-between gap-2 px-1">
+            <MachinePill
+              machineName={hub?.environmentLabel ?? null}
+              onlineCount={onlineLocalCount}
+              totalCount={fleetMachines.length}
+              needsYouCount={fleetCounts.needsYou}
+              onPress={() => setFleetSheetOpen(true)}
+            />
+            <Text tabular className="text-xs text-foreground-muted">
+              {`${onlineLocalCount}/${fleetMachines.length} online`}
+            </Text>
+          </View>
+        ) : null}
         {localEnvironments.length > 0 ? (
           <LocalEnvironmentList
             environments={localEnvironments}
@@ -256,6 +291,19 @@ export function SettingsEnvironmentsRouteScreen() {
         </View>
         <PullRequestRoutingSettings />
       </ScrollView>
+      <FleetSwitcherSheet
+        open={fleetSheetOpen}
+        machines={fleetMachines}
+        selectedEnvironmentId={hubEnvironmentId}
+        pinnedIds={fleetUi.pinnedIds}
+        recentIds={fleetUi.recentIds}
+        onClose={() => setFleetSheetOpen(false)}
+        onSelectMachine={(environmentId) => {
+          if (environmentId !== null) openEnvironment(environmentId);
+        }}
+        onTogglePin={togglePinFleetMachine}
+        onPairMachine={() => navigation.navigate("SettingsEnvironmentNew")}
+      />
     </SettingsScreen>
   );
 }

@@ -1,0 +1,270 @@
+import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type SupervisorConnectionState,
+} from "@goat/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@goat/client-runtime/state/connections";
+import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "@goat/client-runtime/state/shell";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ShellSnapshot,
+} from "@goat/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  focusMobileMachine: vi.fn(),
+  setMobileHomeEnvironment: vi.fn(),
+  catalogAtom: null as Atom.Writable<EnvironmentCatalogState> | null,
+  shellStateAtoms: new Map<EnvironmentId, Atom.Writable<EnvironmentShellState>>(),
+  connStateAtoms: new Map<
+    EnvironmentId,
+    Atom.Writable<AsyncResult.AsyncResult<SupervisorConnectionState, never>>
+  >(),
+}));
+
+vi.mock("../connection/runtime", () => ({
+  connectionAtomRuntime: {},
+  focusMobileMachine: mocks.focusMobileMachine,
+  setMobileHomeEnvironment: mocks.setMobileHomeEnvironment,
+}));
+
+vi.mock("@goat/client-runtime/state/shell", async () => {
+  const actual = await vi.importActual<typeof import("@goat/client-runtime/state/shell")>(
+    "@goat/client-runtime/state/shell",
+  );
+  return {
+    ...actual,
+    createShellEnvironmentAtoms: () => ({}),
+    createEnvironmentShellAtoms: () => ({
+      stateAtom: () => Atom.make(AsyncResult.success(actual.EMPTY_SHELL_STATE)),
+      stateValueAtom: (environmentId: EnvironmentId) => {
+        let atom = mocks.shellStateAtoms.get(environmentId);
+        if (!atom) {
+          atom = Atom.make<EnvironmentShellState>(actual.EMPTY_SHELL_STATE);
+          mocks.shellStateAtoms.set(environmentId, atom);
+        }
+        return atom;
+      },
+    }),
+    createEnvironmentSnapshotAtom: () => () => Atom.make(null),
+  };
+});
+
+vi.mock("../connection/catalog", () => ({
+  environmentCatalog: {
+    get catalogValueAtom() {
+      if (!mocks.catalogAtom) {
+        mocks.catalogAtom = Atom.make<EnvironmentCatalogState>({
+          isReady: true,
+          entries: new Map(),
+        });
+      }
+      return mocks.catalogAtom;
+    },
+    stateAtom: (environmentId: EnvironmentId) => {
+      let atom = mocks.connStateAtoms.get(environmentId);
+      if (!atom) {
+        atom = Atom.make<AsyncResult.AsyncResult<SupervisorConnectionState, never>>(
+          AsyncResult.success(AVAILABLE_CONNECTION_STATE),
+        );
+        mocks.connStateAtoms.set(environmentId, atom);
+      }
+      return atom;
+    },
+  },
+}));
+
+vi.mock("./use-composer-drafts", () => ({
+  composerDraftsAtom: Atom.make<Record<string, { readonly text: string }>>({}),
+  composerDraftsLoadedAtom: Atom.make(true),
+}));
+
+vi.mock("./thread-outbox", () => ({
+  threadOutboxManager: {
+    queuedMessagesByThreadKeyAtom: Atom.make<Record<string, ReadonlyArray<unknown>>>({}),
+  },
+}));
+
+import {
+  HOT_SHELL_MAX_BYTES,
+  readHotShellSnapshotSync,
+  resetHotShellStoreForTests,
+} from "../persistence/hot-shell-store";
+import {
+  hotShellSnapshotAtom,
+  installHotShellPersistence,
+  persistHotShellSnapshot,
+  refreshHotShellSnapshotAtom,
+  setFocusedMachine,
+} from "./shell";
+
+const NOW = DateTime.makeUnsafe("2026-11-10T12:00:00.000Z");
+
+function makeShellSnapshot(
+  environmentId: EnvironmentId,
+  seq: number,
+  waiting: boolean,
+): OrchestrationV2ShellSnapshot {
+  const threadId = ThreadId.make(`thread-${environmentId}-${seq}`);
+  return {
+    schemaVersion: 1,
+    snapshotSequence: seq,
+    projects: [],
+    threads: [
+      {
+        id: threadId,
+        projectId: ProjectId.make("project-1"),
+        title: `Task ${seq} on ${environmentId}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: {
+          rootThreadId: threadId,
+          parentThreadId: null,
+          relationshipToParent: null,
+        },
+        forkedFrom: null,
+        createdBy: "user",
+        creationSource: "mobile",
+        latestRunId: null,
+        activeRunId: null,
+        status: "idle",
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: {
+          id: "msg-1" as never,
+          role: "assistant",
+          text: "Ready for review",
+          updatedAt: NOW,
+        },
+        latestUserMessageAt: NOW,
+        hasActionableProposedPlan: waiting,
+        itemCount: 1,
+        visibleItemCount: 1,
+        createdAt: NOW,
+        updatedAt: NOW,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+    ],
+    archivedThreads: [],
+  };
+}
+
+describe("shell L1 hot-shell persistence and focus propagation", () => {
+  beforeEach(() => {
+    mocks.focusMobileMachine.mockReset();
+    mocks.shellStateAtoms.clear();
+    mocks.connStateAtoms.clear();
+    mocks.catalogAtom = Atom.make<EnvironmentCatalogState>({ isReady: true, entries: new Map() });
+    resetHotShellStoreForTests();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("writes compact L1 hot-shell snapshots via installHotShellPersistence and updates hotShellSnapshotAtom", () => {
+    vi.useFakeTimers();
+    const registry = AtomRegistry.make();
+    const envA = EnvironmentId.make("machine-a");
+    const envB = EnvironmentId.make("machine-b");
+
+    const catalogEntries = new Map([
+      [
+        envA,
+        {
+          target: new PrimaryConnectionTarget({
+            environmentId: envA,
+            label: "Mac Studio",
+            httpBaseUrl: "https://a.example.test",
+            wsBaseUrl: "wss://a.example.test",
+          }),
+          enabled: true,
+          profile: Option.none(),
+        },
+      ],
+      [
+        envB,
+        {
+          target: new PrimaryConnectionTarget({
+            environmentId: envB,
+            label: "GPU Box",
+            httpBaseUrl: "https://b.example.test",
+            wsBaseUrl: "wss://b.example.test",
+          }),
+          enabled: true,
+          profile: Option.none(),
+        },
+      ],
+    ]);
+
+    let nowMs = 1_700_000_000_000;
+    const dispose = installHotShellPersistence(registry, {
+      throttleMs: 500,
+      now: () => nowMs,
+    });
+
+    try {
+      registry.set(mocks.catalogAtom!, { isReady: true, entries: catalogEntries });
+      setFocusedMachine(registry, envA);
+
+      // Update shell for machine-a.
+      const shellA = mocks.shellStateAtoms.get(envA)!;
+      registry.set(shellA, {
+        ...EMPTY_SHELL_STATE,
+        status: "live",
+        snapshot: Option.some(makeShellSnapshot(envA, 12, true)),
+      });
+
+      // Advance past throttle window to flush trailing write.
+      nowMs += 600;
+      vi.advanceTimersByTime(600);
+
+      const persisted = readHotShellSnapshotSync();
+      expect(persisted).not.toBeNull();
+      expect(persisted?.activeMachineId).toBe(envA);
+      expect(persisted?.machines).toHaveLength(2);
+      expect(persisted?.cursors[envA]).toBe("12");
+      expect(persisted?.inboxCounts.needsYou).toBe(1);
+      expect(persisted?.cards[0]?.status).toBe("waiting");
+      expect(registry.get(hotShellSnapshotAtom)).toEqual(persisted);
+
+      // Direct persistHotShellSnapshot stays within 256 KiB budget.
+      const directResult = persistHotShellSnapshot(registry, { now: () => nowMs });
+      expect(directResult).not.toBeNull();
+      expect(directResult!.bytes).toBeLessThanOrEqual(HOT_SHELL_MAX_BYTES);
+
+      // refreshHotShellSnapshotAtom reflects synchronous L1 storage.
+      expect(refreshHotShellSnapshotAtom(registry)).toEqual(directResult!.snapshot);
+
+      // Focusing machine propagates both machine ref and environmentId to focusMobileMachine without circular imports.
+      expect(mocks.focusMobileMachine).toHaveBeenCalledWith(
+        {
+          nodeId: String(envA),
+          name: String(envA),
+        },
+        envA,
+      );
+      expect(mocks.setMobileHomeEnvironment).toHaveBeenCalledWith(envA, null);
+    } finally {
+      dispose();
+      registry.dispose();
+    }
+  });
+});

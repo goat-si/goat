@@ -1,5 +1,7 @@
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  ProjectId,
+  ThreadId,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
   type OrchestrationV2GetTurnItemInput,
@@ -10,8 +12,8 @@ import {
   type OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
-import type { CardCursor, DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
-import { Cause, Effect, Exit, Queue, Stream } from "effect";
+import type { CardCursor, DecisionItem, MachineRef, Project, ThreadCard } from "@goat2/contracts-rs";
+import { Cause, DateTime, Effect, Exit, Queue, Stream } from "effect";
 import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thread } from "./commandMethod.ts";
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
@@ -45,9 +47,29 @@ export interface Goat2ShellCursorStore {
   readonly clear: () => void;
 }
 
+export interface Goat2ShellCursorPersistence {
+  readonly loadCursor: (
+    environmentId: string,
+  ) => CardCursor | null | undefined | Promise<CardCursor | null | undefined>;
+  readonly saveCursor: (environmentId: string, cursor: CardCursor | null) => void | Promise<void>;
+}
+
+export interface Goat2ShellBaseline {
+  readonly cursor: CardCursor;
+  readonly cards: ReadonlyMap<string, ThreadCard> | ReadonlyArray<ThreadCard>;
+  readonly realProjects?:
+    | ReadonlyMap<string, OrchestrationProjectShell>
+    | ReadonlyArray<OrchestrationProjectShell>;
+  readonly inbox?: ReadonlyArray<DecisionItem>;
+}
+
 export interface SubscribeGoat2ShellOptions {
   readonly cursorStore?: Goat2ShellCursorStore;
   readonly cardUpdateBatchMs?: number;
+  readonly includeRemote?: boolean;
+  readonly initialCards?: Goat2ShellBaseline;
+  readonly loadCursor?: Goat2ShellCursorPersistence["loadCursor"];
+  readonly saveCursor?: Goat2ShellCursorPersistence["saveCursor"];
 }
 
 export function createGoat2ShellCursorStore(): Goat2ShellCursorStore {
@@ -61,12 +83,154 @@ export function createGoat2ShellCursorStore(): Goat2ShellCursorStore {
 }
 
 const defaultShellCursorStore = createGoat2ShellCursorStore();
+let defaultShellCursorPersistence: Goat2ShellCursorPersistence | null = null;
 
-const dockOf = (inbox: readonly DecisionItem[]) => {
+export function setDefaultGoat2ShellCursorPersistence(
+  persistence: Goat2ShellCursorPersistence | null,
+): void {
+  defaultShellCursorPersistence = persistence;
+}
+
+export const REMOTE_MACHINE_ID_PREFIX = "goat2-remote:";
+
+export function encodeRemoteMachineThreadId(nodeId: string, threadId: string): string {
+  return `${REMOTE_MACHINE_ID_PREFIX}${encodeURIComponent(nodeId)}:${threadId}`;
+}
+
+export function decodeRemoteMachineThreadId(
+  id: string,
+): { readonly nodeId: string; readonly threadId: string } | null {
+  if (!id.startsWith(REMOTE_MACHINE_ID_PREFIX)) return null;
+  const rest = id.slice(REMOTE_MACHINE_ID_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  try {
+    const nodeId = decodeURIComponent(rest.slice(0, sep));
+    const threadId = rest.slice(sep + 1);
+    return nodeId.length > 0 && threadId.length > 0 ? { nodeId, threadId } : null;
+  } catch {
+    return null;
+  }
+}
+
+const remoteFolderProjectIdOf = (card: ThreadCard): string | null => {
+  if (!card.machine) return folderProjectIdOf(card);
+  return card.projectId === null
+    ? `goat2-folder:remote:${encodeURIComponent(card.machine.nodeId)}:${card.engine.cwd || ""}`
+    : null;
+};
+
+const cardStoreKey = (threadId: string, machine?: MachineRef | null): string =>
+  machine ? `${machine.nodeId}\0${threadId}` : threadId;
+
+const projectCard = (
+  card: ThreadCard,
+  byKey: ReadonlyMap<string, ThreadCard>,
+  inbox: readonly DecisionItem[],
+): OrchestrationV2ThreadShell | null => {
+  if (!card.machine) return projectThreadShell(card, byKey, inbox);
+  const { machine, ...localView } = card;
+  const scopedById = new Map<string, ThreadCard>();
+  for (const candidate of byKey.values()) {
+    if (candidate.machine?.nodeId === machine.nodeId) {
+      const { machine: _candidateMachine, ...candidateLocal } = candidate;
+      scopedById.set(candidate.id, candidateLocal);
+    }
+  }
+  const scopedInbox: Array<DecisionItem> = [];
+  for (const item of inbox) {
+    if (item.machine?.nodeId === machine.nodeId) {
+      const { machine: _itemMachine, ...itemLocal } = item;
+      scopedInbox.push(itemLocal);
+    }
+  }
+  const projected = projectThreadShell(localView, scopedById, scopedInbox);
+  if (projected === null) return null;
+  const scopedThreadId = ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, projected.id));
+  const remoteFolderId = remoteFolderProjectIdOf(card);
+  const scopedProjectId = ProjectId.make(
+    remoteFolderId ?? `${REMOTE_MACHINE_ID_PREFIX}${encodeURIComponent(machine.nodeId)}:${projected.projectId}`,
+  );
+  return {
+    ...projected,
+    id: scopedThreadId,
+    projectId: scopedProjectId,
+    lineage: {
+      ...projected.lineage,
+      parentThreadId:
+        projected.lineage.parentThreadId !== null
+          ? ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, projected.lineage.parentThreadId))
+          : null,
+      rootThreadId: ThreadId.make(
+        encodeRemoteMachineThreadId(machine.nodeId, projected.lineage.rootThreadId),
+      ),
+    },
+  };
+};
+
+const dockOf = (inbox: readonly DecisionItem[], includeRemote: boolean) => {
   const docks = new Map<string, string>();
-  for (const item of inbox) if (!item.machine && item.status === "open" && item.dock?.requestId) docks.set(item.dock.threadId, item.dock.requestId);
+  for (const item of inbox) {
+    if (!includeRemote && item.machine) continue;
+    if (item.status === "open" && item.dock?.requestId) {
+      docks.set(cardStoreKey(item.dock.threadId, item.machine), item.dock.requestId);
+    }
+  }
   return docks;
 };
+
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (DateTime.isDateTime(a) && DateTime.isDateTime(b)) {
+    return DateTime.toEpochMillis(a) === DateTime.toEpochMillis(b);
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!valuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+    if (!valuesEqual(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+function projectShellEquals(
+  a: OrchestrationProjectShell | undefined,
+  b: OrchestrationProjectShell | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.hasCustomTitle === b.hasCustomTitle &&
+    a.workspaceRoot === b.workspaceRoot &&
+    a.defaultThreadEnvMode === b.defaultThreadEnvMode &&
+    a.autoPull === b.autoPull &&
+    a.faviconPath === b.faviconPath &&
+    valuesEqual(a.createdAt, b.createdAt) &&
+    valuesEqual(a.updatedAt, b.updatedAt) &&
+    valuesEqual(a.pinnedAt, b.pinnedAt) &&
+    valuesEqual(a.archivedAt, b.archivedAt) &&
+    valuesEqual(a.defaultModelSelection, b.defaultModelSelection) &&
+    valuesEqual(a.repositoryIdentity, b.repositoryIdentity) &&
+    valuesEqual(a.projectIcon, b.projectIcon) &&
+    valuesEqual(a.scripts, b.scripts)
+  );
+}
+
+const isPromiseLike = <T>(value: unknown): value is PromiseLike<T> =>
+  value !== null && (typeof value === "object" || typeof value === "function") && "then" in value && typeof (value as { then?: unknown }).then === "function";
 
 /**
  * v1 subscribeShell over GOAT 2 cards.
@@ -86,6 +250,9 @@ export function subscribeGoat2Shell(
         const envId = hello.environmentId;
         const cursorStore = options?.cursorStore ?? defaultShellCursorStore;
         const batchMs = Math.max(0, options?.cardUpdateBatchMs ?? CARD_UPDATE_BATCH_MS);
+        const includeRemote = options?.includeRemote ?? false;
+        const loadCursorHook = options?.loadCursor ?? defaultShellCursorPersistence?.loadCursor;
+        const saveCursorHook = options?.saveCursor ?? defaultShellCursorPersistence?.saveCursor;
 
         const saved = cursorStore.get(envId);
         const exactResume =
@@ -102,20 +269,69 @@ export function subscribeGoat2Shell(
         if (transportReconnectResume && saved !== undefined) {
           saved.disconnectedUnexpectedly = false;
         }
-        const subscribeAfter: CardCursor | null = resumingWire && saved !== undefined ? saved.cursor : null;
+        let persistedCursor: CardCursor | null = null;
+        if (!resumingWire && options?.initialCards !== undefined && loadCursorHook !== undefined) {
+          persistedCursor = yield* Effect.tryPromise({
+            try: async () => {
+              const loaded = loadCursorHook(envId);
+              return (isPromiseLike<CardCursor | null | undefined>(loaded) ? await loaded : loaded) ?? null;
+            },
+            catch: () => null,
+          }).pipe(Effect.orElseSucceed(() => null));
+        }
+        const restoredBaseline =
+          !resumingWire &&
+          options?.initialCards !== undefined &&
+          (persistedCursor === null || valuesEqual(persistedCursor, options.initialCards.cursor))
+            ? options.initialCards
+            : undefined;
+        // NEVER send a persisted cursor on cold start without a matching baseline card set:
+        // a real host replays only deltas after `after`, which would wipe prior cards.
+        const subscribeAfter: CardCursor | null =
+          resumingWire && saved !== undefined
+            ? saved.cursor
+            : restoredBaseline !== undefined
+              ? restoredBaseline.cursor
+              : null;
 
-        const cards = new Map<string, ThreadCard>(resumingWire && saved !== undefined ? saved.cards : undefined);
+        const cards = new Map<string, ThreadCard>();
+        if (resumingWire && saved !== undefined) {
+          for (const [key, savedCard] of saved.cards) {
+            if (!includeRemote && savedCard.machine) continue;
+            cards.set(key, savedCard);
+          }
+        } else if (restoredBaseline !== undefined) {
+          const restoredEntries = Array.isArray(restoredBaseline.cards)
+            ? restoredBaseline.cards
+            : (restoredBaseline.cards as ReadonlyMap<string, ThreadCard>).values();
+          for (const restoredCard of restoredEntries) {
+            if (!includeRemote && restoredCard.machine) continue;
+            cards.set(cardStoreKey(restoredCard.id, restoredCard.machine), restoredCard);
+          }
+        }
         const shells = new Map<string, OrchestrationV2ThreadShell>();
         const folders = new Map<string, Map<string, ThreadCard>>();
         const cardFolder = new Map<string, string>();
         const folderShells = new Map<string, OrchestrationProjectShell>();
         let realProjects: Map<string, OrchestrationProjectShell> = new Map(
-          resumingWire && saved !== undefined ? saved.realProjects : undefined,
+          resumingWire && saved !== undefined
+            ? saved.realProjects
+            : restoredBaseline?.realProjects !== undefined
+              ? Array.isArray(restoredBaseline.realProjects)
+                ? restoredBaseline.realProjects.map((project) => [project.id, project] as const)
+                : (restoredBaseline.realProjects as ReadonlyMap<string, OrchestrationProjectShell>)
+              : undefined,
         );
         const baselineRealProjects = new Map(realProjects);
-        let inbox: Array<DecisionItem> = resumingWire && saved !== undefined ? [...saved.inbox] : [];
-        let docks = dockOf(inbox);
-        let lastCursor: CardCursor | null = resumingWire && saved !== undefined ? saved.cursor : null;
+        let inbox: Array<DecisionItem> =
+          resumingWire && saved !== undefined
+            ? [...saved.inbox]
+            : restoredBaseline?.inbox !== undefined
+              ? [...restoredBaseline.inbox]
+              : [];
+        let docks = dockOf(inbox, includeRemote);
+        let lastCursor: CardCursor | null = subscribeAfter;
+        let lastPersistedCursor: CardCursor | null | undefined = undefined;
         let readyProjects = false;
         let readyInbox = false;
         let caughtUp = false;
@@ -133,6 +349,19 @@ export function subscribeGoat2Shell(
           if (closed) return;
           for (const item of items) Queue.offerUnsafe(queue, item);
         };
+        const persistCursorIfChanged = () => {
+          if (saveCursorHook === undefined) return;
+          if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, lastCursor)) return;
+          lastPersistedCursor = lastCursor;
+          try {
+            const result = saveCursorHook(envId, lastCursor);
+            if (isPromiseLike<void>(result)) {
+              void Promise.resolve(result).catch(() => undefined);
+            }
+          } catch {
+            // Best-effort persistence: never fail the live shell stream.
+          }
+        };
         const saveCursorStore = (disconnectedUnexpectedly = false) => {
           cursorStore.set(envId, {
             cursor: lastCursor,
@@ -142,6 +371,7 @@ export function subscribeGoat2Shell(
             lastSequence: sequence,
             disconnectedUnexpectedly,
           });
+          persistCursorIfChanged();
         };
         const cancelCardFlush = () => {
           if (cardFlushTimer !== null) {
@@ -151,21 +381,21 @@ export function subscribeGoat2Shell(
           dirtyCardIds.clear();
         };
 
-        const joinFolder = (card: ThreadCard): string | null => {
-          const id = folderProjectIdOf(card);
+        const joinFolder = (key: string, card: ThreadCard): string | null => {
+          const id = remoteFolderProjectIdOf(card);
           if (id) {
             const group = folders.get(id) ?? new Map<string, ThreadCard>();
-            group.set(card.id, card);
+            group.set(key, card);
             folders.set(id, group);
           }
           return id;
         };
-        const removeFromFolder = (cardId: string): string | null => {
-          const id = cardFolder.get(cardId);
+        const removeFromFolder = (key: string): string | null => {
+          const id = cardFolder.get(key);
           if (id === undefined) return null;
-          cardFolder.delete(cardId);
+          cardFolder.delete(key);
           const group = folders.get(id);
-          group?.delete(cardId);
+          group?.delete(key);
           if (group !== undefined && group.size === 0) folders.delete(id);
           return id;
         };
@@ -176,7 +406,7 @@ export function subscribeGoat2Shell(
           const before = folderShells.get(id);
           if (shell) {
             folderShells.set(id, shell);
-            if (shouldEmit && JSON.stringify(before) !== JSON.stringify(shell)) {
+            if (shouldEmit && !projectShellEquals(before, shell)) {
               out.push({ kind: "project.updated", sequence: next(), project: shell });
             }
           } else if (before) {
@@ -189,16 +419,16 @@ export function subscribeGoat2Shell(
         // The archive is v1's own bounded query (state/shellReducer.ts:161-177): the live shell only holds active rows,
         // and an archived card leaves it as a removal.
         const reproject = (
-          id: string,
+          key: string,
           out: Array<OrchestrationV2ShellStreamItem>,
           shouldEmit: boolean,
           computed?: OrchestrationV2ThreadShell | null,
         ) => {
-          const card = cards.get(id);
-          const before = shells.get(id);
-          const shell = computed !== undefined ? computed : card ? projectThreadShell(card, cards, inbox) : null;
-          if (shell) shells.set(id, shell);
-          else shells.delete(id);
+          const card = cards.get(key);
+          const before = shells.get(key);
+          const shell = computed !== undefined ? computed : card ? projectCard(card, cards, inbox) : null;
+          if (shell) shells.set(key, shell);
+          else shells.delete(key);
           if (!shouldEmit) return;
           const visible = shell !== null && shell.archivedAt === null;
           const wasVisible = before !== undefined && before.archivedAt === null;
@@ -231,12 +461,12 @@ export function subscribeGoat2Shell(
           folders.clear();
           cardFolder.clear();
           folderShells.clear();
-          for (const card of cards.values()) {
-            const shell = projectThreadShell(card, cards, inbox);
+          for (const [key, card] of cards) {
+            const shell = projectCard(card, cards, inbox);
             if (shell) {
-              shells.set(card.id, shell);
-              const folderId = joinFolder(card);
-              if (folderId) cardFolder.set(card.id, folderId);
+              shells.set(key, shell);
+              const folderId = joinFolder(key, card);
+              if (folderId) cardFolder.set(key, folderId);
             }
           }
           for (const id of folders.keys()) refreshFolder(id, [], false);
@@ -250,16 +480,16 @@ export function subscribeGoat2Shell(
           if (ids.size === 0) return;
           const touchedFolders = new Set<string>();
           const computedShells = new Map<string, OrchestrationV2ThreadShell | null>();
-          for (const id of ids) {
-            const oldFolder = removeFromFolder(id);
+          for (const key of ids) {
+            const oldFolder = removeFromFolder(key);
             if (oldFolder) touchedFolders.add(oldFolder);
-            const card = cards.get(id);
-            const shell = card ? projectThreadShell(card, cards, inbox) : null;
-            computedShells.set(id, shell);
+            const card = cards.get(key);
+            const shell = card ? projectCard(card, cards, inbox) : null;
+            computedShells.set(key, shell);
             if (shell !== null && card !== undefined) {
-              const newFolder = joinFolder(card);
+              const newFolder = joinFolder(key, card);
               if (newFolder) {
-                cardFolder.set(id, newFolder);
+                cardFolder.set(key, newFolder);
                 touchedFolders.add(newFolder);
               }
             }
@@ -268,8 +498,8 @@ export function subscribeGoat2Shell(
           for (const folderId of touchedFolders) {
             if (folders.has(folderId)) refreshFolder(folderId, out, shouldEmit);
           }
-          for (const id of ids) {
-            reproject(id, out, shouldEmit, computedShells.get(id) ?? null);
+          for (const key of ids) {
+            reproject(key, out, shouldEmit, computedShells.get(key) ?? null);
           }
           for (const folderId of touchedFolders) {
             if (!folders.has(folderId)) refreshFolder(folderId, out, shouldEmit);
@@ -301,7 +531,7 @@ export function subscribeGoat2Shell(
           }, batchMs);
         };
 
-        if (resumingWire) {
+        if (resumingWire || restoredBaseline !== undefined) {
           rebuild();
         }
 
@@ -333,7 +563,7 @@ export function subscribeGoat2Shell(
         const signals = Stream.mergeAll(
           [
             wire
-              .subscribe({ type: "subscribe_cards", after: subscribeAfter })
+              .subscribe({ type: "subscribe_cards", after: subscribeAfter, includeRemote })
               .pipe(Stream.map((frame): Signal => ({ source: "cards", frame }))),
             optional("projects"),
             optional("inbox"),
@@ -364,7 +594,7 @@ export function subscribeGoat2Shell(
                   if (!nextProjects.has(id)) out.push({ kind: "project.removed", sequence: next(), projectId: p.id });
                 }
                 for (const [id, p] of nextProjects) {
-                  if (JSON.stringify(realProjects.get(id)) !== JSON.stringify(p)) {
+                  if (!projectShellEquals(realProjects.get(id), p)) {
                     out.push({ kind: "project.updated", sequence: next(), project: p });
                   }
                 }
@@ -381,24 +611,43 @@ export function subscribeGoat2Shell(
               if (live) flushPendingCards();
               inbox = [...signal.frame.items];
               readyInbox = true;
-              const nextDocks = dockOf(inbox);
+              const nextDocks = dockOf(inbox, includeRemote);
               const touched = new Set<string>();
-              for (const [thread, request] of nextDocks) if (docks.get(thread) !== request) touched.add(thread);
-              for (const thread of docks.keys()) if (!nextDocks.has(thread)) touched.add(thread);
+              for (const [key, request] of nextDocks) if (docks.get(key) !== request) touched.add(key);
+              for (const key of docks.keys()) if (!nextDocks.has(key)) touched.add(key);
               docks = nextDocks;
               if (live) {
-                for (const id of touched) if (cards.has(id)) reproject(id, out, true);
+                for (const key of touched) if (cards.has(key)) reproject(key, out, true);
                 emit(out);
                 saveCursorStore();
                 return;
               }
               if (exactResume && !wasReset) {
-                for (const id of touched) if (cards.has(id)) catchupDirtyCards.add(id);
+                for (const key of touched) if (cards.has(key)) catchupDirtyCards.add(key);
               }
             } else if ("frame" in signal) {
               const f = signal.frame;
               if (f.type === "cards_reset") {
-                if (f.machine) return; // includeRemote is off on the phone router
+                if (f.machine) {
+                  if (!includeRemote) return;
+                  const resetNodeId = f.machine.nodeId;
+                  const removedKeys = new Set<string>();
+                  for (const [key, existing] of cards) {
+                    if (existing.machine?.nodeId === resetNodeId) {
+                      cards.delete(key);
+                      removedKeys.add(key);
+                    }
+                  }
+                  if (removedKeys.size > 0) {
+                    if (live) {
+                      for (const key of removedKeys) dirtyCardIds.add(key);
+                      flushPendingCards();
+                    } else if (exactResume && !wasReset) {
+                      for (const key of removedKeys) catchupDirtyCards.add(key);
+                    }
+                  }
+                  return;
+                }
                 cancelCardFlush();
                 catchupDirtyCards.clear();
                 cards.clear();
@@ -423,27 +672,29 @@ export function subscribeGoat2Shell(
                 lastCursor = f.cursor;
                 caughtUp = true;
               } else if (f.type === "card_changed") {
-                if (f.card.machine) return;
-                const previous = cards.get(f.card.id);
+                if (!includeRemote && f.card.machine) return;
+                const key = cardStoreKey(f.card.id, f.card.machine);
+                const previous = cards.get(key);
                 if (previous && previous.cardSeq > f.card.cardSeq) return;
-                cards.set(f.card.id, f.card);
+                cards.set(key, f.card);
                 if (live) {
-                  dirtyCardIds.add(f.card.id);
+                  dirtyCardIds.add(key);
                   scheduleCardFlush();
                   return;
                 }
-                if (exactResume && !wasReset) catchupDirtyCards.add(f.card.id);
+                if (exactResume && !wasReset) catchupDirtyCards.add(key);
               } else if (f.type === "card_removed") {
-                if (f.machine) return;
-                const previous = cards.get(f.threadId);
+                if (!includeRemote && f.machine) return;
+                const key = cardStoreKey(f.threadId, f.machine);
+                const previous = cards.get(key);
                 if (!previous) return;
-                cards.delete(f.threadId);
+                cards.delete(key);
                 if (live) {
-                  dirtyCardIds.add(f.threadId);
+                  dirtyCardIds.add(key);
                   scheduleCardFlush();
                   return;
                 }
-                if (exactResume && !wasReset) catchupDirtyCards.add(f.threadId);
+                if (exactResume && !wasReset) catchupDirtyCards.add(key);
               } else {
                 return;
               }
@@ -455,7 +706,7 @@ export function subscribeGoat2Shell(
                   if (!realProjects.has(id)) out.push({ kind: "project.removed", sequence: next(), projectId: p.id });
                 }
                 for (const [id, p] of realProjects) {
-                  if (JSON.stringify(baselineRealProjects.get(id)) !== JSON.stringify(p)) {
+                  if (!projectShellEquals(baselineRealProjects.get(id), p)) {
                     out.push({ kind: "project.updated", sequence: next(), project: p });
                   }
                 }

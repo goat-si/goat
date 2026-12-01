@@ -1,0 +1,350 @@
+// @vitest-environment jsdom
+import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  selectDetail: vi.fn(),
+  skip: vi.fn(),
+  retry: vi.fn(),
+  onRespond: vi.fn(),
+  onSubmit: vi.fn(),
+  onAnswerDecision: vi.fn(),
+  summaryAtom: Symbol("summaryAtom"),
+  threadShellsAtom: Symbol("threadShellsAtom"),
+  summaryCount: 0,
+  threadShells: [] as Array<Record<string, unknown>>,
+  workspaceEnvironments: [] as Array<Record<string, unknown>>,
+  inboxState: {
+    loadingRefs: [] as Array<{ environmentId: EnvironmentId; threadId: ThreadId }>,
+    errors: [] as Array<{
+      ref: { environmentId: EnvironmentId; threadId: ThreadId };
+      message: string;
+    }>,
+    unlistedApprovals: 0,
+  },
+  queue: [] as Array<Record<string, unknown>>,
+  savedConnectionsById: {} as Record<string, { readonly environmentLabel: string }>,
+}));
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  Modal: (props: { visible?: boolean; children?: ReactNode }) =>
+    props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
+  View: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
+  ScrollView: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
+  Pressable: (props: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { selected?: boolean; expanded?: boolean };
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      role={props.accessibilityRole}
+      aria-selected={props.accessibilityState?.selected}
+      aria-expanded={props.accessibilityState?.expanded}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <T,>(props: {
+    data: ReadonlyArray<T>;
+    keyExtractor: (item: T) => string;
+    renderItem: (info: { item: T; index: number }) => ReactNode;
+  }) => (
+    <div data-testid="legend-list">
+      {props.data.map((item, index) => (
+        <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAvoidingView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 20, left: 0 }),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({ isFocused: () => true, navigate: mocks.navigate }),
+}));
+vi.mock("expo-haptics", () => ({
+  notificationAsync: async () => {},
+  NotificationFeedbackType: { Success: "success" },
+}));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: symbol) => {
+    if (atom === mocks.threadShellsAtom) return mocks.threadShells;
+    return { count: mocks.summaryCount, refs: [] };
+  },
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode; testID?: string; tabular?: boolean }) => (
+    <span data-testid={props.testID} data-tabular={props.tabular ? "true" : undefined}>
+      {props.children}
+    </span>
+  ),
+  AppTextInput: (props: { value?: string; onChangeText?: (value: string) => void }) => (
+    <input
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: (props: { label: string; onPress?: () => void }) => (
+    <button type="button" onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/GlassSurface", () => ({
+  GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("../../i18n/I18nProvider", () => ({
+  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
+    vars
+      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+          vars[key] === undefined ? match : String(vars[key]),
+        )
+      : source,
+}));
+vi.mock("../../state/entities", () => ({
+  useThreadShell: () => null,
+  useProject: () => null,
+}));
+vi.mock("../../state/threads", () => ({
+  decisionInbox: { summaryAtom: mocks.summaryAtom },
+  environmentThreadShells: { threadShellsAtom: mocks.threadShellsAtom },
+}));
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => ({ environments: mocks.workspaceEnvironments }),
+}));
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  useSavedRemoteConnection: (id: EnvironmentId | null) =>
+    id ? (mocks.savedConnectionsById[String(id)] ?? null) : null,
+  useSavedRemoteConnections: () => ({
+    savedConnectionsById: mocks.savedConnectionsById,
+  }),
+}));
+vi.mock("../decisions/DecisionDurableCard", () => ({
+  DecisionDurableCard: (props: { item: { decision: { title: string } } }) => (
+    <div data-testid="decision-card">{props.item.decision.title}</div>
+  ),
+}));
+vi.mock("../decisions/decisionInboxSideChat", () => ({
+  useDecisionInboxSideChat: () => ({}),
+}));
+vi.mock("../decisions/useDecisionInbox", () => ({
+  useDecisionInboxSessionState: () => ({}),
+  useDecisionInbox: () => ({
+    state: mocks.inboxState,
+    queue: mocks.queue,
+    current: mocks.queue[0] ?? null,
+    position: mocks.queue.length > 0 ? 1 : 0,
+    paused: false,
+    responding: false,
+    drafts: {},
+    answers: null,
+    canOperateThread: true,
+    error: null,
+    skip: mocks.skip,
+    retry: mocks.retry,
+    onRespond: mocks.onRespond,
+    onSubmit: mocks.onSubmit,
+    onAnswerDecision: mocks.onAnswerDecision,
+    onChangeDecisionDraft: vi.fn(),
+    decisionDraft: "",
+    onSelectOption: vi.fn(),
+    onChangeCustomAnswer: vi.fn(),
+  }),
+}));
+vi.mock("../settings/settings-navigation", () => ({
+  openSettings: vi.fn(),
+}));
+vi.mock("../showcase/mobilePreviewDemo", () => ({
+  dismissMobileDemoInboxItem: vi.fn(),
+  useMobilePreviewDemoState: () => ({ enabled: false, inbox: [], accountName: "G" }),
+}));
+vi.mock("../threads/HumanHandoffCard", () => ({
+  HumanHandoffCard: () => <div data-testid="handoff-card" />,
+}));
+vi.mock("../threads/PendingApprovalCard", () => ({
+  PendingApprovalCard: (props: { approval: { appName?: string } }) => (
+    <div data-testid="approval-card">{props.approval.appName ?? "Approval"}</div>
+  ),
+}));
+vi.mock("../threads/PendingUserInputBody", () => ({
+  PendingUserInputBody: () => <div data-testid="user-input-body" />,
+}));
+vi.mock("./AccountMenuPopover", () => ({
+  AccountAvatarButton: () => <button type="button">G</button>,
+}));
+vi.mock("./useSelectWorkspaceDetail", () => ({
+  useSelectWorkspaceDetail: () => mocks.selectDetail,
+}));
+vi.mock("./WorkspaceBotGlyph", () => ({
+  WorkspaceBotGlyph: () => null,
+}));
+vi.mock("./WorkspaceMuseDock", () => ({
+  museDockBottomClearance: () => 96,
+}));
+
+const { InboxTabScreen } = await import("./InboxTabScreen");
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+describe("InboxTabScreen 30-machine Grouped Inbox", () => {
+  beforeEach(() => {
+    mocks.navigate.mockReset();
+    mocks.selectDetail.mockReset();
+    mocks.summaryCount = 0;
+    mocks.inboxState = { loadingRefs: [], errors: [], unlistedApprovals: 0 };
+    mocks.queue = [];
+    mocks.savedConnectionsById = {
+      "env-mac": { environmentLabel: "Mac Studio" },
+      "env-linux": { environmentLabel: "Linux Box" },
+      "env-mini": { environmentLabel: "Mac mini" },
+    };
+  });
+
+  it("renders Grouped Inbox by default with machine groups, kind filters, and Focus toggle", () => {
+    mocks.summaryCount = 2;
+    mocks.queue = [
+      {
+        id: "item-1",
+        kind: "approval",
+        ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+        routing: { routedTo: "person", threadTitle: "Release bot" },
+        request: { requestId: "req-1", appName: "Allow deploy", requestKind: "command" },
+      },
+      {
+        id: "item-2",
+        kind: "decision",
+        ref: { environmentId: EnvironmentId.make("env-linux"), threadId: ThreadId.make("t-2") },
+        routing: { routedTo: "person", threadTitle: "DB bot" },
+        decision: { title: "Pick queue backend" },
+      },
+    ];
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    // Grouped view is default and groups items by machine
+    expect(host.querySelector('[data-testid="inbox-grouped-list"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="inbox-group-env-mac"]')?.textContent).toContain(
+      "Mac Studio",
+    );
+    expect(host.querySelector('[data-testid="inbox-group-env-linux"]')?.textContent).toContain(
+      "Linux Box",
+    );
+
+    // Kind filter narrows grouped queue
+    const decisionFilter = host.querySelector(
+      '[data-testid="inbox-filter-decision"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      decisionFilter.click();
+    });
+    expect(host.querySelector('[data-testid="approval-card"]')).toBeNull();
+
+    // Reset to All and toggle Focus mode -> hides grouped list below focus card
+    const allFilter = host.querySelector('[data-testid="inbox-filter-all"]') as HTMLButtonElement;
+    act(() => {
+      allFilter.click();
+    });
+    const focusMode = host.querySelector('[data-testid="inbox-mode-focus"]') as HTMLButtonElement;
+    act(() => {
+      focusMode.click();
+    });
+    expect(host.querySelector('[data-testid="inbox-grouped-list"]')).toBeNull();
+    expect(host.querySelector('[data-testid="approval-card"]')).not.toBeNull();
+
+    act(() => root.unmount());
+  });
+
+  it("collapses multiple unreachable machines into one banner and expands on tap", () => {
+    mocks.inboxState = {
+      loadingRefs: [],
+      errors: [
+        {
+          ref: { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+          message: "Mac Studio timeout",
+        },
+        {
+          ref: { environmentId: EnvironmentId.make("env-linux"), threadId: ThreadId.make("t-2") },
+          message: "Linux Box unreachable",
+        },
+        {
+          ref: { environmentId: EnvironmentId.make("env-mini"), threadId: ThreadId.make("t-3") },
+          message: "Mac mini asleep",
+        },
+      ],
+      unlistedApprovals: 0,
+    };
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    const banner = host.querySelector('[data-testid="inbox-unreachable-banner"]');
+    expect(banner?.textContent).toContain("3 machines unreachable · View");
+    // Collapsed by default so individual error cards don't stack
+    expect(banner?.textContent).not.toContain("Mac Studio timeout");
+
+    const toggle = host.querySelector(
+      '[data-testid="inbox-unreachable-toggle"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      toggle.click();
+    });
+    expect(banner?.textContent).toContain("Mac Studio timeout");
+    expect(banner?.textContent).toContain("Linux Box unreachable");
+    expect(banner?.textContent).toContain("Mac mini asleep");
+
+    act(() => root.unmount());
+  });
+
+  it("renders non-blocking skeleton placeholders instead of a blocking spinner while loading", () => {
+    mocks.inboxState = {
+      loadingRefs: [
+        { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("t-1") },
+      ],
+      errors: [],
+      unlistedApprovals: 0,
+    };
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />);
+    });
+
+    expect(host.querySelector('[data-testid="inbox-loading-skeleton"]')).not.toBeNull();
+    expect(host.textContent).toContain("Loading requests…");
+
+    act(() => root.unmount());
+  });
+});

@@ -45,6 +45,15 @@ import { makeKnownAddressCheck, unsupportedState } from "./registryPairing.ts";
 import { makeLeaseLock } from "./registryLeaseLock.ts";
 import { withRoutes } from "./registryRoutes.ts";
 import {
+  EMPTY_ACTIVE_CONNECTION_DEMAND,
+  activeDemandIds,
+  mergeActiveConnectionDemand,
+  type ActiveConnectionDemand,
+  type NormalizedActiveConnectionDemand,
+} from "./registryDemand.ts";
+
+export { activeDemandIds, type ActiveConnectionDemand };
+import {
   PullRequestRoutingPermissions,
   forgetRoutingTrust,
   pullRequestRoutingConnectionKey,
@@ -163,6 +172,8 @@ export class EnvironmentRegistry extends Context.Service<
       environmentId: EnvironmentId,
       error: ConnectionBlockedError | null,
     ) => Effect.Effect<void, Persistence.ConnectionPersistenceError>;
+    readonly setActiveDemand?: (demand: ActiveConnectionDemand) => Effect.Effect<void>;
+    readonly activeDemandIds?: Effect.Effect<ReadonlySet<EnvironmentId> | null>;
     readonly state: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<SupervisorConnectionState, EnvironmentNotRegisteredError>;
@@ -198,8 +209,13 @@ interface EnvironmentServiceScope {
   readonly scope: Scope.Closeable;
 }
 
+export interface EnvironmentRegistryOptions {
+  readonly maxConcurrentConnections?: number;
+}
+
 /** @public */
-export const make = Effect.gen(function* () {
+export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
+  Effect.gen(function* () {
   const registryScope = yield* Scope.Scope;
   const storage = yield* Persistence.ConnectionTargetStore;
   const registrations = yield* Persistence.ConnectionRegistrationStore;
@@ -271,8 +287,23 @@ export const make = Effect.gen(function* () {
     new Set(persistedRoutesByEnvironment.keys()),
   );
   const started = yield* Ref.make(false);
+  const activeDemand = yield* Ref.make<NormalizedActiveConnectionDemand>(
+    EMPTY_ACTIVE_CONNECTION_DEMAND,
+  );
+  const demandLock = yield* Semaphore.make(1);
   const withLeaseLock = yield* makeLeaseLock;
   const establishmentSlot = makeEnvironmentEstablishmentSlots();
+
+  const currentActiveDemandIds = Effect.gen(function* () {
+    return activeDemandIds(
+      yield* SubscriptionRef.get(entries),
+      yield* Ref.get(activeDemand),
+      options.maxConcurrentConnections,
+    );
+  });
+
+  const isInActiveDemand = (environmentId: EnvironmentId) =>
+    currentActiveDemandIds.pipe(Effect.map((ids) => ids === null || ids.has(environmentId)));
 
   const getEntry = Effect.fn("EnvironmentRegistry.getEntry")(function* (
     environmentId: EnvironmentId,
@@ -305,11 +336,12 @@ export const make = Effect.gen(function* () {
       Effect.uninterruptible(
         Effect.gen(function* () {
           const environmentId = entry.target.environmentId;
+          const demanded = yield* isInActiveDemand(environmentId);
           const scope = yield* Scope.fork(registryScope);
           const supervisor = yield* EnvironmentSupervisor.make(entry, {
             // Seed the intent to avoid publishing a false switched-off state
             // before an enabled, compatible environment starts connecting.
-            initiallyDesired: entry.enabled && entry.unsupportedReason === undefined,
+            initiallyDesired: entry.enabled && entry.unsupportedReason === undefined && demanded,
             establishmentSlot: establishmentSlot(entry),
             learnRoutes: (input) => learnRoutes({ environmentId, ...input }),
           }).pipe(
@@ -416,8 +448,13 @@ export const make = Effect.gen(function* () {
     if (yield* Ref.getAndSet(started, true)) {
       return;
     }
+    const demanded = yield* currentActiveDemandIds;
+    const startIds =
+      demanded === null
+        ? [...persistedRoutesByEnvironment.keys()]
+        : [...persistedRoutesByEnvironment.keys()].filter((id) => demanded.has(id));
     yield* Effect.forEach(
-      persistedRoutesByEnvironment.keys(),
+      startIds,
       (environmentId) =>
         acquireSupervisor(environmentId).pipe(
           Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
@@ -1059,6 +1096,16 @@ export const make = Effect.gen(function* () {
   const reconnect = Effect.fn("EnvironmentRegistry.reconnect")(function* (
     environmentId: EnvironmentId,
   ) {
+    const entry = (yield* SubscriptionRef.get(entries)).get(environmentId);
+    if (entry === undefined || !entry.enabled || entry.unsupportedReason !== undefined) {
+      return;
+    }
+    // When bounded demand gating is active, an explicit reconnect promotes the environment
+    // into focused demand so the user can always connect a machine outside the current window.
+    if (options.maxConcurrentConnections !== undefined && !(yield* isInActiveDemand(environmentId))) {
+      yield* setActiveDemand({ focusedEnvironmentId: environmentId });
+      return;
+    }
     // Under setEnabled's lock and uninterrupted, so the pair never leaves the intent half-changed.
     yield* withLeaseLock(
       environmentId,
@@ -1113,9 +1160,10 @@ export const make = Effect.gen(function* () {
           nextEntries.set(environmentId, next);
           return nextEntries;
         });
+        const shouldConnect = enabled && (yield* isInActiveDemand(environmentId));
         if (lease !== undefined) {
-          yield* enabled ? lease.supervisor.connect : lease.supervisor.disconnect;
-        } else if (enabled) {
+          yield* shouldConnect ? lease.supervisor.connect : lease.supervisor.disconnect;
+        } else if (shouldConnect) {
           yield* createServiceScope(next);
         }
         // The supervisor only owns the RPC session. A managed SSH backend and
@@ -1185,19 +1233,84 @@ export const make = Effect.gen(function* () {
                 ...(error.serverUpdateRequired === true ? { serverUpdateRequired: true } : {}),
               };
         const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
+        yield* SubscriptionRef.update(entries, (current) =>
+          new Map(current).set(environmentId, next),
+        );
         if (lease !== undefined) {
           yield* SubscriptionRef.update(serviceScopes, (current) =>
             new Map(current).set(environmentId, { ...lease, entry: next }),
           );
           if (error !== null) yield* lease.supervisor.disconnect;
-          else if (next.enabled) yield* lease.supervisor.connect;
+          else if (next.enabled && (yield* isInActiveDemand(environmentId))) {
+            yield* lease.supervisor.connect;
+          }
         }
-        yield* SubscriptionRef.update(entries, (current) =>
-          new Map(current).set(environmentId, next),
-        );
       }),
     );
   });
+
+  const setActiveDemand: NonNullable<EnvironmentRegistry["Service"]["setActiveDemand"]> =
+    Effect.fn("EnvironmentRegistry.setActiveDemand")(function* (patch) {
+      yield* Ref.update(activeDemand, (current) => mergeActiveConnectionDemand(current, patch));
+      const activeIds = yield* currentActiveDemandIds;
+      if (activeIds === null) return;
+      const currentScopes = yield* SubscriptionRef.get(serviceScopes);
+      const evictedIds = [...currentScopes.keys()].filter((id) => !activeIds.has(id));
+      yield* Effect.forEach(
+        evictedIds,
+        (environmentId) =>
+          withLeaseLock(
+            environmentId,
+            Effect.gen(function* () {
+              const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
+              if (lease !== undefined) {
+                yield* lease.supervisor.disconnect;
+                // Wait briefly for the evicted supervisor to release its session before
+                // connecting the newly demanded environment so we do not race socket caps.
+                yield* Stream.concat(
+                  Stream.fromEffect(SubscriptionRef.get(lease.supervisor.session)),
+                  SubscriptionRef.changes(lease.supervisor.session),
+                ).pipe(
+                  Stream.filter(Option.isNone),
+                  Stream.runHead,
+                  Effect.timeoutOption("500 millis"),
+                  Effect.asVoid,
+                );
+              }
+            }),
+          ),
+        { concurrency: "unbounded", discard: true },
+      );
+      yield* Effect.forEach(
+        activeIds,
+        (environmentId) =>
+          withLeaseLock(
+            environmentId,
+            Effect.gen(function* () {
+              const entry = (yield* SubscriptionRef.get(entries)).get(environmentId);
+              if (
+                entry === undefined ||
+                !entry.enabled ||
+                entry.unsupportedReason !== undefined
+              ) {
+                return;
+              }
+              const existing = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
+              if (existing !== undefined && Equal.equals(existing.entry, entry)) {
+                if (!(yield* SubscriptionRef.get(existing.supervisor.state)).desired) {
+                  yield* existing.supervisor.connect;
+                }
+                return;
+              }
+              if (existing !== undefined) {
+                yield* closeServiceScope(environmentId);
+              }
+              yield* createServiceScope(entry);
+            }),
+          ),
+        { concurrency: "unbounded", discard: true },
+      );
+    }, demandLock.withPermits(1));
 
   return EnvironmentRegistry.of({
     entries,
@@ -1216,6 +1329,8 @@ export const make = Effect.gen(function* () {
     reconnect,
     setEnabled,
     setCompatibility,
+    setActiveDemand,
+    activeDemandIds: currentActiveDemandIds,
     state,
     stateChanges,
     run,
@@ -1224,4 +1339,10 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(EnvironmentRegistry, make);
+/** @public */
+export const make = makeWithOptions();
+
+export const layerWithOptions = (options: EnvironmentRegistryOptions = {}) =>
+  Layer.effect(EnvironmentRegistry, makeWithOptions(options));
+
+export const layer = layerWithOptions();

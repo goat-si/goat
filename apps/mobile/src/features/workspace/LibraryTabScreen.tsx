@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@goat/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -6,10 +7,20 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { useSafeGT } from "../../i18n/safeGT";
 import { uuidv4 } from "../../lib/uuid";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { useWorkspaceState } from "../../state/workspace";
+import {
+  computeFleetCounts,
+  selectFleetMachine,
+  togglePinFleetMachine,
+  useFleetUiState,
+} from "../fleet/fleetModel";
+import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
+import { MachinePill } from "../fleet/MachinePill";
+import { useFleetMachines } from "../fleet/useFleetMachines";
 import { MobileBotLibrary } from "../goat-bot/MobileBotLibrary";
 import { MobileBotMemory } from "../goat-bot/MobileBotMemory";
 import type { MobileNoteWording, MobileNoteWordings } from "../goat-bot/mobileNoteWordings";
@@ -54,14 +65,16 @@ const DEMO_FILES_ROWS: ReadonlyArray<LibraryRowSpec> = [
 ];
 
 /**
- * GOAT 2 Library Tab (Part 9 boards C1 / 1M9S-0 and C4 / 33KF-0):
- * Top Files | Memory segmented switch, machine/folder path bar with Change,
+ * GOAT 2 Library Tab:
+ * Top Files | Memory segmented switch, thumb-accessible Machine Pill opening Fleet Switcher Sheet,
  * and live workspace files / bot memory views.
  */
 export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void }) {
+  const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const workspace = useWorkspaceState();
+  const fleetUi = useFleetUiState();
   const { presentationById } = useEnvironments();
   const projects = useProjects();
   const threads = useThreadShells();
@@ -69,15 +82,22 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
 
   const [localSegment, setLocalSegment] = useState<LibrarySegment>("memory");
-  const [machineIndex, setMachineIndex] = useState(0);
+  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
+  const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [wordings, setWordings] = useState<MobileNoteWordings>(() => new Map());
 
   const segment: LibrarySegment = demoEnabled ? demo.librarySegment : localSegment;
   const environments = workspace.environments;
+  const effectiveEnvId = selectedEnvironmentId ?? fleetUi.selectedEnvironmentId;
   const activeEnvironment =
-    environments.length > 0 ? (environments[machineIndex % environments.length] ?? null) : null;
+    environments.find((env) => env.environmentId === effectiveEnvId) ?? environments[0] ?? null;
+
+  const fleetMachines = useFleetMachines();
+  const fleetCounts = computeFleetCounts(fleetMachines);
+  const onlineCount = fleetCounts.online;
+
   const activeCapabilities = activeEnvironment
     ? presentationById.get(activeEnvironment.environmentId)?.serverConfig?.environment.capabilities
     : undefined;
@@ -107,7 +127,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     ? segment === "files"
       ? "Mac Studio"
       : "juns"
-    : (activeEnvironment?.environmentLabel ?? "No machine");
+    : (activeEnvironment?.environmentLabel ?? gt("No machine"));
   const pathLabel =
     segment === "memory"
       ? `${demoEnabled || supportsBotNotes ? "~/.goat/memory" : "~/.goat2/memory"} · ${machineLabel}`
@@ -115,14 +135,19 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         ? `~/Developer/goat2 · ${machineLabel}`
         : environmentProjects[0]
           ? `${environmentProjects[0].workspaceRoot} · ${machineLabel}`
-          : `No workspace · ${machineLabel}`;
+          : `${gt("No workspace")} · ${machineLabel}`;
 
-  const handleChangeMachine = () => {
-    if (environments.length > 1) {
-      setMachineIndex((idx) => (idx + 1) % environments.length);
+  const handleOpenFleetSwitcher = () => {
+    if (environments.length === 0) {
+      openSettings(navigation, "SettingsEnvironmentNew");
       return;
     }
-    openSettings(navigation, "SettingsEnvironments");
+    setFleetSheetOpen(true);
+  };
+
+  const handleSelectMachine = (environmentId: EnvironmentId | null) => {
+    setSelectedEnvironmentId(environmentId);
+    selectFleetMachine(environmentId);
   };
 
   const handleToggleSearch = () => {
@@ -145,11 +170,11 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
 
   const renderPairMachineCard = (title: string, body: string) => (
     <View className="rounded-[20px] border border-border bg-card p-5">
-      <Text className="font-goat-bold text-[15px] text-foreground">{title}</Text>
+      <Text className="font-goat-semibold text-[15px] text-foreground">{title}</Text>
       <Text className="mt-1 mb-4 text-sm text-foreground-muted">{body}</Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Scan pairing QR code"
+        accessibilityLabel={gt("Scan pairing QR code")}
         onPress={() => openSettings(navigation, "SettingsEnvironmentNew")}
         className="min-h-[44px] flex-row items-center justify-center gap-2 rounded-full bg-primary px-4 py-2.5 active:opacity-80"
       >
@@ -158,7 +183,9 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
           size={16}
           tintColorClassName="accent-primary-foreground"
         />
-        <Text className="font-goat-bold text-[15px] text-primary-foreground">Scan QR code</Text>
+        <Text className="font-goat-semibold text-[15px] text-primary-foreground">
+          {gt("Scan QR code")}
+        </Text>
       </Pressable>
     </View>
   );
@@ -171,7 +198,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         <GlassSurface style={{ width: 38, height: 38, borderRadius: 19 }}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Filter library"
+            accessibilityLabel={gt("Filter library")}
             onPress={handleToggleSearch}
             className="flex-1 items-center justify-center active:opacity-75"
           >
@@ -184,8 +211,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         </GlassSurface>
       </View>
 
-      <Text className="px-4 pt-1 pb-2.5 font-goat-bold text-[28px] leading-[34px] text-foreground">
-        Library
+      <Text className="px-4 pt-1 pb-2.5 font-goat-semibold text-[28px] leading-[34px] text-foreground">
+        {gt("Library")}
       </Text>
 
       {/* Inline Search Input */}
@@ -193,8 +220,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         <View className="mx-4 mb-3 flex-row items-center gap-2 rounded-xl border border-input-border bg-input px-3 py-2">
           <SymbolView name="magnifyingglass" size={15} tintColorClassName="accent-icon-muted" />
           <TextInput
-            accessibilityLabel="Search projects"
-            placeholder="Filter projects by name or path"
+            accessibilityLabel={gt("Search projects")}
+            placeholder={gt("Filter projects by name or path")}
             value={searchQuery}
             onChangeText={setSearchQuery}
             autoCapitalize="none"
@@ -204,7 +231,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
           {searchQuery.length > 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Clear search"
+              accessibilityLabel={gt("Clear search")}
               onPress={() => setSearchQuery("")}
               hitSlop={8}
             >
@@ -218,8 +245,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
       <View className="mx-4 mb-3 flex-row rounded-xl bg-grouped-card p-1">
         {(
           [
-            ["files", "Files"],
-            ["memory", "Memory"],
+            ["files", gt("Files")],
+            ["memory", gt("Memory")],
           ] as const
         ).map(([key, label]) => {
           const active = segment === key;
@@ -238,7 +265,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
               <Text
                 className={
                   active
-                    ? "font-goat-bold text-[14px] text-foreground"
+                    ? "font-goat-semibold text-[14px] text-foreground"
                     : "font-goat-medium text-[14px] text-foreground-muted"
                 }
               >
@@ -249,20 +276,22 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         })}
       </View>
 
-      {/* Path & Machine Selector Row */}
+      {/* Path & Machine Pill Selector Row */}
       <View className="flex-row items-center gap-2 px-4 pb-2.5">
         <SymbolView name="folder" size={15} tintColorClassName="accent-icon-muted" />
         <Text numberOfLines={1} className="min-w-0 flex-1 text-[13px] text-foreground-muted">
           {pathLabel}
         </Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Change machine"
-          onPress={handleChangeMachine}
-          hitSlop={8}
-        >
-          <Text className="font-goat-bold text-[13px] text-foreground">Change</Text>
-        </Pressable>
+        <MachinePill
+          compact
+          testID="library-machine-pill"
+          machineName={activeEnvironment?.environmentLabel ?? null}
+          onlineCount={onlineCount}
+          totalCount={environments.length}
+          needsYouCount={fleetCounts.needsYou}
+          active={activeEnvironment !== null}
+          onPress={handleOpenFleetSwitcher}
+        />
       </View>
 
       <ScrollView
@@ -348,7 +377,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                         >
                           {project.title}
                         </Text>
-                        <Text numberOfLines={1} className="text-[12px] text-foreground-muted">
+                        <Text tabular numberOfLines={1} className="text-[12px] text-foreground-muted">
                           {project.workspaceRoot} · {threadCountLabel}
                         </Text>
                       </View>
@@ -363,8 +392,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
               </View>
             ) : environmentProjects.length > 0 && normalizedQuery.length > 0 ? (
               <View className="rounded-[20px] border border-border bg-card p-5">
-                <Text className="font-goat-bold text-[15px] text-foreground">
-                  No matching folders
+                <Text className="font-goat-semibold text-[15px] text-foreground">
+                  {gt("No matching folders")}
                 </Text>
                 <Text className="mt-1 text-sm text-foreground-muted">
                   No workspace folders match “{searchQuery.trim()}”.
@@ -372,8 +401,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
               </View>
             ) : activeEnvironment ? (
               <View className="rounded-[20px] border border-border bg-card p-5">
-                <Text className="font-goat-bold text-[15px] text-foreground">
-                  No workspace folders yet
+                <Text className="font-goat-semibold text-[15px] text-foreground">
+                  {gt("No workspace folders yet")}
                 </Text>
                 <Text className="mt-1 text-sm text-foreground-muted">
                   Projects opened on {activeEnvironment.environmentLabel} will appear here.
@@ -381,8 +410,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
               </View>
             ) : (
               renderPairMachineCard(
-                "Pair a machine to browse files",
-                "Scan your desktop QR code to inspect workspace folders and files from your phone.",
+                gt("Pair a machine to browse files"),
+                gt("Scan your desktop QR code to inspect workspace folders and files from your phone."),
               )
             )}
 
@@ -406,24 +435,49 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                 onWordingChange={handleWordingChange}
               />
             ) : activeEnvironment !== null ? (
-              <View className="rounded-[20px] border border-border bg-card p-5">
-                <Text className="font-goat-bold text-[15px] text-foreground">
-                  Machine memory browsing coming soon
+              <View className="gap-3 rounded-[20px] border border-border bg-card p-5">
+                <Text className="font-goat-semibold text-[15px] text-foreground">
+                  {gt("Memory is managed on {machine}", {
+                    machine: activeEnvironment.environmentLabel,
+                  })}
                 </Text>
-                <Text className="mt-1 text-sm text-foreground-muted">
-                  Browsing ~/.goat2/memory on {activeEnvironment.environmentLabel} is not yet
-                  available over GOAT 2.
+                <Text className="text-sm text-foreground-muted">
+                  {gt(
+                    "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.",
+                  )}
                 </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Browse files")}
+                  onPress={() => setLocalSegment("files")}
+                  className="min-h-[40px] self-start rounded-full border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+                >
+                  <Text className="font-goat-medium text-sm text-foreground">
+                    {gt("Browse files")}
+                  </Text>
+                </Pressable>
               </View>
             ) : (
               renderPairMachineCard(
-                "Memory lives on your machine",
-                "Pair a machine to view workspace folders and machine memory (~/.goat2/memory).",
+                gt("Memory lives on your machine"),
+                gt("Pair a machine to view workspace folders and machine memory."),
               )
             )}
           </View>
         )}
       </ScrollView>
+
+      <FleetSwitcherSheet
+        open={fleetSheetOpen}
+        machines={fleetMachines}
+        selectedEnvironmentId={activeEnvironment?.environmentId ?? null}
+        pinnedIds={fleetUi.pinnedIds}
+        recentIds={fleetUi.recentIds}
+        onClose={() => setFleetSheetOpen(false)}
+        onSelectMachine={handleSelectMachine}
+        onTogglePin={togglePinFleetMachine}
+        onPairMachine={() => openSettings(navigation, "SettingsEnvironmentNew")}
+      />
     </View>
   );
 }

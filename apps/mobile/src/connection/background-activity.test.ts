@@ -144,18 +144,22 @@ describe("mobile background activity", () => {
     }),
   );
 
-  it.effect("ignores inactive and skips periodic reports while backgrounded", () =>
+  it.effect("emits presence once per AppState transition over Socket #1 only, with zero 25s polling across 30 environments", () =>
     Effect.gen(function* () {
       setup();
-      const entries = yield* SubscriptionRef.make(
-        new Map([[EnvironmentId.make("environment-reporter-test"), {}]]),
+      const thirtyEntries = new Map(
+        Array.from({ length: 30 }, (_, idx) => [
+          EnvironmentId.make(`environment-reporter-${idx + 1}`),
+          { enabled: true },
+        ]),
       );
-      let calls = 0;
+      const entries = yield* SubscriptionRef.make(thirtyEntries);
+      const calledEnvs: Array<EnvironmentId> = [];
       const registry = EnvironmentRegistry.EnvironmentRegistry.of({
         entries,
-        run: () => {
-          calls += 1;
-          return Effect.void;
+        run: (envId: EnvironmentId, effect: Effect.Effect<void>) => {
+          calledEnvs.push(envId);
+          return effect;
         },
       } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
       const secureStorage = MobileSecureStorage.MobileSecureStorage.of({
@@ -171,45 +175,52 @@ describe("mobile background activity", () => {
           Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
         ),
       );
+      // Startup sends exactly 1 foreground report over Socket #1 (NOT 30).
       yield* TestClock.adjust("1 second");
-      expect(calls).toBe(1);
-
-      changeAppState("background");
-      yield* TestClock.adjust("1 second");
-      expect(calls).toBe(2);
-
-      yield* TestClock.adjust("60 seconds");
-      expect(calls).toBe(2);
-
-      changeAppState("active");
-      yield* TestClock.adjust("1 second");
-      expect(calls).toBe(3);
-
-      yield* TestClock.adjust("25 seconds");
-      expect(calls).toBe(4);
-
-      changeAppState("inactive");
-      yield* TestClock.adjust("25 seconds");
-      expect(calls).toBe(5);
+      expect(calledEnvs).toEqual([EnvironmentId.make("environment-reporter-1")]);
+      expect(reports).toHaveLength(1);
       expect(reports.at(-1)).toMatchObject({
-        appState: "inactive",
+        environmentId: "environment-reporter-1",
+        appState: "active",
         visible: true,
         focused: true,
-        recentlyInteracted: true,
       });
 
-      changeAppState("active");
-      yield* TestClock.adjust("1 second");
-      expect(calls).toBe(5);
+      // Staying foregrounded for 2 minutes fires ZERO periodic 25s reports.
+      yield* TestClock.adjust("120 seconds");
+      expect(calledEnvs).toHaveLength(1);
+      expect(reports).toHaveLength(1);
 
+      // active -> inactive stays foreground -> ZERO extra reports.
+      changeAppState("inactive");
+      yield* TestClock.adjust("30 seconds");
+      expect(calledEnvs).toHaveLength(1);
+
+      // Foreground -> background sends 1 away report over Socket #1.
       changeAppState("background");
       yield* TestClock.adjust("1 second");
-      expect(calls).toBe(6);
-      expect(reports.at(-1)).toMatchObject({ appState: "background", visible: false });
+      expect(calledEnvs).toHaveLength(2);
+      expect(reports.at(-1)).toMatchObject({
+        environmentId: "environment-reporter-1",
+        appState: "background",
+        visible: false,
+        focused: false,
+      });
 
-      changeAppState("unknown");
-      yield* TestClock.adjust("30 seconds");
-      expect(calls).toBe(6);
+      // Staying backgrounded for 2 minutes fires ZERO reports.
+      yield* TestClock.adjust("120 seconds");
+      expect(calledEnvs).toHaveLength(2);
+
+      // Background -> active sends 1 foreground report over Socket #1.
+      changeAppState("active");
+      yield* TestClock.adjust("1 second");
+      expect(calledEnvs).toHaveLength(3);
+      expect(reports.at(-1)).toMatchObject({
+        environmentId: "environment-reporter-1",
+        appState: "active",
+        visible: true,
+        focused: true,
+      });
     }),
   );
 });

@@ -28,6 +28,11 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       penMachinesList: vi.fn(),
       recoverMachineIdentities: vi.fn(),
       cameraPermission: null as { granted: boolean; status: string; canAskAgain: boolean } | null,
+      requestCameraPermission: vi.fn(async () => ({
+        granted: true,
+        status: "granted",
+        canAskAgain: true,
+      })),
       onBarcodeScanned: null as ((result: { data: string }) => void) | null,
     },
   };
@@ -80,10 +85,7 @@ vi.mock("expo-camera", () => ({
     harness.onBarcodeScanned = props.onBarcodeScanned ?? null;
     return null;
   },
-  useCameraPermissions: () => [
-    harness.cameraPermission,
-    vi.fn(async () => ({ granted: true, status: "granted", canAskAgain: true })),
-  ],
+  useCameraPermissions: () => [harness.cameraPermission, harness.requestCameraPermission],
 }));
 vi.mock("expo-haptics", () => ({
   notificationAsync: vi.fn(async () => {}),
@@ -570,7 +572,7 @@ it("routes a scanned Pen QR through createMobilePenPairing, shows PairingView st
   expect(screen.container.textContent).toContain("482 917");
 
   screen.edit("Enter 6-digit code to verify", "482917");
-  expect(screen.container.textContent).toContain("Codes match — approve on GOAT Desktop");
+  expect(screen.container.textContent).toContain("Codes match. Approve on GOAT Desktop.");
 
   harness.penMachinesList.mockResolvedValueOnce([
     {
@@ -763,4 +765,21 @@ it("handles getMobilePenMachines failures calmly without crashing", async () => 
   });
 
   expect(screen.container.textContent).toContain("Pen native module unavailable");
+});
+
+it("does not request camera permission on mount and requests it only when tapping to scan", async () => {
+  harness.cameraPermission = { granted: false, status: "undetermined", canAskAgain: true };
+  harness.requestCameraPermission.mockClear();
+  using screen = setup({ intent: "hub" });
+  expect(harness.requestCameraPermission).not.toHaveBeenCalled();
+
+  const scanButton = screen.container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Scan QR code"]',
+  );
+  expect(scanButton).not.toBeNull();
+  await act(async () => {
+    scanButton?.click();
+    await Promise.resolve();
+  });
+  expect(harness.requestCameraPermission).toHaveBeenCalledOnce();
 });

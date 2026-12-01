@@ -23,9 +23,31 @@ export { withSshConnectionTiming } from "./sshTiming.ts";
 export { type RouteCheck } from "./driver.ts";
 export * as EnvironmentRegistry from "./registry.ts";
 // Flat so consumers' inferred types can name them.
-export { EnvironmentNotRegisteredError, PlatformEnvironmentRemovalError } from "./registry.ts";
+export {
+  EnvironmentNotRegisteredError,
+  PlatformEnvironmentRemovalError,
+  activeDemandIds,
+  type ActiveConnectionDemand,
+} from "./registry.ts";
 export * as EnvironmentSupervisor from "./supervisor.ts";
 export * as Wakeups from "./wakeups.ts";
+export { QUIET_RESUME_MS } from "./wakeups.ts";
+export {
+  RECONNECT_BASE_DELAY_MS,
+  RECONNECT_HEALTHY_RESET_MS,
+  RECONNECT_MAX_DELAY_MS,
+  createReconnectBackoff,
+  fullJitterBackoffMs,
+  type ReconnectBackoffController,
+} from "./reconnectBackoff.ts";
+export {
+  setDefaultGoat2ShellCursorPersistence,
+  type Goat2ShellCursorPersistence,
+} from "../goat2/shellMethod.ts";
+export {
+  setDefaultGoat2ThreadCursorPersistence,
+  type Goat2ThreadCursorPersistence,
+} from "../goat2/threadMethod.ts";
 
 export { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
 // Flat so consumers' inferred command types can name it.

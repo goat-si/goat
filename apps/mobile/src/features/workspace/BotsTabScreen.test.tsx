@@ -49,10 +49,15 @@ const mocks = vi.hoisted(() => ({
   inboxItems: [] as Array<Record<string, unknown>>,
   threads: [] as Array<Record<string, unknown>>,
   inboxAtom: Symbol("inboxAtom"),
+  inboxSummaryAtom: Symbol("inboxSummaryAtom"),
   threadsAtom: Symbol("threadsAtom"),
+  allThreadShellsAtom: Symbol("allThreadShellsAtom"),
 }));
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  Modal: (props: { visible?: boolean; children?: ReactNode }) =>
+    props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
   ),
@@ -75,6 +80,19 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <T,>(props: {
+    data: ReadonlyArray<T>;
+    keyExtractor: (item: T) => string;
+    renderItem: (info: { item: T; index: number }) => ReactNode;
+  }) => (
+    <div data-testid="legend-list">
+      {props.data.map((item, index) => (
+        <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
+      ))}
+    </div>
+  ),
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mocks.navigate }),
 }));
@@ -84,7 +102,8 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: symbol) => {
     if (atom === mocks.inboxAtom) return { items: mocks.inboxItems };
-    if (atom === mocks.threadsAtom) return mocks.threads;
+    if (atom === mocks.inboxSummaryAtom) return { count: mocks.inboxItems.length, refs: [] };
+    if (atom === mocks.threadsAtom || atom === mocks.allThreadShellsAtom) return mocks.threads;
     return [];
   },
 }));
@@ -93,6 +112,15 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  AppTextInput: (props: { value?: string; onChangeText?: (value: string) => void }) => (
+    <input
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../i18n/I18nProvider", () => ({
+  useSafeGT: () => (source: string) => source,
 }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
@@ -101,7 +129,8 @@ vi.mock("../../lib/clock", () => ({
   useNowMinuteMs: () => mocks.nowMs,
 }));
 vi.mock("../../state/threads", () => ({
-  decisionInbox: { itemsAtom: mocks.inboxAtom },
+  decisionInbox: { itemsAtom: mocks.inboxAtom, summaryAtom: mocks.inboxSummaryAtom },
+  environmentThreadShells: { threadShellsAtom: mocks.allThreadShellsAtom },
   steadyNavigationThreadShellsAtom: mocks.threadsAtom,
 }));
 vi.mock("../../state/workspace", () => ({

@@ -1,0 +1,393 @@
+// @vitest-environment jsdom
+import { EnvironmentId, ProviderInstanceId } from "@goat/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  Modal: (props: { visible?: boolean; children?: ReactNode }) =>
+    props.visible ? <div data-testid="modal">{props.children}</div> : null,
+  View: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
+  ScrollView: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
+  Pressable: (props: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityLabel?: string;
+    accessibilityState?: { selected?: boolean };
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      aria-selected={props.accessibilityState?.selected}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 20, left: 0 }),
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <T,>(props: {
+    data: ReadonlyArray<T>;
+    keyExtractor: (item: T) => string;
+    renderItem: (info: { item: T; index: number }) => ReactNode;
+  }) => (
+    <div data-testid="legend-list">
+      {props.data.map((item, index) => (
+        <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode; tabular?: boolean }) => (
+    <span data-tabular={props.tabular ? "true" : undefined}>{props.children}</span>
+  ),
+  AppTextInput: (props: {
+    testID?: string;
+    accessibilityLabel?: string;
+    value?: string;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <input
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../i18n/I18nProvider", () => ({
+  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
+    vars
+      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+          vars[key] === undefined ? match : String(vars[key]),
+        )
+      : source,
+}));
+
+import {
+  buildFleetMachineSummaries,
+  buildFleetSwitcherListItems,
+  compareFleetMachines,
+  FLEET_UI_STORAGE_KEY,
+  getFleetUiState,
+  hydrateFleetUiStateFromStore,
+  MAX_PINNED_MACHINES,
+  MAX_RECENT_MACHINES,
+  resetFleetUiState,
+  selectFleetMachine,
+  togglePinFleetMachine,
+  type FleetMachineSummary,
+} from "./fleetModel";
+import { FleetSwitcherSheet } from "./FleetSwitcherSheet";
+import { MachinePill } from "./MachinePill";
+import { createMemoryKvBackend, defaultHotShellKvStore } from "../../persistence/hot-shell-store";
+import { appAtomRegistry } from "../../state/atom-registry";
+import {
+  focusedMachineIdAtom,
+  pinnedMachineIdsAtom,
+  recentMachineIdsAtom,
+  recordMachineFocus,
+} from "../../state/steadyShells";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function makeThirtyMachines(): ReadonlyArray<FleetMachineSummary> {
+  const machines: FleetMachineSummary[] = [];
+  for (let index = 1; index <= 30; index += 1) {
+    const id = EnvironmentId.make(`machine-${String(index).padStart(2, "0")}`);
+    const status =
+      index === 30
+        ? "error"
+        : index >= 25
+          ? "offline"
+          : index >= 22
+            ? "sleeping"
+            : "online";
+    const waitingCount = index === 12 ? 3 : index === 5 ? 1 : 0;
+    const runningCount = status === "online" && index <= 10 ? 2 : 0;
+    machines.push({
+      environmentId: id,
+      label: `Host ${String(index).padStart(2, "0")}`,
+      status,
+      waitingCount,
+      runningCount,
+    });
+  }
+  return machines;
+}
+
+describe("fleetModel 30-machine sorting and caps", () => {
+  beforeEach(() => {
+    resetFleetUiState();
+  });
+
+  it("sorts Needs you -> Online -> Sleeping/Offline -> Error", () => {
+    const machines = makeThirtyMachines();
+    const sorted = [...machines].sort(compareFleetMachines);
+    // Needs you come first, sorted by waitingCount desc
+    expect(sorted[0]?.label).toBe("Host 12");
+    expect(sorted[1]?.label).toBe("Host 05");
+    // Error comes last
+    expect(sorted.at(-1)?.label).toBe("Host 30");
+    expect(sorted.at(-1)?.status).toBe("error");
+  });
+
+  it("caps pinned and recent sections to <= 5 entries each", () => {
+    const machines = makeThirtyMachines();
+    for (let i = 1; i <= 8; i += 1) {
+      togglePinFleetMachine(EnvironmentId.make(`machine-${String(i).padStart(2, "0")}`));
+      selectFleetMachine(EnvironmentId.make(`machine-${String(i + 10).padStart(2, "0")}`));
+    }
+    const state = getFleetUiState();
+    expect(state.pinnedIds.length).toBeLessThanOrEqual(MAX_PINNED_MACHINES);
+    expect(state.recentIds.length).toBeLessThanOrEqual(MAX_RECENT_MACHINES);
+
+    const items = buildFleetSwitcherListItems(machines, {
+      query: "",
+      filter: "all",
+      pinnedIds: state.pinnedIds,
+      recentIds: state.recentIds,
+    });
+    const pinnedRows = items.filter((item) => item.kind === "machine" && item.section === "pinned");
+    const recentRows = items.filter((item) => item.kind === "machine" && item.section === "recent");
+    expect(pinnedRows.length).toBe(5);
+    expect(recentRows.length).toBe(5);
+  });
+
+  it("persists pins, recents, and selected machine to hot-shell KV and syncs steadyShells across restarts", () => {
+    const mac = EnvironmentId.make("machine-mac");
+    const linux = EnvironmentId.make("machine-linux");
+    const mini = EnvironmentId.make("machine-mini");
+
+    togglePinFleetMachine(mac);
+    togglePinFleetMachine(linux);
+    selectFleetMachine(mac);
+    selectFleetMachine(mini);
+
+    // Persisted under goat.fleet.ui.v1
+    const raw = defaultHotShellKvStore.getStringSync(FLEET_UI_STORAGE_KEY);
+    expect(raw).not.toBeNull();
+    expect(JSON.parse(raw ?? "{}")).toEqual({
+      selectedEnvironmentId: mini,
+      pinnedIds: [linux, mac],
+      recentIds: [mini, mac],
+    });
+
+    // Synchronized into steadyShells atoms
+    expect(appAtomRegistry.get(focusedMachineIdAtom)).toBe(mini);
+    expect(appAtomRegistry.get(pinnedMachineIdsAtom)).toEqual([linux, mac]);
+    expect(appAtomRegistry.get(recentMachineIdsAtom)).toEqual([mini, mac]);
+
+    // Simulate cold restart: clear in-memory state + atoms, then re-hydrate from the persisted KV snapshot
+    resetFleetUiState();
+    expect(getFleetUiState().pinnedIds).toEqual([]);
+    expect(appAtomRegistry.get(pinnedMachineIdsAtom)).toEqual([]);
+
+    const restartKv = createMemoryKvBackend();
+    restartKv.setStringSync(FLEET_UI_STORAGE_KEY, raw ?? "");
+    const restored = hydrateFleetUiStateFromStore(restartKv);
+    expect(restored.selectedEnvironmentId).toBe(mini);
+    expect(restored.pinnedIds).toEqual([linux, mac]);
+    expect(restored.recentIds).toEqual([mini, mac]);
+    expect(appAtomRegistry.get(focusedMachineIdAtom)).toBe(mini);
+    expect(appAtomRegistry.get(pinnedMachineIdsAtom)).toEqual([linux, mac]);
+    expect(appAtomRegistry.get(recentMachineIdsAtom)).toEqual([mini, mac]);
+
+    // External recordMachineFocus in steadyShells propagates back into fleetModel & persists
+    recordMachineFocus(appAtomRegistry, linux);
+    expect(getFleetUiState().recentIds[0]).toBe(linux);
+  });
+
+  it("computes real deduplicated waitingCount and runningCount in buildFleetMachineSummaries", () => {
+    const mac = EnvironmentId.make("machine-mac");
+    const linux = EnvironmentId.make("machine-linux");
+    const summaries = buildFleetMachineSummaries(
+      [
+        { environmentId: mac, label: "Mac Studio", connectionState: "connected", isEnabled: true },
+        { environmentId: linux, label: "Linux Box", connectionState: "connected", isEnabled: true },
+      ],
+      {
+        inboxRefs: [{ environmentId: mac, threadId: "t-wait-1" }],
+        threads: [
+          // Duplicate of inbox ref -> must NOT double-count
+          {
+            environmentId: mac,
+            id: "t-wait-1",
+            archivedAt: null,
+            deletedAt: null,
+            hasPendingApprovals: true,
+          },
+          // Second waiting thread on mac
+          {
+            environmentId: mac,
+            id: "t-wait-2",
+            archivedAt: null,
+            deletedAt: null,
+            hasPendingUserInput: true,
+          },
+          // Running thread on mac
+          {
+            environmentId: mac,
+            id: "t-run-1",
+            archivedAt: null,
+            deletedAt: null,
+            runtime: {
+              status: "running",
+              activeRunId: null,
+              activityStartedAt: null,
+              providerInstanceId: ProviderInstanceId.make("prov-1"),
+              providerName: null,
+              lastError: null,
+              updatedAt: "2026-12-01T15:00:00.000Z",
+            },
+          },
+          // Running thread on linux
+          {
+            environmentId: linux,
+            id: "t-run-2",
+            archivedAt: null,
+            deletedAt: null,
+            runtime: {
+              status: "running",
+              activeRunId: null,
+              activityStartedAt: null,
+              providerInstanceId: ProviderInstanceId.make("prov-1"),
+              providerName: null,
+              lastError: null,
+              updatedAt: "2026-12-01T15:00:00.000Z",
+            },
+          },
+          // Archived thread must be ignored
+          {
+            environmentId: linux,
+            id: "t-archived",
+            archivedAt: "2026-12-01T12:00:00.000Z",
+            deletedAt: null,
+            hasPendingApprovals: true,
+          },
+        ],
+      },
+    );
+
+    expect(summaries[0]).toMatchObject({
+      environmentId: mac,
+      waitingCount: 2,
+      runningCount: 1,
+    });
+    expect(summaries[1]).toMatchObject({
+      environmentId: linux,
+      waitingCount: 0,
+      runningCount: 1,
+    });
+  });
+});
+
+describe("MachinePill & FleetSwitcherSheet", () => {
+  it("renders MachinePill with tabular online/total counts and opens FleetSwitcherSheet", () => {
+    const onPress = vi.fn();
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <MachinePill
+          machineName="Mac Studio"
+          onlineCount={21}
+          totalCount={30}
+          needsYouCount={2}
+          onPress={onPress}
+        />,
+      );
+    });
+
+    expect(host.textContent).toContain("Mac Studio");
+    expect(host.textContent).toContain("21/30");
+    expect(host.querySelector('[data-tabular="true"]')?.textContent).toBe("21/30");
+
+    const pill = host.querySelector('[data-testid="machine-pill"]') as HTMLButtonElement;
+    act(() => {
+      pill.click();
+    });
+    expect(onPress).toHaveBeenCalledOnce();
+
+    act(() => root.unmount());
+  });
+
+  it("filters 30 machines by health chip & search and switches in 2 taps", () => {
+    const machines = makeThirtyMachines();
+    const onSelectMachine = vi.fn();
+    const onClose = vi.fn();
+    const onPairMachine = vi.fn();
+    const onTogglePin = vi.fn();
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <FleetSwitcherSheet
+          open
+          machines={machines}
+          selectedEnvironmentId={EnvironmentId.make("machine-01")}
+          pinnedIds={[EnvironmentId.make("machine-01")]}
+          recentIds={[EnvironmentId.make("machine-02")]}
+          allowAllOption
+          onClose={onClose}
+          onSelectMachine={onSelectMachine}
+          onTogglePin={onTogglePin}
+          onPairMachine={onPairMachine}
+        />,
+      );
+    });
+
+    // Virtualized LegendList mounts with all 30 machines + Pinned/Recent sections
+    expect(host.querySelector('[data-testid="legend-list"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fleet-section-pinned"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fleet-section-recent"]')).not.toBeNull();
+    expect(host.textContent).toContain("21/30");
+
+    // Tap "Needs you" health chip -> narrows to the 2 waiting machines
+    const needsYouChip = host.querySelector(
+      '[data-testid="fleet-filter-needs_you"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      needsYouChip.click();
+    });
+    expect(host.querySelector('[data-testid="fleet-machine-machine-12"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fleet-machine-machine-05"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fleet-machine-machine-01"]')).toBeNull();
+
+    // Tap Host 12 -> selects and closes
+    const host12 = host.querySelector(
+      '[data-testid="fleet-machine-machine-12"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      host12.click();
+    });
+    expect(onSelectMachine).toHaveBeenCalledWith("machine-12");
+    expect(onClose).toHaveBeenCalledOnce();
+
+    // Tap + Pair machine CTA
+    const pairButton = host.querySelector(
+      '[data-testid="fleet-pair-machine-cta"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      pairButton.click();
+    });
+    expect(onPairMachine).toHaveBeenCalledOnce();
+
+    act(() => root.unmount());
+  });
+});

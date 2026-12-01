@@ -1,18 +1,9 @@
-import { assignEnvironmentHueSlots } from "@goat/client-runtime/state/environment-hue";
 import type { EnvironmentId } from "@goat/contracts";
 import { splitEnvironmentSections } from "../connection/environmentSections";
 import { selectHubEnvironmentId } from "../connection/connectHubIntent";
 
-const HUE_TINTS = [
-  "accent-orange-500",
-  "accent-emerald-500",
-  "accent-violet-500",
-  "accent-pink-500",
-  "accent-amber-500",
-  "accent-teal-500",
-  "accent-lime-600",
-  "accent-rose-500",
-] as const;
+// FE-COLOR-RESTRAINT-01: keep machine rows neutral instead of assigning an 8-hue rainbow palette.
+const NEUTRAL_ENVIRONMENT_TINT = "accent-foreground-muted" as const;
 
 export function mobileEnvironmentHueKey(
   environments: readonly {
@@ -31,13 +22,10 @@ export function mobileEnvironmentHueKey(
 
 export function mobileEnvironmentHuesFromKey(key: string) {
   const [environmentIds, hub] = JSON.parse(key) as [string[], string | null];
-  const slots = assignEnvironmentHueSlots(environmentIds.filter((id) => id !== hub));
-  return new Map(
-    [...slots].map(([id, slot]) => {
-      const tint = HUE_TINTS[slot];
-      if (tint === undefined) throw new Error(`Unknown environment hue slot: ${slot}`);
-      return [id, tint];
-    }),
+  return new Map<string, typeof NEUTRAL_ENVIRONMENT_TINT>(
+    environmentIds
+      .filter((id) => id !== hub)
+      .map((id) => [id, NEUTRAL_ENVIRONMENT_TINT] as const),
   );
 }
 

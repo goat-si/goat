@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const mock = vi.hoisted(() => ({
-  newIdentity: vi.fn().mockResolvedValue({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) }), openSocket: vi.fn().mockResolvedValue("socket"), pair: vi.fn().mockResolvedValue({}), noisePubFromKey: vi.fn(), closeSocket: vi.fn().mockResolvedValue(undefined), cancelOpen: vi.fn().mockResolvedValue(undefined),
+  newIdentity: vi.fn().mockResolvedValue({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) }), openSocket: vi.fn().mockResolvedValue("socket"), pair: vi.fn().mockResolvedValue({}), noisePubFromKey: vi.fn(), sendText: vi.fn().mockResolvedValue(undefined), closeSocket: vi.fn().mockResolvedValue(undefined), cancelOpen: vi.fn().mockResolvedValue(undefined),
   allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
   listeners: new Map<string, (event: any) => void>(),
 }));
@@ -9,7 +9,27 @@ vi.mock("expo", () => ({ requireNativeModule: () => ({
   ...mock,
   addListener: (name: string, listener: (event: any) => void) => { mock.listeners.set(name, listener); return { remove() { mock.listeners.delete(name); } }; },
 }) }));
-import { allowedRelays, newIdentity, openSocket, pair, noisePubFromKey, cancelOpen, onSocketMessage, onSocketClose, closeSocket } from "./index";
+import {
+  BACKPRESSURE_CHUNK_BYTES,
+  MAX_ACTIVE_SOCKETS,
+  MAX_PAIRING_SOCKETS,
+  MAX_QUEUED_CHARS,
+  activePairingSocketCount,
+  activeSocketCount,
+  allowedRelays,
+  cancelOpen,
+  closeSocket,
+  getSocketBackpressure,
+  isMachineSocketCapEnforced,
+  newIdentity,
+  noisePubFromKey,
+  onSocketClose,
+  onSocketMessage,
+  openSocket,
+  pair,
+  sendText,
+  setEnforceMachineSocketCap,
+} from "./index";
 const options = { noiseKey: "A".repeat(43), nodeId: "node", noisePub: "A".repeat(43), relays: ["wss://relay"], service: "goat2", path: "/ws", timeoutMs: 1000, requestId: "r1" };
 describe("Pen native wrapper", () => {
   it("returns the compiled native relay allowlist", async () => {
@@ -28,11 +48,12 @@ describe("Pen native wrapper", () => {
     expect(() => pair({ ...options, inviteSecret: "x" })).toThrow();
     expect(() => pair({ ...options, inviteSecret: "A".repeat(43) })).not.toThrow();
   });
-  it("checks relays and timeout bounds", () => {
+  it("checks relays and timeout bounds", async () => {
     expect(() => openSocket({ ...options, relays: [] })).toThrow();
     expect(() => openSocket({ ...options, relays: ["a\nb"] })).toThrow();
     for (const timeoutMs of [0, 120001, 1.5]) expect(() => openSocket({ ...options, timeoutMs })).toThrow();
-    expect(() => openSocket(options)).not.toThrow();
+    const id = await openSocket(options);
+    await closeSocket(id, 1000, "");
   });
   it("rejects duplicate in-flight request ids across opens and permits reuse after settlement", async () => {
     let resolve!: (value: string) => void;
@@ -41,14 +62,85 @@ describe("Pen native wrapper", () => {
     expect(() => pair({ ...options, inviteSecret: "A".repeat(43) })).toThrow(/requestId/);
     await cancelOpen(options.requestId);
     expect(mock.cancelOpen).toHaveBeenCalledWith(options.requestId);
-    resolve("socket"); await pending;
+    resolve("socket"); const first = await pending;
+    await closeSocket(first, 1000, "");
     mock.openSocket.mockResolvedValueOnce("again");
-    await expect(openSocket(options)).resolves.toBe("again");
+    const second = await openSocket(options);
+    expect(second).toBe("again");
+    await closeSocket(second, 1000, "");
     expect(() => openSocket({ ...options, requestId: "" })).toThrow(/requestId/);
   });
-  it("closes and reports overflow once, even when the native close follows", async () => {
+  it("enforces MAX_ACTIVE_SOCKETS = 2 when hybrid socket cap is enabled while granting pairing an independent slot", async () => {
+    expect(MAX_ACTIVE_SOCKETS).toBe(2);
+    expect(MAX_PAIRING_SOCKETS).toBe(1);
+    expect(isMachineSocketCapEnforced()).toBe(false);
+    setEnforceMachineSocketCap(true);
+    try {
+      mock.openSocket
+        .mockResolvedValueOnce("sock-1")
+        .mockResolvedValueOnce("sock-2")
+        .mockResolvedValueOnce("pair-1")
+        .mockResolvedValueOnce("sock-3");
+      const s1 = await openSocket({ ...options, requestId: "cap-1" });
+      const s2 = await openSocket({ ...options, requestId: "cap-2" });
+      expect(activeSocketCount()).toBe(2);
+      expect(() => openSocket({ ...options, requestId: "cap-3" })).toThrow(RangeError);
+
+      // Pairing uses its own independent slot and succeeds even with 2 active machine sockets.
+      const p1 = await openSocket({ ...options, requestId: "pair-req-1", purpose: "pairing" });
+      expect(p1).toBe("pair-1");
+      expect(activeSocketCount()).toBe(2);
+      expect(activePairingSocketCount()).toBe(1);
+      expect(() => openSocket({ ...options, requestId: "pair-req-2", purpose: "pairing" })).toThrow(RangeError);
+      await closeSocket(p1, 1000, "");
+      expect(activePairingSocketCount()).toBe(0);
+
+      await closeSocket(s2, 1000, "");
+      expect(activeSocketCount()).toBe(1);
+      const s3 = await openSocket({ ...options, requestId: "cap-3" });
+      expect(s3).toBe("sock-3");
+      expect(activeSocketCount()).toBe(2);
+      await closeSocket(s1, 1000, "");
+      await closeSocket(s3, 1000, "");
+      expect(activeSocketCount()).toBe(0);
+    } finally {
+      setEnforceMachineSocketCap(false);
+    }
+  });
+  it("allows 3+ machine sockets when hybrid socket cap switch is off by default", async () => {
+    expect(isMachineSocketCapEnforced()).toBe(false);
+    mock.openSocket
+      .mockResolvedValueOnce("multi-1")
+      .mockResolvedValueOnce("multi-2")
+      .mockResolvedValueOnce("multi-3");
+    const s1 = await openSocket({ ...options, requestId: "multi-req-1" });
+    const s2 = await openSocket({ ...options, requestId: "multi-req-2" });
+    const s3 = await openSocket({ ...options, requestId: "multi-req-3" });
+    expect(activeSocketCount()).toBe(3);
+    await closeSocket(s1, 1000, "");
+    await closeSocket(s2, 1000, "");
+    await closeSocket(s3, 1000, "");
+    expect(activeSocketCount()).toBe(0);
+  });
+  it("counts UTF-8 bytes (not UTF-16 code units) for the 8 MiB sendText and receive queue caps", async () => {
+    // 3-byte UTF-8 character '한' x (MAX_QUEUED_CHARS / 2) is 12 MiB UTF-8 despite 4M chars < 8M.
+    const multibyte = "한".repeat(Math.floor(MAX_QUEUED_CHARS / 2));
+    await expect(sendText("utf8-out", multibyte)).rejects.toThrow(RangeError);
+
     const close = vi.fn();
-    mock.listeners.get("onSocketMessage")!({socketId: "overflow", text: "x".repeat(128 * 1024 * 1024 + 1)});
+    mock.listeners.get("onSocketMessage")!({ socketId: "utf8-in", text: multibyte });
+    const sub = onSocketClose("utf8-in", close);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mock.closeSocket).toHaveBeenCalledWith("utf8-in", 1009, "receive queue exceeded");
+    expect(close).toHaveBeenCalledTimes(1);
+    sub.remove();
+  });
+  it("closes and reports overflow once at 8 MiB maxQueuedChars, even when the native close follows", async () => {
+    expect(MAX_QUEUED_CHARS).toBe(8 * 1024 * 1024);
+    expect(BACKPRESSURE_CHUNK_BYTES).toBe(64 * 1024);
+    const close = vi.fn();
+    mock.listeners.get("onSocketMessage")!({socketId: "overflow", text: "x".repeat(MAX_QUEUED_CHARS + 1)});
     const subscription = onSocketClose("overflow", close);
     await Promise.resolve(); await Promise.resolve();
     expect(mock.closeSocket).toHaveBeenCalledWith("overflow", 1009, "receive queue exceeded");
@@ -56,6 +148,22 @@ describe("Pen native wrapper", () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledWith(expect.objectContaining({clean: false, error: "socket message queue exceeded limit"}));
     subscription.remove();
+  });
+  it("applies 64 KiB outbound chunk backpressure and rejects writes exceeding 8 MiB", async () => {
+    let releaseFirst!: () => void;
+    mock.sendText.mockImplementationOnce(() => new Promise<void>((done) => { releaseFirst = done; }));
+    const chunk = "a".repeat(BACKPRESSURE_CHUNK_BYTES);
+    const first = sendText("bp-sock", chunk);
+    expect(getSocketBackpressure("bp-sock")).toMatchObject({
+      queuedChars: BACKPRESSURE_CHUNK_BYTES,
+      highWaterChars: BACKPRESSURE_CHUNK_BYTES,
+      maxQueuedChars: MAX_QUEUED_CHARS,
+      pressured: true,
+    });
+    await expect(sendText("bp-sock", "b".repeat(MAX_QUEUED_CHARS))).rejects.toThrow(RangeError);
+    releaseFirst();
+    await first;
+    expect(getSocketBackpressure("bp-sock").pressured).toBe(false);
   });
   it("routes messages by socket id and delivers one close per socket", () => {
     const message = vi.fn(); const close = vi.fn();

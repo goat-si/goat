@@ -8,10 +8,13 @@ import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "../state/presentation";
 import { publishSubscriptionUsage } from "./publishSubscriptionUsage";
 import { useSubscriptionUsage } from "./useSubscriptionUsage";
-import { buildSubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
+import {
+  buildSubscriptionUsageSnapshot,
+  subscriptionUsageSnapshotsEqual,
+} from "./subscriptionUsageSnapshot";
 import { createWidgetTheme } from "./widgetTheme";
 
-// Isolate quota changes from the much busier thread/config presentation stream.
+// Isolate quota changes from the much busier thread/config presentation stream without JSON.stringify churn.
 const snapshotAtom = Atom.make((get) =>
   buildSubscriptionUsageSnapshot(
     get(environmentPresentations.presentationsWithProvidersAtom),
@@ -19,7 +22,7 @@ const snapshotAtom = Atom.make((get) =>
     Platform.OS === "android" ? Infinity : 6,
     Platform.OS === "android",
   ),
-).pipe(Atom.withEquality((a, b) => JSON.stringify(a) === JSON.stringify(b)));
+).pipe(Atom.withEquality(subscriptionUsageSnapshotsEqual));
 
 export function SubscriptionUsageCoordinator() {
   const {

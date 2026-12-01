@@ -26,7 +26,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as MobileDatabase from "../persistence/mobile-database";
-import { make } from "./environment-cache-store";
+import { hydrateCachedThreadTailPage, make } from "./environment-cache-store";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 const PROJECT_ID = ProjectId.make("project-1");
@@ -663,5 +663,180 @@ describe("mobile SQLite environment cache store", () => {
       expect(yield* store.loadVcsRefs(ENVIRONMENT_ID, "/repo")).toEqual(Option.none());
       expect(memory.removed).toEqual([id]);
     }),
+  );
+
+  it.effect(
+    "runs throttled LRU pruning on saveShell/saveThread protecting pinned, needs_you, and outbox keys without failing saves on prune error",
+    () =>
+      Effect.gen(function* () {
+        const pruneCalls: Array<MobileDatabase.PruneLruCacheOptions | undefined> = [];
+        let failNextPrune = false;
+        const base = makeDatabase();
+        const database = MobileDatabase.MobileDatabase.of({
+          ...base.database,
+          pruneLruCache: (options) =>
+            Effect.suspend(() => {
+              pruneCalls.push(options);
+              if (failNextPrune) {
+                return Effect.fail(
+                  new MobileDatabase.MobileDatabaseError({
+                    operation: "prune-lru-cache",
+                    cause: new Error("simulated prune failure"),
+                  }),
+                );
+              }
+              return Effect.succeed({
+                evictedThreads: 0,
+                evictedOtherRows: 0,
+                remainingThreads: 1,
+                remainingBytes: 128,
+              });
+            }),
+        });
+
+        const store = yield* make({
+          pruneEveryWrites: 2,
+          pruneIntervalMs: 60_000,
+          getProtectedThreadKeys: () => ({
+            pinnedBotThreadKeys: [`${ENVIRONMENT_ID}:bot-pinned`],
+            queuedOutboxThreadKeys: [`${ENVIRONMENT_ID}:outbox-thread`],
+          }),
+        }).pipe(Effect.provideService(MobileDatabase.MobileDatabase, database));
+
+        const needsYouThread = {
+          ...SHELL_SNAPSHOT.threads[0]!,
+          id: ThreadId.make("needs-you-thread"),
+          hasActionableProposedPlan: true,
+        };
+        const pinnedThread = {
+          ...SHELL_SNAPSHOT.threads[0]!,
+          id: ThreadId.make("pinned-thread"),
+          pinnedAt: NOW,
+        };
+
+        // Write #1 (saveShell): below throttle threshold -> no prune yet.
+        yield* store.saveShell(ENVIRONMENT_ID, {
+          ...SHELL_SNAPSHOT,
+          threads: [needsYouThread, pinnedThread],
+        });
+        expect(pruneCalls).toHaveLength(0);
+
+        // Write #2 (saveThread): hits pruneEveryWrites = 2 -> triggers prune with all protected keys.
+        yield* store.saveThread(ENVIRONMENT_ID, THREAD_SNAPSHOT);
+        expect(pruneCalls).toHaveLength(1);
+        expect(pruneCalls[0]?.maxBytes).toBe(MobileDatabase.SQLITE_LRU_MAX_BYTES);
+        expect(pruneCalls[0]?.maxThreads).toBe(MobileDatabase.SQLITE_LRU_MAX_THREADS);
+        expect(pruneCalls[0]?.protectedThreadKeys?.has(`${ENVIRONMENT_ID}:bot-pinned`)).toBe(true);
+        expect(pruneCalls[0]?.protectedThreadKeys?.has(`${ENVIRONMENT_ID}:outbox-thread`)).toBe(
+          true,
+        );
+        expect(pruneCalls[0]?.protectedThreadKeys?.has(`${ENVIRONMENT_ID}:needs-you-thread`)).toBe(
+          true,
+        );
+        expect(pruneCalls[0]?.protectedThreadKeys?.has(`${ENVIRONMENT_ID}:pinned-thread`)).toBe(
+          true,
+        );
+
+        // Primary saves must succeed even if a subsequent throttled prune errors.
+        failNextPrune = true;
+        yield* store.saveThread(ENVIRONMENT_ID, THREAD_SNAPSHOT);
+        yield* store.saveThread(ENVIRONMENT_ID, THREAD_SNAPSHOT);
+        expect(pruneCalls).toHaveLength(2);
+        expect(Option.isSome(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID))).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "hydrates paginated L2 cached thread tail pages via loadTailCachePage and removes corrupt rows",
+    () =>
+      Effect.gen(function* () {
+        const base = makeDatabase();
+        const timestamps = new Map<string, number>();
+        let clock = 1_700_000_000_000;
+        const database = MobileDatabase.MobileDatabase.of({
+          ...base.database,
+          saveCache: (environmentId, kind, cacheKey, schemaVersion, payload) =>
+            base.database.saveCache(environmentId, kind, cacheKey, schemaVersion, payload).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  clock += 100;
+                  timestamps.set(cacheId(environmentId, kind, cacheKey), clock);
+                }),
+              ),
+            ),
+          loadTailCachePage: (input) =>
+            Effect.sync(() => {
+              const limit = Math.min(
+                MobileDatabase.SQLITE_TAIL_PAGE_LIMIT,
+                input.limit ?? MobileDatabase.SQLITE_TAIL_PAGE_LIMIT,
+              );
+              const rows: Array<MobileDatabase.TailCachePageRow> = [];
+              for (const [key, payload] of base.values.entries()) {
+                const [envId, kind, ...rest] = key.split(":");
+                const cacheKey = rest.join(":");
+                if (kind !== input.kind) continue;
+                if (input.environmentId !== undefined && envId !== input.environmentId) continue;
+                const updatedAt = timestamps.get(key) ?? 0;
+                if (input.beforeUpdatedAt !== undefined && updatedAt >= input.beforeUpdatedAt) {
+                  continue;
+                }
+                rows.push({
+                  environmentId: envId as EnvironmentId,
+                  cacheKey,
+                  payload,
+                  updatedAt,
+                });
+              }
+              rows.sort(
+                (left, right) =>
+                  right.updatedAt - left.updatedAt || right.cacheKey.localeCompare(left.cacheKey),
+              );
+              return rows.slice(0, limit);
+            }),
+        });
+
+        const store = yield* make().pipe(
+          Effect.provideService(MobileDatabase.MobileDatabase, database),
+        );
+
+        for (let index = 1; index <= 3; index += 1) {
+          const id = ThreadId.make(`tail-thread-${index}`);
+          yield* store.saveThread(ENVIRONMENT_ID, {
+            ...THREAD_SNAPSHOT,
+            projection: {
+              ...THREAD_SNAPSHOT.projection,
+              thread: { ...THREAD_SNAPSHOT.projection.thread, id, title: `Tail ${index}` },
+            },
+          });
+        }
+        // Inject a corrupt newest thread row to verify cleanup during tail hydration.
+        const corruptKey = cacheId(ENVIRONMENT_ID, "thread", "corrupt-tail");
+        base.values.set(corruptKey, "{corrupt");
+        timestamps.set(corruptKey, clock + 1_000);
+
+        const page1 = yield* hydrateCachedThreadTailPage({
+          environmentId: ENVIRONMENT_ID,
+          limit: 2,
+        }).pipe(Effect.provideService(MobileDatabase.MobileDatabase, database));
+
+        // Corrupt row was evicted; valid newest row returned.
+        expect(base.values.has(corruptKey)).toBe(false);
+        expect(page1.entries.map((entry) => entry.threadId)).toEqual([
+          ThreadId.make("tail-thread-3"),
+        ]);
+        expect(page1.nextBeforeUpdatedAt).not.toBeNull();
+
+        const page2 = yield* hydrateCachedThreadTailPage({
+          environmentId: ENVIRONMENT_ID,
+          limit: 2,
+          beforeUpdatedAt: page1.nextBeforeUpdatedAt!,
+        }).pipe(Effect.provideService(MobileDatabase.MobileDatabase, database));
+
+        expect(page2.entries.map((entry) => entry.threadId)).toEqual([
+          ThreadId.make("tail-thread-2"),
+          ThreadId.make("tail-thread-1"),
+        ]);
+        expect(page2.hasMore).toBe(true);
+      }),
   );
 });

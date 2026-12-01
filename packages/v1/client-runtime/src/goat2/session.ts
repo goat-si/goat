@@ -1,7 +1,16 @@
-import { EnvironmentId, ServerConfig } from "@goat/contracts";
+import {
+  EnvironmentId,
+  ServerConfig,
+  type ServerConfigStreamProviderStatusesEvent,
+  type ServerProvider,
+} from "@goat/contracts";
+import type { MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as Socket from "effect/socket/Socket";
@@ -25,12 +34,51 @@ import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { makeGoat2Wire, Goat2WireError } from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+
+export const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine" as const;
+export const GOAT2_SET_MACHINE_INTEREST_METHOD = "goat2.setMachineInterest" as const;
+
+export type Goat2MachineInterestLevel = "visible" | "focus" | "none" | MachineInterest;
+
+export interface OpenGoat2MachineInput {
+  readonly machine: MachineRef;
+  readonly clientRequestId?: string;
+}
+
+export interface SetGoat2MachineInterestInput {
+  readonly machine: MachineRef;
+  readonly level: Goat2MachineInterestLevel;
+  readonly clientRequestId?: string;
+}
+
+export function openGoat2Machine(wire: Wire, input: OpenGoat2MachineInput) {
+  return wire.command(
+    { type: "open_machine", machine: input.machine },
+    input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
+  );
+}
+
+export function setGoat2MachineInterest(wire: Wire, input: SetGoat2MachineInterestInput) {
+  return wire.command(
+    { type: "set_machine_interest", machine: input.machine, level: input.level },
+    input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
+  );
+}
+
+export const registerGoat2MachineMethods = () => ({
+  [GOAT2_OPEN_MACHINE_METHOD]: (wire: Wire, input: unknown) =>
+    openGoat2Machine(wire, input as OpenGoat2MachineInput),
+  [GOAT2_SET_MACHINE_INTEREST_METHOD]: (wire: Wire, input: unknown) =>
+    setGoat2MachineInterest(wire, input as SetGoat2MachineInterestInput),
+});
+
 export const goat2Methods: Record<
   string,
   (wire: Wire, input: unknown) => Effect.Effect<unknown, unknown> | Stream.Stream<unknown, unknown>
 > = Object.assign(
   Object.create(null),
   registerGoat2Methods(),
+  registerGoat2MachineMethods(),
   registerGoat2UsageMethods(),
   registerGoat2WorkspaceMethods(),
   registerGoat2TerminalMethods(),
@@ -41,7 +89,12 @@ export const goat2Methods: Record<
 export const makeGoat2RpcSession = (
   connection: PreparedConnection,
   socket: Socket.WebSocketLike,
-  options: { newId?: () => string; recordIdentity?: boolean; silenceTimeoutMs?: number } = {},
+  options: {
+    newId?: () => string;
+    recordIdentity?: boolean;
+    silenceTimeoutMs?: number;
+    subscribeProvidersOnConnect?: boolean;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const identity = yield* Effect.serviceOption(Goat2MachineIdentity);
@@ -77,7 +130,43 @@ export const makeGoat2RpcSession = (
       ),
       Effect.cached,
     );
+    const sessionScope = yield* Scope.Scope;
     const ready = getHello.pipe(Effect.asVoid);
+    const liveProvidersRef = yield* Ref.make<{
+      readonly revision: number;
+      readonly providers: ReadonlyArray<ServerProvider>;
+    }>({ revision: 0, providers: [] });
+    const providerUpdates = yield* PubSub.sliding<{
+      readonly revision: number;
+      readonly event: ServerConfigStreamProviderStatusesEvent;
+    }>(16);
+    const providersStreamStarted = yield* Ref.make(false);
+    const ensureProvidersSubscription = Effect.gen(function* () {
+      if (yield* Ref.getAndSet(providersStreamStarted, true)) return;
+      yield* getHello.pipe(
+        Effect.andThen(
+          subscribeGoat2ProviderStatuses(wire).pipe(
+            Stream.runForEach((event) =>
+              Ref.updateAndGet(liveProvidersRef, (current) => ({
+                revision: current.revision + 1,
+                providers: event.payload.providers,
+              })).pipe(
+                Effect.flatMap((next) =>
+                  PubSub.publish(providerUpdates, { revision: next.revision, event }),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Effect.catch(() => Effect.void),
+        Effect.forkIn(sessionScope),
+      );
+    });
+    const shouldSubscribeProvidersOnConnect =
+      options.subscribeProvidersOnConnect ?? options.recordIdentity !== false;
+    if (shouldSubscribeProvidersOnConnect) {
+      yield* ensureProvidersSubscription;
+    }
     if (options.recordIdentity !== false && Option.isSome(identity)) {
       const service = identity.value;
       const write = (operation: () => Promise<void>) =>
@@ -114,44 +203,46 @@ export const makeGoat2RpcSession = (
       );
     }
     // Paths, platform, auth and settings are stand-ins until GOAT 2 exposes configuration.
-    const initialConfig = getHello.pipe(
-      Effect.map((h) =>
-        Schema.decodeUnknownSync(ServerConfig)({
-          environment: {
-            environmentId: h.environmentId,
-            label: h.label,
-            platform: { os: "linux", arch: "x64" },
-            serverVersion: h.hello.hostVersion,
-            capabilities: {
-              serverResolvedCommandContext: true,
-              threadStop: true,
-              threadForkWorkspace: true,
-              vcsBranchStatus: true,
-            },
+    const initialConfigWithRevision = Effect.gen(function* () {
+      const h = yield* getHello;
+      const { revision, providers } = yield* Ref.get(liveProvidersRef);
+      const config = Schema.decodeUnknownSync(ServerConfig)({
+        environment: {
+          environmentId: h.environmentId,
+          label: h.label,
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: h.hello.hostVersion,
+          capabilities: {
+            serverResolvedCommandContext: true,
+            threadStop: true,
+            threadForkWorkspace: true,
+            vcsBranchStatus: true,
           },
-          auth: {
-            policy: "loopback-browser",
-            bootstrapMethods: ["one-time-token"],
-            sessionMethods: ["browser-session-cookie", "bearer-access-token"],
-            sessionCookieName: "goat-session",
-          },
-          cwd: "/",
-          keybindingsConfigPath: "/",
-          keybindings: [],
-          issues: [],
-          providers: [],
-          availableEditors: [],
-          observability: {
-            logsDirectoryPath: "/",
-            localTracingEnabled: false,
-            otlpTracesEnabled: false,
-            otlpMetricsEnabled: false,
-            otlpLogsEnabled: false,
-          },
-          settings: {},
-        }),
-      ),
-    );
+        },
+        auth: {
+          policy: "loopback-browser",
+          bootstrapMethods: ["one-time-token"],
+          sessionMethods: ["browser-session-cookie", "bearer-access-token"],
+          sessionCookieName: "goat-session",
+        },
+        cwd: "/",
+        keybindingsConfigPath: "/",
+        keybindings: [],
+        issues: [],
+        providers: [...providers],
+        availableEditors: [],
+        observability: {
+          logsDirectoryPath: "/",
+          localTracingEnabled: false,
+          otlpTracesEnabled: false,
+          otlpMetricsEnabled: false,
+          otlpLogsEnabled: false,
+        },
+        settings: {},
+      });
+      return { revision, config };
+    });
+    const initialConfig = initialConfigWithRevision.pipe(Effect.map(({ config }) => config));
     const closed = wire.closed.pipe(Effect.mapError(mapError));
     const client = new Proxy(
       {},
@@ -181,28 +272,33 @@ export const makeGoat2RpcSession = (
       initialConfig,
       subscribeServerConfig: () =>
         Stream.unwrap(
-          initialConfig.pipe(
-            Effect.map((config) =>
-              Stream.concat(
-                Stream.succeed({ version: 1 as const, type: "snapshot" as const, config }),
-                Stream.merge(
-                  subscribeGoat2ProviderStatuses(wire),
-                  Stream.fromEffect(closed).pipe(
-                    Stream.mapError(
-                      (error) =>
-                        new RpcClientError.RpcClientError({
-                          reason: new RpcClientError.RpcClientDefect({
-                            message: error.message,
-                            cause: error,
-                          }),
-                        }),
-                    ),
-                    Stream.drain,
-                  ),
-                  { haltStrategy: "right" },
+          Effect.gen(function* () {
+            const subscription = yield* PubSub.subscribe(providerUpdates);
+            yield* ensureProvidersSubscription;
+            const { revision, config } = yield* initialConfigWithRevision;
+            return Stream.concat(
+              Stream.succeed({ version: 1 as const, type: "snapshot" as const, config }),
+              Stream.merge(
+                Stream.fromSubscription(subscription).pipe(
+                  Stream.filter((entry) => entry.revision > revision),
+                  Stream.map((entry) => entry.event),
                 ),
+                Stream.fromEffect(closed).pipe(
+                  Stream.mapError(
+                    (error) =>
+                      new RpcClientError.RpcClientError({
+                        reason: new RpcClientError.RpcClientDefect({
+                          message: error.message,
+                          cause: error,
+                        }),
+                      }),
+                  ),
+                  Stream.drain,
+                ),
+                { haltStrategy: "right" },
               ),
-            ),
+            );
+          }).pipe(
             Effect.mapError(
               (error) =>
                 new RpcClientError.RpcClientError({

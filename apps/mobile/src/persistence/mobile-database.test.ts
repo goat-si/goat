@@ -171,3 +171,127 @@ describe("durable notes outbox migration", () => {
       ),
   );
 });
+
+describe("indexed tail-page query and SQLite LRU cache pruner", () => {
+  const environmentId = "fleet-host-1" as import("@goat/contracts").EnvironmentId;
+
+  async function freshSqliteDatabase() {
+    const { DatabaseSync } = await import("node:sqlite");
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec("PRAGMA user_version = 2");
+    const database = {
+      execAsync: async (sql: string) => {
+        sqlite.exec(sql);
+      },
+      runAsync: async (sql: string, ...args: Array<string | number>) =>
+        sqlite.prepare(sql).run(...args),
+      getFirstAsync: async (sql: string, ...args: Array<string | number>) =>
+        sqlite.prepare(sql).get(...args),
+      getAllAsync: async (sql: string, ...args: Array<string | number>) =>
+        sqlite.prepare(sql).all(...args),
+      withExclusiveTransactionAsync: async (run: (transaction: unknown) => Promise<void>) => {
+        await run(database);
+      },
+      closeAsync: async () => {
+        sqlite.close();
+      },
+    };
+    openDatabaseAsync.mockResolvedValueOnce(database);
+    return sqlite;
+  }
+
+  it.effect("loads newest tail page clamped to LIMIT 50 and supports cursor pagination", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sqlite = yield* Effect.promise(freshSqliteDatabase);
+        const database = yield* MobileDatabase.make;
+
+        const insert = sqlite.prepare(
+          `INSERT INTO client_cache (environment_id, kind, cache_key, schema_version, payload, updated_at)
+           VALUES (?, 'thread', ?, 6, ?, ?)`,
+        );
+        for (let index = 1; index <= 75; index += 1) {
+          insert.run(environmentId, `thread-${String(index).padStart(3, "0")}`, `{"i":${index}}`, 1_000 + index);
+        }
+
+        const firstPage = yield* database.loadTailCachePage!({
+          environmentId,
+          kind: "thread",
+          limit: 100,
+        });
+        expect(firstPage).toHaveLength(MobileDatabase.SQLITE_TAIL_PAGE_LIMIT);
+        expect(firstPage[0]?.cacheKey).toBe("thread-075");
+        expect(firstPage[49]?.cacheKey).toBe("thread-026");
+
+        const secondPage = yield* database.loadTailCachePage!({
+          environmentId,
+          kind: "thread",
+          limit: 50,
+          beforeUpdatedAt: firstPage[49]!.updatedAt,
+        });
+        expect(secondPage).toHaveLength(25);
+        expect(secondPage[0]?.cacheKey).toBe("thread-025");
+        expect(secondPage[24]?.cacheKey).toBe("thread-001");
+      }),
+    ),
+  );
+
+  it.effect("enforces <= 500 threads and byte budget while protecting pinned bots, needs_you, and outbox", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sqlite = yield* Effect.promise(freshSqliteDatabase);
+        const database = yield* MobileDatabase.make;
+
+        const insert = sqlite.prepare(
+          `INSERT INTO client_cache (environment_id, kind, cache_key, schema_version, payload, updated_at)
+           VALUES (?, ?, ?, 6, ?, ?)`,
+        );
+
+        // Insert 520 threads where the 3 oldest are protected (pinned bot, needs_you, queued outbox).
+        insert.run(environmentId, "thread", "pinned-bot-thread", "p".repeat(120), 1);
+        insert.run(environmentId, "thread", "needs-you-thread", "n".repeat(120), 2);
+        insert.run(environmentId, "thread", "queued-outbox-thread", "o".repeat(120), 3);
+        for (let index = 4; index <= 520; index += 1) {
+          insert.run(environmentId, "thread", `thread-${index}`, "x".repeat(120), index);
+        }
+        // Also insert a queued note_outbox row + its environment shell snapshot.
+        yield* database.saveNoteOutbox(environmentId, "draft.md", "pending", 10);
+        insert.run(environmentId, "shell", "snapshot", "s".repeat(200), 1);
+
+        const protectedThreadKeys = new Set([
+          `${environmentId}:pinned-bot-thread`,
+          `${environmentId}:needs-you-thread`,
+          `${environmentId}:queued-outbox-thread`,
+        ]);
+
+        const countResult = yield* database.pruneLruCache!({
+          maxThreads: MobileDatabase.SQLITE_LRU_MAX_THREADS,
+          maxBytes: MobileDatabase.SQLITE_LRU_MAX_BYTES,
+          protectedThreadKeys,
+        });
+        expect(countResult.evictedThreads).toBe(20);
+        expect(countResult.remainingThreads).toBe(500);
+
+        // Protected oldest threads MUST survive.
+        expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "pinned-bot-thread"))).toBe(true);
+        expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "needs-you-thread"))).toBe(true);
+        expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "queued-outbox-thread"))).toBe(true);
+        // Oldest unprotected thread (thread-4) MUST be evicted, newest (thread-520) kept.
+        expect(Option.isNone(yield* database.loadCache(environmentId, "thread", "thread-4"))).toBe(true);
+        expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "thread-520"))).toBe(true);
+
+        // Now enforce a tight byte budget and verify protected threads + outbox shell still survive.
+        const byteResult = yield* database.pruneLruCache!({
+          maxThreads: 500,
+          maxBytes: 2_000,
+          protectedThreadKeys,
+        });
+        expect(byteResult.remainingBytes).toBeLessThanOrEqual(2_000);
+        expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "pinned-bot-thread"))).toBe(true);
+        expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "needs-you-thread"))).toBe(true);
+        expect(Option.isSome(yield* database.loadCache(environmentId, "thread", "queued-outbox-thread"))).toBe(true);
+        expect(Option.isSome(yield* database.loadCache(environmentId, "shell", "snapshot"))).toBe(true);
+      }),
+    ),
+  );
+});

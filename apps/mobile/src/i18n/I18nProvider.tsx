@@ -2,12 +2,13 @@ import "./intl-polyfills";
 import { resolveLocaleSelection } from "@goat/client-runtime/locales";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { GTProvider, initializeGT } from "gt-react-native";
+import { GTProvider, initializeGT, useGT as useGTBase } from "gt-react-native";
 import { createContext, use, useDeferredValue, useMemo, type ReactNode } from "react";
 import { Platform, TurboModuleRegistry, View, type TurboModule } from "react-native";
 
 import { mobilePreferencesAtom } from "../state/preferences";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
+import { SafeGTContext, useSafeGT, type SafeGTFn } from "./safeGT";
 import de from "./translations/de.json";
 import es from "./translations/es.json";
 import fr from "./translations/fr.json";
@@ -18,7 +19,16 @@ import ru from "./translations/ru.json";
 import zh from "./translations/zh.json";
 
 // Screens import GT from here so the polyfills above always load first.
-export { useGT } from "gt-react-native";
+export { useGTBase as useGT, useSafeGT, type SafeGTFn };
+
+function SafeGTBridge(props: { readonly children: ReactNode }) {
+  const translate = useGTBase();
+  return (
+    <SafeGTContext value={(source, options) => String(translate(source, options as never))}>
+      {props.children}
+    </SafeGTContext>
+  );
+}
 
 const FormattingLocaleContext = createContext(DEFAULT_LOCALE);
 
@@ -82,9 +92,11 @@ export function I18nProvider(props: { readonly children: ReactNode }) {
   );
   return (
     <GTProvider locale={selection.catalogLocale} fallback={<View className="flex-1 bg-screen" />}>
-      <FormattingLocaleContext value={selection.formattingLocale}>
-        {props.children}
-      </FormattingLocaleContext>
+      <SafeGTBridge>
+        <FormattingLocaleContext value={selection.formattingLocale}>
+          {props.children}
+        </FormattingLocaleContext>
+      </SafeGTBridge>
     </GTProvider>
   );
 }

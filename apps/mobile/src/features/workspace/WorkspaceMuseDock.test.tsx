@@ -9,6 +9,48 @@ const mocks = vi.hoisted(() => ({
   keyboardDismiss: vi.fn(),
   keyboardVisible: false,
   inboxCount: 2,
+  summaryAtom: Symbol("summaryAtom"),
+  threadShellsAtom: Symbol("threadShellsAtom"),
+  inboxRefs: [
+    { environmentId: "env-mac", threadId: "t-wait-1" },
+  ] as ReadonlyArray<{ readonly environmentId: string; readonly threadId: string }>,
+  threadShells: [
+    {
+      environmentId: "env-mac",
+      id: "t-run-1",
+      archivedAt: null,
+      deletedAt: null,
+      hasActionableProposedPlan: false,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      pendingSubagentRequest: null,
+      interactionMode: "default",
+      latestRun: null,
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        activityStartedAt: null,
+        providerInstanceId: null,
+        providerName: null,
+        lastError: null,
+        updatedAt: "2026-12-01T15:00:00.000Z",
+      },
+    },
+  ] as ReadonlyArray<Record<string, unknown>>,
+  environments: [
+    {
+      environmentId: "env-mac",
+      environmentLabel: "Mac Studio",
+      connectionState: "connected",
+      isEnabled: true,
+    },
+    {
+      environmentId: "env-linux",
+      environmentLabel: "Linux Box",
+      connectionState: "offline",
+      isEnabled: true,
+    },
+  ],
   workspace: {
     settingsOpen: false,
     state: null as ReturnType<typeof initialWorkspaceTabsState> | null,
@@ -18,6 +60,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Keyboard: { dismiss: mocks.keyboardDismiss },
+  Modal: (props: { visible?: boolean; children?: ReactNode }) =>
+    props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
+  ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
   ),
@@ -41,6 +86,19 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <T,>(props: {
+    data: ReadonlyArray<T>;
+    keyExtractor: (item: T) => string;
+    renderItem: (info: { item: T; index: number }) => ReactNode;
+  }) => (
+    <div data-testid="legend-list">
+      {props.data.map((item, index) => (
+        <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
+      ))}
+    </div>
+  ),
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mocks.navigate }),
 }));
@@ -60,19 +118,40 @@ vi.mock("uniwind", () => ({
   withUniwind: <T,>(Component: T) => Component,
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => ({ count: mocks.inboxCount }),
+  useAtomValue: (atom: symbol) => {
+    if (atom === mocks.threadShellsAtom) return mocks.threadShells;
+    return { count: mocks.inboxCount, refs: mocks.inboxRefs };
+  },
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  AppText: (props: { children?: ReactNode; tabular?: boolean }) => (
+    <span data-tabular={props.tabular ? "true" : undefined}>{props.children}</span>
+  ),
+  AppTextInput: (props: { value?: string; onChangeText?: (value: string) => void }) => (
+    <input
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
 }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
+vi.mock("../../i18n/I18nProvider", () => ({
+  useSafeGT: () => (source: string) => source,
+}));
 vi.mock("../../state/threads", () => ({
-  decisionInbox: { summaryAtom: Symbol("summaryAtom") },
+  decisionInbox: { summaryAtom: mocks.summaryAtom },
+  environmentThreadShells: { threadShellsAtom: mocks.threadShellsAtom },
+}));
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => ({ environments: mocks.environments }),
+}));
+vi.mock("../settings/settings-navigation", () => ({
+  openSettings: vi.fn(),
 }));
 vi.mock("../showcase/mobilePreviewDemo", () => ({
   useMobilePreviewDemoState: () => ({ enabled: false, inbox: [] }),
@@ -159,6 +238,32 @@ describe("WorkspaceMuseDock", () => {
 
     expect(host.querySelector('[aria-label="Message GOAT"]')).not.toBeNull();
     expect(host.querySelectorAll('[data-testid="inbox-needs-you-dot"]').length).toBe(1);
+    // No sparkles slop icon anywhere in the dock
+    expect(host.querySelector('[data-symbol="sparkles"]')).toBeNull();
+    // All 4 bottom tabs render visible labels
+    expect(host.querySelector('[data-testid="muse-tab-bots"]')?.textContent).toContain("Bots");
+    expect(host.querySelector('[data-testid="muse-tab-threads"]')?.textContent).toContain(
+      "Threads",
+    );
+    expect(host.querySelector('[data-testid="muse-tab-inbox"]')?.textContent).toContain("Inbox");
+    expect(host.querySelector('[data-testid="muse-tab-library"]')?.textContent).toContain(
+      "Library",
+    );
+    // Thumb-zone Machine Pill opens FleetSwitcherSheet
+    const dockPill = host.querySelector(
+      '[data-testid="dock-machine-pill"]',
+    ) as HTMLButtonElement | null;
+    expect(dockPill).not.toBeNull();
+    expect(dockPill?.textContent).toContain("1/2");
+    act(() => {
+      dockPill?.click();
+    });
+    expect(host.querySelector('[data-testid="fleet-switcher-sheet"]')).not.toBeNull();
+    // Real waitingCount from decisionInbox.summaryAtom flows into FleetSwitcherSheet
+    expect(host.querySelector('[data-testid="fleet-filter-needs_you"]')?.textContent).toContain("1");
+    expect(host.querySelector('[data-testid="fleet-machine-env-mac"]')?.textContent).toContain(
+      "Needs you",
+    );
 
     const botsTab = host.querySelector('[data-testid="muse-tab-bots"]') as HTMLButtonElement;
     const inboxTab = host.querySelector('[data-testid="muse-tab-inbox"]') as HTMLButtonElement;

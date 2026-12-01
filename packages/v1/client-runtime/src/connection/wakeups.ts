@@ -2,6 +2,12 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import type * as Stream from "effect/Stream";
 
+/**
+ * Quiet-resume hold before treating an active socket as stale or showing reconnecting chrome.
+ * Prevents resume storms and UI flicker on brief foreground transitions.
+ */
+export const QUIET_RESUME_MS = 5_000;
+
 export type ConnectionWakeup =
   | "suspend"
   | "application-active"
@@ -22,10 +28,15 @@ export function resetsRetryBackoff(reason: ConnectionWakeup): boolean {
   return isApplicationActiveWakeup(reason) || reason === "network-changed";
 }
 
+export function shouldProbeActiveSocket(reason: ConnectionWakeup, active: boolean): boolean {
+  if (!active) return false;
+  return isApplicationActiveWakeup(reason) || reason === "network-changed";
+}
+
 export function shouldResubscribeAfterWakeup(reason: ConnectionWakeup): boolean {
-  // Routine focus/short-away probes verify socket liveness via `connectedLease`; a dead socket
-  // opens a replacement session and resubscribes automatically. Tearing down live subscriptions
-  // on every window focus causes multi-environment resync storms.
+  // Routine focus/background-resume probes verify active socket liveness via `connectedLease`;
+  // a dead socket opens a replacement session and resumes from its saved cursor automatically.
+  // Tearing down live subscriptions on every foreground transition causes N-way resync storms.
   return reason === "application-active" || reason === "application-active-long";
 }
 

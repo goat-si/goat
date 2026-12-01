@@ -21,7 +21,7 @@ import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { WORKSPACE_TOOLBAR, type WorkspaceTab } from "./workspace-tabs-state";
 
 const TABS: ReadonlyArray<{ id: WorkspaceTab; label: string; icon: AppSymbolName }> = [
-  { id: "bots", label: "Bots", icon: "sparkles" },
+  { id: "bots", label: "Bots", icon: "bubble.left.and.bubble.right" },
   { id: "threads", label: "Threads", icon: "text.alignleft" },
   { id: "inbox", label: "Inbox", icon: "tray" },
   { id: "library", label: "Library", icon: "square.grid.2x2" },

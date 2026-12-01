@@ -1,14 +1,17 @@
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as Connectivity from "./connectivity.ts";
+import { QUIET_RESUME_MS, makeConnectedLeaseMonitor } from "./connectedLease.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
-import type { ConnectionAttemptError, NetworkStatus } from "./model.ts";
+import { Goat2PenConnectionTarget, type ConnectionAttemptError, type NetworkStatus } from "./model.ts";
 import { TARGET, awaitState, makeHarness, transient } from "./supervisorTestSupport.ts";
 
 const entry = { target: TARGET, profile: Option.none(), enabled: true };
@@ -86,11 +89,16 @@ it.effect("offline signal -> no replacement", () =>
   }),
 );
 
-it.effect("a responsive replacement shortens the quiet window after a long resume", () =>
+it.effect("enforces the QUIET_RESUME_MS (5 s) hold even after a long resume", () =>
   Effect.gen(function* () {
+    expect(QUIET_RESUME_MS).toBe(5_000);
     const h = yield* connected({ openProbeSocket: opened() });
     yield* h.wake("application-active-long");
     yield* TestClock.adjust("1500 millis");
+    expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    yield* TestClock.adjust("3499 millis");
+    expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    yield* TestClock.adjust("1 millis");
     expect(yield* Ref.get(h.sessionCount)).toBe(2);
   }),
 );
@@ -211,5 +219,99 @@ it.effect("a held network status lookup cannot stall disconnect or offline handl
       network: "unknown",
     });
     expect(lookups).toBe(1);
+  }),
+);
+
+it.effect("Pen targets skip parallel probe sockets and 60s better-route loops, and inactive sockets skip probing", () =>
+  Effect.gen(function* () {
+    const penTarget = new Goat2PenConnectionTarget({
+      environmentId: TARGET.environmentId,
+      label: "Mac Studio",
+      connectionId: "pen:node-1",
+      nodeId: "node-1",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "ref",
+    });
+    const signals = yield* Queue.unbounded<Parameters<Parameters<typeof makeConnectedLeaseMonitor>[0]["connectedLeaseEnd"]>[0] & { readonly attemptSequence: number }>();
+    const resetRetryState = yield* Ref.make(false);
+    const probeUnanswered = yield* Ref.make(false);
+    const activeRef = yield* Ref.make(true);
+    let betterRouteChecks = 0;
+    let probeSocketOpens = 0;
+    let inBandProbes = 0;
+
+    const monitor = makeConnectedLeaseMonitor({
+      target: penTarget,
+      loopback: false,
+      currentRoutes: Effect.succeed([{ target: penTarget, priority: 0 } as never]),
+      currentNetwork: Effect.succeed("online"),
+      signals,
+      resetRetryState,
+      probeUnanswered,
+      driver: {} as never,
+      connectedLeaseEnd: () => Effect.succeed(undefined),
+      requestBetterRouteCheck: () => Effect.sync(() => { betterRouteChecks += 1; }),
+      isActiveSocket: Ref.get(activeRef),
+    });
+
+    const lease = {
+      prepared: {
+        environmentId: penTarget.environmentId,
+        label: penTarget.label,
+        target: penTarget,
+        httpBaseUrl: "http://pen.invalid",
+        socketUrl: "ws://pen.invalid/ws",
+        httpAuthorization: null,
+      },
+      session: {
+        probe: Effect.sync(() => { inBandProbes += 1; }),
+        inboundFrames: Effect.succeed(0),
+      },
+      openProbeSocket: Effect.sync(() => {
+        probeSocketOpens += 1;
+        return { probe: Effect.void, drainIo: Effect.void };
+      }),
+    } as never;
+
+    const fiber = yield* Effect.forkChild(monitor(lease));
+    yield* TestClock.adjust("180 seconds");
+    expect(betterRouteChecks).toBe(0);
+
+    // Active Pen socket probes in-band only, with zero parallel probe sockets.
+    yield* Queue.offer(signals, { _tag: "Wakeup", reason: "application-active-probe", attemptSequence: 1 });
+    yield* TestClock.adjust("10 seconds");
+    expect(inBandProbes).toBe(1);
+    expect(probeSocketOpens).toBe(0);
+
+    // Inactive socket skips probing completely (both application-active-probe and application-active-long).
+    yield* Ref.set(activeRef, false);
+    yield* Queue.offer(signals, { _tag: "Wakeup", reason: "application-active-probe", attemptSequence: 2 });
+    yield* Queue.offer(signals, { _tag: "Wakeup", reason: "application-active-long", attemptSequence: 3 });
+    yield* TestClock.adjust("10 seconds");
+    expect(inBandProbes).toBe(1);
+    expect(probeSocketOpens).toBe(0);
+
+    yield* Fiber.interrupt(fiber);
+  }),
+);
+
+it.effect("undesired supervisor never dials or probes on application-active-probe or application-active-long", () =>
+  Effect.gen(function* () {
+    const probes = yield* Ref.make(0);
+    const harness = yield* makeHarness({
+      probe: () => Ref.update(probes, (n) => n + 1),
+      openProbeSocket: opened(),
+    });
+    const supervisor = yield* EnvironmentSupervisor.make(entry, { initiallyDesired: false }).pipe(
+      Effect.provide(harness.dependencies),
+    );
+    yield* TestClock.adjust("500 millis");
+    yield* harness.wake("application-active-probe");
+    yield* harness.wake("application-active-long");
+    yield* TestClock.adjust("20 seconds");
+    expect(yield* Ref.get(harness.sessionCount)).toBe(0);
+    expect(yield* Ref.get(probes)).toBe(0);
+    expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("available");
   }),
 );

@@ -39,6 +39,8 @@ import { Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useConnectionsReady } from "../../state/workspace";
 import { useEnvironmentShellReadiness } from "../../state/shell";
+import { recordMachineFocus } from "../../state/steadyShells";
+import { readHotShellSnapshotSync } from "../../persistence/hot-shell-store";
 import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { clearPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
 import { recoverFailedThreadDraft } from "../../state/recover-failed-thread-draft";
@@ -108,7 +110,7 @@ import {
 } from "./thread-route-hydration";
 import { resumeThread } from "./resume-thread";
 import {
-  OpeningThreadLoadingScreen,
+  ThreadHydratingShell,
   ThreadUnavailableScreen,
   UnavailableThreadDraftRedirect,
 } from "./thread-route-fallback";
@@ -145,6 +147,19 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
   const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
+  const cachedHotThreadTitle =
+    selectedThread?.title ??
+    (environmentIdRaw !== null && threadIdRaw !== null
+      ? readHotShellSnapshotSync()?.cards.find(
+          (card) => card.environmentId === environmentIdRaw && card.threadId === threadIdRaw,
+        )?.title
+      : undefined);
+  // oxlint-disable-next-line goat/react-effect-budget -- promotes tapped thread's machine into the MAX_LIVE_MACHINES = 3 focus window
+  useEffect(() => {
+    if (environmentId !== null) {
+      recordMachineFocus(appAtomRegistry, environmentId);
+    }
+  }, [environmentId]);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
   const { onReconnectEnvironment } = useRemoteConnections();
@@ -215,7 +230,13 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   );
 
   if (environmentId === null || threadIdRaw === null) {
-    return withInspectorHeader(<OpeningThreadLoadingScreen />);
+    return withInspectorHeader(
+      <ThreadHydratingShell
+        title={cachedHotThreadTitle}
+        environmentId={environmentId}
+        threadId={threadIdRaw}
+      />,
+    );
   }
 
   if (
@@ -247,7 +268,13 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   });
 
   if (stillHydrating) {
-    return withInspectorHeader(<OpeningThreadLoadingScreen />);
+    return withInspectorHeader(
+      <ThreadHydratingShell
+        title={cachedHotThreadTitle}
+        environmentId={environmentId}
+        threadId={threadIdRaw}
+      />,
+    );
   }
 
   if (
@@ -1013,7 +1040,11 @@ function ThreadRouteContent(
     return (
       <>
         {inspectorHeader}
-        <OpeningThreadLoadingScreen />
+        <ThreadHydratingShell
+          title={selectedThread?.title}
+          environmentId={environmentId}
+          threadId={threadId}
+        />
       </>
     );
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;

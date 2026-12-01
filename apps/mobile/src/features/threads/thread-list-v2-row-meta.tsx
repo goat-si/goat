@@ -19,26 +19,26 @@ export const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLa
   approval: {
     label: "Approval",
     icon: "exclamationmark.shield",
-    className: "text-warning-foreground",
-    iconTintClassName: "accent-warning-foreground",
+    className: "text-attention",
+    iconTintClassName: "accent-attention",
   },
   input: {
     label: "Input",
     icon: "questionmark.bubble",
-    className: "text-adaptive-indigo-600-300",
-    iconTintClassName: "accent-adaptive-indigo-600-300",
+    className: "text-attention",
+    iconTintClassName: "accent-attention",
   },
   request: {
     label: "Request",
     icon: "person.crop.circle",
-    className: "text-adaptive-fuchsia-600-300",
-    iconTintClassName: "accent-adaptive-fuchsia-600-300",
+    className: "text-attention",
+    iconTintClassName: "accent-attention",
   },
   working: {
     label: "Working",
     icon: "circle.dashed",
-    className: "text-adaptive-sky-600-400",
-    iconTintClassName: "accent-adaptive-sky-600-400",
+    className: "text-foreground-muted",
+    iconTintClassName: "accent-foreground-muted",
   },
   waiting: {
     label: "Waiting",
@@ -55,15 +55,15 @@ export const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLa
   limited: {
     label: "Limited",
     icon: "exclamationmark.circle",
-    className: "text-warning-foreground",
-    iconTintClassName: "accent-warning-foreground",
+    className: "text-attention",
+    iconTintClassName: "accent-attention",
   },
 };
 export const DONE_STATUS_LABEL: StatusLabel = {
   label: "Done",
   icon: "checkmark.circle",
-  className: "text-adaptive-emerald-700-300",
-  iconTintClassName: "accent-adaptive-emerald-700-300",
+  className: "text-foreground-muted",
+  iconTintClassName: "accent-foreground-muted",
 };
 
 const SPINNER_SIZE = 13;

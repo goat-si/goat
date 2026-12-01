@@ -1,0 +1,381 @@
+import {
+  RECONNECT_BASE_DELAY_MS,
+  RECONNECT_HEALTHY_RESET_MS,
+  RECONNECT_MAX_DELAY_MS,
+  createReconnectBackoff,
+  fullJitterBackoffMs,
+  type ReconnectBackoffController,
+} from "@goat/client-runtime/connection";
+
+export {
+  RECONNECT_BASE_DELAY_MS,
+  RECONNECT_HEALTHY_RESET_MS,
+  RECONNECT_MAX_DELAY_MS,
+  createReconnectBackoff,
+  fullJitterBackoffMs,
+  type ReconnectBackoffController,
+};
+
+export const MAX_ACTIVE_MOBILE_SOCKETS = 2;
+export const DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS = 60_000;
+export const DIRECT_SOCKET_LAN_IDLE_CLOSE_MS = 300_000;
+export const DIRECT_SOCKET_SWITCH_GRACE_MS = 15_000;
+export const DIRECT_SOCKET_BACKGROUND_CLOSE_MS = 30_000;
+
+export type MobileSocketRole = "home" | "direct";
+export type MobileSocketRouteKind = "lan" | "relay";
+export type MobileMachineInterestLevel = "visible" | "focus" | "none";
+export type MobileAppForegroundState = "active" | "inactive" | "background";
+
+export interface GovernedMachineRef {
+  readonly nodeId: string;
+  readonly name: string;
+}
+
+export interface AcquireMobileSocketInput {
+  readonly socketId: string;
+  readonly nodeId: string;
+  readonly role?: MobileSocketRole;
+  readonly routeKind: MobileSocketRouteKind;
+  readonly close: () => void;
+}
+
+export interface MobileSocketLease {
+  readonly slot: MobileSocketRole;
+  readonly socketId: string;
+  readonly nodeId: string;
+  readonly touch: () => void;
+  readonly release: () => void;
+}
+
+export interface MobileSocketGovernorHooks {
+  readonly onOpenMachine?: (machine: GovernedMachineRef) => void;
+  readonly onMachineInterest?: (
+    machine: GovernedMachineRef,
+    level: MobileMachineInterestLevel,
+  ) => void;
+  readonly onSocketEvicted?: (info: {
+    readonly slot: MobileSocketRole;
+    readonly socketId: string;
+    readonly nodeId: string;
+    readonly reason: "replaced" | "idle" | "switch-grace" | "background";
+  }) => void;
+  readonly random?: () => number;
+  readonly now?: () => number;
+}
+
+export interface MobileSocketGovernorSnapshot {
+  readonly homeNodeId: string | null;
+  readonly focusedNodeId: string | null;
+  readonly visibleNodeIds: ReadonlyArray<string>;
+  readonly activeSocketCount: number;
+  readonly homeSocket: { readonly socketId: string; readonly nodeId: string; readonly routeKind: MobileSocketRouteKind } | null;
+  readonly directSocket: { readonly socketId: string; readonly nodeId: string; readonly routeKind: MobileSocketRouteKind } | null;
+  readonly appState: MobileAppForegroundState;
+}
+
+interface ActiveSlotEntry {
+  readonly slot: MobileSocketRole;
+  readonly socketId: string;
+  readonly nodeId: string;
+  readonly routeKind: MobileSocketRouteKind;
+  readonly close: () => void;
+}
+
+export interface MobileSocketGovernor {
+  readonly setHomeMachine: (nodeId: string | null) => void;
+  readonly acquireSocket: (input: AcquireMobileSocketInput) => MobileSocketLease;
+  readonly focusMachine: (machine: GovernedMachineRef | null) => void;
+  readonly setVisibleMachines: (machines: ReadonlyArray<GovernedMachineRef>) => void;
+  readonly onAppStateChange: (state: MobileAppForegroundState) => void;
+  readonly getBackoff: (nodeId: string) => ReconnectBackoffController;
+  readonly onNetworkPathChanged: () => void;
+  readonly getActiveSocketCount: () => number;
+  readonly getActiveNodeIds: () => ReadonlyArray<string>;
+  readonly getSnapshot: () => MobileSocketGovernorSnapshot;
+  readonly dispose: () => void;
+}
+
+export function idleCloseMsForRoute(routeKind: MobileSocketRouteKind): number {
+  return routeKind === "lan"
+    ? DIRECT_SOCKET_LAN_IDLE_CLOSE_MS
+    : DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS;
+}
+
+/**
+ * Enforces the 30-host hybrid mobile topology:
+ * - Hard cap: `active_mobile_sockets <= 2` (Socket #1 persistent Home/Hub + max 1 ephemeral Direct Pen 2 upgrade).
+ * - Direct Socket #2 idle timers: 60s relay / 300s LAN, 15s grace on machine switch, 30s in background.
+ * - Machine-interest coordination (`visible` / `focus` / `none`) and `open_machine`.
+ * - Full Jitter reconnect backoff per machine reset ONLY after >= 30s healthy uptime.
+ * - Zero 60s N-way `checkBetterRoutes` polling loops.
+ */
+export function createMobileSocketGovernor(
+  hooks: MobileSocketGovernorHooks = {},
+): MobileSocketGovernor {
+  let homeNodeId: string | null = null;
+  let focusedMachine: GovernedMachineRef | null = null;
+  const visibleMachines = new Map<string, GovernedMachineRef>();
+  const backoffs = new Map<string, ReconnectBackoffController>();
+
+  let homeSlot: ActiveSlotEntry | null = null;
+  let directSlot: ActiveSlotEntry | null = null;
+  let directCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  let appState: MobileAppForegroundState = "active";
+
+  const clearDirectTimer = () => {
+    if (directCloseTimer !== null) {
+      clearTimeout(directCloseTimer);
+      directCloseTimer = null;
+    }
+  };
+
+  const closeSlot = (
+    slot: MobileSocketRole,
+    reason: "replaced" | "idle" | "switch-grace" | "background",
+  ) => {
+    const entry = slot === "home" ? homeSlot : directSlot;
+    if (entry === null) return;
+    if (slot === "home") {
+      homeSlot = null;
+    } else {
+      clearDirectTimer();
+      directSlot = null;
+    }
+    hooks.onSocketEvicted?.({
+      slot: entry.slot,
+      socketId: entry.socketId,
+      nodeId: entry.nodeId,
+      reason,
+    });
+    try {
+      entry.close();
+    } catch {
+      // Best-effort teardown.
+    }
+  };
+
+  const scheduleDirectClose = (
+    delayMs: number,
+    reason: "idle" | "switch-grace" | "background",
+  ) => {
+    clearDirectTimer();
+    if (directSlot === null) return;
+    const targetSocketId = directSlot.socketId;
+    directCloseTimer = setTimeout(() => {
+      directCloseTimer = null;
+      if (directSlot !== null && directSlot.socketId === targetSocketId) {
+        closeSlot("direct", reason);
+      }
+    }, delayMs);
+  };
+
+  const armDirectIdleTimer = () => {
+    if (directSlot === null) return;
+    if (appState === "background") {
+      scheduleDirectClose(DIRECT_SOCKET_BACKGROUND_CLOSE_MS, "background");
+      return;
+    }
+    if (focusedMachine !== null && focusedMachine.nodeId !== directSlot.nodeId) {
+      scheduleDirectClose(DIRECT_SOCKET_SWITCH_GRACE_MS, "switch-grace");
+      return;
+    }
+    scheduleDirectClose(idleCloseMsForRoute(directSlot.routeKind), "idle");
+  };
+
+  const emitInterest = (machine: GovernedMachineRef, level: MobileMachineInterestLevel) => {
+    hooks.onMachineInterest?.(machine, level);
+  };
+
+  const getBackoff = (nodeId: string): ReconnectBackoffController => {
+    let controller = backoffs.get(nodeId);
+    if (controller === undefined) {
+      controller = createReconnectBackoff({
+        ...(hooks.random !== undefined ? { random: hooks.random } : {}),
+        ...(hooks.now !== undefined ? { now: hooks.now } : {}),
+      });
+      backoffs.set(nodeId, controller);
+    }
+    return controller;
+  };
+
+  const resolveSlot = (nodeId: string, explicitRole?: MobileSocketRole): MobileSocketRole => {
+    if (explicitRole !== undefined) return explicitRole;
+    if (homeNodeId !== null && nodeId === homeNodeId) return "home";
+    if (homeNodeId === null && homeSlot === null) return "home";
+    return "direct";
+  };
+
+  return {
+    setHomeMachine: (nodeId) => {
+      homeNodeId = nodeId;
+      // If a direct socket is open for the machine that is now Home, close it after switch grace.
+      if (nodeId !== null && directSlot !== null && directSlot.nodeId === nodeId) {
+        closeSlot("direct", "replaced");
+      }
+    },
+
+    acquireSocket: (input) => {
+      const slot = resolveSlot(input.nodeId, input.role);
+      if (slot === "home") {
+        if (homeSlot !== null && homeSlot.socketId !== input.socketId) {
+          closeSlot("home", "replaced");
+        }
+        homeSlot = {
+          slot: "home",
+          socketId: input.socketId,
+          nodeId: input.nodeId,
+          routeKind: input.routeKind,
+          close: input.close,
+        };
+        if (homeNodeId === null) {
+          homeNodeId = input.nodeId;
+        }
+      } else {
+        // Hard cap: at most 1 direct socket (Socket #2). Evict previous direct socket BEFORE taking slot.
+        if (directSlot !== null && directSlot.socketId !== input.socketId) {
+          closeSlot("direct", "replaced");
+        }
+        directSlot = {
+          slot: "direct",
+          socketId: input.socketId,
+          nodeId: input.nodeId,
+          routeKind: input.routeKind,
+          close: input.close,
+        };
+        armDirectIdleTimer();
+      }
+
+      const touch = () => {
+        if (slot === "direct" && directSlot !== null && directSlot.socketId === input.socketId) {
+          armDirectIdleTimer();
+        }
+      };
+
+      const release = () => {
+        if (slot === "home") {
+          if (homeSlot !== null && homeSlot.socketId === input.socketId) {
+            homeSlot = null;
+          }
+        } else if (directSlot !== null && directSlot.socketId === input.socketId) {
+          clearDirectTimer();
+          directSlot = null;
+        }
+      };
+
+      return { slot, socketId: input.socketId, nodeId: input.nodeId, touch, release };
+    },
+
+    focusMachine: (machine) => {
+      const previous = focusedMachine;
+      if (previous !== null && machine !== null && previous.nodeId === machine.nodeId) {
+        if (directSlot !== null && directSlot.nodeId === machine.nodeId) {
+          armDirectIdleTimer();
+        }
+        return;
+      }
+
+      if (previous !== null) {
+        const demotedLevel: MobileMachineInterestLevel = visibleMachines.has(previous.nodeId)
+          ? "visible"
+          : "none";
+        emitInterest(previous, demotedLevel);
+      }
+
+      focusedMachine = machine;
+
+      if (machine !== null) {
+        emitInterest(machine, "focus");
+        hooks.onOpenMachine?.(machine);
+      }
+
+      if (directSlot !== null) {
+        if (machine !== null && directSlot.nodeId === machine.nodeId) {
+          armDirectIdleTimer();
+        } else {
+          scheduleDirectClose(DIRECT_SOCKET_SWITCH_GRACE_MS, "switch-grace");
+        }
+      }
+    },
+
+    setVisibleMachines: (machines) => {
+      const nextMap = new Map<string, GovernedMachineRef>();
+      for (const machine of machines) {
+        nextMap.set(machine.nodeId, machine);
+      }
+
+      for (const [nodeId, prevMachine] of visibleMachines) {
+        if (!nextMap.has(nodeId) && focusedMachine?.nodeId !== nodeId) {
+          emitInterest(prevMachine, "none");
+        }
+      }
+      for (const [nodeId, nextMachine] of nextMap) {
+        if (!visibleMachines.has(nodeId) && focusedMachine?.nodeId !== nodeId) {
+          emitInterest(nextMachine, "visible");
+        }
+      }
+
+      visibleMachines.clear();
+      for (const [nodeId, nextMachine] of nextMap) {
+        visibleMachines.set(nodeId, nextMachine);
+      }
+    },
+
+    onAppStateChange: (nextState) => {
+      appState = nextState;
+      if (directSlot === null) return;
+      if (nextState === "background") {
+        scheduleDirectClose(DIRECT_SOCKET_BACKGROUND_CLOSE_MS, "background");
+      } else if (nextState === "active") {
+        armDirectIdleTimer();
+      }
+    },
+
+    getBackoff,
+
+    onNetworkPathChanged: () => {
+      for (const controller of backoffs.values()) {
+        controller.resetOnNetworkChange();
+      }
+    },
+
+    getActiveSocketCount: () => (homeSlot !== null ? 1 : 0) + (directSlot !== null ? 1 : 0),
+
+    getActiveNodeIds: () => {
+      const ids: Array<string> = [];
+      if (homeSlot !== null) ids.push(homeSlot.nodeId);
+      if (directSlot !== null && directSlot.nodeId !== homeSlot?.nodeId) {
+        ids.push(directSlot.nodeId);
+      }
+      return ids;
+    },
+
+    getSnapshot: () => ({
+      homeNodeId,
+      focusedNodeId: focusedMachine?.nodeId ?? null,
+      visibleNodeIds: Array.from(visibleMachines.keys()),
+      activeSocketCount: (homeSlot !== null ? 1 : 0) + (directSlot !== null ? 1 : 0),
+      homeSocket:
+        homeSlot !== null
+          ? { socketId: homeSlot.socketId, nodeId: homeSlot.nodeId, routeKind: homeSlot.routeKind }
+          : null,
+      directSocket:
+        directSlot !== null
+          ? {
+              socketId: directSlot.socketId,
+              nodeId: directSlot.nodeId,
+              routeKind: directSlot.routeKind,
+            }
+          : null,
+      appState,
+    }),
+
+    dispose: () => {
+      clearDirectTimer();
+      closeSlot("direct", "replaced");
+      closeSlot("home", "replaced");
+      visibleMachines.clear();
+      focusedMachine = null;
+    },
+  };
+}

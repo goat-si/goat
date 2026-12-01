@@ -55,9 +55,10 @@ function targetPersistenceError(
   });
 }
 
-export const layer = Layer.effectContext(
-  Effect.gen(function* () {
-    const catalog = yield* CatalogStore.make();
+export const makeLayer = (options?: CatalogStore.MakeCatalogStoreOptions) =>
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const catalog = yield* CatalogStore.make(options);
     const hubStore = HubEnvironmentStore.of({
       readHub: catalog.read.pipe(Effect.map(readCatalogHub)),
       setHub: (environmentId) =>
@@ -167,14 +168,16 @@ export const layer = Layer.effectContext(
           ),
         })),
     });
-    return Context.make(Persistence.ConnectionTargetStore, targetStore).pipe(
-      Context.add(HubEnvironmentStore, hubStore),
-      Context.add(PullRequestRoutingPermissions, githubRoutingPermissions),
-      Context.add(Persistence.ConnectionRegistrationStore, registrationStore),
-      Context.add(ProfileStore.ConnectionProfileStore, profileStore),
-      Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
-      Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
-      Context.add(ThreadTriageOutboxStore, mobileThreadTriageOutboxStore),
-    );
-  }),
-);
+      return Context.make(Persistence.ConnectionTargetStore, targetStore).pipe(
+        Context.add(HubEnvironmentStore, hubStore),
+        Context.add(PullRequestRoutingPermissions, githubRoutingPermissions),
+        Context.add(Persistence.ConnectionRegistrationStore, registrationStore),
+        Context.add(ProfileStore.ConnectionProfileStore, profileStore),
+        Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
+        Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
+        Context.add(ThreadTriageOutboxStore, mobileThreadTriageOutboxStore),
+      );
+    }),
+  );
+
+export const layer = makeLayer();

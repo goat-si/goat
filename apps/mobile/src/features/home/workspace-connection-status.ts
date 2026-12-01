@@ -1,8 +1,27 @@
+import type { EnvironmentId } from "@goat/contracts";
+
 import type { WorkspaceState } from "../../state/workspaceModel";
+
+/**
+ * Quiet resume hold before surfacing degraded connection state in the navbar ambient pill.
+ */
+export const QUIET_RESUME_MS = 5_000;
+
+/**
+ * Subtle syncing delay so fast incremental syncs never flicker in the UI.
+ */
+export const SYNC_STATUS_DELAY_MS = 800;
 
 export interface WorkspaceConnectionStatusPresentation {
   readonly label: string;
   readonly showsProgress: boolean;
+  readonly kind: "syncing" | "degraded";
+  readonly delayMs: number;
+}
+
+export interface WorkspaceConnectionStatusOptions {
+  readonly hubEnvironmentId?: EnvironmentId | null;
+  readonly focusedEnvironmentId?: EnvironmentId | null;
 }
 
 function shouldShowWorkspaceConnectionStatus(state: WorkspaceState): boolean {
@@ -16,33 +35,99 @@ function shouldShowWorkspaceConnectionStatus(state: WorkspaceState): boolean {
   );
 }
 
-function workspaceConnectionStatusLabel(state: WorkspaceState): string {
-  if (state.networkStatus === "offline") return "You are offline";
-  if (state.hasReadyEnvironment && state.hasSyncingConnectedEnvironment) {
-    return state.hasLoadedShellSnapshot ? "Syncing threads..." : "Loading threads...";
+function isDegradedEnvironmentHub(
+  state: WorkspaceState,
+  options?: WorkspaceConnectionStatusOptions,
+): boolean {
+  const hubId = options?.hubEnvironmentId ?? null;
+  const focusedId = options?.focusedEnvironmentId ?? null;
+
+  if (focusedId !== null && hubId !== null && focusedId !== hubId) {
+    if (state.connectingEnvironments.length > 0) {
+      return state.connectingEnvironments.some((env) => env.environmentId === hubId);
+    }
+    return false;
   }
-  if (state.connectingEnvironments.length === 1) {
-    return `Reconnecting to ${state.connectingEnvironments[0]!.environmentLabel}`;
+
+  if (hubId !== null && state.connectingEnvironments.length > 0) {
+    return state.connectingEnvironments.some((env) => env.environmentId === hubId);
+  }
+
+  return true;
+}
+
+function buildStatusPresentation(
+  state: WorkspaceState,
+  options?: WorkspaceConnectionStatusOptions,
+): WorkspaceConnectionStatusPresentation {
+  if (state.networkStatus === "offline") {
+    return {
+      label: "Offline",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
+    };
+  }
+  if (state.hasReadyEnvironment && state.hasSyncingConnectedEnvironment) {
+    return {
+      label: "Syncing…",
+      showsProgress: false,
+      kind: "syncing",
+      delayMs: SYNC_STATUS_DELAY_MS,
+    };
+  }
+  const isHub = isDegradedEnvironmentHub(state, options);
+  const firstConnecting = state.connectingEnvironments[0];
+  if (state.connectingEnvironments.length === 1 && firstConnecting !== undefined) {
+    const targetLabel = firstConnecting.environmentLabel.trim();
+    return {
+      label:
+        targetLabel.length > 0
+          ? `Reconnecting to ${targetLabel}`
+          : isHub
+            ? "Reconnecting hub…"
+            : "Reconnecting…",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
+    };
   }
   if (state.connectingEnvironments.length > 1) {
-    return `Reconnecting ${state.connectingEnvironments.length} environments`;
+    return {
+      label: isHub ? "Reconnecting hub…" : "Reconnecting…",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
+    };
   }
-  if (state.connectionError !== null) return state.connectionError;
+  if (state.connectionError !== null) {
+    return {
+      label: isHub ? "Hub unreachable" : "Machine unreachable",
+      showsProgress: false,
+      kind: "degraded",
+      delayMs: QUIET_RESUME_MS,
+    };
+  }
   if (state.hasPendingShellSnapshot) {
-    return state.hasLoadedShellSnapshot ? "Syncing threads..." : "Loading threads...";
+    return {
+      label: "Syncing…",
+      showsProgress: false,
+      kind: "syncing",
+      delayMs: SYNC_STATUS_DELAY_MS,
+    };
   }
-  return "Not connected";
+  return {
+    label: "Not connected",
+    showsProgress: false,
+    kind: "degraded",
+    delayMs: QUIET_RESUME_MS,
+  };
 }
 
 export function workspaceConnectionStatusPresentation(
   state: WorkspaceState,
+  options?: WorkspaceConnectionStatusOptions,
 ): WorkspaceConnectionStatusPresentation | null {
   if (!shouldShowWorkspaceConnectionStatus(state)) return null;
-  return {
-    label: workspaceConnectionStatusLabel(state),
-    showsProgress:
-      state.networkStatus !== "offline" &&
-      (state.hasReadyEnvironment || state.connectionError === null) &&
-      (state.connectingEnvironments.length > 0 || state.hasPendingShellSnapshot),
-  };
+  return buildStatusPresentation(state, options);
 }

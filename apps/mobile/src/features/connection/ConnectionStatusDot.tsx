@@ -9,7 +9,6 @@ export type ConnectionStatusDotState = RemoteClientConnectionState;
 function statusDotTone(
   state: ConnectionStatusDotState,
   theme: MobileThemeVariables,
-  dark: boolean,
 ): {
   readonly dotColor: string;
   readonly haloColor: string;
@@ -23,14 +22,14 @@ function statusDotTone(
       };
     case "connected":
       return {
-        dotColor: dark ? "#34d399" : "#059669",
-        haloColor: themeColorWithAlpha(dark ? "#34d399" : "#059669", 0.48),
+        dotColor: theme["--color-status-online"],
+        haloColor: themeColorWithAlpha(theme["--color-status-online"], 0.48),
       };
     case "connecting":
     case "reconnecting":
       return {
-        dotColor: theme["--color-warning-foreground"],
-        haloColor: themeColorWithAlpha(theme["--color-warning-foreground"], 0.5),
+        dotColor: theme["--color-attention"],
+        haloColor: themeColorWithAlpha(theme["--color-attention"], 0.5),
       };
     case "offline":
     case "error":
@@ -46,8 +45,8 @@ export function ConnectionStatusDot(props: {
   readonly pulse: boolean;
   readonly size?: number;
 }) {
-  const { themeAppearance, themeVariables } = useAppearancePreferences();
-  const tone = statusDotTone(props.state, themeVariables, themeAppearance === "dark");
+  const { themeVariables } = useAppearancePreferences();
+  const tone = statusDotTone(props.state, themeVariables);
   const dotSize = props.size ?? 10;
   const haloSize = dotSize + 4;
   const containerSize = haloSize + 4;

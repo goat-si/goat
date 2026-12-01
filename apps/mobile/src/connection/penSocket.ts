@@ -1,5 +1,11 @@
 import type * as PenModule from "@goat/mobile-pen-native";
 import type * as Socket from "effect/socket/Socket";
+import {
+  type MobileSocketGovernor,
+  type MobileSocketLease,
+  type MobileSocketRole,
+  type MobileSocketRouteKind,
+} from "./mobile-socket-governor";
 import { allowedPenRelays, loadPenRelays } from "./penRelays";
 
 type EventType = "open" | "message" | "close" | "error";
@@ -12,6 +18,10 @@ export interface PenSocketOptions {
   noisePub: string;
   relays: string[];
   loadNoiseKey: () => Promise<string>;
+  governor?: MobileSocketGovernor;
+  role?: MobileSocketRole;
+  routeKind?: MobileSocketRouteKind;
+  purpose?: PenModule.SocketPurpose;
 }
 
 let nextRequest = 0;
@@ -27,8 +37,20 @@ export class PenSocket implements Socket.WebSocketLike {
   private subscriptions: Subscription[] = [];
   private opening = false;
   private native: typeof PenModule | undefined;
+  private governorLease: MobileSocketLease | undefined;
 
   constructor(private readonly options: PenSocketOptions) {
+    if (options.governor !== undefined) {
+      this.governorLease = options.governor.acquireSocket({
+        socketId: this.requestId,
+        nodeId: options.nodeId,
+        ...(options.role !== undefined ? { role: options.role } : {}),
+        routeKind: options.routeKind ?? "relay",
+        close: () => {
+          this.close(1000, "governor-evicted");
+        },
+      });
+    }
     void this.open();
   }
 
@@ -45,17 +67,20 @@ export class PenSocket implements Socket.WebSocketLike {
   send(data: string | Uint8Array<ArrayBuffer>): void {
     // As a browser WebSocket: sending while CONNECTING throws; after close() started the data is dropped silently.
     if (this.readyState >= 2) return;
-    if (this.readyState !== 1 || this.socketId === undefined) throw new Error("INVALID_STATE_ERR");
+    if (this.readyState !== 1 || this.socketId === undefined || this.native === undefined) {
+      throw new Error("INVALID_STATE_ERR");
+    }
     const text = typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: true }).decode(data);
-    void this.native!.sendText(this.socketId, text).catch((error: unknown) => this.fail(error));
+    this.governorLease?.touch();
+    void this.native.sendText(this.socketId, text).catch((error: unknown) => this.fail(error));
   }
 
   close(code = 1000, reason = ""): void {
     if (this.readyState >= 2) return;
     if (this.readyState === 0) {
       this.readyState = 2;
-      if (this.opening) {
-        void this.native!.cancelOpen(this.requestId).then(
+      if (this.opening && this.native !== undefined) {
+        void this.native.cancelOpen(this.requestId).then(
           () => this.finish(1000, ""),
           (error: unknown) => this.fail(error),
         );
@@ -63,7 +88,11 @@ export class PenSocket implements Socket.WebSocketLike {
       return;
     }
     this.readyState = 2;
-    void this.native!.closeSocket(this.socketId!, code, reason).catch((error: unknown) => this.fail(error));
+    if (this.native !== undefined && this.socketId !== undefined) {
+      void this.native.closeSocket(this.socketId, code, reason).catch((error: unknown) => this.fail(error));
+    } else {
+      this.finish(code, reason);
+    }
   }
 
   private async open(): Promise<void> {
@@ -76,7 +105,17 @@ export class PenSocket implements Socket.WebSocketLike {
       const relays = allowedPenRelays(await loadPenRelays(), this.options.relays);
       if (this.readyState !== 0) return;
       this.opening = true;
-      const socketId = await Pen.openSocket({ nodeId: this.options.nodeId, noisePub: this.options.noisePub, relays, noiseKey, service: "goat2", path: "/ws", timeoutMs: 120000, requestId: this.requestId });
+      const socketId = await Pen.openSocket({
+        nodeId: this.options.nodeId,
+        noisePub: this.options.noisePub,
+        relays,
+        noiseKey,
+        service: "goat2",
+        path: "/ws",
+        timeoutMs: 120000,
+        requestId: this.requestId,
+        ...(this.options.purpose !== undefined ? { purpose: this.options.purpose } : {}),
+      });
       this.opening = false;
       if (this.readyState !== 0) {
         await Pen.closeSocket(socketId, 1000, "");
@@ -84,9 +123,13 @@ export class PenSocket implements Socket.WebSocketLike {
       }
       this.socketId = socketId;
       this.readyState = 1;
+      this.governorLease?.touch();
       this.dispatch("open", { type: "open" });
       // Native queues early messages and close until listeners attach. Register message first.
-      const message = Pen.onSocketMessage(socketId, (event) => this.dispatch("message", { type: "message", data: event.text }));
+      const message = Pen.onSocketMessage(socketId, (event) => {
+        this.governorLease?.touch();
+        this.dispatch("message", { type: "message", data: event.text });
+      });
       this.subscriptions.push(message);
       const close = Pen.onSocketClose(socketId, (event) => this.finish(event.code, event.reason, event.clean, event.error));
       if (this.readyState === 3) close.remove(); else this.subscriptions.push(close);
@@ -106,6 +149,8 @@ export class PenSocket implements Socket.WebSocketLike {
   private finish(code: number, reason: string, clean = true, error?: string): void {
     if (this.readyState === 3) return;
     this.readyState = 3;
+    this.governorLease?.release();
+    this.governorLease = undefined;
     for (const subscription of this.subscriptions.splice(0)) subscription.remove();
     this.dispatch("close", { type: "close", code, reason, wasClean: clean, ...(error ? { error } : {}) } as Socket.WebSocketEvent);
   }

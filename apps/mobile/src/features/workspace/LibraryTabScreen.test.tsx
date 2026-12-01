@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   openSettings: vi.fn(),
+  summaryAtom: Symbol("summaryAtom"),
+  threadShellsAtom: Symbol("threadShellsAtom"),
   workspace: {
     environments: [] as Array<{
       readonly environmentId: string;
@@ -67,6 +69,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  Modal: (props: { visible?: boolean; children?: ReactNode }) =>
+    props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
   View: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
   ),
@@ -92,6 +97,27 @@ vi.mock("react-native", () => ({
       {props.children}
     </button>
   ),
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: <T,>(props: {
+    data: ReadonlyArray<T>;
+    keyExtractor: (item: T) => string;
+    renderItem: (info: { item: T; index: number }) => ReactNode;
+  }) => (
+    <div data-testid="legend-list">
+      {props.data.map((item, index) => (
+        <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("../../i18n/I18nProvider", () => ({
+  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
+    vars
+      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+          vars[key] === undefined ? match : String(vars[key]),
+        )
+      : source,
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mocks.navigate }),
@@ -132,6 +158,16 @@ vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({
     presentationById: mocks.presentationById,
   }),
+}));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: symbol) => {
+    if (atom === mocks.threadShellsAtom) return mocks.threads;
+    return { count: 0, refs: [] };
+  },
+}));
+vi.mock("../../state/threads", () => ({
+  decisionInbox: { summaryAtom: mocks.summaryAtom },
+  environmentThreadShells: { threadShellsAtom: mocks.threadShellsAtom },
 }));
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
@@ -181,6 +217,8 @@ vi.mock("./WorkspaceMuseDock", () => ({
   museDockBottomClearance: () => 96,
 }));
 
+import { resetFleetUiState } from "../fleet/fleetModel";
+
 const { LibraryTabScreen } = await import("./LibraryTabScreen");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -200,6 +238,7 @@ function renderLibrary() {
 
 describe("LibraryTabScreen live production data", () => {
   beforeEach(() => {
+    resetFleetUiState();
     mocks.navigate.mockReset();
     mocks.openSettings.mockReset();
     mocks.workspace.environments = [];
@@ -327,15 +366,22 @@ describe("LibraryTabScreen live production data", () => {
     expect(host.querySelector('button[aria-label="Browse handbook"]')).not.toBeNull();
     expect(host.querySelector('button[aria-label="Browse goat2"]')).toBeNull();
 
-    // Collapse search, then switch machine with Change button
+    // Collapse search, then switch machine via Machine Pill -> Fleet Switcher Sheet (not modulo cycling)
     act(() => {
       filterButton?.click();
     });
-    const changeButton = host.querySelector(
-      'button[aria-label="Change machine"]',
+    const machinePill = host.querySelector(
+      '[data-testid="library-machine-pill"]',
     ) as HTMLButtonElement;
     act(() => {
-      changeButton.click();
+      machinePill.click();
+    });
+    const linuxOption = host.querySelector(
+      '[data-testid="fleet-machine-env-linux"]',
+    ) as HTMLButtonElement;
+    expect(linuxOption).not.toBeNull();
+    act(() => {
+      linuxOption.click();
     });
     expect(host.textContent).toContain("pen-relay");
     expect(host.textContent).toContain("Linux Box");
@@ -345,7 +391,7 @@ describe("LibraryTabScreen live production data", () => {
     unmount();
   });
 
-  it("shows honest GOAT 2 memory unavailable state and respects capability + Change machine", () => {
+  it("shows calm memory fallback without coming-soon stub and switches machines via FleetSwitcherSheet", () => {
     mocks.workspace.environments = [
       { environmentId: "env-goat2", environmentLabel: "Mac Studio", connectionState: "connected" },
       { environmentId: "env-v1", environmentLabel: "Legacy Host", connectionState: "connected" },
@@ -359,19 +405,26 @@ describe("LibraryTabScreen live production data", () => {
 
     const { host, unmount } = renderLibrary();
 
-    // Default segment is Memory: GOAT 2 host lacks goatBotNotes -> honest unavailable card, NO MobileBotMemory, NO demo fixtures
     const text = host.textContent ?? "";
     expect(host.querySelector('[data-testid="mobile-bot-memory"]')).toBeNull();
     expect(text).toContain("~/.goat2/memory");
+    expect(text.toLowerCase()).not.toContain("coming soon");
     expect(text).not.toContain("episodic");
     expect(text).not.toContain("USER.md");
 
-    // Switch machine to env-v1 which supports goatBotNotes -> MobileBotMemory mounts with env-v1
-    const changeButton = host.querySelector(
-      'button[aria-label="Change machine"]',
+    // Switch machine to env-v1 via Machine Pill -> Fleet Switcher Sheet -> MobileBotMemory mounts with env-v1
+    const machinePill = host.querySelector(
+      '[data-testid="library-machine-pill"]',
     ) as HTMLButtonElement;
     act(() => {
-      changeButton.click();
+      machinePill.click();
+    });
+    const legacyOption = host.querySelector(
+      '[data-testid="fleet-machine-env-v1"]',
+    ) as HTMLButtonElement;
+    expect(legacyOption).not.toBeNull();
+    act(() => {
+      legacyOption.click();
     });
     expect(host.querySelector('[data-testid="mobile-bot-memory"]')?.textContent).toBe("env-v1");
     expect(mocks.botMemoryMounts.at(-1)).toMatchObject({

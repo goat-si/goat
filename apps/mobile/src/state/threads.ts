@@ -2,7 +2,10 @@ import { clearDeletedThreadDraft } from "./clearDeletedThreadDraft";
 import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
 import { createDecisionInboxAtoms } from "@goat/client-runtime/state/decision-inbox";
 import { createChildThreadApprovalsAtom } from "@goat/client-runtime/state/thread-requests";
-import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
+import {
+  createEnvironmentCommand,
+  createRuntimeCommand,
+} from "@goat/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { parseThreadKey, threadKey } from "@goat/client-runtime/state/entities";
 import {
@@ -17,7 +20,6 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@goat/client-runtime/state/threads";
-import { createSteadyShellAtoms } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -25,6 +27,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
+import { hydrateCachedThreadTailPage } from "../connection/environment-cache-store";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { channelEnvironment } from "./channels";
 import {
@@ -41,6 +44,14 @@ import {
   selectThreadCreationDetail,
 } from "./pending-thread-creation";
 import { environmentShell } from "./shell";
+import {
+  createScopedSteadyShellAtoms,
+  focusedMachineIdAtom,
+  MAX_LIVE_MACHINES,
+  pinnedMachineIdsAtom,
+  recentMachineIdsAtom,
+  recordMachineFocus,
+} from "./steadyShells";
 import { threadOutboxManager } from "./thread-outbox";
 
 export const threadFamilies = createThreadFamilyAtoms(
@@ -160,22 +171,41 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   goatBotHomeWork: channelEnvironment.homeCurrentOpenableWorkByEnvironment,
   goatBotHomeEnvironmentId: mobileGoatBotHomeEnvironmentIdAtom,
 });
-const steadyShells = createSteadyShellAtoms({
+const steadyShells = createScopedSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
+  focusedIdAtom: focusedMachineIdAtom,
+  pinnedIdsAtom: pinnedMachineIdsAtom,
+  recentIdsAtom: recentMachineIdsAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
   shellStateAtom: environmentShell.stateValueAtom,
   rowActionsAtom: threadEnvironment.rowActionsAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
+  maxLiveMachines: MAX_LIVE_MACHINES,
 });
 /**
- * The threads that lists arrange. Rows wait while their environment synchronizes, so a list
- * changes once when environments connect, not once per environment.
+ * Live connection/focus window capped at MAX_LIVE_MACHINES = 3 (1 focused + <= 2 pinned/recent).
+ * Used strictly for live connection/focus scoping rather than truncating displayed threads.
  */
+export const steadyLiveMachineIdsAtom = steadyShells.liveMachineIdsAtom;
 export const steadyShellsHoldingAtom = steadyShells.holdingAtom;
+/**
+ * The threads that lists arrange across ALL enabled environments so cached threads from
+ * machines 4..30 stay visible in Home, BotsTab, and Machine Pill filtering while live
+ * anti-flicker steady-shell tracking stays scoped to MAX_LIVE_MACHINES.
+ */
 export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: steadyShells.snapshotAtom,
 }).navigationThreadShellsAtom;
+
+/**
+ * Loads a bounded L2 SQLite tail page (default LIMIT 50) of cached thread detail snapshots
+ * for fast lazy cache hydration.
+ */
+export const loadCachedThreadTailPage = createRuntimeCommand(connectionAtomRuntime, {
+  label: "mobile:threads:load-cached-tail-page",
+  execute: hydrateCachedThreadTailPage,
+});
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
@@ -206,6 +236,7 @@ const OPENING_THREAD_HOLD_MS = 3_000;
  * otherwise waits for navigation to commit.
  */
 export function startOpeningEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId) {
+  recordMachineFocus(appAtomRegistry, environmentId);
   // A thread whose creation is still queued would load as not found and stay deleted;
   // the opened screen loads it once creation is delivered.
   const { detailRef } = selectThreadCreationDetail({

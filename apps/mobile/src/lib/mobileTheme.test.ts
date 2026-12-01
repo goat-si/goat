@@ -128,7 +128,16 @@ describe("mobile themes", () => {
       expect(variables["--color-thread-selected-foreground"]).toBe(
         themeColorToNativeColor(colors.sidebarForeground),
       );
-      expect(variables["--color-primary"]).toBe(themeColorToNativeColor(colors.messageAction));
+      expect(variables["--color-primary"]).toBe(appearance === "dark" ? "#ececec" : "#0d0d0d");
+      expect(variables["--color-primary-foreground"]).toBe(
+        appearance === "dark" ? "#0d0d0d" : "#ffffff",
+      );
+      expect(variables["--color-status-online"]).toBe(
+        appearance === "dark" ? "#34d399" : "#059669",
+      );
+      expect(
+        contrastRatio(variables["--color-attention"], variables["--color-screen"]),
+      ).toBeGreaterThanOrEqual(4.5);
       if (themeId !== DEFAULT_MOBILE_THEME_ID) {
         expect(variables["--color-user-bubble"]).toBe(
           themeColorToNativeColor(colors.messageSurface),

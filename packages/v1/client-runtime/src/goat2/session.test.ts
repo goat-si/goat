@@ -769,3 +769,204 @@ it("routes startThreadTurn steer and queue modes directly to send_input without 
     }),
   ]);
 });
+
+it("subscribes to subscribe_providers on connect to populate live initialConfig providers and safely ignores host refusal", async () => {
+  const { GOAT2_OPEN_MACHINE_METHOD, GOAT2_SET_MACHINE_INTEREST_METHOD } = await import("./session.ts");
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+  const liveHost = makeHostDouble({
+    subscriptions: {
+      subscribe_providers: [
+        {
+          type: "providers",
+          providers: [
+            {
+              instanceId: "claudeAgent",
+              driver: "claudeAgent",
+              displayName: "Claude",
+              enabled: true,
+              capabilities: {} as import("@goat2/contracts-rs").ProviderCapabilities,
+              probe: {
+                installed: true,
+                version: "1.0.0",
+                status: "ready",
+                auth: { status: "authenticated" },
+                checkedAt: "2026-11-01T00:00:00.000Z",
+                models: [{ slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", isCustom: false, capabilities: null }],
+              },
+            },
+          ],
+        },
+      ],
+    },
+    command: (frame) => {
+      if (frame.type === "open_machine" || frame.type === "set_machine_interest") {
+        return { type: "command_result", ok: true };
+      }
+      return undefined;
+    },
+  });
+
+  const liveOutcome = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, liveHost.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: true,
+        });
+        yield* session.ready;
+        yield* Effect.sleep("20 millis");
+        const config = yield* session.initialConfig;
+        const machine = { nodeId: "mac-studio", name: "Mac Studio" };
+        const client = session.client as unknown as Record<
+          string,
+          (input: unknown) => Effect.Effect<unknown, unknown>
+        >;
+        const openRes = yield* client[GOAT2_OPEN_MACHINE_METHOD]!( { machine, clientRequestId: "open-1" });
+        const focusRes = yield* client[GOAT2_SET_MACHINE_INTEREST_METHOD]!({
+          machine,
+          level: "focus",
+          clientRequestId: "interest-1",
+        });
+        const visibleRes = yield* client[GOAT2_SET_MACHINE_INTEREST_METHOD]!({
+          machine,
+          level: "visible",
+          clientRequestId: "interest-2",
+        });
+        const noneRes = yield* client[GOAT2_SET_MACHINE_INTEREST_METHOD]!({
+          machine,
+          level: "none",
+          clientRequestId: "interest-3",
+        });
+        return { config, openRes, focusRes, visibleRes, noneRes };
+      }),
+    ),
+  );
+
+  expect(liveOutcome.config.providers.map((p) => p.instanceId)).toEqual(["claudeAgent"]);
+  expect(liveHost.sent.some((f) => f.type === "subscribe_providers")).toBe(true);
+  expect(liveHost.sent).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "open_machine", machine: { nodeId: "mac-studio", name: "Mac Studio" }, clientRequestId: "open-1" }),
+      expect.objectContaining({ type: "set_machine_interest", machine: { nodeId: "mac-studio", name: "Mac Studio" }, level: "focus", clientRequestId: "interest-1" }),
+      expect.objectContaining({ type: "set_machine_interest", machine: { nodeId: "mac-studio", name: "Mac Studio" }, level: "visible", clientRequestId: "interest-2" }),
+      expect.objectContaining({ type: "set_machine_interest", machine: { nodeId: "mac-studio", name: "Mac Studio" }, level: "none", clientRequestId: "interest-3" }),
+    ]),
+  );
+
+  // Safely ignores host refusing subscribe_providers.
+  const refusingHost = makeHostDouble({
+    subscriptions: {
+      subscribe_providers: [{ type: "error", code: "unsupported", message: "no providers" }],
+    },
+  });
+  const fallbackConfig = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, refusingHost.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: true,
+        });
+        yield* session.ready;
+        yield* Effect.sleep("20 millis");
+        return yield* session.initialConfig;
+      }),
+    ),
+  );
+  expect(fallbackConfig.providers).toEqual([]);
+});
+
+it("deduplicates subscribe_providers to a single stream across initialConfig and multiple subscribeServerConfig consumers", async () => {
+  const { Fiber, Stream } = await import("effect");
+  let providerSubId = "";
+  const makeEntry = (version: string) => ({
+    instanceId: "claudeAgent",
+    driver: "claudeAgent",
+    displayName: "Claude",
+    enabled: true,
+    capabilities: {} as import("@goat2/contracts-rs").ProviderCapabilities,
+    probe: {
+      installed: true,
+      version,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-11-01T00:00:00.000Z",
+      models: [{ slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", isCustom: false, capabilities: null }],
+    },
+  });
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        providerSubId = frame.subId;
+        push({ type: "providers", subId: frame.subId, providers: [makeEntry("1.0.0")] });
+      }
+    },
+  });
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+
+  const result = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: true,
+        });
+        yield* session.ready;
+        yield* Effect.sleep("20 millis");
+        const initial = yield* session.initialConfig;
+        const sub1 = yield* Effect.forkChild(
+          Stream.runCollect(session.subscribeServerConfig().pipe(Stream.take(2))),
+        );
+        const sub2 = yield* Effect.forkChild(
+          Stream.runCollect(session.subscribeServerConfig().pipe(Stream.take(2))),
+        );
+        yield* Effect.sleep("20 millis");
+        host.push({ type: "providers", subId: providerSubId, providers: [makeEntry("2.0.0")] });
+        const [events1, events2] = yield* Effect.all([Fiber.join(sub1), Fiber.join(sub2)]);
+        return { initial, events1: Array.from(events1), events2: Array.from(events2) };
+      }),
+    ),
+  );
+
+  expect(host.sent.filter((f) => f.type === "subscribe_providers")).toHaveLength(1);
+  expect(result.initial.providers[0]?.version).toBe("1.0.0");
+  expect(result.events1.map((e) => e.type)).toEqual(["snapshot", "providerStatuses"]);
+  expect(result.events2.map((e) => e.type)).toEqual(["snapshot", "providerStatuses"]);
+  expect(
+    result.events1[1]?.type === "providerStatuses" ? result.events1[1].payload.providers[0]?.version : null,
+  ).toBe("2.0.0");
+  expect(
+    result.events2[1]?.type === "providerStatuses" ? result.events2[1].payload.providers[0]?.version : null,
+  ).toBe("2.0.0");
+});

@@ -304,7 +304,7 @@ export function ConnectionEnvironmentRow(props: {
                     tintColorClassName="accent-primary-foreground"
                     type="monochrome"
                   />
-                  <Text className="text-xs font-goat-bold tracking-[0.8px] uppercase text-primary-foreground">
+                  <Text className="text-sm font-goat-semibold text-primary-foreground">
                     Save
                   </Text>
                 </Pressable>

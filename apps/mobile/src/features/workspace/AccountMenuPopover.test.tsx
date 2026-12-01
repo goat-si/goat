@@ -102,6 +102,15 @@ vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
 
+vi.mock("../../i18n/I18nProvider", () => ({
+  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
+    vars
+      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+          vars[key] === undefined ? match : String(vars[key]),
+        )
+      : source,
+}));
+
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
 }));
@@ -185,7 +194,7 @@ describe("AccountMenuPopover", () => {
     unmount();
   });
 
-  it("renders honest account header and live machine counts in non-demo mode", () => {
+  it("renders clean workspace header and live machine counts without Unavailable stubs", () => {
     mocks.workspace.environments = [
       { id: "env-1", connectionState: "connected" },
       { id: "env-2", connectionState: "disconnected" },
@@ -194,9 +203,8 @@ describe("AccountMenuPopover", () => {
     const { host, unmount } = renderPopover({ open: true, onClose, openPrCount: 2 });
 
     const text = host.textContent ?? "";
-    expect(text).toContain("GOAT Account");
-    expect(text).toContain("Unavailable");
-    expect(text).toContain("Account sign-in is not available on GOAT 2 yet.");
+    expect(text).toContain("GOAT");
+    expect(text).not.toContain("Unavailable");
     expect(text).toContain("1 of 2 machines online");
     expect(text).not.toContain("jun@lidgeai.com");
     expect(text).not.toContain("Jun Kim");
@@ -210,8 +218,8 @@ describe("AccountMenuPopover", () => {
     const { host, unmount } = renderPopover({ open: true, onClose });
 
     const text = host.textContent ?? "";
-    expect(text).toContain("Account sign-in is not available on GOAT 2 yet.");
     expect(text).toContain("No machines paired");
+    expect(text).not.toContain("Unavailable");
 
     unmount();
   });
@@ -232,53 +240,16 @@ describe("AccountMenuPopover", () => {
     const text = host.textContent ?? "";
     expect(text).toContain("Jun Kim");
     expect(text).toContain("jun@lidgeai.com · 4 machines");
-    expect(text).not.toContain("Account sign-in is not available on GOAT 2 yet.");
 
     unmount();
   });
 
-  it("renders Help as an honest disabled row with its calm reason and no navigation on click", () => {
+  it("hides unshipped Help and Sign out rows instead of rendering dead Unavailable stubs", () => {
     const onClose = vi.fn();
     const { host, unmount } = renderPopover({ open: true, onClose });
 
-    const helpButton = findButtonByLabelPrefix(host, "Help");
-    expect(helpButton).not.toBeNull();
-    expect(helpButton?.disabled).toBe(true);
-    expect(helpButton?.getAttribute("aria-disabled")).toBe("true");
-    expect(helpButton?.textContent).toContain("Help center is not available on GOAT 2 yet.");
-    expect(helpButton?.querySelector('[data-symbol="chevron.right"]')).toBeNull();
-
-    act(() => {
-      helpButton?.click();
-    });
-
-    expect(mocks.navigation.navigate).not.toHaveBeenCalled();
-    expect(mocks.openSettings).not.toHaveBeenCalled();
-    expect(mocks.selectTab).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-
-    unmount();
-  });
-
-  it("renders Sign out as an honest disabled row with its calm reason and no navigation on click", () => {
-    const onClose = vi.fn();
-    const { host, unmount } = renderPopover({ open: true, onClose });
-
-    const signOutButton = findButtonByLabelPrefix(host, "Sign out");
-    expect(signOutButton).not.toBeNull();
-    expect(signOutButton?.disabled).toBe(true);
-    expect(signOutButton?.getAttribute("aria-disabled")).toBe("true");
-    expect(signOutButton?.textContent).toContain("Not available until GOAT 2 accounts land.");
-    expect(signOutButton?.querySelector('[data-symbol="chevron.right"]')).toBeNull();
-
-    act(() => {
-      signOutButton?.click();
-    });
-
-    expect(mocks.navigation.navigate).not.toHaveBeenCalled();
-    expect(mocks.openSettings).not.toHaveBeenCalled();
-    expect(mocks.selectTab).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(findButtonByLabelPrefix(host, "Help")).toBeNull();
+    expect(findButtonByLabelPrefix(host, "Sign out")).toBeNull();
 
     unmount();
   });

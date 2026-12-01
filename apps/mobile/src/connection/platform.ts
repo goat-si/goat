@@ -26,6 +26,7 @@ import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { appAtomRegistry } from "../state/atom-registry";
 import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
+import { mobileSocketGovernor } from "./governor-instance";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
 
@@ -90,6 +91,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       const record = (state: Network.NetworkState) => {
         const type = state.isConnected === true ? state.type : undefined;
         if (previous !== undefined && type !== undefined && type !== previous) {
+          mobileSocketGovernor.onNetworkPathChanged();
           Queue.offerUnsafe(queue, "network-changed");
         }
         previous = type ?? previous;
@@ -123,6 +125,7 @@ const layerWakeups = Wakeups.layer({
             let backgroundedAtMs = AppState.currentState === "background" ? Date.now() : null;
             let foregroundHandoff = isForegroundHandoffActive();
             return AppState.addEventListener("change", (state) => {
+              mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
               if (state === "background") {
                 backgroundedAtMs = Date.now();
                 foregroundHandoff = isForegroundHandoffActive();
@@ -165,6 +168,7 @@ const layerCapabilities = Layer.effectContext(
           nodeId: target.nodeId,
           noisePub: target.noisePub,
           relays: [...target.relays],
+          governor: mobileSocketGovernor,
           loadNoiseKey: async () => {
             const secureStore = await import("expo-secure-store");
             const key = await secureStore.getItemAsync(target.phoneKeyRef);

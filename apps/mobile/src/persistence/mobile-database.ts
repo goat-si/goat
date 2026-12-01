@@ -26,6 +26,38 @@ export const ClientCacheKind = Schema.Literals([
 ]);
 export type ClientCacheKind = typeof ClientCacheKind.Type;
 
+export const SQLITE_TAIL_PAGE_LIMIT = 50;
+export const SQLITE_LRU_MAX_BYTES = 200 * 1024 * 1024;
+export const SQLITE_LRU_MAX_THREADS = 500;
+
+export interface TailCachePageRow {
+  readonly environmentId: EnvironmentId;
+  readonly cacheKey: string;
+  readonly payload: string;
+  readonly updatedAt: number;
+}
+
+export interface LoadTailCachePageInput {
+  readonly environmentId?: EnvironmentId;
+  readonly kind: ClientCacheKind;
+  readonly limit?: number;
+  readonly beforeUpdatedAt?: number;
+}
+
+export interface PruneLruCacheOptions {
+  readonly maxBytes?: number;
+  readonly maxThreads?: number;
+  readonly protectedThreadKeys?: ReadonlySet<string>;
+  readonly protectedCacheKeys?: ReadonlySet<string>;
+}
+
+export interface PruneLruCacheResult {
+  readonly evictedThreads: number;
+  readonly evictedOtherRows: number;
+  readonly remainingThreads: number;
+  readonly remainingBytes: number;
+}
+
 export interface ClientCacheSummaryRow {
   readonly environmentId: EnvironmentId;
   readonly kind: ClientCacheKind;
@@ -51,9 +83,11 @@ const MobileDatabaseOperation = Schema.Literals([
   "open",
   "migrate",
   "load-cache",
+  "load-tail-cache-page",
   "list-cache",
   "save-cache",
   "remove-cache",
+  "prune-lru-cache",
   "sweep-bot-summary-cache",
   "delete-bot-summary-cache",
   "clear-cache-kind",
@@ -222,6 +256,9 @@ export class MobileDatabase extends Context.Service<
       kind: ClientCacheKind,
       cacheKey: string,
     ) => Effect.Effect<Option.Option<string>, MobileDatabaseError>;
+    readonly loadTailCachePage?: (
+      input: LoadTailCachePageInput,
+    ) => Effect.Effect<ReadonlyArray<TailCachePageRow>, MobileDatabaseError>;
     readonly listCache: (
       kind: ClientCacheKind,
     ) => Effect.Effect<ReadonlyArray<string>, MobileDatabaseError>;
@@ -237,6 +274,9 @@ export class MobileDatabase extends Context.Service<
       kind: ClientCacheKind,
       cacheKey: string,
     ) => Effect.Effect<void, MobileDatabaseError>;
+    readonly pruneLruCache?: (
+      options?: PruneLruCacheOptions,
+    ) => Effect.Effect<PruneLruCacheResult, MobileDatabaseError>;
     readonly sweepBotSummaryCache: (
       expiredBefore?: number,
     ) => Effect.Effect<void, MobileDatabaseError>;
@@ -295,6 +335,12 @@ const makeAvailable = Effect.gen(function* () {
 
               CREATE INDEX IF NOT EXISTS client_cache_environment_updated
                 ON client_cache (environment_id, updated_at DESC);
+
+              CREATE INDEX IF NOT EXISTS client_cache_kind_env_updated
+                ON client_cache (kind, environment_id, updated_at DESC, cache_key DESC);
+
+              CREATE INDEX IF NOT EXISTS client_cache_kind_lru
+                ON client_cache (kind, updated_at DESC, environment_id, cache_key);
 
               CREATE TABLE IF NOT EXISTS note_outbox (
                 environment_id TEXT NOT NULL,
@@ -370,6 +416,46 @@ const makeAvailable = Effect.gen(function* () {
         catch: databaseError("load-cache"),
       }).pipe(Effect.map((row) => Option.fromNullishOr(row?.payload))),
     ),
+    loadTailCachePage: Effect.fn("MobileDatabase.loadTailCachePage")((input) =>
+      Effect.tryPromise({
+        try: async () => {
+          const limit = Math.max(1, Math.min(SQLITE_TAIL_PAGE_LIMIT, Math.floor(input.limit ?? SQLITE_TAIL_PAGE_LIMIT)));
+          const clauses = ["kind = ?"];
+          const params: Array<string | number> = [input.kind];
+          if (input.environmentId !== undefined) {
+            clauses.push("environment_id = ?");
+            params.push(input.environmentId);
+          }
+          if (input.beforeUpdatedAt !== undefined) {
+            clauses.push("updated_at < ?");
+            params.push(input.beforeUpdatedAt);
+          }
+          params.push(limit);
+          const rows = await database.getAllAsync<{
+            readonly environmentId: string;
+            readonly cacheKey: string;
+            readonly payload: string;
+            readonly updatedAt: number;
+          }>(
+            `SELECT environment_id AS environmentId, cache_key AS cacheKey, payload, updated_at AS updatedAt
+             FROM client_cache
+             WHERE ${clauses.join(" AND ")}
+             ORDER BY updated_at DESC, cache_key DESC
+             LIMIT ?`,
+            ...params,
+          );
+          return rows.map(
+            (row): TailCachePageRow => ({
+              environmentId: row.environmentId as EnvironmentId,
+              cacheKey: row.cacheKey,
+              payload: row.payload,
+              updatedAt: row.updatedAt,
+            }),
+          );
+        },
+        catch: databaseError("load-tail-cache-page"),
+      }),
+    ),
     listCache: Effect.fn("MobileDatabase.listCache")((kind) =>
       Effect.tryPromise({
         try: () =>
@@ -442,6 +528,126 @@ const makeAvailable = Effect.gen(function* () {
           ),
         catch: databaseError("remove-cache"),
       }).pipe(Effect.asVoid),
+    ),
+    pruneLruCache: Effect.fn("MobileDatabase.pruneLruCache")((options) =>
+      Effect.tryPromise({
+        try: async (): Promise<PruneLruCacheResult> => {
+          const maxBytes = Math.max(0, Math.floor(options?.maxBytes ?? SQLITE_LRU_MAX_BYTES));
+          const maxThreads = Math.max(0, Math.floor(options?.maxThreads ?? SQLITE_LRU_MAX_THREADS));
+          const protectedThreadKeys = options?.protectedThreadKeys ?? new Set<string>();
+          const protectedCacheKeys = options?.protectedCacheKeys ?? new Set<string>();
+
+          const outboxEnvRows = await database.getAllAsync<{ readonly environmentId: string }>(
+            "SELECT DISTINCT environment_id AS environmentId FROM note_outbox",
+          );
+          const outboxEnvironmentIds = new Set(outboxEnvRows.map((row) => row.environmentId));
+
+          const allRows = await database.getAllAsync<{
+            readonly environmentId: string;
+            readonly kind: ClientCacheKind;
+            readonly cacheKey: string;
+            readonly updatedAt: number;
+            readonly payloadBytes: number;
+          }>(
+            `SELECT environment_id AS environmentId, kind, cache_key AS cacheKey,
+                    updated_at AS updatedAt, LENGTH(CAST(payload AS BLOB)) AS payloadBytes
+             FROM client_cache
+             ORDER BY updated_at DESC, environment_id ASC, kind ASC, cache_key ASC`,
+          );
+
+          const isProtectedRow = (row: (typeof allRows)[number]): boolean => {
+            if (
+              row.environmentId === botSummaryLocalId &&
+              (row.cacheKey === botSummaryCloudAccountKey ||
+                row.cacheKey === botSummaryPurgeKey ||
+                row.cacheKey === botSummaryGlobalPurgeKey)
+            ) {
+              return true;
+            }
+            if (protectedCacheKeys.has(row.cacheKey)) {
+              return true;
+            }
+            if (
+              row.kind === "thread" &&
+              protectedThreadKeys.has(`${row.environmentId}:${row.cacheKey}`)
+            ) {
+              return true;
+            }
+            if (
+              row.kind === "shell" &&
+              (row.cacheKey.startsWith("goat-bot-summary:bots") ||
+                row.cacheKey.startsWith("goat-bot-summary:asks") ||
+                outboxEnvironmentIds.has(row.environmentId))
+            ) {
+              return true;
+            }
+            return false;
+          };
+
+          const toDelete: Array<(typeof allRows)[number]> = [];
+          const deletedKeys = new Set<string>();
+          const rowIdentity = (row: (typeof allRows)[number]) =>
+            `${row.environmentId}\u0000${row.kind}\u0000${row.cacheKey}`;
+
+          // Phase 1: enforce <= maxThreads on kind = 'thread', protecting pinned bots, needs_you, and outbox entries.
+          const threadRows = allRows.filter((row) => row.kind === "thread");
+          const protectedThreadsCount = threadRows.filter(isProtectedRow).length;
+          let keptUnprotectedThreads = 0;
+          const evictableThreadAllowance = Math.max(0, maxThreads - protectedThreadsCount);
+          for (const row of threadRows) {
+            if (isProtectedRow(row)) continue;
+            if (keptUnprotectedThreads < evictableThreadAllowance) {
+              keptUnprotectedThreads += 1;
+            } else {
+              toDelete.push(row);
+              deletedKeys.add(rowIdentity(row));
+            }
+          }
+
+          // Phase 2: enforce <= maxBytes total across remaining cache rows (oldest unprotected first).
+          const remainingAfterThreads = allRows.filter((row) => !deletedKeys.has(rowIdentity(row)));
+          let totalBytes = remainingAfterThreads.reduce((sum, row) => sum + row.payloadBytes, 0);
+          if (totalBytes > maxBytes) {
+            // Walk oldest-to-newest and evict unprotected entries until totalBytes <= maxBytes.
+            for (let index = remainingAfterThreads.length - 1; index >= 0 && totalBytes > maxBytes; index -= 1) {
+              const row = remainingAfterThreads[index];
+              if (row === undefined || isProtectedRow(row)) continue;
+              toDelete.push(row);
+              deletedKeys.add(rowIdentity(row));
+              totalBytes -= row.payloadBytes;
+            }
+          }
+
+          if (toDelete.length > 0) {
+            await database.withExclusiveTransactionAsync(async (transaction) => {
+              for (const row of toDelete) {
+                await transaction.runAsync(
+                  `DELETE FROM client_cache
+                   WHERE environment_id = ? AND kind = ? AND cache_key = ?`,
+                  row.environmentId,
+                  row.kind,
+                  row.cacheKey,
+                );
+              }
+            });
+          }
+
+          let evictedThreads = 0;
+          let evictedOtherRows = 0;
+          for (const row of toDelete) {
+            if (row.kind === "thread") evictedThreads += 1;
+            else evictedOtherRows += 1;
+          }
+
+          return {
+            evictedThreads,
+            evictedOtherRows,
+            remainingThreads: threadRows.length - evictedThreads,
+            remainingBytes: Math.max(0, totalBytes),
+          };
+        },
+        catch: databaseError("prune-lru-cache"),
+      }),
     ),
     sweepBotSummaryCache: Effect.fn("MobileDatabase.sweepBotSummaryCache")((expiredBefore) =>
       Effect.tryPromise({
@@ -578,9 +784,11 @@ function makeUnavailable(error: MobileDatabaseError): MobileDatabase["Service"] 
     saveNoteOutbox: () => fail,
     removeNoteOutbox: () => fail,
     loadCache: () => fail,
+    loadTailCachePage: () => fail,
     listCache: () => fail,
     saveCache: () => fail,
     removeCache: () => fail,
+    pruneLruCache: () => fail,
     sweepBotSummaryCache: () => fail,
     deleteBotSummaryCache: () => fail,
     clearCacheKind: () => fail,

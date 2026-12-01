@@ -18,9 +18,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { diagnosePairingFailure, type PairingDiagnosis } from "@goat/client-runtime/connection";
 import { useEffect, useRef, useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
-import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../../lib/cn";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
@@ -74,6 +74,7 @@ type ConnectionsNewRouteParams = {
 export function ConnectionsNewRouteScreen({
   route,
 }: StaticScreenProps<ConnectionsNewRouteParams | undefined>) {
+  const gt = useSafeGT();
   const {
     connectedEnvironments,
     connectionPairingUrl,
@@ -140,7 +141,6 @@ export function ConnectionsNewRouteScreen({
   );
   const [diagnosis, setDiagnosis] = useState<PairingDiagnosis | null>(null);
   const [completionError, setCompletionError] = useState<string | null>(null);
-  const requestedCameraPermissionRef = useRef(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const screenFocused = useIsFocused();
   const [scannerLocked, setScannerLocked] = useState(false);
@@ -210,17 +210,6 @@ export function ConnectionsNewRouteScreen({
   useEffect(() => {
     navigation.setOptions({ title: copy.title });
   }, [navigation, copy.title]);
-
-  useEffect(() => {
-    if (
-      (intent === "hub" || intent === "change-hub") &&
-      cameraPermission?.status === "undetermined" &&
-      !requestedCameraPermissionRef.current
-    ) {
-      requestedCameraPermissionRef.current = true;
-      void requestCameraPermission();
-    }
-  }, [intent, cameraPermission?.status, requestCameraPermission]);
 
   // A replaced route or an unmounted form must not finish an earlier pairing attempt.
   useEffect(
@@ -621,7 +610,9 @@ export function ConnectionsNewRouteScreen({
               {copy.scanHint}
             </Text>
             <Text className="px-4 text-sm leading-normal text-foreground-muted">
-              Using your phone's camera opens this scanner. Scan once more inside the app.
+              {gt(
+                "Camera access is only requested when you tap the scanner to read a pairing QR code.",
+              )}
             </Text>
           </View>
 
@@ -762,22 +753,9 @@ function PairingScanCard(props: {
       accessibilityLabel={props.cameraActive ? undefined : "Scan QR code"}
       disabled={props.cameraActive || props.disabled}
       onPress={props.onScanPress}
-      className={cn(
-        "overflow-hidden rounded-[26px] border-continuous",
-        light ? "bg-white" : "bg-black",
-      )}
+      className="overflow-hidden rounded-[26px] border border-border bg-grouped-card border-continuous"
       style={{ height: SCAN_CARD_HEIGHT }}
     >
-      <Svg accessibilityElementsHidden height="100%" style={StyleSheet.absoluteFill} width="100%">
-        <Defs>
-          <RadialGradient id="pairing-scan-backdrop" cx="50%" cy="50%" r="50%">
-            <Stop offset="0%" stopColor={light ? "#f4f4f5" : "#2e2e2e"} />
-            <Stop offset="100%" stopColor={light ? "#d9d9dc" : "#0e0e0e"} />
-          </RadialGradient>
-        </Defs>
-        <Rect fill="url(#pairing-scan-backdrop)" height="100%" width="100%" />
-      </Svg>
-
       {props.cameraActive ? (
         <>
           <CameraView
@@ -802,10 +780,7 @@ function PairingScanCard(props: {
         style={{ top: SCAN_RETICLE_TOP }}
       >
         <View
-          className={cn(
-            "items-center justify-center gap-2 border-continuous border-[3px]",
-            light ? "border-black/70" : "border-white/80",
-          )}
+          className="items-center justify-center gap-2 border border-border bg-card border-continuous"
           style={{
             borderRadius: SCAN_RETICLE_RADIUS,
             height: SCAN_RETICLE_SIZE,
@@ -817,22 +792,17 @@ function PairingScanCard(props: {
               <SymbolView
                 name="qrcode.viewfinder"
                 size={44}
-                tintColorClassName={light ? "accent-black/60" : "accent-white/70"}
+                tintColorClassName="accent-icon-muted"
                 type="monochrome"
                 weight="light"
               />
-              <Text
-                className={cn(
-                  "font-goat-medium text-sm",
-                  light ? "text-black/70" : "text-white/80",
-                )}
-              >
+              <Text className="font-goat-medium text-sm text-foreground-secondary">
                 Tap to scan
               </Text>
             </>
           )}
         </View>
-        <Text className={cn("text-center text-sm", light ? "text-black/70" : "text-white/80")}>
+        <Text className="text-center text-sm text-foreground-muted">
           Scan QR code
         </Text>
       </View>

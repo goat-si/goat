@@ -97,4 +97,77 @@ describe("workspace connection subscriptions", () => {
       h.registry.dispose();
     }
   });
+
+  it("binds connection status strictly to Socket #1 (Home/Hub) + focused/pinned machines across 30 hosts", () => {
+    const registry = AtomRegistry.make();
+    const network = Atom.make<NetworkStatus>("online");
+    const ids = Array.from({ length: 30 }, (_, index) => EnvironmentId.make(`host-${index}`));
+    const sources = new Map<EnvironmentId, Atom.Writable<EnvironmentPresentation | null>>();
+    const entries = new Map(
+      ids.map((id, index) => {
+        const entry = {
+          target: new PrimaryConnectionTarget({
+            environmentId: id,
+            label: `Host ${index}`,
+            httpBaseUrl: `https://host-${index}.example.test`,
+            wsBaseUrl: `wss://host-${index}.example.test`,
+          }),
+          enabled: true,
+          profile: Option.none(),
+        };
+        sources.set(
+          id,
+          Atom.make<EnvironmentPresentation | null>({
+            entry,
+            // Host 0 (Home/Hub) and Host 1 (focused) are connected; 28 sleeping hosts are reconnecting/error!
+            connection:
+              index < 2
+                ? { phase: "connected", error: null, traceId: null }
+                : {
+                    phase: index % 2 === 0 ? "reconnecting" : "error",
+                    error: `Host ${index} sleeping`,
+                    traceId: null,
+                  },
+            serverConfig: null,
+            refusedRouteIds: [],
+          }),
+        );
+        return [id, entry] as const;
+      }),
+    );
+
+    const catalog = Atom.make<EnvironmentCatalogState>({ isReady: true, entries });
+    const primaryIds = Atom.make<ReadonlyArray<EnvironmentId>>([ids[0]!, ids[1]!]);
+    const atoms = createWorkspaceConnectionAtoms({
+      catalogValueAtom: catalog,
+      networkStatusValueAtom: network,
+      presentationAtom: (id) => sources.get(id)!,
+      primaryEnvironmentIdsAtom: primaryIds,
+    });
+
+    try {
+      const state = registry.get(atoms.stateAtom);
+      expect(state.hasConnections).toBe(true);
+      expect(state.hasReadyEnvironment).toBe(true);
+      expect(state.hasConnectingEnvironment).toBe(false);
+      expect(state.connectingEnvironments).toEqual([]);
+      expect(state.connectionState).toBe("connected");
+      expect(state.connectionError).toBeNull();
+
+      // When focused Host 1 degrades while Home Host 0 also reconnects, primary state reflects it.
+      for (const primaryId of [ids[0]!, ids[1]!]) {
+        const current = registry.get(sources.get(primaryId)!)!;
+        registry.set(sources.get(primaryId)!, {
+          ...current,
+          connection: { phase: "reconnecting", error: "Hub unreachable", traceId: null },
+        });
+      }
+      const degraded = registry.get(atoms.stateAtom);
+      expect(degraded.hasReadyEnvironment).toBe(false);
+      expect(degraded.hasConnectingEnvironment).toBe(true);
+      expect(degraded.connectingEnvironments).toHaveLength(2);
+    } finally {
+      registry.dispose();
+    }
+  });
 });

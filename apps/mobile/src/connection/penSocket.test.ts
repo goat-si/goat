@@ -7,6 +7,7 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
 import { readPhoneHello } from "@goat/client-runtime/goat2/phone-hello";
+import { createMobileSocketGovernor } from "./mobile-socket-governor";
 import { PenSocket } from "./penSocket";
 
 function deferred<T>() {
@@ -102,5 +103,73 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
     t.dial.reject(Object.assign(new Error("ERR_PEN_REFUSED: refused"), { code: "ERR_PEN_REFUSED" }));
     await expect(hello).rejects.toThrow("before phone_hello");
     expect((t.socket.failure as { code?: string }).code).toBe("ERR_PEN_REFUSED");
+  });
+
+  it("enforces <= 2 active sockets through MobileSocketGovernor when opening direct sockets", async () => {
+    const gov = createMobileSocketGovernor();
+    gov.setHomeMachine("home-node");
+    let seq = 0;
+    native.openSocket.mockReset().mockImplementation(async () => `native-sock-${++seq}`);
+    native.closeSocket.mockClear();
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation(() => ({ remove() {} }));
+
+    const home = new PenSocket({
+      nodeId: "home-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      role: "home",
+      routeKind: "relay",
+    });
+    const direct1 = new PenSocket({
+      nodeId: "machine-1",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      role: "direct",
+      routeKind: "lan",
+    });
+    expect(gov.getActiveSocketCount()).toBe(2);
+
+    const direct2 = new PenSocket({
+      nodeId: "machine-2",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      role: "direct",
+      routeKind: "relay",
+    });
+    // Opening a 2nd direct socket evicted direct1, keeping active sockets strictly <= 2.
+    expect(gov.getActiveSocketCount()).toBe(2);
+    expect(direct1.readyState).toBeGreaterThanOrEqual(2);
+    expect(gov.getActiveNodeIds()).toEqual(["home-node", "machine-2"]);
+
+    home.close();
+    direct2.close();
+    gov.dispose();
+  });
+
+  it("forwards purpose: 'pairing' to native openSocket for short-lived pairing identity reads", async () => {
+    native.openSocket.mockReset().mockResolvedValueOnce("pair-sock");
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation(() => ({ remove() {} }));
+    const opened = deferred<void>();
+    const socket = new PenSocket({
+      nodeId: "pair-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      purpose: "pairing",
+      loadNoiseKey: async () => "key",
+    });
+    socket.addEventListener("open", () => opened.resolve());
+    await opened.promise;
+    expect(native.openSocket).toHaveBeenCalledWith(
+      expect.objectContaining({ nodeId: "pair-node", purpose: "pairing" }),
+    );
+    socket.close();
   });
 });

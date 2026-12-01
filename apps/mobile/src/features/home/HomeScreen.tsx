@@ -1,6 +1,6 @@
 import { useEnvironmentHues } from "../threads/useEnvironmentHues";
 import { useActiveNewTask } from "../../state/active-new-task";
-import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { NonBlockingSyncStrip, ThreadListSkeleton } from "../../components/ui/ShimmerSkeleton";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { LegendListRef } from "@legendapp/list/react-native";
@@ -49,6 +49,7 @@ import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
 import type { SavedRemoteConnection } from "../../lib/connection";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { markInteractive } from "../../lib/startupMetrics";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { ThreadListPaneVisibleContext } from "../threads/thread-list-pane-clock";
 import { nativeHeaderScrollEdgeEffects } from "../../native/scrollEdgeEffects";
@@ -696,6 +697,11 @@ export function HomeScreen(props: HomeScreenProps) {
   useLayoutEffect(() => {
     return hasRowsToLayOut ? holdLaunchSplashForHomeRows() : undefined;
   }, [hasRowsToLayOut]);
+  // oxlint-disable-next-line goat/react-effect-budget -- records genuine interactive shell commit when Home renders without pending list layout
+  useEffect(() => {
+    if (props.visible === false || hasRowsToLayOut) return;
+    markInteractive({ source: "home-shell-commit" });
+  }, [props.visible, hasRowsToLayOut]);
   const selectedEnvironmentLabel =
     props.selectedEnvironmentId === null
       ? null
@@ -715,44 +721,45 @@ export function HomeScreen(props: HomeScreenProps) {
           style={{
             paddingBottom: Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
             paddingTop: NATIVE_LIQUID_GLASS_SUPPORTED ? insets.top + 72 : 0,
-            paddingLeft: 32 + (contentSideInsets?.left ?? 0),
-            paddingRight: 32 + (contentSideInsets?.right ?? 0),
+            paddingLeft: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.left ?? 0),
+            paddingRight: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.right ?? 0),
           }}
         >
           {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
-          <View className="flex-1 items-center justify-center">
-            <View className="w-full max-w-[430px]">
-              <EmptyState
-                title={emptyState.title}
-                detail={emptyState.detail}
-                actionLabel={
-                  emptyState.showsAddEnvironment
-                    ? props.catalogState.hasConnections
-                      ? "Change hub"
-                      : "Scan QR code"
-                    : undefined
-                }
-                onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
-                action={
-                  Platform.OS === "android" && emptyState.showsAddEnvironment ? (
-                    <FloatingActionButton
-                      label={props.catalogState.hasConnections ? "Change hub" : "Scan QR code"}
-                      icon={props.catalogState.hasConnections ? "plus" : "qrcode.viewfinder"}
-                      variant="extended"
-                      tone="primary"
-                      onPress={props.onAddConnection}
-                    />
-                  ) : undefined
-                }
-                variant="plain"
-              />
-              {emptyState.loading ? (
-                <View className="mt-4 items-center">
-                  <AppActivityIndicator colorClassName="accent-icon-muted" />
-                </View>
-              ) : null}
+          {emptyState.showSkeleton ? (
+            <View className="flex-1 pt-2">
+              <ThreadListSkeleton rows={6} label={emptyState.title} />
             </View>
-          </View>
+          ) : (
+            <View className="flex-1 items-center justify-center">
+              <View className="w-full max-w-[430px]">
+                <EmptyState
+                  title={emptyState.title}
+                  detail={emptyState.detail}
+                  actionLabel={
+                    emptyState.showsAddEnvironment
+                      ? props.catalogState.hasConnections
+                        ? "Change hub"
+                        : "Scan QR code"
+                      : undefined
+                  }
+                  onAction={emptyState.showsAddEnvironment ? props.onAddConnection : undefined}
+                  action={
+                    Platform.OS === "android" && emptyState.showsAddEnvironment ? (
+                      <FloatingActionButton
+                        label={props.catalogState.hasConnections ? "Change hub" : "Scan QR code"}
+                        icon={props.catalogState.hasConnections ? "plus" : "qrcode.viewfinder"}
+                        variant="extended"
+                        tone="primary"
+                        onPress={props.onAddConnection}
+                      />
+                    ) : undefined
+                  }
+                  variant="plain"
+                />
+              </View>
+            </View>
+          )}
         </View>
       </View>
     );
@@ -763,10 +770,14 @@ export function HomeScreen(props: HomeScreenProps) {
     [projectScopes, props.threads],
   );
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const showNonBlockingSyncStrip =
+    props.catalogState.hasSyncingConnectedEnvironment ||
+    (props.catalogState.hasReadyEnvironment && props.catalogState.hasPendingShellSnapshot);
 
   const v2ListHeader = (
     <>
       {listHeader}
+      <NonBlockingSyncStrip visible={showNonBlockingSyncStrip} label="Syncing…" />
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={primaryColumn ? 8 : 0}
@@ -853,6 +864,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 ref={listRef}
                 onLoad={() => {
                   settleLaunchSplashHomeRows();
+                  markInteractive({ source: "home-list-load" });
                   activateVisibleRows(threadListV2Items);
                 }}
                 onTouchStart={(event) => trackListTouches(event, true)}

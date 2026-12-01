@@ -321,7 +321,7 @@ export function createMobileThemeVariables(
   colors: ThemeColors,
   appearance: MobileThemeAppearance,
   groupedCardColor = colors.surface,
-  prominentAction: readonly [string, string] = [colors.text, colors.canvas],
+  _prominentAction?: readonly [string, string],
 ) {
   const c = nativeColors(colors);
   const semantic = deriveSemanticColors(colors, appearance);
@@ -336,6 +336,14 @@ export function createMobileThemeVariables(
     c.secondary,
     groupedCard,
   ];
+  // FE-COLOR-RESTRAINT-01: keep primary controls neutral ink across every mobile theme.
+  const neutralPrimary = appearance === "dark" ? "#ececec" : "#0d0d0d";
+  const neutralPrimaryForeground = appearance === "dark" ? "#0d0d0d" : "#ffffff";
+  const attention = themeColorWithContrast(
+    appearance === "dark" ? "#fbbf24" : "#b45309",
+    textSurfaces,
+  );
+  const statusOnline = appearance === "dark" ? "#34d399" : "#059669";
   return {
     "--color-pr-open": semantic.prOpen,
     "--color-pr-open-surface": themeColorWithAlpha(semantic.prOpen, prSurfaceAlpha),
@@ -390,19 +398,25 @@ export function createMobileThemeVariables(
     "--color-inline-skill-background": c.accentSurface,
     "--color-inline-skill-border": withAlpha(c.accent, 0.42),
     "--color-inline-skill-foreground": c.accentSurfaceForeground,
-    "--color-primary": c.messageAction,
-    "--color-prominent-action": themeColorToNativeColor(prominentAction[0]),
-    "--color-prominent-action-foreground": themeColorToNativeColor(prominentAction[1]),
-    "--color-primary-foreground": c.messageActionForeground,
-    "--color-primary-text": themeColorWithContrast(c.messageAction, textSurfaces),
+    "--color-primary": neutralPrimary,
+    "--color-prominent-action": neutralPrimary,
+    "--color-prominent-action-foreground": neutralPrimaryForeground,
+    "--color-primary-foreground": neutralPrimaryForeground,
+    "--color-primary-text": themeColorWithContrast(neutralPrimary, textSurfaces),
     "--color-primary-shadow": "#000000",
     "--color-secondary": c.secondary,
     "--color-secondary-foreground": c.secondaryForeground,
     "--color-secondary-border": c.border,
-    "--color-switch-active-track": c.messageAction,
-    "--color-switch-active-thumb": c.messageActionForeground,
+    "--color-switch-active-track": neutralPrimary,
+    "--color-switch-active-thumb": neutralPrimaryForeground,
     "--color-switch-inactive-track": c.secondary,
     "--color-switch-inactive-thumb": c.mutedForeground,
+    "--color-attention": attention,
+    "--color-attention-surface": themeColorWithAlpha(
+      attention,
+      appearance === "dark" ? 0.16 : 0.12,
+    ),
+    "--color-status-online": statusOnline,
     "--color-warning": c.warningSurface,
     "--color-warning-border": withAlpha(c.warning, 0.32),
     "--color-warning-foreground": c.warningForeground,

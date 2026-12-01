@@ -10,6 +10,7 @@ import { withUniwind } from "uniwind";
 import { SymbolView } from "../../components/ui/AppSymbol";
 
 const ThemedPath = withUniwind(Path);
+const ThemedRect = withUniwind(Rect);
 
 export type WorkspaceBotShape = "goat" | "bean" | "hex" | "squircle" | "cloud" | "shield";
 
@@ -23,7 +24,7 @@ const SHAPE_PATHS: Record<Exclude<WorkspaceBotShape, "goat">, string> = {
 
 /**
  * Renders the GOAT head or a member bot face (GOAT 2 Part 9 visual language:
- * every bot wears GOAT eyes on its head/shape, with optional #0169CC needs-you dot).
+ * every bot wears GOAT eyes on its head/shape, with optional semantic attention dot).
  */
 export function WorkspaceBotGlyph(props: {
   readonly shape: WorkspaceBotShape;
@@ -47,15 +48,35 @@ export function WorkspaceBotGlyph(props: {
         </Svg>
       ) : (
         <Svg width={size} height={size} viewBox="0 0 20 20">
-          <Path d={SHAPE_PATHS[shape]} fill={props.color ?? "#5F6672"} />
-          <Rect x={7.2} y={8.2} width={1.8} height={3.5} rx={0.9} fill="#FFFFFF" />
-          <Rect x={11.0} y={8.2} width={1.8} height={3.5} rx={0.9} fill="#FFFFFF" />
+          <ThemedPath
+            d={SHAPE_PATHS[shape]}
+            colorClassName="accent-icon-muted"
+            fill="currentColor"
+          />
+          <ThemedRect
+            x={7.2}
+            y={8.2}
+            width={1.8}
+            height={3.5}
+            rx={0.9}
+            colorClassName="accent-screen"
+            fill="currentColor"
+          />
+          <ThemedRect
+            x={11.0}
+            y={8.2}
+            width={1.8}
+            height={3.5}
+            rx={0.9}
+            colorClassName="accent-screen"
+            fill="currentColor"
+          />
         </Svg>
       )}
 
       {props.needsYou ? (
         <View
-          className="absolute rounded-full border border-screen bg-focus"
+          className="absolute rounded-full border border-screen bg-attention"
           style={{
             width: dotSize,
             height: dotSize,

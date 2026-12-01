@@ -1,5 +1,5 @@
 export const MOBILE_TYPOGRAPHY = {
-  micro: { fontSize: 11, lineHeight: 14 },
+  micro: { fontSize: 12, lineHeight: 16 },
   caption: { fontSize: 12, lineHeight: 16 },
   label: { fontSize: 13, lineHeight: 17 },
   footnote: { fontSize: 14, lineHeight: 19 },

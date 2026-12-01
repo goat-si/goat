@@ -1,17 +1,28 @@
 import type { BotRosterEntry } from "@goat/client-runtime/goatBot";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
+import type { EnvironmentId } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { useState } from "react";
 import { ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useNowMinuteMs } from "../../lib/clock";
 import { decisionInbox, steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
+import {
+  selectFleetMachine,
+  togglePinFleetMachine,
+  useFleetUiState,
+} from "../fleet/fleetModel";
+import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
+import { MachinePill } from "../fleet/MachinePill";
+import { useFleetMachines } from "../fleet/useFleetMachines";
 import { GoatBotFace } from "../goat-bot/GoatBotFace";
 import { useMobileBotRoster } from "../goat-bot/useMobileBotRoster";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
@@ -35,14 +46,9 @@ const MEMBER_SHAPES: readonly WorkspaceBotShape[] = [
   "cloud",
   "shield",
 ];
-const MEMBER_COLORS = ["#B4644A", "#1C4FD9", "#E9782F", "#5C9A57", "#5F6672"] as const;
 
 function memberShapeFor(index: number): WorkspaceBotShape {
   return MEMBER_SHAPES[index % MEMBER_SHAPES.length] ?? "squircle";
-}
-
-function memberColorFor(index: number): string {
-  return MEMBER_COLORS[index % MEMBER_COLORS.length] ?? "#5F6672";
 }
 
 function threadScopedKey(environmentId: string, threadId: string): string {
@@ -136,8 +142,18 @@ function formatActivitySubtitle(
   return `Ready · ${machineLabel}`;
 }
 
+interface NowCardModel {
+  readonly id: string;
+  readonly kind: "needs_you" | "working";
+  readonly botName: string;
+  readonly botShape: WorkspaceBotShape;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly actionLabel?: string;
+}
+
 function NowStripCard(props: {
-  readonly card: DemoNowCard;
+  readonly card: NowCardModel;
   readonly onPress: () => void;
 }) {
   const { card } = props;
@@ -153,18 +169,18 @@ function NowStripCard(props: {
       <View className="gap-1.5">
         <View className="flex-row items-center gap-1.5">
           {card.kind === "needs_you" ? (
-            <View className="size-2 rounded-full bg-focus" />
+            <View className="size-2 rounded-full bg-attention" />
           ) : null}
-          <WorkspaceBotGlyph shape={card.botShape} color={card.botColor} size={18} />
+          <WorkspaceBotGlyph shape={card.botShape} size={18} />
           <Text numberOfLines={1} className="min-w-0 flex-1 text-xs font-medium text-foreground-muted">
             {card.botName}
           </Text>
         </View>
-        <Text numberOfLines={1} className="font-goat-bold text-[14px] text-foreground">
+        <Text numberOfLines={1} className="font-goat-semibold text-[14px] text-foreground">
           {card.title}
         </Text>
         {card.kind === "needs_you" && card.subtitle ? (
-          <Text numberOfLines={1} className="text-[11px] text-foreground-muted">
+          <Text numberOfLines={1} className="text-2xs text-foreground-muted">
             {card.subtitle}
           </Text>
         ) : null}
@@ -172,12 +188,12 @@ function NowStripCard(props: {
 
       {card.kind === "needs_you" ? (
         <View className="mt-2 items-center justify-center rounded-full bg-primary py-1.5">
-          <Text className="font-goat-bold text-xs text-primary-foreground">
+          <Text className="font-goat-semibold text-xs text-primary-foreground">
             {card.actionLabel ?? "Answer"}
           </Text>
         </View>
       ) : (
-        <Text numberOfLines={1} className="mt-2 text-xs text-foreground-muted">
+        <Text tabular numberOfLines={1} className="mt-2 text-xs text-foreground-muted">
           {card.subtitle}
         </Text>
       )}
@@ -187,6 +203,8 @@ function NowStripCard(props: {
 
 interface LiveNeedsYouEntry {
   readonly id: string;
+  readonly environmentId: string;
+  readonly threadId: string;
   readonly botName: string;
   readonly title: string;
   readonly machineLabel: string;
@@ -194,22 +212,24 @@ interface LiveNeedsYouEntry {
 }
 
 /**
- * GOAT 2 Bots Tab (Part 9 board A1 / 1HQE-2):
- * - Top bar: circular Account button (left), connection badge (center when offline/reconnecting), circular `+` (right)
- * - "Now" horizontal strip: up to 3 cards (needs-you first with blue dot & Answer CTA, then active working threads)
- * - Pinned bots row (large GOAT faces)
- * - "Needs you", "Bots", and "Bot activity" sections
- * - Clean Pen 2 pairing CTA when no machines are connected yet
+ * GOAT 2 Bots Tab:
+ * - Top bar: circular Account button (left), thumb-accessible Machine Pill (center), circular `+` (right)
+ * - "Now" horizontal strip: up to 3 cards (needs-you first with attention dot & Answer CTA, then active working threads)
+ * - Pinned bots row (GOAT faces)
+ * - "Needs you", "Bots", and "Bot activity" sections scoped to the active machine or full fleet
+ * - QR pairing card when no machines are paired yet
  */
 export function BotsTabScreen(props: {
   readonly onOpenAccountMenu: () => void;
   readonly onNewTask: () => void;
 }) {
+  const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
   const selectDetail = useSelectWorkspaceDetail();
   const workspace = useWorkspaceState();
+  const fleetUi = useFleetUiState();
   const roster = useMobileBotRoster();
   const mainFace = useMobileGoatBotFace(null);
   const inboxState = useAtomValue(decisionInbox.itemsAtom);
@@ -217,6 +237,7 @@ export function BotsTabScreen(props: {
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
   const nowMs = useNowMinuteMs();
+  const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
 
   const bottomClearance = museDockBottomClearance({
     bottomInset: insets.bottom,
@@ -228,13 +249,24 @@ export function BotsTabScreen(props: {
     machineLabelById.set(String(env.environmentId), env.environmentLabel);
   }
   const resolveMachineLabel = (environmentId: string): string =>
-    machineLabelById.get(environmentId) ?? "Paired machine";
+    machineLabelById.get(environmentId) ?? gt("Paired machine");
 
-  const liveThreads = threads.filter(
+  const selectedEnvId =
+    fleetUi.selectedEnvironmentId !== null &&
+    workspace.environments.some((env) => env.environmentId === fleetUi.selectedEnvironmentId)
+      ? fleetUi.selectedEnvironmentId
+      : null;
+
+  const allLiveThreads = threads.filter(
     (thread) => thread.archivedAt === null && thread.deletedAt === null,
   );
+  const liveThreads =
+    selectedEnvId === null
+      ? allLiveThreads
+      : allLiveThreads.filter((thread) => thread.environmentId === selectedEnvId);
+
   const liveThreadByKey = new Map<string, EnvironmentThreadShell>();
-  for (const thread of liveThreads) {
+  for (const thread of allLiveThreads) {
     liveThreadByKey.set(threadScopedKey(String(thread.environmentId), String(thread.id)), thread);
   }
 
@@ -250,7 +282,7 @@ export function BotsTabScreen(props: {
 
   // Collect live needs-you items from BOTH decisionInbox and waiting shell threads, deduplicated by environmentId:threadId
   const seenNeedsYouKeys = new Set<string>();
-  const liveNeedsYouItems: LiveNeedsYouEntry[] = [];
+  const allLiveNeedsYouItems: LiveNeedsYouEntry[] = [];
   if (!demoEnabled) {
     for (const item of inboxState.items) {
       const envId = String(item.ref.environmentId);
@@ -259,14 +291,16 @@ export function BotsTabScreen(props: {
       seenNeedsYouKeys.add(key);
       const title =
         item.kind === "approval"
-          ? item.request.appName ?? item.request.detail ?? "Approval needed"
+          ? item.request.appName ?? item.request.detail ?? gt("Approval needed")
           : item.kind === "user_input"
-            ? item.request.questions[0]?.question ?? "Question waiting"
+            ? item.request.questions[0]?.question ?? gt("Question waiting")
             : item.kind === "decision"
               ? item.decision.title
               : item.handoff.title;
-      liveNeedsYouItems.push({
+      allLiveNeedsYouItems.push({
         id: `inbox:${item.id}`,
+        environmentId: envId,
+        threadId,
         botName: item.routing.threadTitle ?? botNameByThreadKey.get(key) ?? "GOAT",
         title,
         machineLabel: resolveMachineLabel(envId),
@@ -274,15 +308,17 @@ export function BotsTabScreen(props: {
       });
     }
 
-    for (const thread of liveThreads) {
+    for (const thread of allLiveThreads) {
       if (!isThreadWaitingForUser(thread)) continue;
       const envId = String(thread.environmentId);
       const threadId = String(thread.id);
       const key = threadScopedKey(envId, threadId);
       if (seenNeedsYouKeys.has(key)) continue;
       seenNeedsYouKeys.add(key);
-      liveNeedsYouItems.push({
+      allLiveNeedsYouItems.push({
         id: `waiting:${key}`,
+        environmentId: envId,
+        threadId,
         botName: botNameByThreadKey.get(key) ?? "GOAT",
         title: thread.source?.pendingRuntimeRequest?.handoff?.title ?? thread.title,
         machineLabel: resolveMachineLabel(envId),
@@ -298,6 +334,11 @@ export function BotsTabScreen(props: {
     }
   }
 
+  const liveNeedsYouItems =
+    selectedEnvId === null
+      ? allLiveNeedsYouItems
+      : allLiveNeedsYouItems.filter((item) => item.environmentId === String(selectedEnvId));
+
   const liveWorkingThreads = demoEnabled
     ? []
     : liveThreads.filter((thread) => {
@@ -305,12 +346,27 @@ export function BotsTabScreen(props: {
         return !seenNeedsYouKeys.has(key) && isThreadWorking(thread);
       });
 
+  // Build per-machine fleet summaries for MachinePill + FleetSwitcherSheet across the full fleet
+  const fleetMachines = useFleetMachines({
+    extraInboxRefs: allLiveNeedsYouItems.map((item) => ({
+      environmentId: item.environmentId as EnvironmentId,
+      threadId: item.threadId,
+    })),
+    extraThreads: allLiveThreads,
+  });
+
   // Build "Now" cards (max 3: needs-you first, then actively working threads)
-  const liveNowCards: Array<DemoNowCard & { readonly onPress: () => void }> = [];
+  const liveNowCards: Array<NowCardModel & { readonly onPress: () => void }> = [];
   if (demoEnabled) {
     for (const card of demo.nowCards.slice(0, 3)) {
       liveNowCards.push({
-        ...card,
+        id: card.id,
+        kind: card.kind,
+        botName: card.botName,
+        botShape: card.botShape,
+        title: card.title,
+        subtitle: card.subtitle,
+        actionLabel: card.actionLabel,
         onPress: () => {
           if (card.kind === "needs_you") {
             selectTab("inbox");
@@ -327,10 +383,9 @@ export function BotsTabScreen(props: {
         kind: "needs_you",
         botName: item.botName,
         botShape: "goat",
-        botColor: "#2E2E30",
         title: item.title,
         subtitle: item.machineLabel,
-        actionLabel: "Answer",
+        actionLabel: gt("Answer"),
         onPress: item.onPress,
       });
     }
@@ -346,7 +401,6 @@ export function BotsTabScreen(props: {
           kind: "working",
           botName: botNameByThreadKey.get(key) ?? "GOAT",
           botShape: "goat",
-          botColor: "#2E2E30",
           title: thread.title,
           subtitle: formatWorkingSubtitle(thread, machineLabel, nowMs),
           onPress: () =>
@@ -417,9 +471,9 @@ export function BotsTabScreen(props: {
       if (latest) {
         return latest.source?.latestAnswerExcerpt?.trim() || latest.title;
       }
-      return "Main assistant";
+      return gt("Main assistant");
     }
-    return entry.profile.purpose.trim() || "Member bot";
+    return entry.profile.purpose.trim() || gt("Member bot");
   };
 
   const rosterEntryNeedsYou = (entry: BotRosterEntry): boolean => {
@@ -446,9 +500,12 @@ export function BotsTabScreen(props: {
         : [];
 
   const hasAnyMachine = demoEnabled ? demo.machineCount > 0 : workspace.environments.length > 0;
+  const totalMachines = demoEnabled ? demo.machineCount : workspace.environments.length;
   const onlineMachines = demoEnabled
     ? demo.onlineMachineCount
     : workspace.environments.filter((env) => env.connectionState === "connected").length;
+  const activeMachineLabel =
+    selectedEnvId !== null ? (machineLabelById.get(String(selectedEnvId)) ?? null) : null;
   const accountInitial = demoEnabled ? demo.accountName : "G";
 
   const renderDemoBotRow = (bot: DemoBotItem) => (
@@ -465,14 +522,9 @@ export function BotsTabScreen(props: {
       }}
       className="min-h-[60px] flex-row items-center gap-3.5 px-5 py-2.5 active:bg-row-hover"
     >
-      <WorkspaceBotGlyph
-        shape={bot.shape}
-        color={bot.color}
-        size={34}
-        needsYou={bot.needsYou}
-      />
+      <WorkspaceBotGlyph shape={bot.shape} size={34} needsYou={bot.needsYou} />
       <View className="min-w-0 flex-1">
-        <Text numberOfLines={1} className="font-goat-bold text-[16px] text-foreground">
+        <Text numberOfLines={1} className="font-goat-semibold text-[16px] text-foreground">
           {bot.name}
         </Text>
         <Text numberOfLines={1} className="text-[13px] text-foreground-muted">
@@ -480,29 +532,29 @@ export function BotsTabScreen(props: {
         </Text>
       </View>
       {bot.timeLabel ? (
-        <Text className="text-xs text-foreground-muted">{bot.timeLabel}</Text>
+        <Text tabular className="text-xs text-foreground-muted">
+          {bot.timeLabel}
+        </Text>
       ) : null}
     </Pressable>
   );
 
   return (
     <View className="flex-1 bg-screen" style={{ paddingTop: insets.top }}>
-      {/* Top Bar (Board A1: left circular Account, right circular +) */}
-      <View className="flex-row items-center justify-between px-4 pt-2 pb-3">
+      {/* Top Bar: circular Account (left), Machine Pill (center), circular + (right) */}
+      <View className="flex-row items-center justify-between gap-2 px-4 pt-2 pb-3">
         <AccountAvatarButton label={accountInitial} onPress={props.onOpenAccountMenu} />
 
-        {hasAnyMachine && onlineMachines === 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Machines offline. Tap to inspect connections."
-            onPress={() => openSettings(navigation, "SettingsEnvironments")}
-            className="flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-3 py-1.5 active:opacity-80"
-          >
-            <SymbolView name="wifi.slash" size={13} tintColorClassName="accent-icon-muted" />
-            <Text className="font-goat-medium text-xs text-foreground-muted">
-              Offline · showing saved
-            </Text>
-          </Pressable>
+        {hasAnyMachine ? (
+          <MachinePill
+            testID="bots-machine-pill"
+            machineName={activeMachineLabel}
+            onlineCount={onlineMachines}
+            totalCount={totalMachines}
+            needsYouCount={allLiveNeedsYouItems.length}
+            active={selectedEnvId !== null}
+            onPress={() => setFleetSheetOpen(true)}
+          />
         ) : (
           <View />
         )}
@@ -510,7 +562,7 @@ export function BotsTabScreen(props: {
         <GlassSurface style={{ width: 38, height: 38, borderRadius: 19 }}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="New chat or bot"
+            accessibilityLabel={gt("New chat or bot")}
             onPress={props.onNewTask}
             className="flex-1 items-center justify-center active:opacity-75"
           >
@@ -524,11 +576,11 @@ export function BotsTabScreen(props: {
         contentContainerStyle={{ paddingBottom: bottomClearance }}
         showsVerticalScrollIndicator={false}
       >
-        {/* "Now" Strip — hidden when nothing needs you and nothing is running */}
+        {/* "Now" Strip: hidden when nothing needs you and nothing is running */}
         {liveNowCards.length > 0 ? (
           <View className="mb-5">
             <Text className="px-5 pb-2 font-goat-medium text-[13px] text-foreground-muted">
-              Now
+              {gt("Now")}
             </Text>
             <ScrollView
               horizontal
@@ -555,7 +607,6 @@ export function BotsTabScreen(props: {
               >
                 <WorkspaceBotGlyph
                   shape={bot.shape}
-                  color={bot.color}
                   size={66}
                   needsYou={bot.needsYou}
                   favorite={bot.favorite}
@@ -585,13 +636,12 @@ export function BotsTabScreen(props: {
                       <View className="relative">
                         <GoatBotFace state={mainFace.state} size={66} />
                         {needsYou ? (
-                          <View className="absolute -top-0.5 -right-0.5 size-3 rounded-full border-2 border-screen bg-focus" />
+                          <View className="absolute -top-0.5 -right-0.5 size-3 rounded-full border-2 border-screen bg-attention" />
                         ) : null}
                       </View>
                     ) : (
                       <WorkspaceBotGlyph
                         shape={memberShapeFor(idx - 1)}
-                        color={memberColorFor(idx - 1)}
                         size={66}
                         needsYou={needsYou}
                       />
@@ -625,7 +675,7 @@ export function BotsTabScreen(props: {
             {demoNeedsYou.length > 0 ? (
               <View className="mb-4">
                 <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
-                  Needs you
+                  {gt("Needs you")}
                 </Text>
                 {demoNeedsYou.map(renderDemoBotRow)}
               </View>
@@ -634,7 +684,7 @@ export function BotsTabScreen(props: {
             {demoOtherBots.length > 0 ? (
               <View className="mb-4">
                 <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
-                  Bots
+                  {gt("Bots")}
                 </Text>
                 {demoOtherBots.map(renderDemoBotRow)}
               </View>
@@ -644,9 +694,14 @@ export function BotsTabScreen(props: {
           <>
             {liveNeedsYouItems.length > 0 ? (
               <View className="mb-4">
-                <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
-                  Needs you
-                </Text>
+                <View className="flex-row items-center justify-between px-5 pb-1">
+                  <Text className="font-goat-medium text-[13px] text-foreground-muted">
+                    {gt("Needs you")}
+                  </Text>
+                  <Text tabular className="text-xs text-attention">
+                    {liveNeedsYouItems.length}
+                  </Text>
+                </View>
                 {liveNeedsYouItems.map((item) => (
                   <Pressable
                     key={`needs:${item.id}`}
@@ -659,7 +714,7 @@ export function BotsTabScreen(props: {
                     <View className="min-w-0 flex-1">
                       <Text
                         numberOfLines={1}
-                        className="font-goat-bold text-[16px] text-foreground"
+                        className="font-goat-semibold text-[16px] text-foreground"
                       >
                         {item.title}
                       </Text>
@@ -680,7 +735,7 @@ export function BotsTabScreen(props: {
             {liveRestEntries.length > 0 ? (
               <View className="mb-4">
                 <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
-                  Bots
+                  {gt("Bots")}
                 </Text>
                 {liveRestEntries.map((entry, idx) => {
                   const isMain = entry.kind === "main";
@@ -697,18 +752,17 @@ export function BotsTabScreen(props: {
                     >
                       <WorkspaceBotGlyph
                         shape={isMain ? "goat" : memberShapeFor(idx + 2)}
-                        color={isMain ? undefined : memberColorFor(idx + 2)}
                         size={34}
                         needsYou={needsYou}
                       />
                       <View className="min-w-0 flex-1">
                         <Text
                           numberOfLines={1}
-                          className="font-goat-bold text-[16px] text-foreground"
+                          className="font-goat-semibold text-[16px] text-foreground"
                         >
                           {label}
                         </Text>
-                        <Text numberOfLines={1} className="text-[13px] text-foreground-muted">
+                        <Text tabular numberOfLines={1} className="text-[13px] text-foreground-muted">
                           {subtitle}
                         </Text>
                       </View>
@@ -726,7 +780,7 @@ export function BotsTabScreen(props: {
             {liveActivityThreads.length > 0 ? (
               <View className="mb-4">
                 <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
-                  Bot activity
+                  {gt("Bot activity")}
                 </Text>
                 {liveActivityThreads.map((thread, idx) => {
                   const envId = String(thread.environmentId);
@@ -752,18 +806,17 @@ export function BotsTabScreen(props: {
                     >
                       <WorkspaceBotGlyph
                         shape={memberShapeFor(idx)}
-                        color={memberColorFor(idx)}
                         size={34}
                         needsYou={needsYou}
                       />
                       <View className="min-w-0 flex-1">
                         <Text
                           numberOfLines={1}
-                          className="font-goat-bold text-[16px] text-foreground"
+                          className="font-goat-semibold text-[16px] text-foreground"
                         >
                           {thread.title}
                         </Text>
-                        <Text numberOfLines={1} className="text-[13px] text-foreground-muted">
+                        <Text tabular numberOfLines={1} className="text-[13px] text-foreground-muted">
                           {statusLabel}
                         </Text>
                       </View>
@@ -778,7 +831,7 @@ export function BotsTabScreen(props: {
               </View>
             ) : null}
 
-            {/* Clean Pen 2 Pairing Card when no machines are connected yet */}
+            {/* Clean QR Pairing Card when no machines are connected yet */}
             {!hasAnyMachine ? (
               <View className="mx-4 mt-4 rounded-[20px] border border-border bg-card p-5">
                 <View className="mb-3 flex-row items-center gap-2.5">
@@ -790,21 +843,22 @@ export function BotsTabScreen(props: {
                     />
                   </View>
                   <View className="min-w-0 flex-1">
-                    <Text className="font-goat-bold text-[16px] text-foreground">
-                      Pair your GOAT machine
+                    <Text className="font-goat-semibold text-[16px] text-foreground">
+                      {gt("Pair your GOAT machine")}
                     </Text>
                     <Text className="text-xs text-foreground-muted">
-                      Connect over Pen 2 with QR + 6-digit code
+                      {gt("Connect with a QR code and 6-digit verification")}
                     </Text>
                   </View>
                 </View>
                 <Text className="mb-4 text-[14px] leading-5 text-foreground-muted">
-                  Open GOAT Desktop → Settings → Machines → Add phone, then scan the QR code to
-                  control bots, threads, and approvals from your phone.
+                  {gt(
+                    "Open Settings in GOAT Desktop, choose Machines, then tap Add phone to scan the QR code and manage bots, threads, and approvals from your phone.",
+                  )}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Scan pairing QR code"
+                  accessibilityLabel={gt("Scan pairing QR code")}
                   onPress={() => openSettings(navigation, "SettingsEnvironmentNew")}
                   className="min-h-[44px] flex-row items-center justify-center gap-2 rounded-full bg-primary px-4 py-2.5 active:opacity-80"
                 >
@@ -813,8 +867,8 @@ export function BotsTabScreen(props: {
                     size={16}
                     tintColorClassName="accent-primary-foreground"
                   />
-                  <Text className="font-goat-bold text-[15px] text-primary-foreground">
-                    Scan QR code
+                  <Text className="font-goat-semibold text-[15px] text-primary-foreground">
+                    {gt("Scan QR code")}
                   </Text>
                 </Pressable>
               </View>
@@ -822,6 +876,19 @@ export function BotsTabScreen(props: {
           </>
         )}
       </ScrollView>
+
+      <FleetSwitcherSheet
+        open={fleetSheetOpen}
+        machines={fleetMachines}
+        selectedEnvironmentId={selectedEnvId}
+        pinnedIds={fleetUi.pinnedIds}
+        recentIds={fleetUi.recentIds}
+        allowAllOption
+        onClose={() => setFleetSheetOpen(false)}
+        onSelectMachine={selectFleetMachine}
+        onTogglePin={togglePinFleetMachine}
+        onPairMachine={() => openSettings(navigation, "SettingsEnvironmentNew")}
+      />
     </View>
   );
 }

@@ -1,0 +1,485 @@
+import type { EnvironmentId } from "@goat/contracts";
+
+export const HOT_SHELL_SCHEMA_VERSION = 1 as const;
+export const HOT_SHELL_MAX_BYTES = 256 * 1024;
+export const HOT_SHELL_MAX_MACHINES = 30;
+export const HOT_SHELL_MAX_CARDS = 50;
+export const HOT_SHELL_DATABASE_NAME = "goat-hot-shell.db";
+export const HOT_SHELL_SNAPSHOT_KEY = "hot-shell:v1";
+
+export type CompactMachineStatus = "online" | "idle" | "sleeping" | "offline" | "error";
+export type CompactRouteKind = "direct" | "relayed" | "via-home" | "none";
+
+export interface CompactMachineSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly status: CompactMachineStatus;
+  readonly route: CompactRouteKind;
+  readonly waiting: number;
+  readonly running: number;
+  readonly unread: number;
+  readonly lastActivityMs: number;
+  readonly summarySeq: number;
+}
+
+export interface HotShellCardSummary {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly status: "pinned" | "active" | "waiting" | "idle";
+  readonly updatedAtMs: number;
+  readonly preview?: string;
+}
+
+export interface HotShellBotSummary {
+  readonly environmentId: string;
+  readonly botId: string;
+  readonly name: string;
+  readonly pinned: boolean;
+  readonly unreadCount: number;
+}
+
+export interface HotShellInboxCounts {
+  readonly needsYou: number;
+  readonly unread: number;
+  readonly pendingApprovals: number;
+}
+
+export interface HotShellSnapshot {
+  readonly schemaVersion: typeof HOT_SHELL_SCHEMA_VERSION;
+  readonly savedAt: number;
+  readonly lastRoute: string | null;
+  readonly activeMachineId: string | null;
+  readonly machines: ReadonlyArray<CompactMachineSummary>;
+  readonly cards: ReadonlyArray<HotShellCardSummary>;
+  readonly pinnedBots: ReadonlyArray<HotShellBotSummary>;
+  readonly inboxCounts: HotShellInboxCounts;
+  readonly cursors: Readonly<Record<string, string>>;
+  readonly composerDrafts: Readonly<Record<string, string>>;
+  readonly outboxCount: number;
+}
+
+export interface HotShellKvStore {
+  readonly getStringSync: (key: string) => string | null;
+  readonly setStringSync: (key: string, value: string) => void;
+  readonly deleteKeySync: (key: string) => void;
+  readonly clearAllSync: () => void;
+}
+
+export interface SyncSqliteDatabaseLike {
+  readonly execSync: (sql: string) => void;
+  readonly getFirstSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) => T | null;
+  readonly runSync: (sql: string, ...params: ReadonlyArray<string | number>) => unknown;
+}
+
+export interface HotShellWriteResult {
+  readonly bytes: number;
+  readonly snapshot: HotShellSnapshot;
+}
+
+export interface HotShellStore {
+  readonly kv: HotShellKvStore;
+  readonly readHotShellSnapshotSync: () => HotShellSnapshot | null;
+  readonly writeHotShellSnapshotSync: (
+    snapshot: HotShellSnapshot,
+    maxBytes?: number,
+  ) => HotShellWriteResult;
+  readonly clearHotShellSnapshotSync: () => void;
+}
+
+const CARD_PRIORITY: Readonly<Record<HotShellCardSummary["status"], number>> = {
+  pinned: 0,
+  waiting: 1,
+  active: 2,
+  idle: 3,
+};
+
+const textEncoder = new TextEncoder();
+
+export function utf8ByteLength(value: string): number {
+  return textEncoder.encode(value).length;
+}
+
+export function createMemoryKvBackend(): HotShellKvStore {
+  const entries = new Map<string, string>();
+  return {
+    getStringSync: (key) => entries.get(key) ?? null,
+    setStringSync: (key, value) => {
+      entries.set(key, value);
+    },
+    deleteKeySync: (key) => {
+      entries.delete(key);
+    },
+    clearAllSync: () => {
+      entries.clear();
+    },
+  };
+}
+
+export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): HotShellKvStore {
+  database.execSync(
+    `PRAGMA journal_mode = WAL;
+     CREATE TABLE IF NOT EXISTS hot_shell_kv (
+       key TEXT PRIMARY KEY NOT NULL,
+       value TEXT NOT NULL,
+       updated_at INTEGER NOT NULL
+     ) WITHOUT ROWID;`,
+  );
+
+  return {
+    getStringSync: (key) => {
+      const row = database.getFirstSync<{ readonly value: string }>(
+        "SELECT value FROM hot_shell_kv WHERE key = ?",
+        key,
+      );
+      return row?.value ?? null;
+    },
+    setStringSync: (key, value) => {
+      database.runSync(
+        `INSERT INTO hot_shell_kv (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at`,
+        key,
+        value,
+        Date.now(),
+      );
+    },
+    deleteKeySync: (key) => {
+      database.runSync("DELETE FROM hot_shell_kv WHERE key = ?", key);
+    },
+    clearAllSync: () => {
+      database.runSync("DELETE FROM hot_shell_kv");
+    },
+  };
+}
+
+function tryOpenExpoSqliteSyncBackend(): HotShellKvStore | null {
+  if (typeof require !== "function") return null;
+  try {
+    // Load expo-sqlite lazily so Node/Vitest environments fall back cleanly without native bindings.
+    const sqliteModule = require("expo-sqlite") as {
+      readonly openDatabaseSync?: (name: string) => SyncSqliteDatabaseLike;
+    };
+    if (typeof sqliteModule.openDatabaseSync !== "function") return null;
+    const db = sqliteModule.openDatabaseSync(HOT_SHELL_DATABASE_NAME);
+    return createSqliteSyncKvBackend(db);
+  } catch {
+    return null;
+  }
+}
+
+function normalizeMachine(machine: CompactMachineSummary): CompactMachineSummary {
+  return {
+    id: machine.id,
+    name: machine.name.slice(0, 32),
+    status: machine.status,
+    route: machine.route,
+    waiting: Math.max(0, Math.floor(machine.waiting)),
+    running: Math.max(0, Math.floor(machine.running)),
+    unread: Math.max(0, Math.floor(machine.unread)),
+    lastActivityMs: Math.floor(machine.lastActivityMs),
+    summarySeq: Math.max(0, Math.floor(machine.summarySeq)),
+  };
+}
+
+function normalizeCards(cards: ReadonlyArray<HotShellCardSummary>): Array<HotShellCardSummary> {
+  return [...cards]
+    .sort((left, right) => {
+      const priorityDiff = CARD_PRIORITY[left.status] - CARD_PRIORITY[right.status];
+      if (priorityDiff !== 0) return priorityDiff;
+      return right.updatedAtMs - left.updatedAtMs;
+    })
+    .slice(0, HOT_SHELL_MAX_CARDS)
+    .map((card) => ({
+      environmentId: card.environmentId,
+      threadId: card.threadId,
+      projectId: card.projectId,
+      title: card.title.slice(0, 120),
+      status: card.status,
+      updatedAtMs: Math.floor(card.updatedAtMs),
+      ...(card.preview !== undefined ? { preview: card.preview.slice(0, 200) } : {}),
+    }));
+}
+
+function trimRecordEntries(
+  record: Readonly<Record<string, string>>,
+  maxEntryLength: number,
+  maxCount: number,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(record)) {
+    if (count >= maxCount) break;
+    result[key] = value.slice(0, maxEntryLength);
+    count += 1;
+  }
+  return result;
+}
+
+export function compactHotShellSnapshot(
+  input: HotShellSnapshot,
+  maxBytes = HOT_SHELL_MAX_BYTES,
+): { readonly snapshot: HotShellSnapshot; readonly encoded: string; readonly bytes: number } {
+  const budget = Math.max(256, maxBytes);
+  let candidate: HotShellSnapshot = {
+    schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+    savedAt: Math.floor(input.savedAt),
+    lastRoute: input.lastRoute,
+    activeMachineId: input.activeMachineId,
+    machines: input.machines.slice(0, HOT_SHELL_MAX_MACHINES).map(normalizeMachine),
+    cards: normalizeCards(input.cards),
+    pinnedBots: input.pinnedBots.slice(0, HOT_SHELL_MAX_MACHINES),
+    inboxCounts: {
+      needsYou: Math.max(0, Math.floor(input.inboxCounts.needsYou)),
+      unread: Math.max(0, Math.floor(input.inboxCounts.unread)),
+      pendingApprovals: Math.max(0, Math.floor(input.inboxCounts.pendingApprovals)),
+    },
+    cursors: { ...input.cursors },
+    composerDrafts: { ...input.composerDrafts },
+    outboxCount: Math.max(0, Math.floor(input.outboxCount)),
+  };
+
+  let encoded = JSON.stringify(candidate);
+  let bytes = utf8ByteLength(encoded);
+  if (bytes <= budget) {
+    return { snapshot: candidate, encoded, bytes };
+  }
+
+  // Pass 1: drop optional card previews first.
+  candidate = {
+    ...candidate,
+    cards: candidate.cards.map(({ preview: _preview, ...rest }) => rest),
+  };
+  encoded = JSON.stringify(candidate);
+  bytes = utf8ByteLength(encoded);
+  if (bytes <= budget) {
+    return { snapshot: candidate, encoded, bytes };
+  }
+
+  // Pass 2: trim composer drafts to stay compact.
+  for (const [maxLen, maxEntries] of [
+    [512, 20],
+    [128, 10],
+    [0, 0],
+  ] as const) {
+    candidate = {
+      ...candidate,
+      composerDrafts:
+        maxEntries === 0 ? {} : trimRecordEntries(candidate.composerDrafts, maxLen, maxEntries),
+    };
+    encoded = JSON.stringify(candidate);
+    bytes = utf8ByteLength(encoded);
+    if (bytes <= budget) {
+      return { snapshot: candidate, encoded, bytes };
+    }
+  }
+
+  // Pass 3: drop lower-priority cards until within budget.
+  let cards = [...candidate.cards];
+  while (cards.length > 0 && bytes > budget) {
+    cards = cards.slice(0, Math.floor(cards.length / 2));
+    candidate = { ...candidate, cards };
+    encoded = JSON.stringify(candidate);
+    bytes = utf8ByteLength(encoded);
+  }
+  if (bytes <= budget) {
+    return { snapshot: candidate, encoded, bytes };
+  }
+
+  // Pass 4: trim cursors and pinned bots if an unusually tight budget was requested.
+  candidate = { ...candidate, cursors: {}, pinnedBots: [] };
+  encoded = JSON.stringify(candidate);
+  bytes = utf8ByteLength(encoded);
+  if (bytes <= budget) {
+    return { snapshot: candidate, encoded, bytes };
+  }
+
+  // Pass 5: trim machines until within budget.
+  let machines = [...candidate.machines];
+  while (machines.length > 0 && bytes > budget) {
+    machines = machines.slice(0, Math.floor(machines.length / 2));
+    candidate = { ...candidate, machines };
+    encoded = JSON.stringify(candidate);
+    bytes = utf8ByteLength(encoded);
+  }
+
+  return { snapshot: candidate, encoded, bytes };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function decodeHotShellSnapshot(raw: string): HotShellSnapshot | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  if (parsed.schemaVersion !== HOT_SHELL_SCHEMA_VERSION) return null;
+  if (
+    typeof parsed.savedAt !== "number" ||
+    (parsed.lastRoute !== null && typeof parsed.lastRoute !== "string") ||
+    (parsed.activeMachineId !== null && typeof parsed.activeMachineId !== "string") ||
+    !Array.isArray(parsed.machines) ||
+    !Array.isArray(parsed.cards) ||
+    !Array.isArray(parsed.pinnedBots) ||
+    !isRecord(parsed.inboxCounts) ||
+    !isRecord(parsed.cursors) ||
+    !isRecord(parsed.composerDrafts) ||
+    typeof parsed.outboxCount !== "number"
+  ) {
+    return null;
+  }
+  return parsed as unknown as HotShellSnapshot;
+}
+
+export function createHotShellStore(kv?: HotShellKvStore): HotShellStore {
+  const backend = kv ?? createMemoryKvBackend();
+  return {
+    kv: backend,
+    readHotShellSnapshotSync: () => {
+      try {
+        const raw = backend.getStringSync(HOT_SHELL_SNAPSHOT_KEY);
+        if (raw === null || raw.trim() === "") return null;
+        return decodeHotShellSnapshot(raw);
+      } catch {
+        return null;
+      }
+    },
+    writeHotShellSnapshotSync: (snapshot, maxBytes = HOT_SHELL_MAX_BYTES) => {
+      const compacted = compactHotShellSnapshot(snapshot, maxBytes);
+      backend.setStringSync(HOT_SHELL_SNAPSHOT_KEY, compacted.encoded);
+      return { bytes: compacted.bytes, snapshot: compacted.snapshot };
+    },
+    clearHotShellSnapshotSync: () => {
+      backend.deleteKeySync(HOT_SHELL_SNAPSHOT_KEY);
+    },
+  };
+}
+
+let singletonStore: HotShellStore | null = null;
+let singletonDurable = false;
+
+function getDefaultHotShellStore(): HotShellStore {
+  if (singletonStore === null) {
+    const sqliteBackend = tryOpenExpoSqliteSyncBackend();
+    singletonDurable = sqliteBackend !== null;
+    singletonStore = createHotShellStore(sqliteBackend ?? createMemoryKvBackend());
+  }
+  return singletonStore;
+}
+
+/**
+ * Returns true when the default hot-shell KV store is backed by durable synchronous SQLite
+ * (`expo-sqlite`) rather than the ephemeral in-memory fallback.
+ */
+export function isDurableHotShellStorageAvailable(): boolean {
+  getDefaultHotShellStore();
+  return singletonDurable;
+}
+
+export const defaultHotShellKvStore: HotShellKvStore = {
+  getStringSync: (key) => getDefaultHotShellStore().kv.getStringSync(key),
+  setStringSync: (key, value) => getDefaultHotShellStore().kv.setStringSync(key, value),
+  deleteKeySync: (key) => getDefaultHotShellStore().kv.deleteKeySync(key),
+  clearAllSync: () => getDefaultHotShellStore().kv.clearAllSync(),
+};
+
+/**
+ * Synchronous Frame-0 L1 hot-shell read (0 awaits).
+ */
+export function readHotShellSnapshotSync(): HotShellSnapshot | null {
+  return getDefaultHotShellStore().readHotShellSnapshotSync();
+}
+
+export function writeHotShellSnapshotSync(
+  snapshot: HotShellSnapshot,
+  maxBytes = HOT_SHELL_MAX_BYTES,
+): HotShellWriteResult {
+  return getDefaultHotShellStore().writeHotShellSnapshotSync(snapshot, maxBytes);
+}
+
+/**
+ * Synchronously updates a single composer draft entry inside the L1 hot-shell snapshot so
+ * text typed during thread hydration is immediately reflected on Frame 0.
+ */
+export function updateHotShellComposerDraftSync(
+  draftKey: string,
+  text: string,
+): HotShellWriteResult {
+  const existing = readHotShellSnapshotSync();
+  const nextDrafts: Record<string, string> = { ...existing?.composerDrafts };
+  if (text.length === 0) {
+    delete nextDrafts[draftKey];
+  } else {
+    nextDrafts[draftKey] = text;
+  }
+  const nextSnapshot: HotShellSnapshot = existing
+    ? {
+        ...existing,
+        savedAt: Date.now(),
+        composerDrafts: nextDrafts,
+      }
+    : {
+        schemaVersion: HOT_SHELL_SCHEMA_VERSION,
+        savedAt: Date.now(),
+        lastRoute: null,
+        activeMachineId: null,
+        machines: [],
+        cards: [],
+        pinnedBots: [],
+        inboxCounts: { needsYou: 0, unread: 0, pendingApprovals: 0 },
+        cursors: {},
+        composerDrafts: nextDrafts,
+        outboxCount: 0,
+      };
+  return writeHotShellSnapshotSync(nextSnapshot);
+}
+
+export const CATALOG_METADATA_KEY = "goat.catalog.metadata.v2";
+
+/**
+ * Synchronously reads the persisted Hub environment ID from local catalog metadata (0 awaits),
+ * returning null if unavailable or unreadable. Kept in hot-shell-store so callers avoid pulling
+ * expo-secure-store onto startup or Node test paths.
+ */
+export function readStoredHubEnvironmentIdSync(
+  localStore: HotShellKvStore = defaultHotShellKvStore,
+): EnvironmentId | null {
+  try {
+    const raw = localStore.getStringSync(CATALOG_METADATA_KEY);
+    if (raw === null || raw.trim() === "") return null;
+    const parsedEnvelope = JSON.parse(raw) as unknown;
+    if (!isRecord(parsedEnvelope) || parsedEnvelope.schemaVersion !== 2) return null;
+    if (typeof parsedEnvelope.metadataDocumentRaw !== "string") return null;
+    const parsedDoc = JSON.parse(parsedEnvelope.metadataDocumentRaw) as unknown;
+    if (!isRecord(parsedDoc)) return null;
+    const hub = parsedDoc.hub;
+    if (!isRecord(hub)) return null;
+    const environmentId = hub.environmentId;
+    return typeof environmentId === "string" && environmentId.length > 0
+      ? (environmentId as EnvironmentId)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearHotShellSnapshotSync(): void {
+  getDefaultHotShellStore().clearHotShellSnapshotSync();
+}
+
+export function resetHotShellStoreForTests(
+  kv?: HotShellKvStore,
+  options?: { readonly durable?: boolean },
+): HotShellStore {
+  singletonDurable = options?.durable ?? false;
+  singletonStore = createHotShellStore(kv ?? createMemoryKvBackend());
+  return singletonStore;
+}

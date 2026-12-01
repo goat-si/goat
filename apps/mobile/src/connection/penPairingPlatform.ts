@@ -27,7 +27,10 @@ const registerPen = createRuntimeCommand(connectionAtomRuntime, {
 /** Dials the machine over Pen with its stored key, reads phone_hello and closes; the key never leaves SecureStore and native. */
 async function readMachineIdentity(machine: PenIdentityTarget) {
   const socket = new PenSocket({
-    nodeId: machine.nodeId, noisePub: machine.noisePub, relays: [...machine.relays],
+    nodeId: machine.nodeId,
+    noisePub: machine.noisePub,
+    relays: [...machine.relays],
+    purpose: "pairing",
     loadNoiseKey: async () => {
       const key = await SecureStore.getItemAsync(machine.phoneKeyRef);
       if (key === null) throw new Error("stored Pen key is missing");

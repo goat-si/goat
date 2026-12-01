@@ -1188,4 +1188,260 @@ describe("subscribeGoat2Thread", () => {
     );
     expect(stuckRes).toEqual({ _tag: "error", message: "History did not advance." });
   });
+
+  it("streams text_append in O(1) with deterministic ID+ordinal parity against projectGoat2Thread, and only sends persisted after with matching baseline", async () => {
+    const { applyThreadCaughtUp, projectGoat2Thread } = await import("./threadProjection.ts");
+    const persisted: Array<import("@goat2/contracts-rs").ThreadCursor | null> = [];
+    const savedCursor: import("@goat2/contracts-rs").ThreadCursor = { epoch: "ep-persist", seq: 3 };
+
+    const historyLines: ReadonlyArray<LogLine> = [
+      createdLine(1),
+      line(2, {
+        type: "item.completed",
+        runId: "run-0",
+        item: { ...baseItem("prior-msg", 0, "run-0"), type: "assistant_message", messageId: "prior-msg", text: "Earlier history", streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+      line(3, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null, v: 1, seq: 3, at: AT }),
+    ];
+    const deltaLine4 = line(4, {
+      type: "item.completed",
+      runId: "run-1",
+      item: { ...baseItem("delta-msg", 1, "run-1"), type: "assistant_message", messageId: "delta-msg", text: "Missed while offline", streaming: false },
+      engineLocator: null,
+      v: 1,
+      seq: 4,
+      at: AT2,
+    });
+    const allLines = [...historyLines, deltaLine4];
+    const realisticSubscribeThread = (
+      frame: Extract<import("./frames.ts").ClientFrame, { type: "subscribe_thread" }>,
+    ) => {
+      const afterSeq = frame.after?.seq ?? 0;
+      return [
+        ...allLines
+          .filter((l) => l.seq > afterSeq)
+          .map((l) => ({ type: "thread_event" as const, threadId: "t-1", line: l })),
+        { type: "thread_caught_up" as const, threadId: "t-1", cursor: { epoch: "ep-persist", seq: 4 } },
+      ];
+    };
+
+    // 1. Cold start with empty baseline MUST send after: null even when loadCursor returns savedCursor (never truncate history!).
+    const coldHost = makeHostDouble({ subscriptions: { subscribe_thread: realisticSubscribeThread } });
+    const coldOutcome = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(coldHost.socket);
+          const items = Array.from(
+            yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(
+                  wire,
+                  { threadId: TID, acceptBoundedSnapshot: true },
+                  { cursorStore: createGoat2ThreadCursorStore(), loadCursor: async () => savedCursor },
+                ),
+                2,
+              ),
+            ),
+          );
+          return { sub: coldHost.sent.find((f) => f.type === "subscribe_thread"), items };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(coldOutcome.sub).toMatchObject({ type: "subscribe_thread", after: null });
+    expect(coldOutcome.items[0]?.kind).toBe("snapshot");
+    if (coldOutcome.items[0]?.kind === "snapshot") {
+      expect(coldOutcome.items[0].projection.turnItems.map((i) => i.id)).toEqual(["prior-msg", "delta-msg"]);
+    }
+
+    // 2. Resume with matching restored initialState baseline sends after: savedCursor, merges delta without losing prior-msg,
+    //    streams in O(1) (0 projectGoat2Thread calls), and matches projectGoat2Thread(state) IDs + ordinals exactly!
+    let baselineState = emptyThreadState("t-1");
+    for (const l of historyLines) {
+      baselineState = applyThreadEvent(baselineState, { type: "thread_event", subId: "s", threadId: "t-1", line: l });
+    }
+    baselineState = applyThreadCaughtUp(baselineState, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-1",
+      cursor: savedCursor,
+    });
+
+    const store = createGoat2ThreadCursorStore();
+    let projectCalls = 0;
+    const host = makeHostDouble({ subscriptions: { subscribe_thread: realisticSubscribeThread } });
+
+    const outcome = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(
+                wire,
+                { threadId: TID, acceptBoundedSnapshot: true },
+                {
+                  cursorStore: store,
+                  textAppendBatchMs: 25,
+                  initialState: { cursor: savedCursor, state: baselineState },
+                  loadCursor: async () => savedCursor,
+                  saveCursor: (_envId, _threadId, cursor) => {
+                    persisted.push(cursor);
+                  },
+                  projectThread: (state) => {
+                    projectCalls += 1;
+                    return projectGoat2Thread(state);
+                  },
+                },
+              ),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          const initSnap = yield* Queue.take(q);
+          yield* Queue.take(q); // synchronized
+          if (initSnap.kind !== "snapshot") throw new Error("expected snapshot");
+          let streamedProjection = initSnap.projection;
+          const callsBeforeStream = projectCalls;
+          const sub = host.sent.find((f) => f.type === "subscribe_thread");
+          if (!sub || sub.type !== "subscribe_thread") throw new Error("missing subscribe_thread");
+
+          const applyEvt = (evt: OrchestrationV2ThreadStreamItem) => {
+            if (evt.kind !== "event") return;
+            const nextProj = applyOrchestrationV2ProjectionEvent(streamedProjection, evt.event);
+            if (nextProj === null) throw new Error("unexpected null projection");
+            streamedProjection = nextProj;
+          };
+
+          // Stream a pure toolOutput FIRST, then a pure assistant stream (same batch & subsequent batch):
+          // incremental cache must match projectGoat2Thread's exact streaming-before-toolOutput ordinal ordering!
+          host.push({ type: "text_append", subId: sub.subId, threadId: "t-1", itemId: "cmd-stream", streamKind: "command_output", offset: 0, text: "line1\n" });
+          const cmdEvt = yield* Queue.take(q);
+          applyEvt(cmdEvt);
+
+          let offset = 0;
+          for (let i = 0; i < 10; i++) {
+            const chunk = `tok${i} `;
+            host.push({ type: "text_append", subId: sub.subId, threadId: "t-1", itemId: "stream-ans", offset, text: chunk });
+            offset += chunk.length;
+          }
+          // Resequences stream-ans before cmd-stream without invoking projectGoat2Thread:
+          const batch1Item = yield* Queue.take(q);
+          const batch1Msg = yield* Queue.take(q);
+          const cmdReseqEvt = yield* Queue.take(q);
+          for (const evt of [batch1Item, batch1Msg, cmdReseqEvt]) applyEvt(evt);
+
+          for (let i = 10; i < 20; i++) {
+            const chunk = `tok${i} `;
+            host.push({ type: "text_append", subId: sub.subId, threadId: "t-1", itemId: "stream-ans", offset, text: chunk });
+            offset += chunk.length;
+          }
+          const batch2Item = yield* Queue.take(q);
+          const batch2Msg = yield* Queue.take(q);
+          for (const evt of [batch2Item, batch2Msg]) applyEvt(evt);
+          const callsDuringStream = projectCalls - callsBeforeStream;
+
+          // Compare streamed projection (while live streaming!) against fresh projectGoat2Thread(storeState):
+          const summarize = (items: ReadonlyArray<{ readonly id: string; readonly ordinal: number }>) =>
+            [...items]
+              .sort((a, b) => a.ordinal - b.ordinal)
+              .map((i) => ({ id: i.id, ordinal: i.ordinal }));
+          const midState = store.get("machine", "t-1")?.state;
+          if (midState === undefined) throw new Error("missing midState");
+          const expectedMidProjection = projectGoat2Thread(midState);
+          const midStreamedSummary = summarize(streamedProjection.turnItems);
+          const midExpectedSummary = summarize(expectedMidProjection.turnItems);
+
+          // Complete stream-ans and verify authoritative final state matches without duplicate rows.
+          host.push({
+            type: "thread_event",
+            subId: sub.subId,
+            threadId: "t-1",
+            line: line(5, {
+              type: "item.completed",
+              runId: "run-1",
+              item: {
+                ...baseItem("stream-ans", 2, "run-1"),
+                type: "assistant_message",
+                messageId: "stream-ans",
+                text: "Final authoritative text",
+                streaming: false,
+              },
+              engineLocator: null,
+              v: 1,
+              seq: 5,
+              at: AT2,
+            }),
+          });
+          const completedItem = yield* Queue.take(q);
+          const completedMsg = yield* Queue.take(q);
+          for (const evt of [completedItem, completedMsg]) applyEvt(evt);
+          const finalState = store.get("machine", "t-1")?.state;
+          if (finalState === undefined) throw new Error("missing finalState");
+          const expectedFinalProjection = projectGoat2Thread(finalState);
+
+          yield* Fiber.interrupt(fiber);
+          return {
+            sub,
+            initSnap,
+            callsDuringStream,
+            midStreamedSummary,
+            midExpectedSummary,
+            finalStreamedSummary: summarize(streamedProjection.turnItems),
+            finalExpectedSummary: summarize(expectedFinalProjection.turnItems),
+            finalCount: streamedProjection.turnItems.length,
+            batch1Item,
+            batch1Msg,
+            batch2Item,
+            batch2Msg,
+            completedItem,
+            completedMsg,
+          };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    expect(outcome.sub).toMatchObject({ type: "subscribe_thread", after: savedCursor });
+    expect(outcome.initSnap.projection.turnItems.map((i) => i.id)).toEqual(["prior-msg", "delta-msg"]);
+    expect(outcome.callsDuringStream).toBe(0);
+    // Exact ID + ordinal equality between incremental streamed projection and authoritative projectGoat2Thread!
+    expect(outcome.midStreamedSummary).toEqual(outcome.midExpectedSummary);
+    expect(outcome.finalStreamedSummary).toEqual(outcome.finalExpectedSummary);
+    expect(outcome.finalCount).toBe(outcome.finalExpectedSummary.length);
+    expect(outcome.batch1Item).toMatchObject({
+      kind: "event",
+      event: { type: "turn-item.updated", payload: { id: "stream-ans", type: "assistant_message", streaming: true } },
+    });
+    expect(outcome.batch1Msg).toMatchObject({
+      kind: "event",
+      event: { type: "message.updated", payload: { streaming: true } },
+    });
+    expect(outcome.batch2Item).toMatchObject({
+      kind: "event",
+      event: {
+        type: "turn-item.updated",
+        payload: {
+          id: "stream-ans",
+          type: "assistant_message",
+          text: Array.from({ length: 20 }, (_, i) => `tok${i} `).join(""),
+          streaming: true,
+        },
+      },
+    });
+    expect(outcome.completedItem).toMatchObject({
+      kind: "event",
+      event: {
+        type: "turn-item.updated",
+        payload: { id: "stream-ans", type: "assistant_message", text: "Final authoritative text", streaming: false },
+      },
+    });
+    expect(outcome.completedMsg).toMatchObject({
+      kind: "event",
+      event: { type: "message.updated", payload: { text: "Final authoritative text", streaming: false } },
+    });
+    expect(persisted.at(-1)).toEqual({ epoch: "ep-persist", seq: 5 });
+  });
 });

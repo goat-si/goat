@@ -14,8 +14,13 @@ import { connectionRouteId, connectionRouteKind, type ConnectionRouteKind } from
 import type { SupervisorSignal } from "./supervisor.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 
+import { QUIET_RESUME_MS } from "./wakeups.ts";
+
+export { QUIET_RESUME_MS };
+
 type QueuedSignal = SupervisorSignal & { readonly attemptSequence: number };
 const BETTER_ROUTE_CHECK_INTERVAL = "60 seconds";
+const QUIET_RESUME_NANOS = BigInt(QUIET_RESUME_MS) * 1_000_000n;
 
 export function makeConnectedLeaseMonitor<
   Lease extends ConnectionDriver.EnvironmentConnectionLease,
@@ -33,8 +38,10 @@ export function makeConnectedLeaseMonitor<
     lease: ConnectionDriver.EnvironmentConnectionLease,
   ) => Effect.Effect<"end" | "reset" | undefined>;
   readonly requestBetterRouteCheck: (lease: Lease) => Effect.Effect<void>;
+  readonly isActiveSocket?: Effect.Effect<boolean>;
 }) {
   const {
+    target,
     loopback,
     currentRoutes,
     currentNetwork,
@@ -43,11 +50,19 @@ export function makeConnectedLeaseMonitor<
     probeUnanswered,
     connectedLeaseEnd,
     requestBetterRouteCheck,
+    isActiveSocket = Effect.succeed(true),
   } = input;
-  const mayReplace = (signal: SupervisorSignal) =>
-    (signal._tag === "NetworkChanged" && signal.network === "online") ||
-    (signal._tag === "Wakeup" &&
-      (signal.reason === "network-changed" || signal.reason === "application-active-long"));
+  const isPenTarget = target._tag === "Goat2PenConnectionTarget";
+  const mayReplace = (signal: SupervisorSignal) => {
+    // Pen 2 mobile sockets enforce active_mobile_sockets <= 2 and must not dial parallel
+    // replacement probe sockets on background resumes; in-band probe + cursor resume handles them.
+    if (isPenTarget) return false;
+    return (
+      (signal._tag === "NetworkChanged" && signal.network === "online") ||
+      (signal._tag === "Wakeup" &&
+        (signal.reason === "network-changed" || signal.reason === "application-active-long"))
+    );
+  };
   const probeTimeoutFor = (
     signal: SupervisorSignal,
     route: ConnectionRouteKind | undefined,
@@ -66,7 +81,7 @@ export function makeConnectedLeaseMonitor<
   };
   const checkReplacement = Effect.fn("EnvironmentSupervisor.checkReplacement")(function* (
     lease: ConnectionDriver.EnvironmentConnectionLease,
-    event: { readonly at: bigint; readonly frames: number; readonly longResume: boolean },
+    event: { readonly at: bigint; readonly frames: number },
   ) {
     return yield* Effect.scoped(
       Effect.gen(function* () {
@@ -76,8 +91,7 @@ export function makeConnectedLeaseMonitor<
         const answered = yield* Effect.exit(opened.value.probe.pipe(Effect.timeout("15 seconds")));
         if (Exit.isFailure(answered)) return false;
         const rtt = (yield* Clock.monotonicTimeNanos) - sentAt;
-        const minimumQuiet = event.longResume ? 1_500_000_000n : 5_000_000_000n;
-        const quiet = rtt * 2n > minimumQuiet ? rtt * 2n : minimumQuiet;
+        const quiet = rtt * 2n > QUIET_RESUME_NANOS ? rtt * 2n : QUIET_RESUME_NANOS;
         const remaining = event.at + quiet - (yield* Clock.monotonicTimeNanos);
         if (remaining > 0n) yield* Effect.sleep(Duration.nanos(remaining));
         yield* opened.value.drainIo;
@@ -94,12 +108,15 @@ export function makeConnectedLeaseMonitor<
         next._tag === "RetryRequested" ? Ref.set(resetRetryState, false) : Effect.void,
       ),
     );
-    yield* Stream.tick(BETTER_ROUTE_CHECK_INTERVAL).pipe(
-      Stream.drop(1),
-      Stream.runForEach(() => requestBetterRouteCheck(lease)),
-      Effect.forkScoped,
-    );
     const routes = yield* currentRoutes;
+    // Never run periodic 60s better-route polling loops on Pen targets or single-route targets.
+    if (!isPenTarget && routes.length > 1) {
+      yield* Stream.tick(BETTER_ROUTE_CHECK_INTERVAL).pipe(
+        Stream.drop(1),
+        Stream.runForEach(() => requestBetterRouteCheck(lease)),
+        Effect.forkScoped,
+      );
+    }
     const route = routes.find(
       (candidate) =>
         connectionRouteId(candidate.target) === connectionRouteId(lease.prepared.target),
@@ -130,16 +147,20 @@ export function makeConnectedLeaseMonitor<
       const next = event.signal;
       const end = yield* connectedLeaseEnd(next, lease);
       if (end !== undefined) return end === "reset";
+      const active = yield* isActiveSocket;
       if (
-        (next._tag === "NetworkChanged" && next.network !== "offline") ||
-        (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason))
+        active &&
+        !isPenTarget &&
+        routes.length > 1 &&
+        ((next._tag === "NetworkChanged" && next.network !== "offline") ||
+          (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason)))
       )
         yield* requestBetterRouteCheck(lease);
       if (next._tag === "NetworkChanged" && next.network === "offline" && replacement) {
         yield* Fiber.interrupt(replacement);
         replacement = undefined;
       }
-      if (mayReplace(next) && (yield* currentNetwork) !== "offline") {
+      if (active && mayReplace(next) && (yield* currentNetwork) !== "offline") {
         if (replacement) yield* Fiber.interrupt(replacement);
         const at = yield* Clock.monotonicTimeNanos;
         const frames = yield* lease.session.inboundFrames;
@@ -147,11 +168,10 @@ export function makeConnectedLeaseMonitor<
           checkReplacement(lease, {
             at,
             frames,
-            longResume: next._tag === "Wakeup" && next.reason === "application-active-long",
           }),
         );
       }
-      const timeout = probeTimeoutFor(next, routeKind);
+      const timeout = active ? probeTimeoutFor(next, routeKind) : undefined;
       if (timeout !== undefined) {
         if (probe) yield* Fiber.interrupt(probe);
         yield* Ref.set(probeUnanswered, true);

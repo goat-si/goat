@@ -7,6 +7,7 @@ export interface HomeEmptyState {
   readonly title: string;
   readonly detail: string;
   readonly loading: boolean;
+  readonly showSkeleton: boolean;
   readonly showsAddEnvironment: boolean;
 }
 
@@ -17,6 +18,7 @@ export function deriveHomeEmptyState(
   const emptyState = deriveEmptyState(catalogState, projectCount);
   return {
     ...emptyState,
+    showSkeleton: emptyState.loading,
     showsAddEnvironment: !emptyState.loading && !catalogState.hasReadyEnvironment,
   };
 }
@@ -24,7 +26,7 @@ export function deriveHomeEmptyState(
 function deriveEmptyState(
   catalogState: WorkspaceState,
   projectCount: number,
-): Omit<HomeEmptyState, "showsAddEnvironment"> {
+): Omit<HomeEmptyState, "showsAddEnvironment" | "showSkeleton"> {
   if (catalogState.isLoadingConnections) {
     return {
       title: "Loading environments",

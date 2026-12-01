@@ -1,8 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { createContext, use, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Animated, Platform, Pressable, View } from "react-native";
+import { Animated, Pressable, View } from "react-native";
 
-import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
@@ -11,14 +11,44 @@ import {
   CompactBrandTitle,
   getCompactBrandHeaderOptions,
 } from "../../components/CompactBrandTitle";
+import { readStoredHubEnvironmentIdSync } from "../../connection/catalog-store";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import { focusedMachineIdAtom } from "../../state/steadyShells";
 import { useWorkspaceState } from "../../state/workspace";
+import { selectHubEnvironmentId } from "../connection/connectHubIntent";
 import {
+  QUIET_RESUME_MS,
   workspaceConnectionStatusPresentation,
   type WorkspaceConnectionStatusPresentation,
 } from "./workspace-connection-status";
 
-const STATUS_SHOW_DELAY_MS = 800;
 const FADE_IN_MS = 250;
+
+function translateConnectionStatusLabel(gt: SafeGTFn, label: string): string {
+  switch (label) {
+    case "Offline":
+      return gt("Offline");
+    case "Syncing…":
+      return gt("Syncing…");
+    case "Reconnecting hub…":
+      return gt("Reconnecting hub…");
+    case "Reconnecting…":
+      return gt("Reconnecting…");
+    case "Hub unreachable":
+      return gt("Hub unreachable");
+    case "Machine unreachable":
+      return gt("Machine unreachable");
+    case "Not connected":
+      return gt("Not connected");
+    default:
+      if (label.startsWith("Reconnecting to ")) {
+        return gt("Reconnecting to {name}", {
+          name: label.slice("Reconnecting to ".length),
+        });
+      }
+      return label;
+  }
+}
 
 type ConnectionStatus = WorkspaceConnectionStatusPresentation & {
   /** Only while the status first appears. A header that shows it later shows it at once. */
@@ -28,37 +58,46 @@ type ConnectionStatus = WorkspaceConnectionStatusPresentation & {
 const ConnectionStatusContext = createContext<ConnectionStatus | null>(null);
 
 /**
- * The delay hides brief reconnects, so it is the workspace's, not each header's: every header
- * shows the status from the same moment. Headers read it from context instead of subscribing
- * themselves, because a hidden Android tab drops its subscriptions and showed a stale status for
- * a moment when it came back, while context still reaches it.
+ * Holds degraded status behind QUIET_RESUME_MS (5s) and syncing status behind 800ms so brief
+ * reconnects or sleeping machines never flicker in any header.
  */
 export function WorkspaceConnectionStatusProvider(props: { readonly children: ReactNode }) {
-  const { state } = useWorkspaceState();
-  const presentation = workspaceConnectionStatusPresentation(state);
+  const { environments, state } = useWorkspaceState();
+  const focusedEnvironmentId = useAtomValue(focusedMachineIdAtom);
+  const localEnvironments = environments.filter((environment) => !environment.isRelayManaged);
+  const hubEnvironmentId = selectHubEnvironmentId(
+    localEnvironments.length > 0 ? localEnvironments : environments,
+    readStoredHubEnvironmentIdSync(),
+  );
+  const presentation = workspaceConnectionStatusPresentation(state, {
+    hubEnvironmentId,
+    focusedEnvironmentId,
+  });
   const hasStatus = presentation !== null;
+  const delayMs = presentation?.delayMs ?? QUIET_RESUME_MS;
+  const kind = presentation?.kind ?? null;
   const [phase, setPhase] = useState<"waiting" | "fading" | "shown">("waiting");
 
   useEffect(() => {
     if (!hasStatus) return;
     const timers = [
-      setTimeout(() => setPhase("fading"), STATUS_SHOW_DELAY_MS),
-      setTimeout(() => setPhase("shown"), STATUS_SHOW_DELAY_MS + FADE_IN_MS),
+      setTimeout(() => setPhase("fading"), delayMs),
+      setTimeout(() => setPhase("shown"), delayMs + FADE_IN_MS),
     ];
     return () => {
       for (const timer of timers) clearTimeout(timer);
       setPhase("waiting");
     };
-  }, [hasStatus]);
+  }, [hasStatus, delayMs, kind]);
 
   const label = presentation?.label;
   const showsProgress = presentation?.showsProgress ?? false;
   const status = useMemo(
     () =>
-      label === undefined || phase === "waiting"
+      label === undefined || kind === null || phase === "waiting"
         ? null
-        : { label, showsProgress, fadeIn: phase === "fading" },
-    [label, showsProgress, phase],
+        : { label, showsProgress, kind, delayMs, fadeIn: phase === "fading" },
+    [label, showsProgress, kind, delayMs, phase],
   );
   return <ConnectionStatusContext value={status}>{props.children}</ConnectionStatusContext>;
 }
@@ -67,8 +106,6 @@ export function WorkspaceConnectionStatusProvider(props: { readonly children: Re
 function StatusFadeIn(props: {
   readonly children: ReactNode;
   readonly animate: boolean;
-  readonly grow?: boolean;
-  readonly maxWidth?: number;
 }) {
   const { animate } = props;
   const [opacity] = useState(() => new Animated.Value(0));
@@ -86,22 +123,22 @@ function StatusFadeIn(props: {
 
   return (
     <Animated.View
-      style={[
-        {
-          alignItems: "center",
-          flexDirection: "row",
-          maxWidth: props.maxWidth,
-          // A hidden tab never runs the fade, so its value would still be 0 when the tab returns.
-          opacity: animate ? opacity : 1,
-        },
-        props.grow ? { flex: 1, minWidth: 0 } : null,
-      ]}
+      style={{
+        alignItems: "center",
+        flexDirection: "row",
+        flexShrink: 1,
+        opacity: animate ? opacity : 1,
+      }}
     >
       {props.children}
     </Animated.View>
   );
 }
 
+/**
+ * Keeps the navbar brand title permanently stable; surfaces only a quiet ambient pill beside
+ * the title on primary/Hub degradation (after QUIET_RESUME_MS = 5s) or prolonged sync (>800ms).
+ */
 export function WorkspaceConnectionTitle(props: {
   readonly brand: ReactNode;
   readonly onPress?: () => void;
@@ -110,57 +147,56 @@ export function WorkspaceConnectionTitle(props: {
   readonly statusOffset?: number;
   readonly maxWidth?: number;
 }) {
+  const gt = useSafeGT();
   const status = use(ConnectionStatusContext);
-  const size = props.size ?? "navbar";
   const { scale } = useAndroidControlSizing();
-
-  if (status === null) {
-    return props.grow ? (
-      <View style={{ alignItems: "center", flex: 1, flexDirection: "row", minWidth: 0 }}>
-        {props.brand}
-      </View>
-    ) : (
-      <>{props.brand}</>
-    );
-  }
+  const translatedLabel =
+    status !== null ? translateConnectionStatusLabel(gt, status.label) : null;
 
   return (
-    <StatusFadeIn animate={status.fadeIn} grow={props.grow} maxWidth={props.maxWidth}>
-      <Pressable
-        accessibilityHint="Opens environment settings"
-        accessibilityLabel={status.label}
-        accessibilityRole="button"
-        disabled={props.onPress === undefined}
-        hitSlop={8}
-        onPress={props.onPress}
-        className="flex-row items-center gap-2"
-        style={[
-          { flexShrink: 1, marginLeft: props.statusOffset ?? 0 },
-          Platform.OS === "android" && { gap: 7 * scale },
-        ]}
-      >
-        {status.showsProgress ? (
-          <AppActivityIndicator
-            colorClassName={"accent-icon-muted"}
-            size={Platform.OS === "android" ? Math.round(20 * scale) : "small"}
-          />
-        ) : (
-          <SymbolView
-            name="wifi.slash"
-            size={Math.round((size === "pageTitle" ? 17 : 15) * scale)}
-            tintColorClassName={"accent-icon-muted"}
-            type="monochrome"
-          />
-        )}
-        <Text
-          className="font-goat-bold text-foreground-muted"
-          numberOfLines={1}
-          style={{ flexShrink: 1, fontSize: (size === "pageTitle" ? 20 : 16) * scale }}
-        >
-          {status.label}
-        </Text>
-      </Pressable>
-    </StatusFadeIn>
+    <View
+      style={[
+        {
+          alignItems: "center",
+          flexDirection: "row",
+          gap: 8,
+          maxWidth: props.maxWidth,
+        },
+        props.grow ? { flex: 1, minWidth: 0 } : null,
+      ]}
+    >
+      {props.brand}
+      {status !== null && translatedLabel !== null ? (
+        <StatusFadeIn animate={status.fadeIn}>
+          <Pressable
+            accessibilityHint={gt("Opens environment settings")}
+            accessibilityLabel={translatedLabel}
+            accessibilityRole="button"
+            disabled={props.onPress === undefined}
+            hitSlop={8}
+            onPress={props.onPress}
+            className="flex-row items-center gap-1.5 rounded-full border border-border bg-subtle px-2.5 py-0.5"
+            style={{ flexShrink: 1, marginLeft: props.statusOffset ? 0 : undefined }}
+          >
+            {status.kind === "degraded" ? (
+              <SymbolView
+                name="wifi.slash"
+                size={Math.max(12, Math.round(12 * scale))}
+                tintColorClassName="accent-icon-muted"
+                type="monochrome"
+              />
+            ) : null}
+            <Text
+              className="font-goat-medium text-2xs text-foreground-muted"
+              numberOfLines={1}
+              style={{ flexShrink: 1 }}
+            >
+              {translatedLabel}
+            </Text>
+          </Pressable>
+        </StatusFadeIn>
+      ) : null}
+    </View>
   );
 }
 

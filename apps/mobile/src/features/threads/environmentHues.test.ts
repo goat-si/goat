@@ -2,7 +2,7 @@ import { EnvironmentId } from "@goat/contracts";
 import { expect, it } from "vite-plus/test";
 import { assignMobileEnvironmentHues, mobileEnvironmentHueKey } from "./environmentHues";
 
-it("leaves the hub neutral and assigns the web hues to remote devices", () => {
+it("leaves the hub unaccented and assigns a neutral muted token to remote devices", () => {
   const hues = assignMobileEnvironmentHues(
     ["cloud-sandbox", "headless-1", "headless-2"].map((id) => ({
       environmentId: EnvironmentId.make(id),
@@ -11,8 +11,8 @@ it("leaves the hub neutral and assigns the web hues to remote devices", () => {
     EnvironmentId.make("headless-2"),
   );
   expect(hues.has("headless-2")).toBe(false);
-  expect(hues.get("cloud-sandbox")).toBe("accent-orange-500");
-  expect(hues.get("headless-1")).toBe("accent-emerald-500");
+  expect(hues.get("cloud-sandbox")).toBe("accent-foreground-muted");
+  expect(hues.get("headless-1")).toBe("accent-foreground-muted");
 });
 
 it("keeps a stored hub with a relay alternate neutral when GOAT Connect is disabled", () => {
@@ -26,7 +26,7 @@ it("keeps a stored hub with a relay alternate neutral when GOAT Connect is disab
     hub,
   );
   expect(hues.has(hub)).toBe(false);
-  expect(hues.get(other)).toBe("accent-orange-500");
+  expect(hues.get(other)).toBe("accent-foreground-muted");
 });
 
 it("keeps the hue key stable when connection details change without changing the hub or IDs", () => {
