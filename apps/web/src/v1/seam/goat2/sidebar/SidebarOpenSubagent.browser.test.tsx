@@ -9,6 +9,7 @@ import { blankCard, FakeHost } from '../../../../host/fakeHost';
 import { ThreadMode } from '../../../../threads/ThreadMode';
 import { DEFAULT_UI } from '../../../../ui-state/uiState';
 import type { Transport } from '../../../../host/transport';
+import { formatRelativeTimeLabel } from '../../../timestampFormat';
 
 it('shows only the open child below its owner and sends a run-fenced stop', async () => {
   await page.viewport(1440, 900);
@@ -42,5 +43,9 @@ it('shows only the open child below its owner and sends a run-fenced stop', asyn
     render(idle.id);
     await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[aria-label="Stop task Idle child"]')?.disabled).toBe(true));
     expect(host.querySelector('[title="No active run to stop"]')).not.toBeNull();
+    // v1 wording from the shared delegated-child state: a finished child shows when it last changed, never the raw
+    // card status word ("idle").
+    const idleRow = host.querySelector('[aria-label="Open subagent"]')!;
+    expect(idleRow.querySelector('[aria-current="page"]')?.getAttribute('aria-label')).toBe(`Idle child, ${formatRelativeTimeLabel(idle.updatedAt)}`);
   } finally { root.unmount(); client.close(); host.remove(); }
 });
