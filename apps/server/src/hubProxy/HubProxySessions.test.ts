@@ -356,3 +356,46 @@ it.effect(
       expect(ssh.issues).toEqual([]);
     }).pipe(Effect.scoped),
 );
+
+it.effect(
+  "trackRelay reuses an open broader session instead of issuing a narrower SSH session",
+  () =>
+    Effect.gen(function* () {
+      const node = yield* startNode();
+      const nodes = yield* makeNodes();
+      const ssh = makeSsh(node.baseUrl, { uniqueTokens: true });
+      const sessions = yield* makeSessions(nodes.service, ssh.service, makeSecrets().service);
+      yield* nodes.subscribed;
+      const broader = ["orchestration:read", "orchestration:operate"] as const;
+      yield* sessions.open("node-1", broader);
+      expect(ssh.issues).toHaveLength(1);
+      const scope = yield* Scope.make();
+      yield* sessions.trackRelay("node-1").pipe(Effect.provideService(Scope.Scope, scope));
+      expect(yield* Queue.take(node.shellRequests)).toBe(1);
+      expect(ssh.issues).toHaveLength(1);
+      yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("trackRelay defers the initial refresh when a fresh snapshot is already cached", () =>
+  Effect.gen(function* () {
+    const node = yield* startNode();
+    const nodes = yield* makeNodes();
+    const ssh = makeSsh(node.baseUrl, { uniqueTokens: true });
+    const sessions = yield* makeSessions(nodes.service, ssh.service, makeSecrets().service);
+    yield* nodes.subscribed;
+    const opened = yield* sessions.open("node-1", readScopes);
+    yield* sessions.recordSnapshot(
+      "node-1",
+      JSON.stringify({ snapshotSequence: 9 }),
+      opened.generation,
+    );
+    const scope = yield* Scope.make();
+    yield* sessions.trackRelay("node-1").pipe(Effect.provideService(Scope.Scope, scope));
+    yield* TestClock.adjust("59 seconds");
+    expect(yield* Queue.size(node.shellRequests)).toBe(0);
+    yield* TestClock.adjust("1 second");
+    expect(yield* Queue.take(node.shellRequests)).toBe(1);
+    yield* Scope.close(scope, Exit.void);
+  }).pipe(Effect.scoped),
+);

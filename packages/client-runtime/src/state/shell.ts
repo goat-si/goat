@@ -454,7 +454,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     const current = yield* SubscriptionRef.get(state);
     if (
       Option.isSome(current.snapshot) &&
-      snapshot.snapshotSequence < current.snapshot.value.snapshotSequence
+      snapshot.snapshotSequence <= current.snapshot.value.snapshotSequence
     )
       return false;
     const meta = { snapshotSequence: snapshot.snapshotSequence, capturedAt };

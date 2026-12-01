@@ -199,6 +199,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
         httpBaseUrl: authorized.httpBaseUrl,
         socketUrl: authorized.socketUrl,
         httpAuthorization: authorized.httpAuthorization,
+        ...(authorized.descriptor === undefined ? {} : { descriptor: authorized.descriptor }),
         target,
       } satisfies PreparedConnection,
       verifiedEndpoint: authorized.verifiedEndpoint,
@@ -328,6 +329,7 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
         httpBaseUrl: authorized.httpBaseUrl,
         socketUrl: authorized.socketUrl,
         httpAuthorization: authorized.httpAuthorization,
+        ...(authorized.descriptor === undefined ? {} : { descriptor: authorized.descriptor }),
         target,
       } satisfies PreparedConnection,
       verifiedEndpoint: authorized.verifiedEndpoint,
@@ -367,28 +369,38 @@ export const make = Effect.gen(function* () {
     const auth = yield* hubAuth.value.resolve(profile);
     const descriptorPath = "/.well-known/goat/environment";
     let relaySupportUrl: string | undefined;
-    const descriptor = yield* requestHubProxyJson(
-      auth,
-      profile.nodeId,
-      descriptorPath,
-      decodeHubDescriptor,
-      "GET",
-      (headers, url) => {
-        if (headers[HUB_PROXY_VCS_BRANCH_HEADER] === "1") relaySupportUrl = url;
-      },
+    const [descriptor, socket] = yield* Effect.all(
+      [
+        requestHubProxyJson(
+          auth,
+          profile.nodeId,
+          descriptorPath,
+          decodeHubDescriptor,
+          "GET",
+          (headers, url) => {
+            if (headers[HUB_PROXY_VCS_BRANCH_HEADER] === "1") relaySupportUrl = url;
+          },
+        ).pipe(
+          Effect.filterOrFail(
+            (descriptor) => descriptor.environmentId === entry.target.environmentId,
+            (descriptor) =>
+              environmentMismatchError({
+                expected: entry.target.environmentId,
+                actual: descriptor.environmentId,
+              }),
+          ),
+        ),
+        openHubProxySocket(auth, profile.nodeId, presentation.metadata),
+      ],
+      { concurrency: 2 },
     );
-    if (descriptor.environmentId !== entry.target.environmentId)
-      return yield* environmentMismatchError({
-        expected: entry.target.environmentId,
-        actual: descriptor.environmentId,
-      });
-    const socket = yield* openHubProxySocket(auth, profile.nodeId, presentation.metadata);
     return {
       descriptor,
       prepared: {
         environmentId: entry.target.environmentId,
         label: entry.target.label,
         target: entry.target,
+        descriptor,
         hubVcsBranchSupported:
           relaySupportUrl === environmentEndpointUrl(socket.httpBaseUrl, descriptorPath),
         ...socket,

@@ -298,6 +298,27 @@ it.effect(
     }),
 );
 
+it.effect(
+  "ignores an equal-sequence hub snapshot so saved origin and incremental resume stay intact",
+  () =>
+    Effect.gen(function* () {
+      const h = yield* makeCachedShell(origin, prepared);
+      expect(
+        yield* h.state.hydrateFromHub(
+          { ...cachedSnapshot, snapshotSequence: cachedSnapshot.snapshotSequence },
+          "1970-01-01T00:00:01.000Z",
+        ),
+      ).toBe(false);
+      expect(yield* Queue.size(h.saved)).toBe(0);
+      yield* h.connect;
+      expect(yield* Queue.take(h.subscriptions)).toMatchObject({
+        afterSequence: cachedSnapshot.snapshotSequence,
+        httpSnapshotFallback: true,
+      });
+      expect(yield* Ref.get(h.httpRequests)).toBe(0);
+    }),
+);
+
 it.effect.each([undefined, "different-process"])(
   "falls back to the full socket shell when the HTTP serving instance is %s",
   (instanceId) =>

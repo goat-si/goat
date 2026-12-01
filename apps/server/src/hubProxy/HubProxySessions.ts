@@ -64,6 +64,13 @@ export interface HubProxyUpstream {
 export interface HubProxyCachedSnapshot {
   readonly capturedAt: string;
   readonly body: string;
+  /** True when `body` was already validated as JSON at capture time. */
+  readonly validJson?: boolean;
+}
+
+interface StoredSnapshot extends HubProxyCachedSnapshot {
+  readonly capturedAtMs: number;
+  readonly validJson: boolean;
 }
 
 /** Bounded so one large node cannot grow the hub's memory without limit. */
@@ -88,10 +95,12 @@ interface NodeState {
   readonly sessions: Map<string, CachedSession & HubProxyUpstream>;
   /** By granted scope set, so a read-only refresh never evicts the session uploads rely on. */
   readonly linkedSessions: Map<string, CachedSession & HubProxyUpstream>;
+  /** By requested scope set, so repeated fast-path reads avoid re-reading SecretStore under lock. */
+  readonly linkedSessionsByRequested: Map<string, CachedSession & HubProxyUpstream>;
   enrollmentRejected: boolean;
   readonly lock: Semaphore.Semaphore;
   readonly uploads: Semaphore.Semaphore;
-  snapshot: HubProxyCachedSnapshot | undefined;
+  snapshot: StoredSnapshot | undefined;
   relays: number;
   refresher: Fiber.Fiber<void> | undefined;
 }
@@ -180,6 +189,11 @@ export class HubProxySessions extends Context.Service<
       nodeId: string,
       requiredScope?: AuthEnvironmentScope,
     ) => Effect.Effect<Option.Option<HubProxyUpstream>>;
+    /** Lock-free fast-path lookup for a cached, unexpired session covering the requested scopes. */
+    readonly peekForScopes: (
+      nodeId: string,
+      scopes: ReadonlyArray<AuthEnvironmentScope>,
+    ) => Effect.Effect<Option.Option<HubProxyUpstream>>;
     /** Completes when this generation of the node's access ends: removal, unenrollment, route change. */
     readonly revoked: (nodeId: string, generation: number) => Effect.Effect<void>;
     readonly isCurrent: (nodeId: string, generation: number) => Effect.Effect<boolean>;
@@ -220,6 +234,7 @@ export const make = Effect.gen(function* () {
       revoked: yield* Deferred.make<void>(),
       sessions: new Map(),
       linkedSessions: new Map(),
+      linkedSessionsByRequested: new Map(),
       enrollmentRejected: false,
       lock: yield* Semaphore.make(1),
       uploads: yield* Semaphore.make(UPLOADS_PER_NODE),
@@ -237,6 +252,7 @@ export const make = Effect.gen(function* () {
     state.revoked = yield* Deferred.make<void>();
     state.sessions.clear();
     state.linkedSessions.clear();
+    state.linkedSessionsByRequested.clear();
     state.snapshot = undefined;
     yield* Deferred.succeed(previous, undefined);
   });
@@ -403,10 +419,12 @@ export const make = Effect.gen(function* () {
       token: enrollment.value.token,
       scopes: granted,
     } satisfies HubProxyUpstream;
-    state.linkedSessions.set(scopeKey(granted), {
+    const stored = {
       ...upstream,
       expiresAtMs: expiresAt === null ? Number.POSITIVE_INFINITY : Date.parse(expiresAt),
-    });
+    };
+    state.linkedSessions.set(scopeKey(granted), stored);
+    state.linkedSessionsByRequested.set(scopeKey(scopes), stored);
     return upstream;
   });
 
@@ -466,6 +484,10 @@ export const make = Effect.gen(function* () {
       }
       for (const [key, session] of state.sessions)
         if (session.token === token) state.sessions.delete(key);
+      if (!unauthorized) {
+        for (const [key, session] of state.linkedSessionsByRequested)
+          if (session.token === token) state.linkedSessionsByRequested.delete(key);
+      }
     });
 
   const peek: HubProxySessions["Service"]["peek"] = (
@@ -488,6 +510,33 @@ export const make = Effect.gen(function* () {
           return Option.some(session);
       }
       return Option.none();
+    });
+
+  const peekForScopes: HubProxySessions["Service"]["peekForScopes"] = (nodeId, scopes) =>
+    Effect.gen(function* () {
+      if (scopes.length === 0) return Option.none();
+      const node = yield* nodes.get(nodeId);
+      const route = Option.isSome(node) ? preferredRoute(node.value) : undefined;
+      const state = states.get(nodeId);
+      if (state === undefined || route === undefined || state.routeKey !== routeKey(route))
+        return Option.none();
+      const now = yield* Clock.currentTimeMillis;
+      const key = scopeKey(scopes);
+      if (route.kind === "ssh") {
+        const cached = state.sessions.get(key);
+        return cached !== undefined &&
+          cached.generation === state.generation &&
+          cached.expiresAtMs - SESSION_REFRESH_MARGIN_MS > now
+          ? Option.some(cached)
+          : Option.none();
+      }
+      if (state.enrollmentRejected) return Option.none();
+      const cached = state.linkedSessionsByRequested.get(key);
+      return cached !== undefined &&
+        cached.generation === state.generation &&
+        cached.expiresAtMs > now
+        ? Option.some(cached)
+        : Option.none();
     });
 
   const revoked: HubProxySessions["Service"]["revoked"] = (nodeId, generation) =>
@@ -659,16 +708,30 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (new TextEncoder().encode(body).byteLength > SNAPSHOT_MAX_BYTES) return;
+      const nowMs = yield* Clock.currentTimeMillis;
       const capturedAt = DateTime.formatIso(yield* DateTime.now);
+      let validJson = false;
+      try {
+        JSON.parse(body);
+        validJson = true;
+      } catch {
+        validJson = false;
+      }
       // No asynchronous boundary between checking authority and publishing the copy.
       const state = states.get(nodeId);
-      if (state?.generation === generation) state.snapshot = { capturedAt, body };
+      if (state?.generation === generation)
+        state.snapshot = { capturedAt, body, capturedAtMs: nowMs, validJson };
     });
 
   /** One read of the node's shell, kept as the hub's offline copy. */
   const refreshSnapshot = (nodeId: string) =>
     Effect.gen(function* () {
-      const upstream = yield* open(nodeId, [AuthOrchestrationReadScope]);
+      // Reuse any live in-memory session that already carries orchestration:read instead of
+      // minting a narrower read-only SSH session right on top of a client's bootstrap.
+      const existing = yield* peek(nodeId, AuthOrchestrationReadScope);
+      const upstream = Option.isSome(existing)
+        ? existing.value
+        : yield* open(nodeId, [AuthOrchestrationReadScope]);
       const response = yield* send(
         HttpClientRequest.get(
           new URL("api/orchestration/shell", upstream.httpBaseUrl).toString(),
@@ -694,12 +757,22 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const state = yield* stateFor(nodeId);
         state.relays += 1;
-        if (state.relays === 1)
-          state.refresher = yield* refreshSnapshot(nodeId).pipe(
-            Effect.andThen(Effect.sleep(SNAPSHOT_REFRESH_INTERVAL)),
-            Effect.forever,
-            Effect.forkIn(layerScope),
-          );
+        if (state.relays === 1) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          const hasFreshSnapshot =
+            state.snapshot !== undefined &&
+            nowMs - state.snapshot.capturedAtMs < Duration.toMillis(SNAPSHOT_REFRESH_INTERVAL);
+          const loop = hasFreshSnapshot
+            ? Effect.sleep(SNAPSHOT_REFRESH_INTERVAL).pipe(
+                Effect.andThen(refreshSnapshot(nodeId)),
+                Effect.forever,
+              )
+            : refreshSnapshot(nodeId).pipe(
+                Effect.andThen(Effect.sleep(SNAPSHOT_REFRESH_INTERVAL)),
+                Effect.forever,
+              );
+          state.refresher = yield* loop.pipe(Effect.forkIn(layerScope));
+        }
         return state;
       }),
       (state) =>
@@ -743,6 +816,7 @@ export const make = Effect.gen(function* () {
     open,
     invalidate,
     peek,
+    peekForScopes,
     limit,
     revoked,
     isCurrent,

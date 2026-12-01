@@ -331,96 +331,101 @@ export const watchConnectedHubProxyDiscovery = Effect.gen(function* () {
               // A refusal says nothing about the hub's nodes; only a connected hub's answer reconciles.
               if (Option.isNone(current)) return Stream.empty;
               const session = current.value;
-              return Stream.fromEffect(session.initialConfig).pipe(
-                Stream.merge(
-                  session.subscribeServerConfig({}).pipe(
-                    Stream.filter((event) => event.type === "snapshot"),
-                    Stream.map((event) => event.config),
-                    Stream.catch(() => Stream.empty),
-                  ),
-                ),
-                Stream.changesWith((left, right) => left === right),
-                Stream.switchMap((config) =>
-                  Stream.unwrap(
-                    Effect.gen(function* () {
-                      const prepared = yield* SubscriptionRef.get(supervisor.prepared);
-                      if (Option.isNone(prepared)) return Stream.empty;
-                      const target = prepared.value.target;
-                      if (
-                        target._tag !== "PrimaryConnectionTarget" &&
-                        target._tag !== "BearerConnectionTarget" &&
-                        target._tag !== "RelayConnectionTarget"
-                      )
-                        return Stream.empty;
-                      const emptyUpdate = Effect.gen(function* () {
-                        const entries = yield* SubscriptionRef.get(registry.entries);
-                        return {
-                          hubEnvironmentId: target.environmentId,
-                          hubConnectionId: connectionRouteId(target),
-                          hubLabel:
-                            entries.get(environmentId)?.target.label ?? config.environment.label,
-                          nodes: [],
-                          sessionScopes: [],
-                          config,
-                        } satisfies HubProxyDiscoveryUpdate;
-                      });
-                      if (config.environment.capabilities.hubProxy !== true)
-                        return Stream.fromEffect(emptyUpdate);
-                      const subscribeNodes = session.client[WS_METHODS.hubNodesSubscribe];
-                      if (typeof subscribeNodes !== "function") return Stream.empty;
-                      const auth = yield* fetchEnvironmentSessionState({
-                        prepared: prepared.value,
-                        signer,
-                        remoteAuthorization,
-                      }).pipe(
-                        Effect.catchIf(isTerminalDiscoveryError, () =>
-                          Effect.succeed({ authenticated: false, permissions: [], scopes: [] }),
-                        ),
-                      );
-                      const sessionScopes = auth.permissions ?? auth.scopes ?? [];
-                      if (!auth.authenticated || !sessionScopes.includes(AuthHubProxyScope))
-                        return (yield* adoptSavedHubAccess(prepared.value))
-                          ? Stream.empty
-                          : Stream.fromEffect(emptyUpdate);
-                      return subscribeNodes({}).pipe(
-                        Stream.filter(
-                          (snapshot) => snapshot.hubEnvironmentId === target.environmentId,
-                        ),
-                        Stream.mapEffect((snapshot) =>
-                          SubscriptionRef.get(registry.entries).pipe(
-                            Effect.map((entries): HubProxyDiscoveryUpdate => ({
+              return Stream.unwrap(
+                Effect.gen(function* () {
+                  const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+                  if (Option.isNone(prepared)) return Stream.empty;
+                  const target = prepared.value.target;
+                  if (
+                    target._tag !== "PrimaryConnectionTarget" &&
+                    target._tag !== "BearerConnectionTarget" &&
+                    target._tag !== "RelayConnectionTarget"
+                  )
+                    return Stream.empty;
+                  return Stream.fromEffect(session.initialConfig).pipe(
+                    Stream.merge(
+                      session.subscribeServerConfig().pipe(
+                        Stream.filter((event) => event.type === "snapshot"),
+                        Stream.map((event) => event.config),
+                        Stream.catch(() => Stream.empty),
+                      ),
+                    ),
+                    Stream.changesWith((left, right) => left === right),
+                    Stream.switchMap((config) =>
+                      Stream.unwrap(
+                        Effect.gen(function* () {
+                          const emptyUpdate = Effect.gen(function* () {
+                            const entries = yield* SubscriptionRef.get(registry.entries);
+                            return {
                               hubEnvironmentId: target.environmentId,
                               hubConnectionId: connectionRouteId(target),
                               hubLabel:
                                 entries.get(environmentId)?.target.label ??
                                 config.environment.label,
-                              nodes: snapshot.nodes,
-                              sessionScopes,
+                              nodes: [],
+                              sessionScopes: [],
                               config,
-                            })),
-                          ),
+                            } satisfies HubProxyDiscoveryUpdate;
+                          });
+                          if (config.environment.capabilities.hubProxy !== true)
+                            return Stream.fromEffect(emptyUpdate);
+                          const subscribeNodes = session.client[WS_METHODS.hubNodesSubscribe];
+                          if (typeof subscribeNodes !== "function") return Stream.empty;
+                          const auth = yield* fetchEnvironmentSessionState({
+                            prepared: prepared.value,
+                            signer,
+                            remoteAuthorization,
+                          }).pipe(
+                            Effect.catchIf(isTerminalDiscoveryError, () =>
+                              Effect.succeed({ authenticated: false, permissions: [], scopes: [] }),
+                            ),
+                          );
+                          const sessionScopes = auth.permissions ?? auth.scopes ?? [];
+                          if (!auth.authenticated || !sessionScopes.includes(AuthHubProxyScope))
+                            return (yield* adoptSavedHubAccess(prepared.value))
+                              ? Stream.empty
+                              : Stream.fromEffect(emptyUpdate);
+                          return subscribeNodes({}).pipe(
+                            Stream.filter(
+                              (snapshot) => snapshot.hubEnvironmentId === target.environmentId,
+                            ),
+                            Stream.mapEffect((snapshot) =>
+                              SubscriptionRef.get(registry.entries).pipe(
+                                Effect.map((entries): HubProxyDiscoveryUpdate => ({
+                                  hubEnvironmentId: target.environmentId,
+                                  hubConnectionId: connectionRouteId(target),
+                                  hubLabel:
+                                    entries.get(environmentId)?.target.label ??
+                                    config.environment.label,
+                                  nodes: snapshot.nodes,
+                                  sessionScopes,
+                                  config,
+                                })),
+                              ),
+                            ),
+                          );
+                        }),
+                      ).pipe(
+                        Stream.retry(discoveryRetry),
+                        Stream.catch((error) =>
+                          Stream.fromEffect(
+                            Effect.logDebug("Hub node discovery is unavailable for this session.", {
+                              error,
+                            }),
+                          ).pipe(Stream.drain),
                         ),
-                      );
-                    }),
-                  ).pipe(
-                    Stream.retry(discoveryRetry),
+                      ),
+                    ),
                     Stream.catch((error) =>
                       Stream.fromEffect(
-                        Effect.logDebug("Hub node discovery is unavailable for this session.", {
-                          error,
-                        }),
+                        Effect.logDebug(
+                          "Hub discovery configuration is unavailable for this session.",
+                          { error },
+                        ),
                       ).pipe(Stream.drain),
                     ),
-                  ),
-                ),
-                Stream.catch((error) =>
-                  Stream.fromEffect(
-                    Effect.logDebug(
-                      "Hub discovery configuration is unavailable for this session.",
-                      { error },
-                    ),
-                  ).pipe(Stream.drain),
-                ),
+                  );
+                }),
               );
             }),
           );
