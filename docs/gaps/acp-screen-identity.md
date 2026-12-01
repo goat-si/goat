@@ -1,6 +1,24 @@
 # ACP screen approval identity
 
-ACP engines cannot discover or call `screen.run` until the MCP bridge or provider supplies a trustworthy target tool identity to pending approvals. The bridge-side follow-up is to attach that identity to each pending approval and test partial and contradictory updates before enabling screen cells for that engine. Codex and Claude retain screen discovery; the screen runtime itself is not yet attached.
+**Closed (P2-B, 2026-12-01).** Every approval the ACP driver raises now carries its target tool
+(server, tool name, call id) or is refused (`crates/goat2-engine-acp/src/approval_identity.rs`). The
+driver compares three sources for the call id: the permission request's `toolCall`, its own record of
+the call's raw `tool_call` / `tool_call_update` updates (taken before a flavor rewrites them) and the
+normalized tracked call. Contradictory sources, a call whose updates changed tools, a partial source
+naming another server or tool, a missing call id, and any screen signal without a complete GOAT screen
+identity are refused: the agent gets its decline option and the turn shows a warning. An approval no
+source identifies is ordinary, shows no identity and is never a screen approval. An accept is checked
+again against the record and refused if the call changed tools while the approval waited. The MCP
+bridge adds no source: agents ask permission before they send `tools/call`, which carries no ACP call
+id.
+
+Screen discovery is per driver (`EngineFactory::screen_approval_identity`, reported by
+`AcpFlavor::screen_approval_identity`): Antigravity and Grok are on, each with a test that it lists
+`goat_screen_run` over the stdio bridge and that its approval names the tool
+(`crates/goat2-engine-acp/tests/screen_identity.rs`). fx is off (GOAT 1 records no fx MCP call or
+permission shape). Registry agents are off (their MCP call shapes vary and none has a recorded GOAT tool
+permission request); each can be enabled with a recorded shape and a test. Codex and Claude keep
+discovery. The screen runtime itself is not yet attached.
 
 The Pi SDK extension's browser and screen-code instructions follow MCP discovery of `goat_screen_run`. A synthetic MCP catalog test covers both capability states; a real Pi runtime test remains outstanding.
 

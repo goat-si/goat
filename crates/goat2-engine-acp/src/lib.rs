@@ -2,6 +2,7 @@
 //! registry agents), on Zed's official `agent-client-protocol` crate, behind `goat2-engine-api`.
 
 pub mod agents;
+pub mod approval_identity;
 pub mod capabilities;
 pub mod elicitation;
 pub mod engine;

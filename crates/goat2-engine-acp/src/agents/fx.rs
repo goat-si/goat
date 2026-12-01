@@ -213,6 +213,11 @@ impl AcpFlavor for Fx {
     fn engine_driver(&self) -> EngineDriver {
         EngineDriver::Fx
     }
+    /// Off: GOAT 1 has no recorded fx MCP call or permission shape (packages/provider-fx at
+    /// 916b5ccc1b2 only sets supportsMcpTools), so an fx approval's tool cannot be checked yet.
+    fn screen_approval_identity(&self) -> bool {
+        false
+    }
     fn capabilities(&self) -> ProviderCapabilities {
         let mut c = acp_base_capabilities();
         c.sessions.supports_model_switch_in_session = true;

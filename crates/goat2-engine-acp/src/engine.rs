@@ -51,6 +51,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::approval_identity::{self, Resolution};
 use crate::elicitation::{ElicitationForm, parse_elicitation_form};
 use crate::flavor::{
     AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, ConfigWrite, ExtAnswer, ExtRequest, FlavorEvent,
@@ -263,6 +264,9 @@ enum Pending {
     Permission {
         responder: ValueResponder,
         options: Vec<Value>,
+        /// The tool this approval showed, with the session its call belongs to (P2-B). Re-checked
+        /// against the driver's record before an accept is sent.
+        identity: Option<(String, crate::approval_identity::ToolIdentity)>,
     },
     Elicitation {
         responder: ValueResponder,
@@ -332,6 +336,9 @@ struct State {
     config_options_from_update: bool,
     /// Tool calls with an update the driver could not read (see [UnreadToolCalls]).
     unread_tool_calls: UnreadToolCalls,
+    /// Every tool call's raw updates, before the flavor rewrites them
+    /// ([crate::approval_identity::CallRecords]).
+    call_records: crate::approval_identity::CallRecords,
 }
 
 struct Shared {
@@ -484,9 +491,19 @@ impl Shared {
         }
         match method {
             "session/update" => {
-                let params = self
-                    .flavor
-                    .normalize_update(normalize_v1_session_update(params));
+                let params = normalize_v1_session_update(params);
+                // Record what the agent sent before the flavor can relabel it (P2-B).
+                if let (Some(session), Some(update)) =
+                    (text_field(&params, "sessionId"), params.get("update"))
+                {
+                    let flavor = Arc::clone(&self.flavor);
+                    self.state.lock().expect("state").call_records.observe(
+                        &session,
+                        update,
+                        |tool| flavor.normalize_tool_call(tool),
+                    );
+                }
+                let params = self.flavor.normalize_update(params);
                 self.on_session_update(&params);
                 self.rearm_deferred_finalize();
             }
@@ -984,6 +1001,40 @@ impl Shared {
         }
         let policy = self.policy.lock().expect("policy").clone();
         let tool_call = params.get("toolCall").cloned().unwrap_or(Value::Null);
+        // P2-B: which tool this approval is for, from the request, the driver's raw record of the
+        // call's updates and the tracked (normalized) call. Resolved before any policy can allow
+        // it, so a contradiction is refused in every mode (crate::approval_identity).
+        let call_session = text_field(&params, "sessionId")
+            .or_else(|| self.session_id.get().cloned())
+            .unwrap_or_default();
+        let resolution = {
+            let state = self.state.lock().expect("state");
+            let call_id = text_field(&tool_call, "toolCallId");
+            let permission = approval_identity::claim_of_payload(&tool_call, |tool| {
+                self.flavor.normalize_tool_call(tool)
+            });
+            let record = call_id
+                .as_deref()
+                .and_then(|id| state.call_records.view(&call_session, id));
+            let tracked = match (&call_id, state.turn.as_ref()) {
+                (Some(id), Some(turn)) => turn.projector.tool(id).map(approval_identity::claim_of),
+                _ => None,
+            };
+            approval_identity::resolve(
+                call_id.as_deref(),
+                &permission,
+                record.as_ref(),
+                tracked.as_ref(),
+            )
+        };
+        let identity = match resolution {
+            Resolution::Refused(reason) => {
+                self.refuse_permission(reason, &options, responder);
+                return;
+            }
+            Resolution::Identified(identity) => Some(identity),
+            Resolution::Ordinary => None,
+        };
         // v1 adapter.ts:5148-5175 with autoAcceptPolicyRequest (autoAcceptEdits.ts:148-160): policy
         // reads every path this call's updates named, not only the request's (final review
         // finding 2). Tracked calls are the root session's.
@@ -1047,7 +1098,7 @@ impl Shared {
                 goat2_contracts::is_screen_tool_call(name, input)
                     || goat2_contracts::is_screen_tool_call(title, input)
             };
-            let screen = is_screen(
+            let signal = is_screen(
                 tool_call.get("name").and_then(Value::as_str),
                 tool_call.get("title").and_then(Value::as_str),
                 tool_call.get("rawInput").unwrap_or(&Value::Null),
@@ -1061,6 +1112,18 @@ impl Shared {
                             tracked.raw_input.as_ref().unwrap_or(&Value::Null),
                         )
                 });
+            // Only an identified GOAT screen tool is a screen approval. resolve() already refuses
+            // a screen signal without that identity; this keeps the two checks from drifting.
+            let screen = identity.as_ref().is_some_and(|i| i.is_screen());
+            if signal && !screen {
+                drop(state);
+                self.refuse_permission(
+                    "a screen call without a complete tool identity",
+                    &options,
+                    responder,
+                );
+                return;
+            }
             let mut projected_call = tool_call.clone();
             if screen && let Some(call) = projected_call.as_object_mut() {
                 call.insert("title".into(), Value::String("Screen tool".into()));
@@ -1099,13 +1162,21 @@ impl Shared {
                     request_id: RequestId::new(key.as_str()),
                     request_kind,
                     prompt: Some(title.clone()),
-                    reason: None,
+                    // The identity the approval is for (P2-B); an ordinary approval shows none.
+                    reason: identity
+                        .as_ref()
+                        .map(approval_identity::ToolIdentity::label),
                     options: Some(self.flavor.approval_options(&answerable_params)),
                 },
             );
-            state
-                .pending
-                .insert(key.clone(), Pending::Permission { responder, options });
+            state.pending.insert(
+                key.clone(),
+                Pending::Permission {
+                    responder,
+                    options,
+                    identity: identity.map(|identity| (call_session, identity)),
+                },
+            );
             out.push(EngineEvent::RequestOpened {
                 turn_id,
                 key,
@@ -1114,6 +1185,35 @@ impl Shared {
                 summary: title,
                 item: Some(Box::new(item)),
             });
+        }
+        for event in out {
+            emit(self, event);
+        }
+    }
+
+    /// Refuse an approval whose tool cannot be established (P2-B): the agent gets its decline
+    /// option (cancelled when it lists none) and the turn shows why.
+    fn refuse_permission(&self, reason: &str, options: &[Value], responder: ValueResponder) {
+        // Shown before the agent hears the refusal, which may end the turn.
+        self.identity_notice(reason);
+        let response = self
+            .flavor
+            .permission_option_id(options, PermissionChoice::Decline)
+            .map(|id| selected(&id))
+            .unwrap_or_else(cancelled);
+        let _ = responder.respond(response);
+    }
+
+    fn identity_notice(&self, reason: &str) {
+        let mut out = Vec::new();
+        if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+            turn.projector.notice(
+                format!(
+                    "GOAT refused a tool approval because it could not confirm which tool it was for: {reason}."
+                ),
+                true,
+                &mut out,
+            );
         }
         for event in out {
             emit(self, event);
@@ -2593,7 +2693,11 @@ impl EngineSession for AcpSession {
             .remove(key)
             .ok_or_else(|| EngineError::Unavailable(format!("no open request {key}")))?;
         match pending {
-            Pending::Permission { responder, options } => {
+            Pending::Permission {
+                responder,
+                options,
+                identity,
+            } => {
                 let choice = match answer.outcome {
                     RequestOutcome::Accept => Some(PermissionChoice::Accept),
                     RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways => {
@@ -2602,6 +2706,30 @@ impl EngineSession for AcpSession {
                     RequestOutcome::Decline => Some(PermissionChoice::Decline),
                     _ => None,
                 };
+                // P2-B: updates that arrived while the approval waited may name another tool; the
+                // person approved the tool shown, so an accept then becomes a refusal.
+                let changed = identity.as_ref().is_some_and(|(session, identity)| {
+                    self.shared
+                        .state
+                        .lock()
+                        .expect("state")
+                        .call_records
+                        .view(session, &identity.call_id)
+                        .is_some_and(|record| record.contradicts(identity))
+                });
+                if changed
+                    && matches!(
+                        choice,
+                        Some(PermissionChoice::Accept | PermissionChoice::AcceptForSession)
+                    )
+                {
+                    self.shared.refuse_permission(
+                        "the tool call changed after the approval was shown",
+                        &options,
+                        responder,
+                    );
+                    return Ok(());
+                }
                 let response = choice
                     .and_then(|c| self.shared.flavor.permission_option_id(&options, c))
                     .map(|id| selected(&id))
@@ -3001,6 +3129,10 @@ impl EngineFactory for AcpEngineFactory {
 
     fn capabilities(&self) -> ProviderCapabilities {
         self.flavor.capabilities()
+    }
+
+    fn screen_approval_identity(&self) -> bool {
+        self.flavor.screen_approval_identity()
     }
 
     /// The flavor's interactive CLI ([AcpFlavor::terminal_resume]) with the instance's launch

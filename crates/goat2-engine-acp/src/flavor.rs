@@ -511,6 +511,13 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn capabilities(&self) -> ProviderCapabilities {
         acp_base_capabilities()
     }
+    /// Whether this agent's approvals for GOAT's MCP tools name their tool in a shape the driver
+    /// reads and checks (crate::approval_identity), so the host may let it run screen cells
+    /// (P2-B, docs/gaps/acp-screen-identity.md). Off unless recorded evidence of the agent's MCP
+    /// call and permission shapes backs it.
+    fn screen_approval_identity(&self) -> bool {
+        false
+    }
     /// The command line for this thread's runtime mode. `SessionSpec.launch` overrides are applied
     /// by the driver afterwards (binary replaces the program, args replace, env adds).
     fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError>;

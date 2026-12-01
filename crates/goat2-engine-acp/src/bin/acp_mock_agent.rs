@@ -170,6 +170,69 @@ fn flag(name: &str) -> bool {
     env(name).as_deref() == Some("1")
 }
 
+/// The `mcpServers` of the latest session/new, load or resume (P2-B discovery tests).
+static MCP_SERVERS: Mutex<Option<Value>> = Mutex::new(None);
+
+/// `GOAT_ACP_EMIT_MCP_STDIO=1` (GOAT 2, P2-B): run the stdio `goat` server the client handed the
+/// session, as an agent without MCP-over-ACP does, and list its tools over MCP. "" when it fails.
+fn stdio_goat_tools() -> String {
+    use std::io::BufRead;
+    let servers = MCP_SERVERS.lock().unwrap().clone().unwrap_or(Value::Null);
+    let Some(server) = servers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["name"] == "goat" && s["command"].is_string())
+    else {
+        return String::new();
+    };
+    let mut command = std::process::Command::new(server["command"].as_str().unwrap());
+    for arg in server["args"].as_array().into_iter().flatten() {
+        command.arg(arg.as_str().unwrap_or_default());
+    }
+    for var in server["env"].as_array().into_iter().flatten() {
+        command.env(
+            var["name"].as_str().unwrap_or_default(),
+            var["value"].as_str().unwrap_or_default(),
+        );
+    }
+    let Ok(mut child) = command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return String::new();
+    };
+    let mut stdin = child.stdin.take().unwrap();
+    for message in [
+        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"mock", "version":"0"}}}),
+        json!({"jsonrpc":"2.0", "method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0", "id":2, "method":"tools/list"}),
+    ] {
+        let _ = writeln!(stdin, "{message}");
+    }
+    let mut names = Vec::new();
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+        let Ok(message) = serde_json::from_str::<Value>(&line.unwrap_or_default()) else {
+            continue;
+        };
+        if message["id"] == 2 {
+            names = message["result"]["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["name"].as_str().map(str::to_owned))
+                .collect();
+            break;
+        }
+    }
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    names.join(",")
+}
+
 /// `GOAT_ACP_URL_ELICITATION_ONCE_PATH`: the first `session/new` asks for the sign-in, later ones do not.
 fn sign_in_pending() -> bool {
     match env("GOAT_ACP_URL_ELICITATION_ONCE_PATH") {
@@ -306,6 +369,12 @@ fn log_inbound(message: &Value) {
 }
 
 fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
+    if matches!(
+        method.as_str(),
+        "session/new" | "session/load" | "session/resume"
+    ) {
+        *MCP_SERVERS.lock().unwrap() = params.get("mcpServers").cloned();
+    }
     if env("GOAT_ACP_FAIL_ECHOING").as_deref() == Some(method.as_str()) {
         let name = env("GOAT_ACP_FAIL_ECHO_VAR").unwrap_or_else(|| "OPENAI_BASE_URL".into());
         let mut base_url = env(&name).unwrap_or_default();
@@ -809,6 +878,13 @@ fn prompt(agent: Arc<Agent>, id: Value, params: Value) {
         .insert(session.clone(), cancel_tx);
     let was_cancelled = |rx: &std::sync::mpsc::Receiver<()>| rx.try_recv().is_ok();
 
+    if flag("GOAT_ACP_EMIT_MCP_STDIO") {
+        text_chunk(
+            &agent,
+            &session,
+            &format!("stdio mcp tools: {}\n", stdio_goat_tools()),
+        );
+    }
     if antigravity_fx::prompt(&agent, &session) {
         // Left open on purpose (a wedged harness); cancel still answers it.
         if cancel_rx.recv().is_ok() {
@@ -1043,6 +1119,9 @@ fn play_script(
     cancel_rx: &std::sync::mpsc::Receiver<()>,
 ) -> bool {
     let script = std::fs::read_to_string(path).unwrap_or_default();
+    // `requestAsync` steps run on their own thread so later steps go on while the client holds
+    // the request open; `join` waits for them (P2-B approval identity tests).
+    let mut pending_requests = Vec::new();
     for line in script.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(step) = serde_json::from_str::<Value>(&line.replace("$SESSION", session)) else {
             continue;
@@ -1066,6 +1145,26 @@ fn play_script(
                 let _ = writeln!(file, "{answer}");
             }
             agent.update(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("{method}: {answer}\n")}}));
+        } else if let Some(method) = step.get("requestAsync").and_then(Value::as_str) {
+            let (agent, session) = (Arc::clone(agent), session.to_owned());
+            let (method, params) = (
+                method.to_owned(),
+                step.get("params").cloned().unwrap_or(Value::Null),
+            );
+            pending_requests.push(std::thread::spawn(move || {
+                let answer = agent.request(&method, params);
+                agent.update(&session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("{method}: {answer}\n")}}));
+            }));
+        } else if step.get("join") == Some(&Value::Bool(true)) {
+            for request in pending_requests.drain(..) {
+                let _ = request.join();
+            }
+        } else if let Some(path) = step.get("waitFor").and_then(Value::as_str) {
+            // Until the test creates `path` (bounded), so a later step follows what it saw.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !std::path::Path::new(path).exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         } else if let Some(file) = step.get("appendFile").and_then(Value::as_str) {
             if let Ok(mut out) = std::fs::OpenOptions::new()
                 .create(true)
@@ -1107,6 +1206,27 @@ fn main() {
     }
     // `grok inspect --json` (GOAT 2): the skill catalog for the prompt rewrite.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--mcp-bridge` (GOAT 2, P2-B): the shipped stdio bridge's code (goat2-acp-mcp-bridge main.rs),
+    // so tests can hand this binary to the driver as GOAT's bridge.
+    if args == ["--mcp-bridge"] {
+        let (Ok(endpoint), Ok(authorization)) = (
+            std::env::var("GOAT_ACP_MCP_ENDPOINT"),
+            std::env::var("GOAT_ACP_MCP_AUTHORIZATION"),
+        ) else {
+            std::process::exit(2);
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _ = runtime.block_on(goat2_engine_acp::mcp::run_stdio_bridge(
+            endpoint,
+            authorization,
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+        ));
+        return;
+    }
     if antigravity_fx::login(&args) {
         return;
     }

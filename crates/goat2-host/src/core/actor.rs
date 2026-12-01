@@ -49,6 +49,7 @@ use crate::engine::{
 use crate::terminal::TerminalInfo;
 use crate::util::new_id;
 
+/// Codex and Claude by name; other drivers through EngineFactory::screen_approval_identity (P2-B).
 fn screen_capable_driver(driver: &str) -> bool {
     matches!(driver, "codex" | "claudeAgent")
 }
@@ -2943,8 +2944,11 @@ impl Actor {
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, target, driver)) => {
                     let mut spec = spec;
-                    spec.mcp.bearer_token =
-                        host.issue_token(&spec.thread_id, pgen, screen_capable_driver(&driver));
+                    spec.mcp.bearer_token = host.issue_token(
+                        &spec.thread_id,
+                        pgen,
+                        screen_capable_driver(&driver) || factory.screen_approval_identity(),
+                    );
                     spec.instance = Some(target);
                     if let Ok(store) = &host.inner.mcp_servers {
                         let resolved = store

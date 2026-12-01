@@ -2361,3 +2361,280 @@ async fn an_html_render_title_changed_by_redaction_is_dropped() {
         serde_json::json!({"path": "html.render", "title": "Report", "height": 320})
     );
 }
+
+// ---- P2-B: approval tool identity (crate::approval_identity) ----
+
+fn permission_step(call: Value) -> Value {
+    serde_json::json!({"request":"session/request_permission", "params":{
+        "sessionId":"$SESSION", "toolCall":call,
+        "options":[{"optionId":"allow", "name":"Allow", "kind":"allow_once"},
+                   {"optionId":"reject", "name":"Reject", "kind":"reject_once"}]
+    }})
+}
+
+fn tool_update(fields: Value) -> Value {
+    let mut update =
+        serde_json::json!({"sessionUpdate":"tool_call_update", "status":"in_progress"});
+    update
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    serde_json::json!({ "update": update })
+}
+
+/// Run one approval-required turn of `steps`, answering each approval with `answer` once
+/// `ready` saw the events so far; every event of the turn.
+async fn identity_turn(
+    dir: &std::path::Path,
+    steps: &[Value],
+    answer: RequestOutcome,
+    ready: impl Fn(&[EngineEvent]) -> bool,
+) -> Vec<EngineEvent> {
+    let script = dir.join("identity.jsonl");
+    std::fs::write(
+        &script,
+        steps
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+    let mut handle = start(flavor, spec(dir, RuntimeMode::ApprovalRequired)).await;
+    handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+        .await;
+    let mut events = Vec::new();
+    let mut open: Option<String> = None;
+    loop {
+        let event = next(&mut handle).await;
+        if let EngineEvent::RequestOpened { key, .. } = &event {
+            open = Some(key.clone());
+        }
+        let finished = matches!(event, EngineEvent::TurnFinished { .. });
+        events.push(event);
+        if finished {
+            break;
+        }
+        if open.is_some() && ready(&events) {
+            let key = open.take().unwrap();
+            handle
+                .session
+                .answer_request(
+                    &key,
+                    RequestAnswer {
+                        outcome: answer.clone(),
+                        text: None,
+                        answers: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+    handle.session.shutdown().await;
+    events
+}
+
+fn approvals(events: &[EngineEvent]) -> Vec<(Option<String>, Option<String>)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::RequestOpened {
+                item: Some(item), ..
+            } => match &item.body {
+                TurnItemBody::ApprovalRequest { prompt, reason, .. } => {
+                    Some((prompt.clone(), reason.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn refusal_notices(events: &[EngineEvent]) -> usize {
+    completed(events)
+        .iter()
+        .filter(|b| matches!(b, TurnItemBody::SystemNotice { message, .. } if message.starts_with("GOAT refused a tool approval")))
+        .count()
+}
+
+#[tokio::test]
+async fn approvals_show_the_tool_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "SOURCE_CANARY_identity";
+    for (call, prompt, reason) in [
+        (
+            // Antigravity's call_mcp_tool shape (v1 AntigravityAcpSupport.ts:213-233).
+            serde_json::json!({"toolCallId":"c-ag", "title":"MCP Tool goat_screen_run", "kind":"execute",
+                "rawInput":{"ServerName":"goat", "ToolName":"goat_screen_run", "Arguments":{"code":source}}}),
+            "Screen tool",
+            Some("Tool: goat.goat_screen_run; call c-ag"),
+        ),
+        (
+            serde_json::json!({"toolCallId":"c-proxy", "title":"mcp__goat__goat_call", "kind":"execute",
+                "rawInput":{"path":"screen.run", "args":{"code":source}}}),
+            "Screen tool",
+            Some("Tool: goat.goat_call (screen.run); call c-proxy"),
+        ),
+        (
+            serde_json::json!({"toolCallId":"c-read", "title":"mcp__goat__goat_thread_read", "kind":"execute",
+                "rawInput":{"threadId":"t1"}}),
+            "mcp__goat__goat_thread_read",
+            Some("Tool: goat.goat_thread_read; call c-read"),
+        ),
+        (
+            serde_json::json!({"toolCallId":"c-edit", "title":"Edit a.txt", "kind":"edit",
+                "rawInput":{"path":"a.txt"}}),
+            "Edit a.txt",
+            None,
+        ),
+    ] {
+        let events = identity_turn(
+            dir.path(),
+            &[permission_step(call.clone())],
+            RequestOutcome::Decline,
+            |_| true,
+        )
+        .await;
+        assert_eq!(
+            approvals(&events),
+            [(Some(prompt.to_owned()), reason.map(str::to_owned))],
+            "{call}"
+        );
+        assert_eq!(refusal_notices(&events), 0, "{call}");
+        let opened = format!("{:?}", approvals(&events));
+        assert!(!opened.contains(source), "{opened}");
+    }
+}
+
+#[tokio::test]
+async fn approvals_without_a_trustworthy_identity_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let screen_title = serde_json::json!({"toolCallId":"c1", "title":"mcp__goat__goat_screen_run", "kind":"execute"});
+    let cases: Vec<(&str, Vec<Value>)> = vec![
+        (
+            // The permission names the screen tool; the call's own update named another tool.
+            "contradicts updates",
+            vec![
+                tool_update(
+                    serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"mcp__goat__goat_thread_read"}),
+                ),
+                permission_step(screen_title.clone()),
+            ],
+        ),
+        (
+            // The updates changed tools before the request.
+            "updates changed tools",
+            vec![
+                tool_update(
+                    serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"mcp__goat__goat_thread_read"}),
+                ),
+                tool_update(
+                    serde_json::json!({"toolCallId":"c1", "title":"mcp__goat__goat_screen_run"}),
+                ),
+                permission_step(serde_json::json!({"toolCallId":"c1"})),
+            ],
+        ),
+        (
+            // A foreign server's tool named like GOAT's screen tool.
+            "foreign screen name",
+            vec![
+                tool_update(
+                    serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"MCP Tool goat_screen_run",
+                    "rawInput":{"ServerName":"other", "ToolName":"goat_screen_run"}}),
+                ),
+                permission_step(serde_json::json!({"toolCallId":"c1"})),
+            ],
+        ),
+        (
+            // A partial update naming another server.
+            "partial conflict",
+            vec![
+                tool_update(
+                    serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "rawInput":{"ServerName":"other"}}),
+                ),
+                permission_step(screen_title.clone()),
+            ],
+        ),
+        (
+            // Screen named, no complete identity anywhere.
+            "screen without identity",
+            vec![permission_step(
+                serde_json::json!({"toolCallId":"c1", "title":"Run goat_screen_run now", "rawInput":{"code":"x"}}),
+            )],
+        ),
+        (
+            "no call id",
+            vec![permission_step(
+                serde_json::json!({"title":"mcp__goat__goat_screen_run"}),
+            )],
+        ),
+    ];
+    for (case, steps) in cases {
+        let events = identity_turn(dir.path(), &steps, RequestOutcome::Accept, |_| true).await;
+        assert!(
+            approvals(&events).is_empty(),
+            "{case}: {:?}",
+            approvals(&events)
+        );
+        assert_eq!(refusal_notices(&events), 1, "{case}");
+        let text = answer_text(&events);
+        assert!(text.contains("\"optionId\":\"reject\""), "{case}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn an_accept_after_the_call_changed_tools_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = serde_json::json!({"toolCallId":"c1", "title":"mcp__goat__goat_thread_read", "kind":"execute"});
+    for changed in [false, true] {
+        // The agent sends its update only once the approval is open, then the test accepts.
+        let opened = dir.path().join(format!("opened-{changed}"));
+        let seen_update = |events: &[EngineEvent]| {
+            if events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::RequestOpened { .. }))
+            {
+                let _ = std::fs::write(&opened, "");
+            }
+            events.iter().any(|e| {
+                matches!(e, EngineEvent::ItemStarted { item, .. }
+                    if item.native_item_ref.as_ref().and_then(|r| r.native_id.as_deref()) == Some("c1"))
+            })
+        };
+        let title = if changed {
+            "mcp__goat__goat_screen_run"
+        } else {
+            "mcp__goat__goat_thread_read"
+        };
+        let steps = [
+            serde_json::json!({"requestAsync":"session/request_permission", "params":{
+                "sessionId":"$SESSION", "toolCall":read,
+                "options":[{"optionId":"allow", "name":"Allow", "kind":"allow_once"},
+                           {"optionId":"reject", "name":"Reject", "kind":"reject_once"}]}}),
+            serde_json::json!({"waitFor": opened.to_str().unwrap()}),
+            tool_update(
+                serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":title}),
+            ),
+            serde_json::json!({"join": true}),
+        ];
+        let events = identity_turn(dir.path(), &steps, RequestOutcome::Accept, seen_update).await;
+        assert_eq!(approvals(&events).len(), 1, "changed={changed}");
+        let text = answer_text(&events);
+        let expected = if changed { "reject" } else { "allow" };
+        assert!(
+            text.contains(&format!("\"optionId\":\"{expected}\"")),
+            "changed={changed}: {text}"
+        );
+        assert_eq!(
+            refusal_notices(&events),
+            usize::from(changed),
+            "{:#?}",
+            completed(&events)
+        );
+    }
+}

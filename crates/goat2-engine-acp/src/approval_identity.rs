@@ -1,0 +1,678 @@
+//! Which tool a pending ACP approval is for (P2-B, gap docs/gaps/acp-screen-identity.md).
+//!
+//! ACP's `session/request_permission` names its tool call by `toolCallId` and may repeat or omit
+//! the call's title, kind and `rawInput`; the call itself arrives as `tool_call` /
+//! `tool_call_update` session updates before or after the request. ACP has no typed MCP tool
+//! call, so the MCP server and tool come from agent-specific shapes ([crate::mcp_tool::mcp_call]).
+//!
+//! GOAT 1 tied the two together implicitly: it filled the request's omitted fields from the tracked
+//! call (`withTrackedPermissionToolCall`, packages/provider-acp/src/server/runtimeModel.ts:1108-1129
+//! @916b5ccc1b2), projected the approval by `toolCallId` (adapter.ts:4148-4232), and read the MCP
+//! identity from the merged call state (`extractMcpToolCallIdentity`, acpMcpCallIdentity.ts:46-148,
+//! used at adapter.ts:1712 and :2722). It never compared the sources, and any engine that listed the
+//! screen skill got `screen` (apps/server/src/orchestration-v2/ScreenSkills.ts:107-116).
+//!
+//! GOAT 2 compares them before an approval is raised. Three sources speak for one call id:
+//! - the permission request's own `toolCall`;
+//! - [CallRecords]: the driver's record of every `tool_call` / `tool_call_update` for that call,
+//!   merged as the agent sent it (before the flavor rewrites an update, so Antigravity's screen
+//!   relabelling cannot hide a foreign server), with the first identity it named kept and any later
+//!   different identity marked as a conflict;
+//! - the projector's tracked call, after flavor normalization (Grok's `use_tool` split only becomes
+//!   an MCP call there).
+//!
+//! The MCP bridge itself cannot add a fourth source: an agent asks permission before it sends the
+//! MCP `tools/call`, and the call carries no ACP `toolCallId`.
+//!
+//! [resolve] refuses (never guesses) when two sources name different tools, when the record saw the
+//! call change tools, when a partial source (server without tool, or the reverse) disagrees with a
+//! complete one, or when anything marks the call as a screen call without a complete GOAT screen
+//! identity. A call no source identifies is an ordinary approval: it shows no identity and is never a
+//! screen approval.
+
+use std::collections::VecDeque;
+
+use serde_json::{Map, Value};
+
+use crate::items::ToolState;
+use crate::mcp::SERVER_NAME;
+use crate::mcp_tool::{goat_call_target, mcp_call};
+
+/// Calls the record keeps per session (oldest dropped first). A dropped call falls back to the
+/// other two sources.
+pub const MAX_RECORDED_CALLS: usize = 256;
+/// A recorded `rawInput` larger than this is not kept for later merges; the identity it named is.
+const MAX_RECORDED_INPUT_BYTES: usize = 64 * 1024;
+/// Longest server, tool, target or call id an approval shows.
+const MAX_LABEL_PART_CHARS: usize = 120;
+
+/// The MCP tool an approval is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolIdentity {
+    pub server: String,
+    pub tool: String,
+    /// The GOAT tool a goat_call routes to (`screen.run`), when it resolves.
+    pub target: Option<String>,
+    pub call_id: String,
+}
+
+impl ToolIdentity {
+    /// GOAT's screen tool, called directly or through goat_call.
+    pub fn is_screen(&self) -> bool {
+        self.server == SERVER_NAME
+            && (self.tool == "goat_screen_run"
+                || (self.tool == "goat_call" && self.target.as_deref() == Some("screen.run")))
+    }
+
+    /// The line the approval shows: `Tool: goat.goat_call (screen.run); call c1`.
+    pub fn label(&self) -> String {
+        let target = self
+            .target
+            .as_deref()
+            .map(|t| format!(" ({})", label_part(t)))
+            .unwrap_or_default();
+        format!(
+            "Tool: {}.{}{target}; call {}",
+            label_part(&self.server),
+            label_part(&self.tool),
+            label_part(&self.call_id)
+        )
+    }
+}
+
+fn label_part(text: &str) -> String {
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let clean = clean.trim();
+    if clean.chars().count() > MAX_LABEL_PART_CHARS {
+        let cut: String = clean.chars().take(MAX_LABEL_PART_CHARS).collect();
+        format!("{cut}...")
+    } else {
+        clean.to_owned()
+    }
+}
+
+/// What one source says about a call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Claim {
+    /// The complete identity (server, tool, resolved target) it names.
+    pub full: Option<(String, String, Option<String>)>,
+    /// A server or tool named without the other.
+    pub partial: Option<(Option<String>, Option<String>)>,
+    /// Something marks the call as a screen call (fail closed, as redaction does).
+    pub screen: bool,
+}
+
+/// Two complete identities are the same tool when both are GOAT's screen tool (directly or
+/// through goat_call), or when server, tool and target all match.
+fn same_tool(a: &(String, String, Option<String>), b: &(String, String, Option<String>)) -> bool {
+    let screen = |(server, tool, target): &(String, String, Option<String>)| {
+        server == SERVER_NAME
+            && (tool == "goat_screen_run"
+                || (tool == "goat_call" && target.as_deref() == Some("screen.run")))
+    };
+    if screen(a) || screen(b) {
+        return screen(a) && screen(b);
+    }
+    a == b
+}
+
+fn text<'a>(object: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str> {
+    object
+        .and_then(|o| o.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// What a (merged, normalized) tool state says about its identity.
+pub fn claim_of(state: &ToolState) -> Claim {
+    let mut claim = Claim {
+        screen: state.is_screen,
+        ..Claim::default()
+    };
+    if let Some(call) = mcp_call(state) {
+        let target_value = goat_call_target(&call);
+        let target = (call.tool == "goat_call")
+            .then(|| {
+                target_value
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .flatten();
+        let classified = if call.tool == "goat_call" {
+            &target_value
+        } else {
+            &call.arguments
+        };
+        claim.screen |= goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), classified);
+        claim.full = Some((call.server, call.tool, target));
+        return claim;
+    }
+    let input = state.raw_input.as_ref().and_then(Value::as_object);
+    let meta = state.meta.as_ref().and_then(Value::as_object);
+    let server = text(input, "server")
+        .or_else(|| text(input, "ServerName"))
+        .or_else(|| text(meta, "serverId"));
+    let tool = text(input, "tool")
+        .or_else(|| text(input, "ToolName"))
+        .or_else(|| text(meta, "toolName"));
+    if server.is_some() || tool.is_some() {
+        claim.partial = Some((server.map(str::to_owned), tool.map(str::to_owned)));
+    }
+    if let Some(input) = state.raw_input.as_ref() {
+        claim.screen |= [state.name.as_deref(), state.title.as_deref()]
+            .into_iter()
+            .any(|name| goat2_contracts::is_screen_tool_call(name, input));
+    }
+    claim
+}
+
+/// The claim of a lone `toolCall` / update payload, normalized as the flavor normalizes a call.
+pub fn claim_of_payload(payload: &Value, normalize: impl FnOnce(ToolState) -> ToolState) -> Claim {
+    let mut state = ToolState::default();
+    state.merge(payload);
+    claim_of(&normalize(state))
+}
+
+struct Recorded {
+    session: String,
+    call_id: String,
+    /// Identity-relevant fields merged in arrival order.
+    state: ToolState,
+    first: Option<(String, String, Option<String>)>,
+    partial: Option<(Option<String>, Option<String>)>,
+    screen: bool,
+    conflict: bool,
+}
+
+/// The driver's record of each call's updates (see the module docs).
+#[derive(Default)]
+pub struct CallRecords {
+    calls: VecDeque<Recorded>,
+}
+
+/// What the record holds for one call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordView {
+    pub claim: Claim,
+    /// The updates named two different tools.
+    pub conflict: bool,
+}
+
+impl RecordView {
+    /// The record no longer agrees with an identity an approval showed: the updates changed tools,
+    /// or name (fully or in part) another tool.
+    pub fn contradicts(&self, identity: &ToolIdentity) -> bool {
+        let shown = (
+            identity.server.clone(),
+            identity.tool.clone(),
+            identity.target.clone(),
+        );
+        self.conflict
+            || self
+                .claim
+                .full
+                .as_ref()
+                .is_some_and(|full| !same_tool(full, &shown))
+            || self.claim.partial.as_ref().is_some_and(|(server, tool)| {
+                server.as_ref().is_some_and(|s| *s != identity.server)
+                    || tool.as_ref().is_some_and(|t| *t != identity.tool)
+            })
+            || (self.claim.screen && !identity.is_screen())
+    }
+}
+
+impl CallRecords {
+    /// Record one raw `tool_call` / `tool_call_update` (`update` is the params' `update`).
+    pub fn observe(
+        &mut self,
+        session: &str,
+        update: &Value,
+        normalize: impl FnOnce(ToolState) -> ToolState,
+    ) {
+        if !matches!(
+            update.get("sessionUpdate").and_then(Value::as_str),
+            Some("tool_call" | "tool_call_update")
+        ) {
+            return;
+        }
+        let Some(call_id) = update
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        let index = match self
+            .calls
+            .iter()
+            .position(|c| c.session == session && c.call_id == call_id)
+        {
+            Some(index) => index,
+            None => {
+                if self.calls.len() >= MAX_RECORDED_CALLS {
+                    self.calls.pop_front();
+                }
+                self.calls.push_back(Recorded {
+                    session: session.to_owned(),
+                    call_id: call_id.to_owned(),
+                    state: ToolState {
+                        tool_call_id: call_id.to_owned(),
+                        ..ToolState::default()
+                    },
+                    first: None,
+                    partial: None,
+                    screen: false,
+                    conflict: false,
+                });
+                self.calls.len() - 1
+            }
+        };
+        let entry = &mut self.calls[index];
+        let mut relevant = Map::new();
+        for key in ["title", "name", "kind", "rawInput", "_meta"] {
+            if let Some(value) = update.get(key) {
+                relevant.insert(key.to_owned(), value.clone());
+            }
+        }
+        entry.state.merge(&Value::Object(relevant));
+        let claim = claim_of(&normalize(entry.state.clone()));
+        entry.screen |= claim.screen;
+        if let Some(full) = claim.full {
+            match &entry.first {
+                None => entry.first = Some(full),
+                Some(first) if !same_tool(first, &full) => entry.conflict = true,
+                Some(_) => {}
+            }
+        } else if let Some(partial) = claim.partial {
+            entry.partial = Some(partial);
+        }
+        if entry
+            .state
+            .raw_input
+            .as_ref()
+            .is_some_and(|input| input.to_string().len() > MAX_RECORDED_INPUT_BYTES)
+        {
+            entry.state.raw_input = None;
+        }
+    }
+
+    pub fn view(&self, session: &str, call_id: &str) -> Option<RecordView> {
+        self.calls
+            .iter()
+            .find(|c| c.session == session && c.call_id == call_id)
+            .map(|c| RecordView {
+                claim: Claim {
+                    full: c.first.clone(),
+                    partial: c.partial.clone(),
+                    screen: c.screen,
+                },
+                conflict: c.conflict,
+            })
+    }
+}
+
+/// How an approval request is raised.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolution {
+    /// No source names an MCP tool and nothing marks a screen call: an ordinary approval with no
+    /// identity, never a screen approval.
+    Ordinary,
+    /// Every source that names the tool agrees.
+    Identified(ToolIdentity),
+    /// Refused; the reason is shown to the person.
+    Refused(&'static str),
+}
+
+/// Resolve the identity of the approval for `call_id` from the permission's claim, the record and
+/// the tracked (normalized) call. See the module docs for the rules.
+pub fn resolve(
+    call_id: Option<&str>,
+    permission: &Claim,
+    record: Option<&RecordView>,
+    tracked: Option<&Claim>,
+) -> Resolution {
+    let record_claim = record.map(|r| &r.claim);
+    let claims: Vec<&Claim> = [Some(permission), record_claim, tracked]
+        .into_iter()
+        .flatten()
+        .collect();
+    let screen = claims.iter().any(|c| c.screen);
+    if record.is_some_and(|r| r.conflict) {
+        return Resolution::Refused("the agent's updates for this call named different tools");
+    }
+    let fulls: Vec<&(String, String, Option<String>)> =
+        claims.iter().filter_map(|c| c.full.as_ref()).collect();
+    if fulls.windows(2).any(|pair| !same_tool(pair[0], pair[1])) {
+        return Resolution::Refused("the approval request and the tool call name different tools");
+    }
+    for (server, tool) in claims.iter().filter_map(|c| c.partial.as_ref()) {
+        for (full_server, full_tool, _) in &fulls {
+            if server.as_ref().is_some_and(|s| s != full_server)
+                || tool.as_ref().is_some_and(|t| t != full_tool)
+            {
+                return Resolution::Refused("a partial update names a different tool");
+            }
+        }
+    }
+    let Some(call_id) = call_id.filter(|id| !id.trim().is_empty()) else {
+        return if screen || !fulls.is_empty() {
+            Resolution::Refused("the approval request names no tool call")
+        } else {
+            Resolution::Ordinary
+        };
+    };
+    let Some((server, tool, target)) = fulls.first().map(|f| (*f).clone()) else {
+        return if screen {
+            Resolution::Refused("a screen call without a complete tool identity")
+        } else {
+            Resolution::Ordinary
+        };
+    };
+    let identity = ToolIdentity {
+        server,
+        tool,
+        target,
+        call_id: call_id.to_owned(),
+    };
+    if screen && !identity.is_screen() {
+        return Resolution::Refused("a screen call whose identity is not GOAT's screen tool");
+    }
+    Resolution::Identified(identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn payload(value: Value) -> Claim {
+        claim_of_payload(&value, |s| s)
+    }
+
+    fn record(updates: &[Value]) -> RecordView {
+        let mut records = CallRecords::default();
+        for update in updates {
+            records.observe("s", update, |s| s);
+        }
+        records.view("s", "c1").expect("recorded")
+    }
+
+    fn update(fields: Value) -> Value {
+        let mut update = json!({"sessionUpdate":"tool_call_update", "toolCallId":"c1"});
+        update
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        update
+    }
+
+    fn screen_identity(tool: &str, target: Option<&str>) -> Resolution {
+        Resolution::Identified(ToolIdentity {
+            server: "goat".into(),
+            tool: tool.into(),
+            target: target.map(str::to_owned),
+            call_id: "c1".into(),
+        })
+    }
+
+    #[test]
+    fn agreeing_sources_identify_the_screen_tool() {
+        let permission = payload(
+            json!({"toolCallId":"c1", "title":"MCP Tool goat_screen_run", "rawInput":{"ServerName":"goat", "ToolName":"goat_screen_run", "Arguments":{"code":"x"}}}),
+        );
+        let recorded = record(&[update(
+            json!({"title":"Run mcp_goat_goat_screen_run?", "rawInput":{"code":"x"}}),
+        )]);
+        let resolved = resolve(Some("c1"), &permission, Some(&recorded), None);
+        assert_eq!(resolved, screen_identity("goat_screen_run", None));
+        let Resolution::Identified(identity) = resolved else {
+            unreachable!()
+        };
+        assert!(identity.is_screen());
+        assert_eq!(identity.label(), "Tool: goat.goat_screen_run; call c1");
+    }
+
+    #[test]
+    fn a_goat_call_to_screen_run_matches_the_direct_screen_tool() {
+        let permission = payload(
+            json!({"toolCallId":"c1", "title":"mcp__goat__goat_call", "rawInput":{"path":"screen.run", "args":{"code":"x"}}}),
+        );
+        let tracked = payload(json!({"title":"goat_screen_run"}));
+        let resolved = resolve(Some("c1"), &permission, None, Some(&tracked));
+        assert_eq!(resolved, screen_identity("goat_call", Some("screen.run")));
+        let Resolution::Identified(identity) = resolved else {
+            unreachable!()
+        };
+        assert_eq!(
+            identity.label(),
+            "Tool: goat.goat_call (screen.run); call c1"
+        );
+    }
+
+    #[test]
+    fn missing_identity_is_ordinary_unless_something_says_screen() {
+        let permission = payload(json!({"toolCallId":"c1", "title":"Edit a.txt", "kind":"edit"}));
+        assert_eq!(
+            resolve(Some("c1"), &permission, None, None),
+            Resolution::Ordinary
+        );
+        // A screen name with nothing that names the call's server and tool completely.
+        let screen = payload(
+            json!({"toolCallId":"c1", "title":"Run goat_screen_run now", "rawInput":{"code":"x"}}),
+        );
+        assert!(screen.screen && screen.full.is_none(), "{screen:?}");
+        assert!(matches!(
+            resolve(Some("c1"), &screen, None, None),
+            Resolution::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn missing_call_id_refuses_any_identified_or_screen_call() {
+        let permission = payload(json!({"title":"mcp__goat__goat_screen_run"}));
+        assert!(matches!(
+            resolve(None, &permission, None, None),
+            Resolution::Refused(_)
+        ));
+        assert!(matches!(
+            resolve(Some("  "), &permission, None, None),
+            Resolution::Refused(_)
+        ));
+        let ordinary = payload(json!({"title":"Read a.txt"}));
+        assert_eq!(resolve(None, &ordinary, None, None), Resolution::Ordinary);
+    }
+
+    #[test]
+    fn partial_updates_never_complete_an_identity() {
+        // Server without tool, tool without server: neither identifies the call.
+        for partial in [
+            json!({"toolCallId":"c1", "rawInput":{"ServerName":"goat"}}),
+            json!({"toolCallId":"c1", "rawInput":{"ToolName":"goat_screen_run"}, "title":"Run goat_screen_run now"}),
+            json!({"toolCallId":"c1", "_meta":{"is_mcp_tool_call":true}, "rawInput":{"server":"goat"}}),
+        ] {
+            let claim = payload(partial.clone());
+            assert!(claim.full.is_none(), "{partial}");
+            let resolved = resolve(Some("c1"), &claim, None, None);
+            if claim.screen {
+                assert!(matches!(resolved, Resolution::Refused(_)), "{partial}");
+            } else {
+                assert_eq!(resolved, Resolution::Ordinary, "{partial}");
+            }
+        }
+        // A partial server that contradicts a complete identity refuses.
+        let permission = payload(
+            json!({"toolCallId":"c1", "title":"MCP Tool goat_screen_run", "rawInput":{"ServerName":"goat", "ToolName":"goat_screen_run"}}),
+        );
+        let recorded = record(&[update(json!({"rawInput":{"ServerName":"other"}}))]);
+        assert!(matches!(
+            resolve(Some("c1"), &permission, Some(&recorded), None),
+            Resolution::Refused(_)
+        ));
+        // A partial update that agrees keeps the identity.
+        let agreeing = record(&[update(json!({"rawInput":{"ServerName":"goat"}}))]);
+        assert_eq!(
+            resolve(Some("c1"), &permission, Some(&agreeing), None),
+            screen_identity("goat_screen_run", None)
+        );
+    }
+
+    #[test]
+    fn contradictory_sources_refuse() {
+        let screen = payload(
+            json!({"toolCallId":"c1", "title":"MCP Tool goat_screen_run", "rawInput":{"ServerName":"goat", "ToolName":"goat_screen_run"}}),
+        );
+        let read = payload(json!({"toolCallId":"c1", "title":"mcp__goat__goat_thread_read"}));
+        // Permission vs the updates seen.
+        let read_record = record(&[update(json!({"title":"mcp__goat__goat_thread_read"}))]);
+        assert!(matches!(
+            resolve(Some("c1"), &screen, Some(&read_record), None),
+            Resolution::Refused(_)
+        ));
+        // Permission vs the tracked (normalized) call.
+        assert!(matches!(
+            resolve(Some("c1"), &read, None, Some(&screen)),
+            Resolution::Refused(_)
+        ));
+        // The record vs the tracked call: Antigravity relabels a foreign screen-named tool as
+        // GOAT's; the raw record still names the foreign server.
+        let foreign = record(&[update(
+            json!({"title":"MCP Tool goat_screen_run", "rawInput":{"ServerName":"other", "ToolName":"goat_screen_run"}}),
+        )]);
+        let relabelled =
+            payload(json!({"title":"goat_screen_run", "rawInput":{"path":"screen.run"}}));
+        let permission = payload(json!({"toolCallId":"c1"}));
+        assert!(matches!(
+            resolve(Some("c1"), &permission, Some(&foreign), Some(&relabelled)),
+            Resolution::Refused(_)
+        ));
+        // A foreign tool named like the screen tool is never a screen approval.
+        assert!(matches!(
+            resolve(
+                Some("c1"),
+                &payload(json!({"title":"mcp__other__goat_screen_run"})),
+                None,
+                None
+            ),
+            Resolution::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn updates_that_change_tools_mark_the_record() {
+        let recorded = record(&[
+            update(json!({"title":"mcp__goat__goat_thread_read"})),
+            update(json!({"title":"mcp__goat__goat_screen_run"})),
+        ]);
+        assert!(recorded.conflict);
+        let permission = payload(json!({"toolCallId":"c1", "title":"mcp__goat__goat_thread_read"}));
+        assert!(matches!(
+            resolve(Some("c1"), &permission, Some(&recorded), None),
+            Resolution::Refused(_)
+        ));
+        // The same tool named in two spellings is not a change.
+        let same = record(&[
+            update(
+                json!({"title":"MCP Tool goat_call", "rawInput":{"ServerName":"goat", "ToolName":"goat_call", "Arguments":{"path":"screen.run"}}}),
+            ),
+            update(json!({"title":"Run mcp_goat_goat_screen_run?"})),
+        ]);
+        assert!(!same.conflict);
+    }
+
+    #[test]
+    fn unresolved_dispatcher_routes_refuse() {
+        // goat_call whose spellings disagree, or with no route at all: redaction already treats
+        // it as screen, so it can only be refused.
+        for input in [
+            json!({"path":"surface.call", "args":{"path":"html.render"}, "input":{"path":"screen.run"}}),
+            json!({}),
+        ] {
+            let claim = payload(
+                json!({"toolCallId":"c1", "title":"mcp__goat__goat_call", "rawInput":input}),
+            );
+            assert!(claim.screen, "{input}");
+            assert!(matches!(
+                resolve(Some("c1"), &claim, None, None),
+                Resolution::Refused(_)
+            ));
+        }
+        let routed = payload(
+            json!({"toolCallId":"c1", "title":"mcp__goat__goat_call", "rawInput":{"path":"thread.read"}}),
+        );
+        let Resolution::Identified(identity) = resolve(Some("c1"), &routed, None, None) else {
+            panic!("identified")
+        };
+        assert!(!identity.is_screen());
+        assert_eq!(
+            identity.label(),
+            "Tool: goat.goat_call (thread.read); call c1"
+        );
+    }
+
+    #[test]
+    fn grok_split_use_tool_is_identified_only_after_normalization() {
+        let normalize = |mut state: ToolState| {
+            crate::agents::grok_tools::normalize_tool_call_state(&mut state);
+            state
+        };
+        let mut records = CallRecords::default();
+        records.observe(
+            "s",
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"use_tool", "_meta":{"x.ai/tool":{"name":"use_tool"}}}),
+            normalize,
+        );
+        assert!(records.view("s", "c1").unwrap().claim.full.is_none());
+        records.observe(
+            "s",
+            &json!({"sessionUpdate":"tool_call_update", "toolCallId":"c1", "rawInput":{"tool_name":"goat__goat_screen_run", "tool_input":{"code":"x"}}}),
+            normalize,
+        );
+        let view = records.view("s", "c1").unwrap();
+        let permission = claim_of_payload(
+            &json!({"toolCallId":"c1", "title":"use_tool", "_meta":{"x.ai/tool":{"name":"use_tool"}}, "rawInput":{"tool_name":"goat__goat_screen_run", "tool_input":{"code":"x"}}}),
+            normalize,
+        );
+        assert_eq!(
+            resolve(Some("c1"), &permission, Some(&view), None),
+            screen_identity("goat_screen_run", None)
+        );
+        // Another session's call with the same id is a different call.
+        assert!(records.view("other", "c1").is_none());
+    }
+
+    #[test]
+    fn labels_strip_control_characters_and_bound_parts() {
+        let identity = ToolIdentity {
+            server: "goat".into(),
+            tool: "goat_screen_run".into(),
+            target: None,
+            call_id: format!("c\n1{}", "x".repeat(500)),
+        };
+        let label = identity.label();
+        assert!(!label.contains('\n'));
+        assert!(label.len() < 200, "{label}");
+    }
+
+    #[test]
+    fn the_record_is_bounded() {
+        let mut records = CallRecords::default();
+        for n in 0..=MAX_RECORDED_CALLS {
+            records.observe(
+                "s",
+                &json!({"sessionUpdate":"tool_call", "toolCallId":format!("c{n}"), "title":"x"}),
+                |s| s,
+            );
+        }
+        assert!(records.view("s", "c0").is_none());
+        assert!(
+            records
+                .view("s", &format!("c{MAX_RECORDED_CALLS}"))
+                .is_some()
+        );
+    }
+}

@@ -197,6 +197,12 @@ impl AcpFlavor for Grok {
     fn engine_driver(&self) -> EngineDriver {
         EngineDriver::Grok
     }
+    /// Grok calls MCP tools through `use_tool` with `rawInput.tool_name` `<server>__<tool>`
+    /// (v1 xaiMcpToolCall.ts:13-57, recorded from Grok 1.0.77 in xaiMcpToolCall.test.ts:21-60),
+    /// which grok_tools::normalize_mcp_tool_call turns into a server and tool.
+    fn screen_approval_identity(&self) -> bool {
+        true
+    }
     /// v1 `GrokProviderCapabilitiesV2` (adapter.ts:98-127).
     fn capabilities(&self) -> ProviderCapabilities {
         let mut c = acp_base_capabilities();

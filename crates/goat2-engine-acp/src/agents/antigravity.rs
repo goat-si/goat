@@ -343,6 +343,12 @@ impl AcpFlavor for Antigravity {
     fn engine_driver(&self) -> EngineDriver {
         EngineDriver::Antigravity
     }
+    /// Antigravity names GOAT tools in its approvals as `Run mcp_goat_<tool>?` or `MCP Tool <tool>`
+    /// with `rawInput.ServerName/ToolName` (v1 AntigravityAcpSupport.ts:213-233, here
+    /// antigravity_protocol::is_goat_mcp_request), both read by crate::mcp_tool::mcp_call.
+    fn screen_approval_identity(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> ProviderCapabilities {
         let mut c = acp_base_capabilities();
         c.sessions.supports_model_switch_in_session = true;

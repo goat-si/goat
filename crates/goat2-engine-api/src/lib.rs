@@ -594,6 +594,14 @@ pub trait EngineFactory: Send + Sync + 'static {
     /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
     /// whether to call [EngineSession::set_config] from them.
     fn capabilities(&self) -> ProviderCapabilities;
+    /// Every approval this driver raises either names its target tool (server, tool, call id)
+    /// from sources the driver checked against each other, or is refused; so the host may let its
+    /// sessions run screen cells. Default false (P2-B, docs/gaps/acp-screen-identity.md).
+    /// A factory that serves several agents must answer for the agent it starts (the ACP registry
+    /// factory is built per agent flavor). Read once per start: a running session keeps its token.
+    fn screen_approval_identity(&self) -> bool {
+        false
+    }
     /// Install, version, sign-in state and models, without starting a session. The host probes
     /// every registered provider through this, without knowing the driver crate.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
