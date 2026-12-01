@@ -38,7 +38,7 @@ import { expectingPen } from "../hubNodes/PenManagedRoutes.ts";
 import { parseLinkTarget } from "../linkedHosts/LinkedHosts.ts";
 import { SshRemoteDispatch } from "../sshRemote/SshRemoteDispatch.ts";
 import { HubProxyNodes, routeKey, type HubProxyNode, type HubProxyRoute } from "./HubProxyNodes.ts";
-import { makePenEnrollmentTracker } from "./penEnrollmentTracker.ts";
+import { makePenEnrollmentTracker, type PenEnrollmentUpstream } from "./penEnrollmentTracker.ts";
 import { makeSnapshotBuffer } from "./snapshotBuffer.ts";
 
 export class HubProxyError extends Data.TaggedError("HubProxyError")<{
@@ -240,7 +240,10 @@ export const make = Effect.gen(function* () {
   const sessionStore = yield* Effect.serviceOption(SessionStore.SessionStore);
   const layerScope = yield* Effect.scope;
   const states = new Map<string, NodeState>();
-  let cleanupTrackedPenEnrollments: (nodeId: string) => Effect.Effect<void> = () => Effect.void;
+  let cleanupTrackedPenEnrollments: (
+    nodeId: string,
+    overrideUpstream?: PenEnrollmentUpstream,
+  ) => Effect.Effect<void> = () => Effect.void;
 
   const stateFor = Effect.fn("HubProxySessions.stateFor")(function* (nodeId: string) {
     const existing = states.get(nodeId);
@@ -264,7 +267,23 @@ export const make = Effect.gen(function* () {
     return created;
   });
 
-  const revoke = Effect.fn("HubProxySessions.revoke")(function* (state: NodeState) {
+  const firstCachedUpstream = (state: NodeState): PenEnrollmentUpstream | undefined => {
+    if (!state.enrollmentRejected) {
+      for (const session of state.linkedSessions.values()) {
+        return { httpBaseUrl: session.httpBaseUrl, token: session.token };
+      }
+    }
+    for (const session of state.sessions.values()) {
+      return { httpBaseUrl: session.httpBaseUrl, token: session.token };
+    }
+    return undefined;
+  };
+
+  const revoke = Effect.fn("HubProxySessions.revoke")(function* (
+    state: NodeState,
+    outgoingUpstream?: PenEnrollmentUpstream,
+  ) {
+    const fallbackUpstream = outgoingUpstream ?? firstCachedUpstream(state);
     const previous = state.revoked;
     state.generation += 1;
     state.revoked = yield* Deferred.make<void>();
@@ -272,7 +291,7 @@ export const make = Effect.gen(function* () {
     state.linkedSessions.clear();
     state.linkedSessionsByRequested.clear();
     state.snapshot = undefined;
-    yield* cleanupTrackedPenEnrollments(state.nodeId);
+    yield* cleanupTrackedPenEnrollments(state.nodeId, fallbackUpstream);
     yield* Deferred.succeed(previous, undefined);
   });
 
@@ -711,6 +730,15 @@ export const make = Effect.gen(function* () {
         };
         const encoded = yield* encodeEnrollment(record).pipe(Effect.mapError(unreachable));
         yield* checkAdmission(input.nodeId, state, key, generation);
+        const previousEnrollment = yield* readEnrollment(input.nodeId).pipe(
+          Effect.orElseSucceed(() => Option.none<Enrollment>()),
+        );
+        const previousUpstream = Option.isSome(previousEnrollment)
+          ? {
+              httpBaseUrl: `${previousEnrollment.value.baseUrl.replace(/\/+$/u, "")}/`,
+              token: previousEnrollment.value.token,
+            }
+          : undefined;
         yield* secrets
           .set(enrollmentSecretName(input.nodeId), new TextEncoder().encode(encoded))
           .pipe(
@@ -728,7 +756,7 @@ export const make = Effect.gen(function* () {
           ),
         );
         // Sockets opened under a previous enrollment end with it.
-        yield* revoke(state);
+        yield* revoke(state, previousUpstream);
         state.enrollmentRejected = false;
         return { scopes };
       }).pipe(state.lock.withPermit);
@@ -739,6 +767,12 @@ export const make = Effect.gen(function* () {
       const state = yield* stateFor(nodeId);
       return yield* Effect.gen(function* () {
         const existing = yield* readEnrollment(nodeId);
+        const outgoingUpstream = Option.isSome(existing)
+          ? {
+              httpBaseUrl: `${existing.value.baseUrl.replace(/\/+$/u, "")}/`,
+              token: existing.value.token,
+            }
+          : undefined;
         yield* secrets.remove(enrollmentSecretName(nodeId)).pipe(
           Effect.mapError(
             () =>
@@ -748,7 +782,7 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
-        yield* revoke(state);
+        yield* revoke(state, outgoingUpstream);
         return Option.isSome(existing);
       }).pipe(state.lock.withPermit);
     });
@@ -843,7 +877,8 @@ export const make = Effect.gen(function* () {
         }),
     ).pipe(Effect.asVoid);
 
-  const penEnrollmentTracker = makePenEnrollmentTracker({
+  const penEnrollmentTracker = yield* makePenEnrollmentTracker({
+    secrets,
     sessionStore,
     layerScope,
     upstreamTimeout: UPSTREAM_TIMEOUT,

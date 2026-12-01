@@ -20,6 +20,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpRouter } from "effect/http";
 
@@ -49,6 +50,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as HubProxyHttp from "./http.ts";
 import { HubProxyNodes } from "./HubProxyNodes.ts";
 import * as HubProxySessions from "./HubProxySessions.ts";
+import { PEN_ENROLLMENTS_SECRET_NAME } from "./penEnrollmentTracker.ts";
 import {
   authLayer,
   makeNodes,
@@ -95,6 +97,143 @@ const daemonMac = (key: Uint8Array, nd: Buffer, ng: Buffer, json: string) =>
     .update(json, "latin1")
     .digest()
     .toString("base64url");
+
+const startLinkedPenNode = Effect.fnUntraced(function* (prefix: string) {
+  const mainDeferred = yield* Deferred.make<NodeHttp.Server>();
+  let nodePort = 0;
+  const stateChanges = yield* Queue.unbounded<void>();
+  const clientsChanges = yield* Queue.unbounded<void>();
+  const published = yield* PubSub.sliding<PenMembershipView>({ capacity: 1, replay: 1 });
+  const ready: PenMembershipView = {
+    kind: "ready",
+    selfName: "node-1",
+    snapshot: {
+      gen: 1,
+      mesh: PIN.meshId,
+      self: SELF_ID,
+      members: [{ nodeId: SELF_ID, noisePub: SERVER_NOISE_PUB, name: "node-1", online: true }],
+      revoked: [],
+      relays: [{ url: "https://relay.example.com/", uplink: "up" }],
+    },
+  };
+  yield* PubSub.publish(published, ready);
+
+  let penPort = 0;
+  let penKey: Uint8Array = new Uint8Array(32);
+  const nodeConfig = ServerConfig.layerTest(process.cwd(), { prefix });
+  const nodeServices = Layer.mergeAll(
+    PenSessions.layer,
+    Layer.succeed(MainHttpServer, { server: mainDeferred }),
+    Layer.succeed(PenMembershipWatch, {
+      current: Effect.succeed(ready),
+      changes: Stream.fromPubSub(published),
+      marks: Effect.succeed({ closed: 0, left: 0 }),
+    }),
+    Layer.succeed(PenRegistrar, {
+      register: (input) =>
+        Effect.gen(function* () {
+          penPort = input.port;
+          penKey = input.key;
+          return {
+            id: `${prefix}reg`,
+            lost: yield* Deferred.make<void>(),
+            setClients: () => Effect.void,
+            setInvite: () => Effect.void,
+            cancelInvite: () => Effect.void,
+          };
+        }),
+    }),
+  ).pipe(
+    Layer.provideMerge(EnvironmentAuth.layer),
+    Layer.provideMerge(PenEnablement.layer),
+    Layer.provideMerge(SessionStore.layer),
+    Layer.provideMerge(ServerSecretStore.layer),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provideMerge(
+      Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(EnvironmentId.make(`${prefix}env`)),
+      }),
+    ),
+    Layer.provideMerge(nodeConfig),
+  );
+  const nodePhoneLayer = Layer.effect(
+    PenPhoneRuntime.PenPhoneRuntime,
+    PenPhoneRuntime.make({
+      penExecutable: Effect.succeed(TEST_EXE),
+      stateDir: TEST_STATE_DIR,
+      probe: safeProbe,
+      onStateChanged: Queue.offer(stateChanges, undefined).pipe(Effect.asVoid),
+      onClientsChanged: Queue.offer(clientsChanges, undefined).pipe(Effect.asVoid),
+    }),
+  );
+  const nodeBuilt = yield* Layer.build(
+    HttpRouter.serve(Layer.mergeAll(layerPenRouteGate, layerPenPhoneRoutes), {
+      disableListenLog: true,
+      disableLogger: true,
+    }).pipe(
+      Layer.provideMerge(nodePhoneLayer.pipe(Layer.provideMerge(nodeServices))),
+      Layer.provideMerge(
+        NodeHttpServer.layer(
+          () => {
+            const server = createGuardedHttpServer();
+            server.once("listening", () => {
+              const addr = server.address();
+              nodePort = typeof addr === "object" && addr !== null ? addr.port : 0;
+              Deferred.doneUnsafe(mainDeferred, Effect.succeed(server));
+            });
+            return server;
+          },
+          { port: 0, host: "127.0.0.1" },
+        ),
+      ),
+    ),
+  );
+  yield* Deferred.await(mainDeferred);
+  yield* Queue.take(stateChanges);
+
+  const nodeAuth = nodeBuilt.mapUnsafe.get(
+    EnvironmentAuth.EnvironmentAuth.key,
+  ) as EnvironmentAuth.EnvironmentAuth["Service"];
+  const nodeSessionStore = nodeBuilt.mapUnsafe.get(
+    SessionStore.SessionStore.key,
+  ) as SessionStore.SessionStore["Service"];
+  const nodePhone = nodeBuilt.mapUnsafe.get(
+    PenPhoneRuntime.PenPhoneRuntime.key,
+  ) as PenPhoneRuntime.PenPhoneRuntime["Service"];
+
+  const requestPenSession = (deviceId: string, noisePub: string) =>
+    Effect.gen(function* () {
+      const conn = yield* dial(penPort);
+      const { nd, line } = hello();
+      conn.socket.write(line);
+      const [ngText] = (yield* conn.line()).split(" ");
+      const ng = Buffer.from(ngText ?? "", "base64url");
+      const proofJson = JSON.stringify({
+        v: 1,
+        mesh: PIN.meshId,
+        self: SELF_ID,
+        client: { id: deviceId, noisePub },
+        stream: "goat",
+      });
+      conn.socket.write(
+        proofJson +
+          " " +
+          daemonMac(penKey, nd, ng, proofJson) +
+          "\n" +
+          rawHttp("POST", "/api/pen/client/session"),
+      );
+      return yield* rawResponse(conn);
+    });
+
+  return {
+    nodeBaseUrl: `http://127.0.0.1:${nodePort}`,
+    nodeAuth,
+    nodeSessionStore,
+    nodePhone,
+    clientsChanges,
+    requestPenSession,
+  };
+});
 
 it.effect(
   "forwards POST api/pen/clients/enroll for person hub:proxy + orchestration:read sessions, refuses outside_client, and caps body at 4 KiB",
@@ -165,111 +304,14 @@ it.effect(
   "enrolling through HubProxy for a read-only linked enrollment grants ONLY orchestration:read and proxied_person on the node",
   () =>
     Effect.gen(function* () {
-      // Spin up a real node running PenPhoneRuntime + PenHttp.
-      const mainDeferred = yield* Deferred.make<NodeHttp.Server>();
-      let nodePort = 0;
-      const stateChanges = yield* Queue.unbounded<void>();
-      const published = yield* PubSub.sliding<PenMembershipView>({ capacity: 1, replay: 1 });
-      const ready: PenMembershipView = {
-        kind: "ready",
-        selfName: "node-1",
-        snapshot: {
-          gen: 1,
-          mesh: PIN.meshId,
-          self: SELF_ID,
-          members: [{ nodeId: SELF_ID, noisePub: SERVER_NOISE_PUB, name: "node-1", online: true }],
-          revoked: [],
-          relays: [{ url: "https://relay.example.com/", uplink: "up" }],
-        },
-      };
-      yield* PubSub.publish(published, ready);
-
-      let penPort = 0;
-      let penKey: Uint8Array = new Uint8Array(32);
-      const nodeConfig = ServerConfig.layerTest(process.cwd(), { prefix: "goat-linked-node-" });
-      const nodeServices = Layer.mergeAll(
-        PenSessions.layer,
-        Layer.succeed(MainHttpServer, { server: mainDeferred }),
-        Layer.succeed(PenMembershipWatch, {
-          current: Effect.succeed(ready),
-          changes: Stream.fromPubSub(published),
-          marks: Effect.succeed({ closed: 0, left: 0 }),
-        }),
-        Layer.succeed(PenRegistrar, {
-          register: (input) =>
-            Effect.gen(function* () {
-              penPort = input.port;
-              penKey = input.key;
-              return {
-                id: "linkedreg1",
-                lost: yield* Deferred.make<void>(),
-                setClients: () => Effect.void,
-                setInvite: () => Effect.void,
-                cancelInvite: () => Effect.void,
-              };
-            }),
-        }),
-      ).pipe(
-        Layer.provideMerge(EnvironmentAuth.layer),
-        Layer.provideMerge(PenEnablement.layer),
-        Layer.provideMerge(SessionStore.layer),
-        Layer.provideMerge(ServerSecretStore.layer),
-        Layer.provideMerge(SqlitePersistence.layerMemory),
-        Layer.provideMerge(
-          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-            getEnvironmentId: Effect.succeed(EnvironmentId.make("linked-node-env")),
-          }),
-        ),
-        Layer.provideMerge(nodeConfig),
-      );
-      const nodePhoneLayer = Layer.effect(
-        PenPhoneRuntime.PenPhoneRuntime,
-        PenPhoneRuntime.make({
-          penExecutable: Effect.succeed(TEST_EXE),
-          stateDir: TEST_STATE_DIR,
-          probe: safeProbe,
-          onStateChanged: Queue.offer(stateChanges, undefined).pipe(Effect.asVoid),
-        }),
-      );
-      const nodeFullLayer = nodePhoneLayer.pipe(Layer.provideMerge(nodeServices));
-      const nodeBuilt = yield* Layer.build(
-        HttpRouter.serve(Layer.mergeAll(layerPenRouteGate, layerPenPhoneRoutes), {
-          disableListenLog: true,
-          disableLogger: true,
-        }).pipe(
-          Layer.provideMerge(nodeFullLayer),
-          Layer.provideMerge(
-            NodeHttpServer.layer(
-              () => {
-                const server = createGuardedHttpServer();
-                server.once("listening", () => {
-                  const addr = server.address();
-                  nodePort = typeof addr === "object" && addr !== null ? addr.port : 0;
-                  Deferred.doneUnsafe(mainDeferred, Effect.succeed(server));
-                });
-                return server;
-              },
-              { port: 0, host: "127.0.0.1" },
-            ),
-          ),
-        ),
-      );
-      yield* Deferred.await(mainDeferred);
-      yield* Queue.take(stateChanges);
-
-      const nodeAuth = nodeBuilt.mapUnsafe.get(
-        EnvironmentAuth.EnvironmentAuth.key,
-      ) as EnvironmentAuth.EnvironmentAuth["Service"];
-      const nodeSessionStore = nodeBuilt.mapUnsafe.get(
-        SessionStore.SessionStore.key,
-      ) as SessionStore.SessionStore["Service"];
+      const { nodeBaseUrl, nodeAuth, nodeSessionStore, requestPenSession } =
+        yield* startLinkedPenNode("goat-linked-node-");
 
       // Node gave the Hub a broad linked token, but the hub's enrollment only lists readScopes
       // (and we also test a read-only hub client calling through a broader enrollment).
       const nodeLinkedToken = yield* nodeAuth.issueSession({
         scopes: [...AuthStandardClientScopes],
       });
-      const nodeBaseUrl = `http://127.0.0.1:${nodePort}`;
 
       const nodes = yield* makeNodes({
         ...sshNode,
@@ -330,26 +372,7 @@ it.effect(
       const enrolled = JSON.parse(enrollRes.text) as { deviceId: string };
 
       // Connect directly to the node's Pen listener as that phone and mint a session.
-      const conn = yield* dial(penPort);
-      const { nd, line } = hello();
-      conn.socket.write(line);
-      const [ngText] = (yield* conn.line()).split(" ");
-      const ng = Buffer.from(ngText ?? "", "base64url");
-      const proofJson = JSON.stringify({
-        v: 1,
-        mesh: PIN.meshId,
-        self: SELF_ID,
-        client: { id: enrolled.deviceId, noisePub: phoneNoisePub },
-        stream: "goat",
-      });
-      conn.socket.write(
-        proofJson +
-          " " +
-          daemonMac(penKey, nd, ng, proofJson) +
-          "\n" +
-          rawHttp("POST", "/api/pen/client/session"),
-      );
-      const sessionRes = yield* rawResponse(conn);
+      const sessionRes = yield* requestPenSession(enrolled.deviceId, phoneNoisePub);
       expect(sessionRes.status).toBe(200);
       const issued = JSON.parse(sessionRes.body) as { token: string; scopes: Array<string> };
       expect(issued.scopes).toEqual(["orchestration:read"]);
@@ -405,110 +428,14 @@ it.effect(
   "revoking a Hub session automatically revokes hub-enrolled phone clients on the node while forbidding hubs from deleting directly enrolled devices",
   () =>
     Effect.gen(function* () {
-      const mainDeferred = yield* Deferred.make<NodeHttp.Server>();
-      let nodePort = 0;
-      const stateChanges = yield* Queue.unbounded<void>();
-      const clientsChanges = yield* Queue.unbounded<void>();
-      const published = yield* PubSub.sliding<PenMembershipView>({ capacity: 1, replay: 1 });
-      const ready: PenMembershipView = {
-        kind: "ready",
-        selfName: "node-1",
-        snapshot: {
-          gen: 1,
-          mesh: PIN.meshId,
-          self: SELF_ID,
-          members: [{ nodeId: SELF_ID, noisePub: SERVER_NOISE_PUB, name: "node-1", online: true }],
-          revoked: [],
-          relays: [{ url: "https://relay.example.com/", uplink: "up" }],
-        },
-      };
-      yield* PubSub.publish(published, ready);
-
-      let penPort = 0;
-      let penKey: Uint8Array = new Uint8Array(32);
-      const nodeConfig = ServerConfig.layerTest(process.cwd(), { prefix: "goat-revoke-node-" });
-      const nodeServices = Layer.mergeAll(
-        PenSessions.layer,
-        Layer.succeed(MainHttpServer, { server: mainDeferred }),
-        Layer.succeed(PenMembershipWatch, {
-          current: Effect.succeed(ready),
-          changes: Stream.fromPubSub(published),
-          marks: Effect.succeed({ closed: 0, left: 0 }),
-        }),
-        Layer.succeed(PenRegistrar, {
-          register: (input) =>
-            Effect.gen(function* () {
-              penPort = input.port;
-              penKey = input.key;
-              return {
-                id: "revokereg1",
-                lost: yield* Deferred.make<void>(),
-                setClients: () => Effect.void,
-                setInvite: () => Effect.void,
-                cancelInvite: () => Effect.void,
-              };
-            }),
-        }),
-      ).pipe(
-        Layer.provideMerge(EnvironmentAuth.layer),
-        Layer.provideMerge(PenEnablement.layer),
-        Layer.provideMerge(SessionStore.layer),
-        Layer.provideMerge(ServerSecretStore.layer),
-        Layer.provideMerge(SqlitePersistence.layerMemory),
-        Layer.provideMerge(
-          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-            getEnvironmentId: Effect.succeed(EnvironmentId.make("revoke-node-env")),
-          }),
-        ),
-        Layer.provideMerge(nodeConfig),
-      );
-      const nodePhoneLayer = Layer.effect(
-        PenPhoneRuntime.PenPhoneRuntime,
-        PenPhoneRuntime.make({
-          penExecutable: Effect.succeed(TEST_EXE),
-          stateDir: TEST_STATE_DIR,
-          probe: safeProbe,
-          onStateChanged: Queue.offer(stateChanges, undefined).pipe(Effect.asVoid),
-          onClientsChanged: Queue.offer(clientsChanges, undefined).pipe(Effect.asVoid),
-        }),
-      );
-      const nodeFullLayer = nodePhoneLayer.pipe(Layer.provideMerge(nodeServices));
-      const nodeBuilt = yield* Layer.build(
-        HttpRouter.serve(Layer.mergeAll(layerPenRouteGate, layerPenPhoneRoutes), {
-          disableListenLog: true,
-          disableLogger: true,
-        }).pipe(
-          Layer.provideMerge(nodeFullLayer),
-          Layer.provideMerge(
-            NodeHttpServer.layer(
-              () => {
-                const server = createGuardedHttpServer();
-                server.once("listening", () => {
-                  const addr = server.address();
-                  nodePort = typeof addr === "object" && addr !== null ? addr.port : 0;
-                  Deferred.doneUnsafe(mainDeferred, Effect.succeed(server));
-                });
-                return server;
-              },
-              { port: 0, host: "127.0.0.1" },
-            ),
-          ),
-        ),
-      );
-      yield* Deferred.await(mainDeferred);
-      yield* Queue.take(stateChanges);
-
-      const nodeAuth = nodeBuilt.mapUnsafe.get(
-        EnvironmentAuth.EnvironmentAuth.key,
-      ) as EnvironmentAuth.EnvironmentAuth["Service"];
-      const nodeSessionStore = nodeBuilt.mapUnsafe.get(
-        SessionStore.SessionStore.key,
-      ) as SessionStore.SessionStore["Service"];
-      const nodePhone = nodeBuilt.mapUnsafe.get(
-        PenPhoneRuntime.PenPhoneRuntime.key,
-      ) as PenPhoneRuntime.PenPhoneRuntime["Service"];
-
-      const nodeBaseUrl = `http://127.0.0.1:${nodePort}`;
+      const {
+        nodeBaseUrl,
+        nodeAuth,
+        nodeSessionStore,
+        nodePhone,
+        clientsChanges,
+        requestPenSession,
+      } = yield* startLinkedPenNode("goat-revoke-node-");
 
       // Directly enroll a person phone on the node (NOT enrolled by the hub).
       const directAdmin = yield* nodeAuth.issueSession({
@@ -619,30 +546,6 @@ it.effect(
       yield* Queue.take(clientsChanges);
       const enrolled = JSON.parse(enrollRes.text) as { deviceId: string };
 
-      const requestPenSession = (deviceId: string, noisePub: string) =>
-        Effect.gen(function* () {
-          const conn = yield* dial(penPort);
-          const { nd, line } = hello();
-          conn.socket.write(line);
-          const [ngText] = (yield* conn.line()).split(" ");
-          const ng = Buffer.from(ngText ?? "", "base64url");
-          const proofJson = JSON.stringify({
-            v: 1,
-            mesh: PIN.meshId,
-            self: SELF_ID,
-            client: { id: deviceId, noisePub },
-            stream: "goat",
-          });
-          conn.socket.write(
-            proofJson +
-              " " +
-              daemonMac(penKey, nd, ng, proofJson) +
-              "\n" +
-              rawHttp("POST", "/api/pen/client/session"),
-          );
-          return yield* rawResponse(conn);
-        });
-
       // Phone authenticates directly on the node over Pen -> 200.
       const sessionBeforeRevoke = yield* requestPenSession(enrolled.deviceId, phoneNoisePub);
       expect(sessionBeforeRevoke.status).toBe(200);
@@ -678,4 +581,205 @@ it.effect(
       const directSession = yield* requestPenSession(directPhone.deviceId, directPhoneNoisePub);
       expect(directSession.status).toBe(200);
     }).pipe(Effect.scoped, Effect.provide(authLayer)),
+);
+
+it.effect(
+  "replays persisted Pen enrollments across a Hub restart so revoking the Hub session still deletes the phone on the node",
+  () =>
+    Effect.gen(function* () {
+      const node = yield* startLinkedPenNode("goat-restart-node-");
+      const nodeLinkedToken = yield* node.nodeAuth.issueSession({
+        scopes: [...HUB_PROXY_NODE_SCOPE_CEILING],
+      });
+
+      const nodes = yield* makeNodes({
+        ...sshNode,
+        routes: [{ kind: "linked", baseUrl: node.nodeBaseUrl }],
+      });
+      const secrets = makeSecrets();
+      const enrollmentCleared = yield* Queue.unbounded<void>();
+      const trackedSecrets = {
+        ...secrets.service,
+        remove: (name: string) =>
+          secrets.service
+            .remove(name)
+            .pipe(
+              Effect.tap(() =>
+                name === PEN_ENROLLMENTS_SECRET_NAME
+                  ? Queue.offer(enrollmentCleared, undefined)
+                  : Effect.void,
+              ),
+            ),
+      };
+      yield* secrets.service.set(
+        HubProxySessions.enrollmentSecretName("node-1"),
+        new TextEncoder().encode(
+          yield* encodeEnrollmentFixture({
+            version: 1,
+            nodeId: "node-1",
+            baseUrl: node.nodeBaseUrl,
+            token: nodeLinkedToken.token,
+            scopes: HUB_PROXY_NODE_SCOPE_CEILING,
+            expiresAt: null,
+          }),
+        ),
+      );
+
+      const hubAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const hubSessionStore = yield* SessionStore.SessionStore;
+      yield* hubAuth.setCloudLinkTrust("test-account");
+
+      // Hub instance #1: enroll phone through HubProxy.
+      const firstHubScope = yield* Scope.make();
+      const firstSessions = yield* makeSessions(
+        nodes.service,
+        makeSsh(`${node.nodeBaseUrl}/`).service,
+        trackedSecrets,
+      ).pipe(Effect.provideService(Scope.Scope, firstHubScope));
+      yield* nodes.subscribed;
+      const hubBaseUrl = yield* serve(HubProxyHttp.layer).pipe(
+        Effect.provideService(HubProxyNodes, nodes.service),
+        Effect.provideService(HubProxySessions.HubProxySessions, firstSessions),
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(Scope.Scope, firstHubScope),
+      );
+
+      const hubSession = yield* hubAuth.issueSession({
+        scopes: ["hub:proxy", ...AuthStandardClientScopes],
+      });
+      const phoneNoisePub = encodeKey32(NodeCrypto.randomBytes(32));
+      const enrollRes = yield* Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        const res = yield* client.execute(
+          HttpClientRequest.post(`${hubBaseUrl}hub/nodes/node-1/api/pen/clients/enroll`).pipe(
+            HttpClientRequest.setHeaders({
+              authorization: `Bearer ${hubSession.token}`,
+              "content-type": "application/json",
+            }),
+            HttpClientRequest.bodyText(
+              JSON.stringify({ noisePub: phoneNoisePub, label: "Restarted Hub Phone" }),
+              "application/json",
+            ),
+          ),
+        );
+        return { status: res.status, text: yield* res.text };
+      }).pipe(Effect.provide(FetchHttpClient.layer));
+      expect(enrollRes.status).toBe(200);
+      yield* Queue.take(node.clientsChanges);
+      const enrolled = JSON.parse(enrollRes.text) as { deviceId: string };
+      expect(secrets.values.has(PEN_ENROLLMENTS_SECRET_NAME)).toBe(true);
+      expect((yield* node.requestPenSession(enrolled.deviceId, phoneNoisePub)).status).toBe(200);
+
+      // Simulate Hub process shutdown & restart with the same ServerSecretStore + SessionStore.
+      yield* Scope.close(firstHubScope, Exit.void);
+      const restartedNodes = yield* makeNodes({
+        ...sshNode,
+        routes: [{ kind: "linked", baseUrl: node.nodeBaseUrl }],
+      });
+      yield* makeSessions(
+        restartedNodes.service,
+        makeSsh(`${node.nodeBaseUrl}/`).service,
+        trackedSecrets,
+      );
+      yield* restartedNodes.subscribed;
+
+      // Revoking the Hub session on the restarted Hub immediately sends DELETE to the node.
+      expect(yield* hubSessionStore.revoke(hubSession.sessionId)).toBe(true);
+      yield* Queue.take(node.clientsChanges);
+      yield* Queue.take(enrollmentCleared);
+
+      expect(yield* node.nodePhone.listClients()).toEqual([]);
+      expect((yield* node.requestPenSession(enrolled.deviceId, phoneNoisePub)).status).toBe(403);
+      expect(secrets.values.has(PEN_ENROLLMENTS_SECRET_NAME)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(authLayer)),
+);
+
+it.effect("unenrolling a linked node sends DELETE to revoke hub-enrolled phones on the node", () =>
+  Effect.gen(function* () {
+    const node = yield* startLinkedPenNode("goat-unenroll-node-");
+    const nodeLinkedToken = yield* node.nodeAuth.issueSession({
+      scopes: [...HUB_PROXY_NODE_SCOPE_CEILING],
+    });
+
+    const nodes = yield* makeNodes({
+      ...sshNode,
+      routes: [{ kind: "linked", baseUrl: node.nodeBaseUrl }],
+    });
+    const secrets = makeSecrets();
+    const enrollmentCleared = yield* Queue.unbounded<void>();
+    const trackedSecrets = {
+      ...secrets.service,
+      remove: (name: string) =>
+        secrets.service
+          .remove(name)
+          .pipe(
+            Effect.tap(() =>
+              name === PEN_ENROLLMENTS_SECRET_NAME
+                ? Queue.offer(enrollmentCleared, undefined)
+                : Effect.void,
+            ),
+          ),
+    };
+    yield* secrets.service.set(
+      HubProxySessions.enrollmentSecretName("node-1"),
+      new TextEncoder().encode(
+        yield* encodeEnrollmentFixture({
+          version: 1,
+          nodeId: "node-1",
+          baseUrl: node.nodeBaseUrl,
+          token: nodeLinkedToken.token,
+          scopes: HUB_PROXY_NODE_SCOPE_CEILING,
+          expiresAt: null,
+        }),
+      ),
+    );
+    const sessions = yield* makeSessions(
+      nodes.service,
+      makeSsh(`${node.nodeBaseUrl}/`).service,
+      trackedSecrets,
+    );
+    yield* nodes.subscribed;
+
+    const hubAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    yield* hubAuth.setCloudLinkTrust("test-account");
+    const hubBaseUrl = yield* serve(HubProxyHttp.layer).pipe(
+      Effect.provideService(HubProxyNodes, nodes.service),
+      Effect.provideService(HubProxySessions.HubProxySessions, sessions),
+      Effect.provide(FetchHttpClient.layer),
+    );
+
+    const hubSession = yield* hubAuth.issueSession({
+      scopes: ["hub:proxy", ...AuthStandardClientScopes],
+    });
+    const phoneNoisePub = encodeKey32(NodeCrypto.randomBytes(32));
+    const enrollRes = yield* Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient;
+      const res = yield* client.execute(
+        HttpClientRequest.post(`${hubBaseUrl}hub/nodes/node-1/api/pen/clients/enroll`).pipe(
+          HttpClientRequest.setHeaders({
+            authorization: `Bearer ${hubSession.token}`,
+            "content-type": "application/json",
+          }),
+          HttpClientRequest.bodyText(
+            JSON.stringify({ noisePub: phoneNoisePub, label: "Unenroll Phone" }),
+            "application/json",
+          ),
+        ),
+      );
+      return { status: res.status, text: yield* res.text };
+    }).pipe(Effect.provide(FetchHttpClient.layer));
+    expect(enrollRes.status).toBe(200);
+    yield* Queue.take(node.clientsChanges);
+    const enrolled = JSON.parse(enrollRes.text) as { deviceId: string };
+    expect((yield* node.requestPenSession(enrolled.deviceId, phoneNoisePub)).status).toBe(200);
+
+    // Unenrolling the node sends DELETE with the outgoing credential before dropping tracking.
+    expect(yield* sessions.unenroll("node-1")).toBe(true);
+    yield* Queue.take(node.clientsChanges);
+    yield* Queue.take(enrollmentCleared);
+
+    expect(yield* node.nodePhone.listClients()).toEqual([]);
+    expect((yield* node.requestPenSession(enrolled.deviceId, phoneNoisePub)).status).toBe(403);
+    expect(secrets.values.has(PEN_ENROLLMENTS_SECRET_NAME)).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(authLayer)),
 );

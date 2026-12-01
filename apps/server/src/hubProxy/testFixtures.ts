@@ -453,7 +453,7 @@ export const startHub = Effect.fnUntraced(function* <E = never, R = never>(optio
     ...secrets.service,
     get: (name) =>
       Effect.suspend(() => {
-        secretReads += 1;
+        if (name.startsWith("hub-proxy-node-")) secretReads += 1;
         return secrets.service.get(name);
       }),
   });

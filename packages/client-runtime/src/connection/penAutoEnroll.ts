@@ -190,7 +190,7 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
   const penTransport = yield* Effect.serviceOption(PenTransportRegistry);
   const watchers = new Map<EnvironmentId, Fiber.Fiber<void>>();
   const succeeded = new Set<string>();
-  const failedUntilMs = new Map<string, number>();
+  const retryAfterMs = new Map<string, number>();
 
   const handleConfig = Effect.fn("PenAutoEnroll.handleConfig")(function* (
     environmentId: EnvironmentId,
@@ -216,7 +216,7 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
       return;
     }
     const now = yield* Clock.currentTimeMillis;
-    const retryAfter = failedUntilMs.get(key);
+    const retryAfter = retryAfterMs.get(key);
     if (retryAfter !== undefined && now < retryAfter) return;
     const enrolled = yield* enrollEnvironmentOverPen({
       environmentId,
@@ -235,9 +235,13 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
     );
     if (enrolled) {
       succeeded.add(key);
-      failedUntilMs.delete(key);
+      if (penRefused) {
+        retryAfterMs.set(key, (yield* Clock.currentTimeMillis) + PEN_AUTO_ENROLL_RETRY_COOLDOWN_MS);
+      } else {
+        retryAfterMs.delete(key);
+      }
     } else {
-      failedUntilMs.set(key, (yield* Clock.currentTimeMillis) + PEN_AUTO_ENROLL_RETRY_COOLDOWN_MS);
+      retryAfterMs.set(key, (yield* Clock.currentTimeMillis) + PEN_AUTO_ENROLL_RETRY_COOLDOWN_MS);
     }
   });
 

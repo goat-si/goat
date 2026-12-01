@@ -588,4 +588,188 @@ describe("Pen auto-enrollment", () => {
         }).pipe(Effect.provide(envLayer));
       }),
   );
+
+  it.effect(
+    "throttles repeated forced re-enroll attempts to once per 60s when the node keeps refusing the phone key",
+    () =>
+      Effect.gen(function* () {
+        let primaryEnrollCalls = 0;
+        const firstEnrolled = yield* Deferred.make<void>();
+        const forcedReenrolled = yield* Deferred.make<void>();
+        const cooldownVerified = yield* Deferred.make<void>();
+        const allowPostCooldownSnapshot = yield* Deferred.make<void>();
+        const postCooldownReenrolled = yield* Deferred.make<void>();
+
+        const configWithEndpoint = (endpoint: ServerPenClientEndpoint) =>
+          ({
+            environment: {
+              environmentId: ENVIRONMENT_ID,
+              label: "Work Mac",
+              platform: { os: "darwin", arch: "arm64" },
+              capabilities: {},
+            },
+            penClientEndpoint: endpoint,
+          }) as unknown as ServerConfig;
+
+        const probeEndpoint: ServerPenClientEndpoint = {
+          ...ENDPOINT,
+          relays: ["wss://158-180-76-7.sslip.io"],
+        };
+
+        let penRefuseActive = false;
+        let forcedReenrollFinished = false;
+        let sawProbeAfterCooldownCheck = false;
+        const penTransport = makePenTransportRegistry({
+          relaySocketFactory: () => {
+            throw new Error("unused");
+          },
+        });
+        const hubEnvId = EnvironmentId.make("hub-env-cooldown");
+        const hubRouteConnectionId = hubProxyConnectionId(hubEnvId, "node-1");
+        const hubTarget = new HubProxyConnectionTarget({
+          environmentId: ENVIRONMENT_ID,
+          label: "Work Mac",
+          connectionId: hubRouteConnectionId,
+        });
+        const hubProfile = new HubProxyConnectionProfile({
+          connectionId: hubRouteConnectionId,
+          environmentId: ENVIRONMENT_ID,
+          label: "Work Mac",
+          hubEnvironmentId: hubEnvId,
+          hubConnectionId: "hub-conn-cooldown",
+          nodeId: "node-1",
+        });
+
+        const harness = yield* makeHarness([hubTarget], [hubProfile], [], {
+          directEndpoints: [],
+          configEvents: Stream.suspend(() =>
+            !forcedReenrollFinished
+              ? Stream.make({
+                  version: 1 as const,
+                  type: "snapshot" as const,
+                  config: configWithEndpoint(ENDPOINT),
+                })
+              : Stream.concat(
+                  Stream.make(
+                    // Immediate snapshot after forced re-enroll while still refused must be cooled down.
+                    {
+                      version: 1 as const,
+                      type: "snapshot" as const,
+                      config: configWithEndpoint(ENDPOINT),
+                    },
+                    // Distinct probe endpoint proves the previous snapshot finished in FIFO order.
+                    {
+                      version: 1 as const,
+                      type: "snapshot" as const,
+                      config: configWithEndpoint(probeEndpoint),
+                    },
+                  ),
+                  Stream.concat(
+                    Stream.fromEffect(Deferred.await(allowPostCooldownSnapshot)).pipe(
+                      Stream.map(() => ({
+                        version: 1 as const,
+                        type: "snapshot" as const,
+                        config: configWithEndpoint(ENDPOINT),
+                      })),
+                    ),
+                    Stream.never,
+                  ),
+                ),
+          ),
+          prepareRoute: (target) => {
+            if (penRefuseActive && target._tag === "PenConnectionTarget") {
+              penTransport.markAuthRefused(NODE_ID);
+              return new ConnectionBlockedError({
+                reason: "authentication",
+                detail: "Work Mac refused this device's Pen key.",
+                hop: "server",
+                via: "direct",
+                httpStatus: 403,
+              });
+            }
+            return undefined;
+          },
+        });
+
+        const credentials = new Map<string, ConnectionCredential>();
+
+        const httpLayer = layerRemoteHttpClient((async () => {
+          if (forcedReenrollFinished && !sawProbeAfterCooldownCheck) {
+            sawProbeAfterCooldownCheck = true;
+            Deferred.doneUnsafe(cooldownVerified, Exit.void);
+            return new Response("Not Found", { status: 404 });
+          }
+          primaryEnrollCalls += 1;
+          const deviceId = `pen-dev-cd-${primaryEnrollCalls}`;
+          if (primaryEnrollCalls === 1) Deferred.doneUnsafe(firstEnrolled, Exit.void);
+          if (primaryEnrollCalls === 2) {
+            forcedReenrollFinished = true;
+            Deferred.doneUnsafe(forcedReenrolled, Exit.void);
+          }
+          if (primaryEnrollCalls === 3) {
+            penRefuseActive = false;
+            Deferred.doneUnsafe(postCooldownReenrolled, Exit.void);
+          }
+          return new Response(JSON.stringify({ deviceId }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }) as typeof fetch);
+
+        const envLayer = Layer.mergeAll(
+          harness.layer,
+          httpLayer,
+          Layer.succeed(PenTransportRegistry, penTransport),
+          Layer.succeed(ConnectionCredentialStore, {
+            get: (id) => Effect.sync(() => Option.fromUndefinedOr(credentials.get(id))),
+            put: (id, cred) =>
+              Effect.sync(() => {
+                credentials.set(id, cred);
+              }),
+            remove: (id) =>
+              Effect.sync(() => {
+                credentials.delete(id);
+              }),
+          }),
+          Layer.succeed(ClientCapabilities.ClientPresentation, { metadata: { surface: "mobile" } }),
+        );
+
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry;
+          yield* registry.start;
+          const watcher = yield* watchPenAutoEnroll.pipe(Effect.forkScoped);
+
+          // Initial enrollment succeeds.
+          yield* Deferred.await(firstEnrolled);
+          const firstEntry = yield* SubscriptionRef.changes(registry.entries).pipe(
+            Stream.map((entries) => entries.get(ENVIRONMENT_ID)),
+            Stream.filter(
+              (entry): entry is ConnectionCatalogEntry =>
+                entry !== undefined && penEndpointMatchesEntry(entry, ENDPOINT),
+            ),
+            Stream.runHead,
+          );
+          expect(Option.isSome(firstEntry)).toBe(true);
+          expect(primaryEnrollCalls).toBe(1);
+
+          // Node refuses Pen auth persistently -> first forced re-enroll fires immediately.
+          penRefuseActive = true;
+          yield* registry.reconnect(ENVIRONMENT_ID);
+          yield* Deferred.await(forcedReenrolled);
+
+          // After forced re-enroll commits, Pen is still refused -> falls back to HubProxy,
+          // where the immediate snapshot for ENDPOINT is skipped during the 60s cooldown.
+          yield* Deferred.await(cooldownVerified);
+          expect(primaryEnrollCalls).toBe(2);
+
+          // After 60s cooldown elapses, the next snapshot triggers a fresh forced re-enroll.
+          yield* TestClock.adjust("60 seconds");
+          yield* Deferred.succeed(allowPostCooldownSnapshot, undefined);
+          yield* Deferred.await(postCooldownReenrolled);
+          expect(primaryEnrollCalls).toBe(3);
+
+          yield* Fiber.interrupt(watcher);
+        }).pipe(Effect.provide(envLayer));
+      }),
+  );
 });

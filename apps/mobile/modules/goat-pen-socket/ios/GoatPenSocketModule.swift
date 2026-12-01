@@ -27,6 +27,12 @@ public final class GoatPenSocketModule: Module {
       else {
         throw Exception(name: "InvalidUrl", description: "Invalid Pen WebSocket URL: \(url)")
       }
+      if scheme == "ws" {
+        let lowerHost = host.lowercased()
+        guard lowerHost == "127.0.0.1" || lowerHost == "localhost" || lowerHost == "::1" || lowerHost == "[::1]" else {
+          throw Exception(name: "InvalidUrl", description: "Plaintext ws:// is only permitted for loopback hosts: \(url)")
+        }
+      }
       self.connections.open(id: id, url: parsedUrl, secure: scheme == "wss") { [weak self = self] event, payload in
         self?.sendEvent(event, payload)
       }
