@@ -1,0 +1,98 @@
+//! Thin local `goat2` CLI for controlling a running `goat2-host` over its verified WebSocket API.
+//!
+//! Exit codes:
+//! - [`EXIT_OK`] (`0`): read or mutation applied.
+//! - [`EXIT_ERROR`] (`1`): error, refusal, usage failure, or host unavailable.
+//! - [`EXIT_NEEDS_APPROVAL`] (`2`): host requires human approval before continuing.
+
+pub mod args;
+pub mod client;
+pub mod output;
+
+#[cfg(test)]
+mod tests;
+
+/// Read or mutation succeeded.
+pub const EXIT_OK: i32 = 0;
+/// Error, refusal, usage failure, or host not running.
+pub const EXIT_ERROR: i32 = 1;
+/// Action requires human approval.
+pub const EXIT_NEEDS_APPROVAL: i32 = 2;
+
+/// Structured outcome of a CLI invocation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CliOutcome {
+    /// Command succeeded with a structured, redacted payload.
+    Applied(serde_json::Value),
+    /// Command paused for human approval.
+    NeedsApproval {
+        handoff_id: Option<String>,
+        message: String,
+        details: Option<serde_json::Value>,
+    },
+    /// Command was refused or failed.
+    Error { code: String, message: String },
+}
+
+impl CliOutcome {
+    /// Maps this outcome to the CLI process exit code (`0`, `1`, or `2`).
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::Applied(_) => EXIT_OK,
+            Self::NeedsApproval { .. } => EXIT_NEEDS_APPROVAL,
+            Self::Error { .. } => EXIT_ERROR,
+        }
+    }
+
+    /// Convenience constructor for [`Self::Error`].
+    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Rendered stdout, stderr, and exit code for one CLI run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+}
+
+/// Runs the CLI using `std::env::args()` (skipping argv[0]).
+pub async fn run_from_env() -> CliOutput {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    run_args(argv).await
+}
+
+/// Parses and executes a CLI invocation from the provided arguments (without argv[0]).
+pub async fn run_args(argv: Vec<String>) -> CliOutput {
+    let parsed = match args::parse(argv) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            let outcome = CliOutcome::error(err.code, err.message);
+            return output::format_outcome(&outcome, None, err.json);
+        }
+    };
+
+    if matches!(parsed.command, args::CliCommand::Help) {
+        return CliOutput {
+            stdout: args::HELP_TEXT.to_owned(),
+            stderr: String::new(),
+            exit_code: EXIT_OK,
+        };
+    }
+
+    let data_dir = match crate::config::resolve_data_dir(parsed.data_dir) {
+        Ok(dir) => dir,
+        Err(err) => {
+            let outcome = CliOutcome::error("invalid_data_dir", client::scrub_text(&err, &[]));
+            return output::format_outcome(&outcome, Some(&parsed.command), parsed.json);
+        }
+    };
+
+    let outcome = client::execute(&data_dir, &parsed.command).await;
+    output::format_outcome(&outcome, Some(&parsed.command), parsed.json)
+}

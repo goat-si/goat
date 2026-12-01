@@ -1,0 +1,425 @@
+[
+  {
+    "path": "environment.settings_read",
+    "name": "goat_environment_settings_read",
+    "summary": "Read allowlisted host environment settings.",
+    "description": "Read redacted host settings on this machine. Pass optional allowlisted keys or omit keys to read all readable settings. Person-only and secret settings are never returned.",
+    "guide": "Read allowlisted host settings on this machine. Omit keys to inspect all readable settings, or pass an array of allowlisted setting keys. Secret and person-only settings are omitted or refused.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional allowlisted setting keys to read. Omit to read all readable settings."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Read a specific allowlisted setting",
+        "args": {
+          "keys": ["computerUseEnabled"]
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read host environment settings",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "environment.settings_update",
+    "name": "goat_environment_settings_update",
+    "summary": "Update allowlisted host environment settings.",
+    "description": "Apply a patch of allowlisted host settings on this machine. Requires clientRequestId and settings.write authorization; disallowed or secret settings are refused before approval.",
+    "guide": "Update allowlisted host settings through the host settings command. Disallowed and person-only keys are refused before authorization or key reservation. Requires clientRequestId; reconcile with environment.settings_read after an uncertain outcome.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "environment.settings_read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "patch": {
+          "type": "object",
+          "description": "Object of allowlisted setting keys and values to update."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["patch", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Update an allowlisted setting",
+        "args": {
+          "patch": {
+            "computerUseEnabled": false
+          },
+          "clientRequestId": "settings-update-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Update host environment settings",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "provider.set_enabled",
+    "name": "goat_provider_set_enabled",
+    "summary": "Enable or disable a configured provider instance.",
+    "description": "Enable or disable a provider instance on this machine. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
+    "guide": "Toggle whether a provider instance is enabled on this machine. Requires clientRequestId and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with provider.list.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.list",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Provider instance identifier."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the provider instance should be enabled."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["instanceId", "enabled", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Enable a provider instance",
+        "args": {
+          "instanceId": "codex",
+          "enabled": true,
+          "clientRequestId": "provider-enable-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Enable or disable a provider instance",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "provider.set_default",
+    "name": "goat_provider_set_default",
+    "summary": "Set the default provider instance and optional default model.",
+    "description": "Set the host default provider instance and optionally its default model. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
+    "guide": "Update the default provider instance and optional default model on this machine. Requires clientRequestId and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with provider.list.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.list",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Provider instance identifier to set as default."
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional default model slug for the provider instance."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["instanceId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Set the default provider and model",
+        "args": {
+          "instanceId": "codex",
+          "model": "gpt-6-luna",
+          "clientRequestId": "provider-default-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Set default provider and model",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "provider.check",
+    "name": "goat_provider_check",
+    "summary": "Refresh provider probes and optional model catalogs.",
+    "description": "Probe one or all provider instances on this machine and optionally refresh model catalogs. Requires clientRequestId and settings.write authorization. Reconcile with provider.list.",
+    "guide": "Trigger provider availability checks and optional model catalog refreshes on this machine. Omit instanceId to check all configured providers. Requires clientRequestId and settings.write authorization. Reconcile with provider.list.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.list",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional provider instance identifier to probe."
+        },
+        "refreshModels": {
+          "type": "boolean",
+          "description": "Whether to refresh provider model catalogs."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Check a provider instance",
+        "args": {
+          "instanceId": "codex",
+          "refreshModels": false,
+          "clientRequestId": "provider-check-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Check provider availability",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.status",
+    "name": "goat_machine_status",
+    "summary": "Read local and fleet machine status.",
+    "description": "Read redacted status for this machine and bound remote fleet machines. Pass optional nodeId to inspect a single machine.",
+    "guide": "Read redacted machine connection, trust, and identity status for the local host and bound remote machines. Omit nodeId to list all machines or pass nodeId to filter to one machine.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional machine device identifier to filter status."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Read status for one machine",
+        "args": {
+          "nodeId": "local-node"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read machine status",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.connect",
+    "name": "goat_machine_connect",
+    "summary": "Open a connection to a remote machine.",
+    "description": "Open a remote machine connection with optional display name and interest level. Requires clientRequestId and settings.write authorization. Reconcile with machine.status.",
+    "guide": "Connect a remote machine by nodeId, optionally setting a display name and interest level (focus, visible, or summary). Requires clientRequestId and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Remote machine device identifier to connect."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional display name for the remote machine."
+        },
+        "interest": {
+          "type": "string",
+          "enum": ["focus", "visible", "summary"],
+          "description": "Optional subscription interest level for the remote machine."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["nodeId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Connect a remote machine",
+        "args": {
+          "nodeId": "mac-studio",
+          "name": "Mac Studio",
+          "interest": "visible",
+          "clientRequestId": "machine-connect-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Connect a remote machine",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.trust",
+    "name": "goat_machine_trust",
+    "summary": "Trust a changed remote machine identity.",
+    "description": "Trust a remote machine's Pen node identity for a bound deviceId. Always requires explicit per-binding person approval (even in full-access) and clientRequestId. Reconcile with machine.status.",
+    "guide": "Approve and trust a changed Pen node identity for an existing bound remote device. Always opens an Accept/Decline approval card naming the exact penNodeId and deviceId (never bypassed by full-access or session approvals). Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "penNodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Pen node identifier to trust."
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Bound machine device identifier."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["penNodeId", "deviceId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Trust a machine identity",
+        "args": {
+          "penNodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "deviceId": "mac-studio",
+          "clientRequestId": "machine-trust-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Trust a machine identity",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.forget",
+    "name": "goat_machine_forget",
+    "summary": "Forget a bound remote machine.",
+    "description": "Remove a bound remote machine by nodeId. Requires clientRequestId and settings.write authorization. Reconcile with machine.status after an uncertain outcome.",
+    "guide": "Remove a bound remote machine from this host's fleet configuration. Requires nodeId, clientRequestId, and settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Bound machine device identifier to forget."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["nodeId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Forget a bound machine",
+        "args": {
+          "nodeId": "mac-studio",
+          "clientRequestId": "machine-forget-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Forget a bound machine",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

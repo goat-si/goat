@@ -841,6 +841,48 @@ async fn dispatch(
             host.mcp_host_status(caller, decode!(args, e, api::HostStatusArgs))
                 .await
         }
+        "environment.settings_read" => {
+            host.environment_settings_read(
+                caller,
+                decode!(args, e, api::EnvironmentSettingsReadArgs),
+            )
+            .await
+        }
+        "environment.settings_update" => {
+            host.environment_settings_update(
+                caller,
+                decode!(args, e, api::EnvironmentSettingsUpdateArgs),
+            )
+            .await
+        }
+        "provider.set_enabled" => {
+            host.provider_set_enabled(caller, decode!(args, e, api::ProviderSetEnabledArgs))
+                .await
+        }
+        "provider.set_default" => {
+            host.provider_set_default(caller, decode!(args, e, api::ProviderSetDefaultArgs))
+                .await
+        }
+        "provider.check" => {
+            host.provider_check(caller, decode!(args, e, api::ProviderCheckArgs))
+                .await
+        }
+        "machine.status" => {
+            host.machine_status(caller, decode!(args, e, api::MachineStatusArgs))
+                .await
+        }
+        "machine.connect" => {
+            host.machine_connect(caller, decode!(args, e, api::MachineConnectArgs))
+                .await
+        }
+        "machine.trust" => {
+            host.machine_trust(caller, decode!(args, e, api::MachineTrustArgs))
+                .await
+        }
+        "machine.forget" => {
+            host.machine_forget(caller, decode!(args, e, api::MachineForgetArgs))
+                .await
+        }
         _ => SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "unknown_path",
@@ -1083,6 +1125,34 @@ impl Service {
             }
             "host.status" => {
                 serde_json::from_value::<api::HostStatusArgs>(args.clone()).map(|_| ())
+            }
+            "environment.settings_read" => {
+                serde_json::from_value::<api::EnvironmentSettingsReadArgs>(args.clone()).map(|_| ())
+            }
+            "environment.settings_update" => {
+                serde_json::from_value::<api::EnvironmentSettingsUpdateArgs>(args.clone())
+                    .map(|_| ())
+            }
+            "provider.set_enabled" => {
+                serde_json::from_value::<api::ProviderSetEnabledArgs>(args.clone()).map(|_| ())
+            }
+            "provider.set_default" => {
+                serde_json::from_value::<api::ProviderSetDefaultArgs>(args.clone()).map(|_| ())
+            }
+            "provider.check" => {
+                serde_json::from_value::<api::ProviderCheckArgs>(args.clone()).map(|_| ())
+            }
+            "machine.status" => {
+                serde_json::from_value::<api::MachineStatusArgs>(args.clone()).map(|_| ())
+            }
+            "machine.connect" => {
+                serde_json::from_value::<api::MachineConnectArgs>(args.clone()).map(|_| ())
+            }
+            "machine.trust" => {
+                serde_json::from_value::<api::MachineTrustArgs>(args.clone()).map(|_| ())
+            }
+            "machine.forget" => {
+                serde_json::from_value::<api::MachineForgetArgs>(args.clone()).map(|_| ())
             }
             _ => Ok(()),
         };
@@ -1358,6 +1428,124 @@ impl Service {
                 return invalid(e, "data must be between 1 byte and 16 KiB".into());
             }
         }
+        // Validate control-plane arguments before resolving the caller, authorizing, or
+        // reserving a key so disallowed settings never trigger approval popups or burn keys.
+        let valid_control_key =
+            |id: &str| !id.trim().is_empty() && id.encode_utf16().count() <= 256;
+        match path {
+            "environment.settings_read" => {
+                let decoded: api::EnvironmentSettingsReadArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if let Some(keys) = &decoded.keys
+                    && let Err(err) = crate::control::settings::validate_read_keys(keys)
+                {
+                    return (*err).into();
+                }
+            }
+            "environment.settings_update" => {
+                let decoded: api::EnvironmentSettingsUpdateArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if let Err(err) = crate::control::settings::validate_patch(&decoded.patch) {
+                    return (*err).into();
+                }
+            }
+            "provider.set_enabled" => {
+                let decoded: api::ProviderSetEnabledArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                    return invalid(e, "invalid instanceId".into());
+                }
+            }
+            "provider.set_default" => {
+                let decoded: api::ProviderSetDefaultArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                    return invalid(e, "invalid instanceId".into());
+                }
+                if decoded
+                    .model
+                    .as_deref()
+                    .is_some_and(|m| m.trim().is_empty())
+                {
+                    return invalid(e, "model must not be blank".into());
+                }
+            }
+            "provider.check" => {
+                let decoded: api::ProviderCheckArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if decoded
+                    .instance_id
+                    .as_deref()
+                    .is_some_and(|id| !crate::control::provider::validate_instance_id(id))
+                {
+                    return invalid(e, "invalid instanceId".into());
+                }
+            }
+            "machine.status" => {
+                let decoded: api::MachineStatusArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if decoded
+                    .node_id
+                    .as_deref()
+                    .is_some_and(|id| !crate::control::machine::validate_device_id(id))
+                {
+                    return invalid(e, "invalid nodeId".into());
+                }
+            }
+            "machine.connect" => {
+                let decoded: api::MachineConnectArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::machine::validate_device_id(&decoded.node_id) {
+                    return invalid(e, "invalid nodeId".into());
+                }
+                if decoded
+                    .interest
+                    .as_deref()
+                    .is_some_and(|i| crate::control::machine::parse_interest(i).is_none())
+                {
+                    return invalid(e, "invalid interest".into());
+                }
+            }
+            "machine.trust" => {
+                let decoded: api::MachineTrustArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::machine::validate_pen_node_id(&decoded.pen_node_id) {
+                    return invalid(e, "invalid penNodeId".into());
+                }
+                if !crate::control::machine::validate_device_id(&decoded.device_id) {
+                    return invalid(e, "invalid deviceId".into());
+                }
+            }
+            "machine.forget" => {
+                let decoded: api::MachineForgetArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::machine::validate_device_id(&decoded.node_id) {
+                    return invalid(e, "invalid nodeId".into());
+                }
+            }
+            _ => {}
+        }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,
             Err(err) => return err.into(),
@@ -1382,6 +1570,31 @@ impl Service {
             if let Err(result) = self
                 .host
                 .authorize_terminal_operate(&caller, path, handle)
+                .await
+            {
+                return result;
+            }
+        }
+        if matches!(
+            path,
+            "environment.settings_update"
+                | "provider.set_enabled"
+                | "provider.set_default"
+                | "provider.check"
+                | "machine.connect"
+                | "machine.trust"
+                | "machine.forget"
+        ) {
+            let target = if path == "machine.trust" {
+                let decoded: api::MachineTrustArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                Some(format!("{}:{}", decoded.pen_node_id, decoded.device_id))
+            } else {
+                None
+            };
+            if let Err(result) = self
+                .host
+                .authorize_control_write(&caller, path, target.as_deref())
                 .await
             {
                 return result;

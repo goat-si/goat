@@ -1189,6 +1189,89 @@ pub struct ThreadSendAttachmentsArgs {
     pub client_request_id: String,
 }
 
+/// `environment.settings_read` (`goat_environment_settings_read`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentSettingsReadArgs {
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
+}
+
+/// `environment.settings_update` (`goat_environment_settings_update`) arguments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentSettingsUpdateArgs {
+    pub patch: serde_json::Map<String, serde_json::Value>,
+    pub client_request_id: String,
+}
+
+/// `provider.set_enabled` (`goat_provider_set_enabled`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderSetEnabledArgs {
+    pub instance_id: String,
+    pub enabled: bool,
+    pub client_request_id: String,
+}
+
+/// `provider.set_default` (`goat_provider_set_default`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderSetDefaultArgs {
+    pub instance_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `provider.check` (`goat_provider_check`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderCheckArgs {
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub refresh_models: Option<bool>,
+    pub client_request_id: String,
+}
+
+/// `machine.status` (`goat_machine_status`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineStatusArgs {
+    #[serde(default)]
+    pub node_id: Option<String>,
+}
+
+/// `machine.connect` (`goat_machine_connect`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineConnectArgs {
+    pub node_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub interest: Option<String>,
+    pub client_request_id: String,
+}
+
+/// `machine.trust` (`goat_machine_trust`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineTrustArgs {
+    pub pen_node_id: String,
+    pub device_id: String,
+    pub client_request_id: String,
+}
+
+/// `machine.forget` (`goat_machine_forget`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineForgetArgs {
+    pub node_id: String,
+    pub client_request_id: String,
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -1548,6 +1631,127 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "origin.report is not supported here",
+            false,
+        )
+    }
+    /// Pre-key authorization for destructive control-plane writes (`settings.write`):
+    /// allowed directly inside `full-access` (except `machine.trust`, which always requires
+    /// explicit person approval for the exact `penNodeId:deviceId` target); otherwise raises an
+    /// inline dock approval popup and returns `Err(SurfaceResult::NeedsHuman { .. })` without
+    /// burning `clientRequestId`.
+    #[allow(clippy::result_large_err)]
+    async fn authorize_control_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        target: Option<&str>,
+    ) -> Result<(), SurfaceResult> {
+        let _ = (caller, path, target);
+        Ok(())
+    }
+    /// `environment.settings_read`: read host settings (redacted; person-only values omitted).
+    async fn environment_settings_read(
+        &self,
+        caller: &Caller,
+        args: EnvironmentSettingsReadArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "environment.settings_read is not supported here",
+            false,
+        )
+    }
+    /// `environment.settings_update`: update allowlisted host settings via `UpdateSettings`.
+    async fn environment_settings_update(
+        &self,
+        caller: &Caller,
+        args: EnvironmentSettingsUpdateArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "environment.settings_update is not supported here",
+            false,
+        )
+    }
+    /// `provider.set_enabled`: enable or disable a provider instance via `SetProviderInstance`.
+    async fn provider_set_enabled(
+        &self,
+        caller: &Caller,
+        args: ProviderSetEnabledArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.set_enabled is not supported here",
+            false,
+        )
+    }
+    /// `provider.set_default`: set the default provider/model via `SetProviderInstance` + `UpdateSettings`.
+    async fn provider_set_default(
+        &self,
+        caller: &Caller,
+        args: ProviderSetDefaultArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.set_default is not supported here",
+            false,
+        )
+    }
+    /// `provider.check`: refresh provider probes and model catalogs via `RefreshProviders`.
+    async fn provider_check(&self, caller: &Caller, args: ProviderCheckArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.check is not supported here",
+            false,
+        )
+    }
+    /// `machine.status`: read local and fleet machine status (redacted).
+    async fn machine_status(&self, caller: &Caller, args: MachineStatusArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.status is not supported here",
+            false,
+        )
+    }
+    /// `machine.connect`: open a remote machine connection via `OpenMachine` (+ optional `SetMachineInterest`).
+    async fn machine_connect(&self, caller: &Caller, args: MachineConnectArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.connect is not supported here",
+            false,
+        )
+    }
+    /// `machine.trust`: trust a changed machine identity via `TrustMachine`.
+    async fn machine_trust(&self, caller: &Caller, args: MachineTrustArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.trust is not supported here",
+            false,
+        )
+    }
+    /// `machine.forget`: forget a bound machine via `ForgetMachine`.
+    async fn machine_forget(&self, caller: &Caller, args: MachineForgetArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.forget is not supported here",
             false,
         )
     }

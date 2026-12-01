@@ -1,0 +1,461 @@
+//! Control-plane write authorization gate (`settings.write` with per-path policy).
+//!
+//! Policy per control-plane mutation path:
+//! - `environment.settings_update`, `provider.set_enabled`, `provider.set_default`,
+//!   `provider.check`, `machine.connect`: scope `settings.write`. Inside `RuntimeMode::FullAccess`,
+//!   execute directly; outside `full-access`, open a person-only inline dock approval request
+//!   (`grant_*`, `RequestKind::Approval`, `RequestOrigin::Engine`) with Approve / Always allow
+//!   (person runs only) / Decline and return `SurfaceResult::NeedsHuman` without burning
+//!   `clientRequestId`.
+//! - `machine.forget`: isolated scope `machine.forget` (`Accept` / `Decline` only; never silently
+//!   covered by a prior `settings.write` "Always allow"). Inside `RuntimeMode::FullAccess`,
+//!   executes directly.
+//! - `machine.trust`: ALWAYS requires explicit person approval regardless of runtime mode
+//!   (including `RuntimeMode::FullAccess`), offers `Accept` / `Decline` only (never
+//!   `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding, and
+//!   names both identifiers in the approval prompt.
+
+use std::collections::{HashMap, HashSet};
+
+use goat2_contracts::{
+    ApprovalDecision, ApprovalOption, InputSource, ItemId, LogEvent, ProviderRequestKind,
+    RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RunId, RuntimeMode,
+    ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+};
+use tokio::sync::OwnedMutexGuard;
+
+use crate::api::{Caller, ErrorCode, Handoff, NextCall, SurfaceResult};
+use crate::core::Host;
+
+const PREFIX: &str = "grant_";
+const SETTINGS_WRITE_SCOPE: &str = "settings.write";
+const MACHINE_FORGET_SCOPE: &str = "machine.forget";
+
+#[derive(Debug, Clone)]
+struct GatePolicy {
+    scope: String,
+    full_access_bypass: bool,
+    allow_session: bool,
+    summary: String,
+    detail: String,
+    handoff_title: String,
+}
+
+impl GatePolicy {
+    #[allow(clippy::result_large_err)]
+    fn for_call(path: &str, target: Option<&str>) -> Result<Self, SurfaceResult> {
+        match path {
+            "machine.trust" => {
+                let Some((pen_node_id, device_id)) = target.and_then(|t| t.split_once(':')) else {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "machine.trust requires both penNodeId and deviceId.",
+                        false,
+                    ));
+                };
+                if !crate::control::machine::validate_pen_node_id(pen_node_id)
+                    || !crate::control::machine::validate_device_id(device_id)
+                {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "machine.trust requires valid penNodeId and deviceId.",
+                        false,
+                    ));
+                }
+                Ok(Self {
+                    scope: format!("machine.trust:{pen_node_id}:{device_id}"),
+                    full_access_bypass: false,
+                    allow_session: false,
+                    summary: "Trust changed machine identity?".to_owned(),
+                    detail: format!(
+                        "The agent wants to bind device '{device_id}' to Pen node '{pen_node_id}' via machine.trust, replacing any previous binding. Approve only if you verified this machine's identity on the alert."
+                    ),
+                    handoff_title: format!(
+                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' always requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
+                    ),
+                })
+            }
+            "machine.forget" => Ok(Self {
+                scope: MACHINE_FORGET_SCOPE.to_owned(),
+                full_access_bypass: true,
+                allow_session: false,
+                summary: "Allow this agent to forget a bound machine?".to_owned(),
+                detail: format!(
+                    "The agent wants to run {path} to remove a bound machine from this host."
+                ),
+                handoff_title: format!(
+                    "This needs a person's {MACHINE_FORGET_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
+            _ => Ok(Self {
+                scope: SETTINGS_WRITE_SCOPE.to_owned(),
+                full_access_bypass: true,
+                allow_session: true,
+                summary: "Allow this agent to change GOAT settings?".to_owned(),
+                detail: format!(
+                    "The agent wants to run {path} to change host settings, providers, or machines."
+                ),
+                handoff_title: format!(
+                    "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
+        }
+    }
+}
+
+/// Request id for one policy scope in one thread and run; retries after a non-decisive close
+/// append `_<attempt>`.
+pub(crate) fn request_id_for_scope(thread: &ThreadId, run: &RunId, scope: &str) -> RequestId {
+    RequestId::new(format!(
+        "{PREFIX}{}",
+        crate::util::stable_id(&[thread.as_str(), "grant", scope, run.as_str()])
+    ))
+}
+
+fn attempt_of(base: &RequestId, id: &RequestId) -> Option<u32> {
+    let rest = id.as_str().strip_prefix(base.as_str())?;
+    if rest.is_empty() {
+        Some(0)
+    } else {
+        let digits = rest.strip_prefix('_')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u32>().ok().filter(|&n| n > 0)
+    }
+}
+
+fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
+    if attempt == 0 {
+        base.clone()
+    } else {
+        RequestId::new(format!("{base}_{attempt}"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Standing {
+    Allowed,
+    Declined,
+    Pending(RequestId),
+    Ask(RequestId),
+}
+
+fn person_runs<'a>(events: impl IntoIterator<Item = &'a LogEvent>) -> HashSet<RunId> {
+    let mut inputs = HashSet::new();
+    let mut runs = HashSet::new();
+    for event in events {
+        match event {
+            LogEvent::InputAccepted(input) if input.from == InputSource::User => {
+                inputs.insert(input.input_id.clone());
+            }
+            LogEvent::RunStarted(started)
+                if !started.input_ids.is_empty()
+                    && started.input_ids.iter().all(|i| inputs.contains(i)) =>
+            {
+                runs.insert(started.run_id.clone());
+            }
+            _ => {}
+        }
+    }
+    runs
+}
+
+fn standing_in(
+    events: &[&LogEvent],
+    thread: &ThreadId,
+    run: &RunId,
+    policy: &GatePolicy,
+) -> Standing {
+    let person = person_runs(events.iter().copied());
+    let mut requests: HashMap<RequestId, RunId> = HashMap::new();
+    let mut resolved_ids: HashSet<RequestId> = HashSet::new();
+    let mut always = false;
+    let mut latest: Option<(u32, Standing)> = None;
+    let base = request_id_for_scope(thread, run, &policy.scope);
+
+    for event in events {
+        match event {
+            LogEvent::RequestOpened(opened)
+                if opened.origin == Some(RequestOrigin::Engine)
+                    && opened.kind == RequestKind::Approval
+                    && crate::grants::is_grant_request(&opened.request_id) =>
+            {
+                if resolved_ids.contains(&opened.request_id) {
+                    continue;
+                }
+                let Some(opened_run) = &opened.run_id else {
+                    continue;
+                };
+                if attempt_of(
+                    &request_id_for_scope(thread, opened_run, &policy.scope),
+                    &opened.request_id,
+                )
+                .is_some()
+                {
+                    requests
+                        .entry(opened.request_id.clone())
+                        .or_insert_with(|| opened_run.clone());
+                }
+                if let Some(n) = attempt_of(&base, &opened.request_id)
+                    && latest.as_ref().is_none_or(|(m, _)| n > *m)
+                {
+                    latest = Some((n, Standing::Pending(opened.request_id.clone())));
+                }
+            }
+            LogEvent::RequestResolved(resolved) => {
+                let Some(opened_run) = requests.remove(&resolved.request_id) else {
+                    continue;
+                };
+                resolved_ids.insert(resolved.request_id.clone());
+                if policy.allow_session
+                    && resolved.outcome == RequestOutcome::AcceptForSession
+                    && person.contains(&opened_run)
+                {
+                    always = true;
+                }
+                if let Some(n) = attempt_of(&base, &resolved.request_id)
+                    && latest.as_ref().is_some_and(|(m, _)| *m == n)
+                {
+                    let state = match resolved.outcome {
+                        RequestOutcome::Accept => Standing::Allowed,
+                        RequestOutcome::AcceptForSession if policy.allow_session => {
+                            Standing::Allowed
+                        }
+                        RequestOutcome::Decline => Standing::Declined,
+                        _ => Standing::Ask(attempt_id(&base, n.saturating_add(1))),
+                    };
+                    latest = Some((n, state));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if policy.allow_session && always && person.contains(run) {
+        return Standing::Allowed;
+    }
+    match latest {
+        Some((_, state)) => state,
+        None => Standing::Ask(base),
+    }
+}
+
+fn caller_live(host: &Host, caller: &Caller) -> bool {
+    !host.is_shutting_down()
+        && host.runtime_of(&caller.thread_id).is_some_and(|rt| {
+            rt.active_run.as_ref() == Some(&caller.run_id)
+                && rt.process_generation == caller.process_generation
+                && !rt.stopping
+                && rt.fenced.is_none()
+        })
+}
+
+#[allow(clippy::result_large_err)]
+fn check_preconditions(host: &Host, caller: &Caller) -> Result<RuntimeMode, SurfaceResult> {
+    if !caller_live(host, caller) {
+        return Err(no_active_run());
+    }
+    let Some(card) = host.inner.store.card(&caller.thread_id) else {
+        return Err(SurfaceResult::err(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "calling thread not found",
+            false,
+        ));
+    };
+    if card.archived_at.is_some() {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "thread_archived",
+            "the calling thread is archived",
+            false,
+        ));
+    }
+    Ok(card.engine.runtime_mode)
+}
+
+fn standing_or_open(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    policy: &GatePolicy,
+) -> Result<Standing, ()> {
+    let lines = host.inner.store.read_after(thread, 0).map_err(|_| ())?;
+    let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
+    let standing = standing_in(&events, thread, run, policy);
+    let Standing::Ask(id) = standing else {
+        return Ok(standing);
+    };
+    let offer_session = policy.allow_session && person_runs(events.iter().copied()).contains(run);
+    let choices = if offer_session {
+        "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
+    } else if !policy.allow_session {
+        "Approve: this exact action for this run only. Decline: not in this run."
+    } else {
+        "No person started this run, so an approval counts for this run only. Decline: not in this run."
+    };
+    let reason = format!("{} {choices}", policy.detail);
+    let mut options = vec![ApprovalOption {
+        decision: ApprovalDecision::Accept,
+        label: "Approve".to_owned(),
+        warning: None,
+    }];
+    if offer_session {
+        options.push(ApprovalOption {
+            decision: ApprovalDecision::AcceptForSession,
+            label: "Always allow".to_owned(),
+            warning: None,
+        });
+    }
+    options.push(ApprovalOption {
+        decision: ApprovalDecision::Decline,
+        label: "Decline".to_owned(),
+        warning: None,
+    });
+    let now = crate::util::now_rfc3339();
+    let item = TurnItem {
+        id: ItemId::new(id.to_string()),
+        thread_id: thread.clone(),
+        run_id: Some(run.clone()),
+        provider_thread_id: None,
+        provider_turn_id: None,
+        native_item_ref: None,
+        parent_item_id: None,
+        ordinal: 0,
+        status: TurnItemStatus::Waiting,
+        title: Some(policy.summary.clone()),
+        started_at: Some(now.clone()),
+        completed_at: None,
+        updated_at: now,
+        body: TurnItemBody::ApprovalRequest {
+            request_id: id.clone(),
+            request_kind: ProviderRequestKind::Permission,
+            prompt: Some(policy.summary.clone()),
+            reason: Some(reason.clone()),
+            options: Some(options),
+        },
+    };
+    let opened = RequestOpened {
+        opened_at: None,
+        computer_use_app: None,
+        request_id: id.clone(),
+        run_id: Some(run.clone()),
+        item_id: None,
+        kind: RequestKind::Approval,
+        summary: policy.summary.clone(),
+        context: Some(reason),
+        options: None,
+        recommended: None,
+        item: Some(Box::new(item)),
+        origin: Some(RequestOrigin::Engine),
+        expires_at: None,
+        secret: None,
+        handoff: None,
+    };
+    host.append(thread, vec![LogEvent::RequestOpened(opened)])
+        .map_err(|e| {
+            tracing::warn!(target: "goat2_host::control", "control write approval request not opened: {e}");
+        })?;
+    Ok(Standing::Pending(id))
+}
+
+/// Acquires the thread's run fence and verifies control-plane write authorization under that fence.
+/// Returns the held fence guard on authorization so the caller's write commits atomically within
+/// the active run.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn fence_and_authorize_write(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    target: Option<&str>,
+) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
+    let policy = GatePolicy::for_call(path, target)?;
+    let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
+    let runtime_mode = check_preconditions(host, caller)?;
+    if policy.full_access_bypass && matches!(runtime_mode, RuntimeMode::FullAccess) {
+        return Ok(fenced);
+    }
+
+    let cloned_host = host.clone();
+    let thread = caller.thread_id.clone();
+    let run = caller.run_id.clone();
+    let policy_for_task = policy.clone();
+    let (fenced, standing) = tokio::task::spawn_blocking(move || {
+        let standing = standing_or_open(&cloned_host, &thread, &run, &policy_for_task);
+        (fenced, standing)
+    })
+    .await
+    .map_err(|_| unavailable())?;
+    let standing = standing.map_err(|_| unavailable())?;
+
+    match standing {
+        Standing::Allowed => Ok(fenced),
+        Standing::Declined => Err(declined(&policy.scope)),
+        Standing::Pending(id) | Standing::Ask(id) => {
+            Err(needs_human(&id, path, &policy.handoff_title))
+        }
+    }
+}
+
+impl Host {
+    /// Pre-key authorization check for control-plane mutations.
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn authorize_control_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        target: Option<&str>,
+    ) -> Result<(), SurfaceResult> {
+        fence_and_authorize_write(self, caller, path, target)
+            .await
+            .map(|_fenced| ())
+    }
+}
+
+fn no_active_run() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::FailedPrecondition,
+        "no_active_run",
+        "the calling run has ended, so nothing was written",
+        false,
+    )
+}
+
+fn declined(scope: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "capability_denied",
+        format!("A person declined {scope} for this run. Ask again in a later run."),
+        false,
+    )
+}
+
+fn needs_human(id: &RequestId, path: &str, title: &str) -> SurfaceResult {
+    SurfaceResult::NeedsHuman {
+        handoff: Handoff {
+            handoff_id: id.to_string(),
+            kind: "approval".to_owned(),
+            title: title.to_owned(),
+            state: "pending".to_owned(),
+            expires_at: None,
+            target_path: path.to_owned(),
+        },
+        next: Some(NextCall {
+            after: "approval".to_owned(),
+            path: path.to_owned(),
+            args: None,
+        }),
+    }
+}
+
+fn unavailable() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "unavailable",
+        "The control-plane approval could not be checked; nothing ran. Try again.",
+        true,
+    )
+}

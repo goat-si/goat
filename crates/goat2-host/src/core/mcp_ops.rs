@@ -2891,7 +2891,7 @@ impl McpHost for Host {
                     return SurfaceResult::err(
                         ErrorCode::ResourceExhausted,
                         "child_budget",
-                        "this thread already runs 4 children; wait for one to finish",
+                        self.child_budget_message(),
                         true,
                     );
                 };
@@ -3158,7 +3158,7 @@ impl McpHost for Host {
                     return SurfaceResult::err(
                         ErrorCode::ResourceExhausted,
                         "child_budget",
-                        "this thread already runs 4 children",
+                        self.child_budget_message(),
                         true,
                     );
                 }
@@ -4708,6 +4708,88 @@ impl McpHost for Host {
             Err(e) => return *e,
         };
         crate::bot::decisions::escalate(self, caller, args).await
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn authorize_control_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        target: Option<&str>,
+    ) -> Result<(), SurfaceResult> {
+        Host::authorize_control_write(self, caller, path, target).await
+    }
+
+    async fn environment_settings_read(
+        &self,
+        caller: &Caller,
+        args: crate::api::EnvironmentSettingsReadArgs,
+    ) -> SurfaceResult {
+        crate::control::settings::read(self, caller, args).await
+    }
+
+    async fn environment_settings_update(
+        &self,
+        caller: &Caller,
+        args: crate::api::EnvironmentSettingsUpdateArgs,
+    ) -> SurfaceResult {
+        crate::control::settings::update(self, caller, args).await
+    }
+
+    async fn provider_set_enabled(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProviderSetEnabledArgs,
+    ) -> SurfaceResult {
+        crate::control::provider::set_enabled(self, caller, args).await
+    }
+
+    async fn provider_set_default(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProviderSetDefaultArgs,
+    ) -> SurfaceResult {
+        crate::control::provider::set_default(self, caller, args).await
+    }
+
+    async fn provider_check(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProviderCheckArgs,
+    ) -> SurfaceResult {
+        crate::control::provider::check(self, caller, args).await
+    }
+
+    async fn machine_status(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineStatusArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::status(self, caller, args).await
+    }
+
+    async fn machine_connect(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineConnectArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::connect(self, caller, args).await
+    }
+
+    async fn machine_trust(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineTrustArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::trust(self, caller, args).await
+    }
+
+    async fn machine_forget(
+        &self,
+        caller: &Caller,
+        args: crate::api::MachineForgetArgs,
+    ) -> SurfaceResult {
+        crate::control::machine::forget(self, caller, args).await
     }
 }
 

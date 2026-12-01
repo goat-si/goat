@@ -231,14 +231,7 @@ impl HostConfig {
                 other => return Err(format!("unknown argument {other}")),
             }
         }
-        let data_dir = match data_dir {
-            Some(d) => d,
-            None => home_dir()
-                .ok_or("no HOME for the default data dir")?
-                .join(".goat2"),
-        };
-        // Absolute, so the attachment paths named to an engine resolve from any thread cwd.
-        let data_dir = std::path::absolute(&data_dir).map_err(|e| format!("data dir: {e}"))?;
+        let data_dir = resolve_data_dir(data_dir)?;
         Ok(Self {
             data_dir,
             port: port.unwrap_or(0),
@@ -258,6 +251,22 @@ impl HostConfig {
             },
         })
     }
+}
+
+/// Resolve a GOAT 2 data directory: explicit flag -> `GOAT2_DATA_DIR` -> `~/.goat2`, made absolute.
+pub fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
+    let raw = match explicit.or_else(|| {
+        std::env::var_os("GOAT2_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }) {
+        Some(d) => d,
+        None => home_dir()
+            .ok_or("no HOME for the default data dir")?
+            .join(".goat2"),
+    };
+    // Absolute, so the attachment paths named to an engine resolve from any thread cwd.
+    std::path::absolute(&raw).map_err(|e| format!("data dir: {e}"))
 }
 
 /// The person's home: `HOME`, else `USERPROFILE` (Windows, where HOME is usually unset).

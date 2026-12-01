@@ -22,8 +22,10 @@ pub(crate) fn test_self_exe() -> std::path::PathBuf {
 pub mod assets;
 pub mod bot;
 pub mod checkpoint;
+pub mod cli;
 pub mod config;
 pub mod connect;
+pub mod control;
 pub mod core;
 pub mod cua;
 pub mod cursor;

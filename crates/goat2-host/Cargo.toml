@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "goat2-host"
 path = "src/main.rs"
 
+[[bin]]
+name = "goat2"
+path = "src/bin/goat2.rs"
+
 # goat2-engine-acp's mock ACP agent, built in this package too: Cargo gives integration tests the
 # binaries of their own package only, and tests/acp_registry.rs installs it as a registry agent.
 # Never bundled: scripts/build-dev-app.sh copies goat2-host alone.

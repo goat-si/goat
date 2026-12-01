@@ -26,6 +26,8 @@ struct Fake {
     gate: tokio::sync::Notify,
     deny_organize: std::sync::atomic::AtomicBool,
     deny_workspace_write: std::sync::atomic::AtomicBool,
+    control_write_needs_human: std::sync::atomic::AtomicBool,
+    control_write_auth_calls: AtomicUsize,
     parent_is_worker: std::sync::atomic::AtomicBool,
     block_organize: std::sync::atomic::AtomicBool,
     organize_started: tokio::sync::Notify,
@@ -94,6 +96,87 @@ impl McpHost for Fake {
         _: api::TerminalHandleKeyedArgs,
     ) -> SurfaceResult {
         self.routes.lock().unwrap().push("terminal.close");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_control_write(
+        &self,
+        _: &api::Caller,
+        path: &str,
+        _: Option<&str>,
+    ) -> Result<(), SurfaceResult> {
+        self.control_write_auth_calls.fetch_add(1, Ordering::SeqCst);
+        if self.control_write_needs_human.load(Ordering::SeqCst) {
+            Err(SurfaceResult::NeedsHuman {
+                handoff: api::Handoff {
+                    handoff_id: "control-approval-1".into(),
+                    kind: "approval".into(),
+                    title: format!("Approve {path}"),
+                    state: "open".into(),
+                    expires_at: None,
+                    target_path: path.into(),
+                },
+                next: None,
+            })
+        } else {
+            Ok(())
+        }
+    }
+    async fn environment_settings_read(
+        &self,
+        _: &api::Caller,
+        _: api::EnvironmentSettingsReadArgs,
+    ) -> SurfaceResult {
+        self.routes
+            .lock()
+            .unwrap()
+            .push("environment.settings_read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn environment_settings_update(
+        &self,
+        _: &api::Caller,
+        _: api::EnvironmentSettingsUpdateArgs,
+    ) -> SurfaceResult {
+        self.routes
+            .lock()
+            .unwrap()
+            .push("environment.settings_update");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn provider_set_enabled(
+        &self,
+        _: &api::Caller,
+        _: api::ProviderSetEnabledArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("provider.set_enabled");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn provider_set_default(
+        &self,
+        _: &api::Caller,
+        _: api::ProviderSetDefaultArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("provider.set_default");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn provider_check(&self, _: &api::Caller, _: api::ProviderCheckArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("provider.check");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_status(&self, _: &api::Caller, _: api::MachineStatusArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.status");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_connect(&self, _: &api::Caller, _: api::MachineConnectArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.connect");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_trust(&self, _: &api::Caller, _: api::MachineTrustArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.trust");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn machine_forget(&self, _: &api::Caller, _: api::MachineForgetArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.forget");
         SurfaceResult::ok(json!({}))
     }
     async fn worktree_list(&self, _: &api::Caller, _: api::WorktreeListArgs) -> SurfaceResult {
@@ -1390,6 +1473,25 @@ fn registry_examples_decode() {
                     serde_json::from_value::<api::QueuedRunStartArgs>(a).map(|_| ())
                 }
                 "host.status" => serde_json::from_value::<api::HostStatusArgs>(a).map(|_| ()),
+                "environment.settings_read" => {
+                    serde_json::from_value::<api::EnvironmentSettingsReadArgs>(a).map(|_| ())
+                }
+                "environment.settings_update" => {
+                    serde_json::from_value::<api::EnvironmentSettingsUpdateArgs>(a).map(|_| ())
+                }
+                "provider.set_enabled" => {
+                    serde_json::from_value::<api::ProviderSetEnabledArgs>(a).map(|_| ())
+                }
+                "provider.set_default" => {
+                    serde_json::from_value::<api::ProviderSetDefaultArgs>(a).map(|_| ())
+                }
+                "provider.check" => serde_json::from_value::<api::ProviderCheckArgs>(a).map(|_| ()),
+                "machine.status" => serde_json::from_value::<api::MachineStatusArgs>(a).map(|_| ()),
+                "machine.connect" => {
+                    serde_json::from_value::<api::MachineConnectArgs>(a).map(|_| ())
+                }
+                "machine.trust" => serde_json::from_value::<api::MachineTrustArgs>(a).map(|_| ()),
+                "machine.forget" => serde_json::from_value::<api::MachineForgetArgs>(a).map(|_| ()),
                 "thread.report_result" => {
                     serde_json::from_value::<api::ReportResultArgs>(a).map(|_| ())
                 }
@@ -1590,6 +1692,15 @@ fn registry_schema_fields_match_structs() {
             "thread.interrupt" => fields::<api::ThreadInterruptArgs>(e),
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
+            "environment.settings_read" => fields::<api::EnvironmentSettingsReadArgs>(e),
+            "environment.settings_update" => fields::<api::EnvironmentSettingsUpdateArgs>(e),
+            "provider.set_enabled" => fields::<api::ProviderSetEnabledArgs>(e),
+            "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
+            "provider.check" => fields::<api::ProviderCheckArgs>(e),
+            "machine.status" => fields::<api::MachineStatusArgs>(e),
+            "machine.connect" => fields::<api::MachineConnectArgs>(e),
+            "machine.trust" => fields::<api::MachineTrustArgs>(e),
+            "machine.forget" => fields::<api::MachineForgetArgs>(e),
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
@@ -1761,7 +1872,16 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "request.ask"
                 | "bot.notes_read"
                 | "bot.notes_change"
-                | "host.status" => {
+                | "host.status"
+                | "environment.settings_read"
+                | "environment.settings_update"
+                | "provider.set_enabled"
+                | "provider.set_default"
+                | "provider.check"
+                | "machine.status"
+                | "machine.connect"
+                | "machine.trust"
+                | "machine.forget" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
@@ -3308,4 +3428,211 @@ async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
         super::ACP_MCP_RESULT_MAX_BYTES as u64
     );
     assert!(agy_res["originalBytes"].as_u64().unwrap() > super::ACP_MCP_RESULT_MAX_BYTES as u64);
+}
+
+#[tokio::test]
+async fn control_plane_paths_are_discoverable_via_describe() {
+    let (url, _) = serve().await;
+    let expected = [
+        "environment.settings_read",
+        "environment.settings_update",
+        "provider.set_enabled",
+        "provider.set_default",
+        "provider.check",
+        "machine.status",
+        "machine.connect",
+        "machine.trust",
+        "machine.forget",
+    ];
+    let res = call(&url, "good", "goat_describe", json!({"paths": expected})).await;
+    assert_eq!(res["status"], "ok", "{res}");
+    assert_eq!(res["value"]["missing"], json!([]), "{res}");
+    let found: Vec<_> = res["value"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, expected);
+
+    for (resource, expected_paths) in [
+        (
+            "environment",
+            vec!["environment.settings_read", "environment.settings_update"],
+        ),
+        (
+            "machine",
+            vec![
+                "machine.status",
+                "machine.connect",
+                "machine.trust",
+                "machine.forget",
+            ],
+        ),
+    ] {
+        let grouped = call(&url, "good", "goat_describe", json!({"path": resource})).await;
+        assert_eq!(grouped["status"], "ok", "{grouped}");
+        let paths: Vec<_> = grouped["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, expected_paths);
+    }
+}
+
+#[tokio::test]
+async fn control_write_needs_human_does_not_burn_client_request_id() {
+    let (url, host) = serve().await;
+    host.control_write_needs_human.store(true, Ordering::SeqCst);
+
+    let req = json!({
+        "path": "environment.settings_update",
+        "args": {
+            "patch": {"computerUseEnabled": false},
+            "clientRequestId": "ctrl-approval-key-1"
+        }
+    });
+    let pending = call(&url, "parent", "goat_call", req.clone()).await;
+    assert_eq!(pending["status"], "needs_human", "{pending}");
+    assert_eq!(
+        pending["handoff"]["targetPath"],
+        "environment.settings_update"
+    );
+    assert_eq!(host.control_write_auth_calls.load(Ordering::SeqCst), 1);
+    assert!(host.routes.lock().unwrap().is_empty());
+
+    // After approval, retrying with the same clientRequestId succeeds and executes once.
+    host.control_write_needs_human
+        .store(false, Ordering::SeqCst);
+    let approved = call(&url, "parent", "goat_call", req.clone()).await;
+    assert_eq!(approved["status"], "ok", "{approved}");
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["environment.settings_update"]
+    );
+
+    // A subsequent retry with the same key replays the settled result without re-running.
+    let replayed = call(&url, "parent", "goat_call", req).await;
+    assert_eq!(replayed, approved);
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["environment.settings_update"]
+    );
+}
+
+#[tokio::test]
+async fn control_settings_update_allowlist_refusal_runs_before_auth_and_never_echoes_secret() {
+    let (url, host) = serve().await;
+    // Even when writes require approval, disallowed settings must fail before auth or key use.
+    host.control_write_needs_human.store(true, Ordering::SeqCst);
+    let secret = "sk-live-never-echo-control-secret-987654";
+
+    let refused = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({
+            "path": "environment.settings_update",
+            "args": {
+                "patch": {
+                    "mcpServers": {
+                        "private": {
+                            "apiKey": secret
+                        }
+                    }
+                },
+                "clientRequestId": "allowlist-refusal-key-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert_eq!(
+        refused["error"]["reason"], "setting_not_allowed",
+        "{refused}"
+    );
+    assert!(
+        !serde_json::to_string(&refused).unwrap().contains(secret),
+        "refusal payload must never echo secret value"
+    );
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(host.control_write_auth_calls.load(Ordering::SeqCst), 0);
+    assert!(host.routes.lock().unwrap().is_empty());
+
+    // The same clientRequestId remains unused and succeeds for a valid allowlisted update.
+    host.control_write_needs_human
+        .store(false, Ordering::SeqCst);
+    let ok = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({
+            "path": "environment.settings_update",
+            "args": {
+                "patch": {"computerUseEnabled": false},
+                "clientRequestId": "allowlist-refusal-key-1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["environment.settings_update"]
+    );
+}
+
+#[tokio::test]
+async fn control_plane_pre_validation_refuses_invalid_inputs_before_caller() {
+    let (url, host) = serve().await;
+    let long_key = "k".repeat(257);
+    for (path, args) in [
+        (
+            "environment.settings_update",
+            json!({"patch": {"computerUseEnabled": false}, "clientRequestId": "  "}),
+        ),
+        (
+            "environment.settings_update",
+            json!({"patch": {"computerUseEnabled": false}, "clientRequestId": long_key}),
+        ),
+        (
+            "provider.set_enabled",
+            json!({"instanceId": " ", "enabled": true, "clientRequestId": "k1"}),
+        ),
+        (
+            "provider.set_default",
+            json!({"instanceId": "codex", "model": "   ", "clientRequestId": "k2"}),
+        ),
+        (
+            "provider.check",
+            json!({"instanceId": " ", "clientRequestId": "k3"}),
+        ),
+        ("machine.status", json!({"nodeId": " "})),
+        (
+            "machine.connect",
+            json!({"nodeId": "mac-studio", "interest": "bogus", "clientRequestId": "k4"}),
+        ),
+        (
+            "machine.trust",
+            json!({"penNodeId": " ", "deviceId": "mac-studio", "clientRequestId": "k5"}),
+        ),
+        (
+            "machine.forget",
+            json!({"nodeId": " ", "clientRequestId": "k6"}),
+        ),
+    ] {
+        let res = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path": path, "args": args}),
+        )
+        .await;
+        assert_eq!(res["error"]["reason"], "invalid_params", "{path}: {res}");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(host.control_write_auth_calls.load(Ordering::SeqCst), 0);
+    assert!(host.routes.lock().unwrap().is_empty());
 }
