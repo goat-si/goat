@@ -1,0 +1,691 @@
+#!/usr/bin/env node
+// Verifies GOAT 2's @electron/fuses 6 security locks, Decision B1 RunAsNode state,
+// ASAR integrity metadata, and 4-plist minimal macOS entitlements (0% disable-library-validation).
+//
+// Usage:
+//   node scripts/verify-electron-fuses.ts
+//   node scripts/verify-electron-fuses.ts --app "<path to .app or Electron binary>"
+//   node scripts/verify-electron-fuses.ts --app "<path>" --allow-dev-inspect
+//   node scripts/verify-electron-fuses.ts --app "<path>" --expect-run-as-node=enabled|disabled|any
+//   node scripts/verify-electron-fuses.ts --json
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  ELECTRON_FUSE_SPECS,
+  expectedElectronFuseStates,
+  formatFuseState,
+  readElectronFuseWire,
+} from "../apps/desktop/scripts/electron-fuses-config.ts";
+import { ASAR_INTEGRITY_ALGORITHM, readAsarHeader } from "../apps/desktop/scripts/pack-app-asar.ts";
+import { MAC_ENTITLEMENT_FILENAMES, type MacEntitlementRole } from "../apps/desktop/scripts/sign-macos-ad-hoc.ts";
+
+export const DISABLE_LIBRARY_VALIDATION_KEY = "com.apple.security.cs.disable-library-validation";
+
+export const FORBIDDEN_MAC_ENTITLEMENTS: readonly string[] = [
+  DISABLE_LIBRARY_VALIDATION_KEY,
+  "com.apple.security.cs.allow-unsigned-executable-memory",
+  "com.apple.security.cs.allow-dyld-environment-variables",
+  "com.apple.security.cs.debugger",
+  "com.apple.security.device.camera",
+] as const;
+
+export interface RequiredEntitlementPlistSpec {
+  readonly role: MacEntitlementRole;
+  readonly filename: string;
+  readonly allowedTrueKeys: readonly string[];
+}
+
+export const REQUIRED_MAC_ENTITLEMENT_PLISTS: readonly RequiredEntitlementPlistSpec[] = [
+  {
+    role: "main",
+    filename: MAC_ENTITLEMENT_FILENAMES.main,
+    allowedTrueKeys: ["com.apple.security.cs.allow-jit", "com.apple.security.device.audio-input"],
+  },
+  {
+    role: "gpu",
+    filename: MAC_ENTITLEMENT_FILENAMES.gpu,
+    allowedTrueKeys: ["com.apple.security.cs.allow-jit"],
+  },
+  {
+    role: "renderer",
+    filename: MAC_ENTITLEMENT_FILENAMES.renderer,
+    allowedTrueKeys: ["com.apple.security.cs.allow-jit"],
+  },
+  {
+    role: "plugin",
+    filename: MAC_ENTITLEMENT_FILENAMES.plugin,
+    allowedTrueKeys: [],
+  },
+] as const;
+
+export type RunAsNodeExpectation = "enabled" | "disabled" | "any";
+
+export interface ParsedPlistResult {
+  readonly valid: boolean;
+  readonly error?: string;
+  readonly keys: readonly string[];
+  readonly trueKeys: readonly string[];
+  readonly falseKeys: readonly string[];
+}
+
+export interface PlistAuditEntry {
+  readonly role: MacEntitlementRole | "extra";
+  readonly filename: string;
+  readonly filePath: string;
+  readonly exists: boolean;
+  readonly trueKeys: readonly string[];
+  readonly hasDisableLibraryValidation: boolean;
+  readonly issues: readonly string[];
+}
+
+export interface EntitlementsAuditResult {
+  readonly ok: boolean;
+  readonly resourcesDir: string;
+  readonly plists: readonly PlistAuditEntry[];
+  readonly requiredPlistCount: number;
+  readonly disableLibraryValidationCount: number;
+  readonly disableLibraryValidationPercent: number;
+  readonly issues: readonly string[];
+}
+
+export interface FuseCheckEntry {
+  readonly name: string;
+  readonly category: "security-lock" | "decision-b1";
+  readonly expected: string;
+  readonly actual: string;
+  readonly ok: boolean;
+  readonly rationale: string;
+}
+
+export interface FuseAuditResult {
+  readonly ok: boolean;
+  readonly checks: readonly FuseCheckEntry[];
+  readonly issues: readonly string[];
+}
+
+export interface AsarAuditResult {
+  readonly ok: boolean;
+  readonly archivePath: string;
+  readonly expectedHeaderHash?: string;
+  readonly actualHeaderHash?: string;
+  readonly issues: readonly string[];
+}
+
+export interface SignedEntitlementsAuditEntry {
+  readonly target: string;
+  readonly trueKeys: readonly string[];
+  readonly hasDisableLibraryValidation: boolean;
+  readonly issues: readonly string[];
+}
+
+export interface SignedEntitlementsAuditResult {
+  readonly ok: boolean;
+  readonly entries: readonly SignedEntitlementsAuditEntry[];
+  readonly disableLibraryValidationCount: number;
+  readonly issues: readonly string[];
+}
+
+export interface VerifyElectronFusesOptions {
+  readonly appPath?: string;
+  readonly entitlementsDir?: string;
+  readonly extraEntitlementPlists?: readonly string[];
+  readonly allowDevInspect?: boolean;
+  readonly expectRunAsNode?: RunAsNodeExpectation;
+  readonly skipCodesign?: boolean;
+}
+
+export interface FullVerificationReport {
+  readonly ok: boolean;
+  readonly entitlements: EntitlementsAuditResult;
+  readonly fuses?: FuseAuditResult;
+  readonly asar?: AsarAuditResult;
+  readonly signedEntitlements?: SignedEntitlementsAuditResult;
+  readonly issues: readonly string[];
+}
+
+/** Parses top-level XML plist `<key>` entries and their boolean values, rejecting malformed plists. */
+export function parsePlistBooleanKeys(xml: string): ParsedPlistResult {
+  const withoutComments = xml.replace(/<!--[\s\S]*?-->/gu, "");
+  if (!/<plist\b/u.test(withoutComments) || !/<\/plist>/u.test(withoutComments)) {
+    return { valid: false, error: "missing <plist> root element", keys: [], trueKeys: [], falseKeys: [] };
+  }
+  const hasEmptyDict = /<dict\s*\/>/u.test(withoutComments);
+  const dictMatch = /<dict\b[^>]*>([\s\S]*?)<\/dict>/u.exec(withoutComments);
+  if (!hasEmptyDict && dictMatch === null) {
+    return { valid: false, error: "missing <dict> element", keys: [], trueKeys: [], falseKeys: [] };
+  }
+  if (hasEmptyDict && dictMatch === null) {
+    return { valid: true, keys: [], trueKeys: [], falseKeys: [] };
+  }
+  const body = dictMatch?.[1] ?? "";
+  const keys: string[] = [];
+  const trueKeys: string[] = [];
+  const falseKeys: string[] = [];
+  const keyTagRe = /<key>\s*([^<]+?)\s*<\/key>\s*(<true\s*\/>|<false\s*\/>|<[^>]+>)/gu;
+  let match: RegExpExecArray | null = keyTagRe.exec(body);
+  while (match !== null) {
+    const key = match[1]?.trim();
+    const valueTag = match[2]?.trim();
+    if (key !== undefined && key !== "") {
+      keys.push(key);
+      if (valueTag !== undefined && /^<true\s*\/>$/u.test(valueTag)) {
+        trueKeys.push(key);
+      } else if (valueTag !== undefined && /^<false\s*\/>$/u.test(valueTag)) {
+        falseKeys.push(key);
+      }
+    }
+    match = keyTagRe.exec(body);
+  }
+  const allKeyTags = body.match(/<key>/gu)?.length ?? 0;
+  if (allKeyTags !== keys.length) {
+    return {
+      valid: false,
+      error: `unparsed <key> entry in plist (${keys.length} parsed of ${allKeyTags})`,
+      keys,
+      trueKeys,
+      falseKeys,
+    };
+  }
+  return { valid: true, keys, trueKeys, falseKeys };
+}
+
+/** Verifies the 4-plist minimal macOS entitlements set and enforces 0% disable-library-validation. */
+export function verifyMacEntitlementPlists(
+  resourcesDir: string,
+  extraPlists: readonly string[] = [],
+): EntitlementsAuditResult {
+  const dir = resolve(resourcesDir);
+  const plists: PlistAuditEntry[] = [];
+  const issues: string[] = [];
+
+  for (const spec of REQUIRED_MAC_ENTITLEMENT_PLISTS) {
+    const filePath = join(dir, spec.filename);
+    const entryIssues: string[] = [];
+    if (!existsSync(filePath)) {
+      entryIssues.push(`missing required macOS entitlements plist: ${spec.filename}`);
+      issues.push(...entryIssues);
+      plists.push({
+        role: spec.role,
+        filename: spec.filename,
+        filePath,
+        exists: false,
+        trueKeys: [],
+        hasDisableLibraryValidation: false,
+        issues: entryIssues,
+      });
+      continue;
+    }
+
+    const xml = readFileSync(filePath, "utf8");
+    const parsed = parsePlistBooleanKeys(xml);
+    if (!parsed.valid) {
+      entryIssues.push(`${spec.filename}: invalid XML plist (${parsed.error ?? "parse error"})`);
+    }
+    const hasDisableLibVal = parsed.keys.includes(DISABLE_LIBRARY_VALIDATION_KEY);
+    for (const forbidden of FORBIDDEN_MAC_ENTITLEMENTS) {
+      if (parsed.keys.includes(forbidden)) {
+        entryIssues.push(`${spec.filename}: forbidden entitlement present (${forbidden})`);
+      }
+    }
+    const allowed = new Set(spec.allowedTrueKeys);
+    for (const key of parsed.trueKeys) {
+      if (!allowed.has(key) && !FORBIDDEN_MAC_ENTITLEMENTS.includes(key)) {
+        entryIssues.push(`${spec.filename}: unexpected entitlement key (${key})`);
+      }
+    }
+    issues.push(...entryIssues);
+    plists.push({
+      role: spec.role,
+      filename: spec.filename,
+      filePath,
+      exists: true,
+      trueKeys: parsed.trueKeys,
+      hasDisableLibraryValidation: hasDisableLibVal,
+      issues: entryIssues,
+    });
+  }
+
+  for (const extraPath of extraPlists) {
+    const resolvedExtra = resolve(extraPath);
+    if (!existsSync(resolvedExtra)) continue;
+    const filename = basename(resolvedExtra);
+    const xml = readFileSync(resolvedExtra, "utf8");
+    const parsed = parsePlistBooleanKeys(xml);
+    const entryIssues: string[] = [];
+    if (!parsed.valid) {
+      entryIssues.push(`${resolvedExtra}: invalid XML plist (${parsed.error ?? "parse error"})`);
+    }
+    const hasDisableLibVal = parsed.keys.includes(DISABLE_LIBRARY_VALIDATION_KEY);
+    if (hasDisableLibVal) {
+      entryIssues.push(`${resolvedExtra}: forbidden entitlement present (${DISABLE_LIBRARY_VALIDATION_KEY})`);
+    }
+    issues.push(...entryIssues);
+    plists.push({
+      role: "extra",
+      filename,
+      filePath: resolvedExtra,
+      exists: true,
+      trueKeys: parsed.trueKeys,
+      hasDisableLibraryValidation: hasDisableLibVal,
+      issues: entryIssues,
+    });
+  }
+
+  const requiredEntries = plists.filter((p) => p.role !== "extra");
+  const disableLibraryValidationCount = requiredEntries.filter((p) => p.hasDisableLibraryValidation).length;
+  const requiredPlistCount = REQUIRED_MAC_ENTITLEMENT_PLISTS.length;
+  const disableLibraryValidationPercent =
+    requiredPlistCount === 0 ? 0 : Math.round((disableLibraryValidationCount / requiredPlistCount) * 100);
+
+  return {
+    ok: issues.length === 0 && disableLibraryValidationCount === 0,
+    resourcesDir: dir,
+    plists,
+    requiredPlistCount,
+    disableLibraryValidationCount,
+    disableLibraryValidationPercent,
+    issues,
+  };
+}
+
+/** Verifies a parsed Electron fuse wire against the 6 security locks and Decision B1 RunAsNode expectation. */
+export function verifyFuseWireStates(
+  wire: Readonly<Record<number, number>>,
+  options: { readonly allowDevInspect?: boolean; readonly expectRunAsNode?: RunAsNodeExpectation } = {},
+): FuseAuditResult {
+  const allowDevInspect = options.allowDevInspect ?? false;
+  const expectRunAsNode = options.expectRunAsNode ?? "enabled";
+  const expectedStates = expectedElectronFuseStates({
+    allowDevInspect,
+    runAsNode: expectRunAsNode !== "disabled",
+  });
+
+  const checks: FuseCheckEntry[] = [];
+  const issues: string[] = [];
+
+  for (const item of expectedStates) {
+    const actualRaw = wire[item.spec.option];
+    const actual = formatFuseState(actualRaw);
+    if (item.spec.name === "RunAsNode" && expectRunAsNode === "any") {
+      checks.push({
+        name: item.spec.name,
+        category: item.spec.category,
+        expected: "ENABLE|DISABLE (B1)",
+        actual,
+        ok: actual === "ENABLE" || actual === "DISABLE",
+        rationale: item.spec.rationale,
+      });
+      if (actual !== "ENABLE" && actual !== "DISABLE") {
+        issues.push(`RunAsNode has unexpected wire state ${actual}`);
+      }
+      continue;
+    }
+    const expected = formatFuseState(item.expectedState);
+    const ok = actualRaw === item.expectedState;
+    checks.push({
+      name: item.spec.name,
+      category: item.spec.category,
+      expected,
+      actual,
+      ok,
+      rationale: item.spec.rationale,
+    });
+    if (!ok) {
+      issues.push(`${item.spec.name}: actual ${actual}, expected ${expected}`);
+    }
+  }
+
+  return {
+    ok: issues.length === 0,
+    checks,
+    issues,
+  };
+}
+
+function readInfoPlistAsarIntegrity(
+  infoPlistPath: string,
+  archiveKey: string,
+): { readonly algorithm?: string; readonly hash?: string; readonly error?: string } {
+  if (!existsSync(infoPlistPath)) {
+    return { error: `Info.plist not found: ${infoPlistPath}` };
+  }
+  if (process.platform === "darwin") {
+    try {
+      const jsonOut = execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", infoPlistPath], {
+        encoding: "utf8",
+      });
+      const parsed: unknown = JSON.parse(jsonOut);
+      if (typeof parsed !== "object" || parsed === null) {
+        return { error: "Info.plist did not parse to an object" };
+      }
+      const integrityMap = (parsed as Record<string, unknown>).ElectronAsarIntegrity;
+      if (typeof integrityMap !== "object" || integrityMap === null) {
+        return { error: "Info.plist missing ElectronAsarIntegrity dictionary" };
+      }
+      const entry = (integrityMap as Record<string, unknown>)[archiveKey];
+      if (typeof entry !== "object" || entry === null) {
+        return { error: `Info.plist ElectronAsarIntegrity missing entry for ${archiveKey}` };
+      }
+      const record = entry as Record<string, unknown>;
+      return {
+        ...(typeof record.algorithm === "string" ? { algorithm: record.algorithm } : {}),
+        ...(typeof record.hash === "string" ? { hash: record.hash } : {}),
+      };
+    } catch (error) {
+      return { error: `plutil failed to read Info.plist: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+  const xml = readFileSync(infoPlistPath, "utf8");
+  const escapedKey = archiveKey.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const entryRe = new RegExp(
+    `<key>\\s*${escapedKey}\\s*</key>\\s*<dict>([\\s\\S]*?)</dict>`,
+    "u",
+  );
+  const match = entryRe.exec(xml);
+  if (match === null) {
+    return { error: `Info.plist ElectronAsarIntegrity missing entry for ${archiveKey}` };
+  }
+  const body = match[1] ?? "";
+  const algorithm = /<key>\s*algorithm\s*<\/key>\s*<string>\s*([^<]+?)\s*<\/string>/u.exec(body)?.[1];
+  const hash = /<key>\s*hash\s*<\/key>\s*<string>\s*([^<]+?)\s*<\/string>/u.exec(body)?.[1];
+  return {
+    ...(algorithm !== undefined ? { algorithm } : {}),
+    ...(hash !== undefined ? { hash } : {}),
+  };
+}
+
+/** Verifies Resources/app.asar exists (with no unpacked Resources/app) and matches Info.plist ElectronAsarIntegrity. */
+export function verifyAsarBundleIntegrity(appPath: string): AsarAuditResult {
+  const resolvedApp = resolve(appPath);
+  const resourcesDir = join(resolvedApp, "Contents", "Resources");
+  const archivePath = join(resourcesDir, "app.asar");
+  const unpackedAppDir = join(resourcesDir, "app");
+  const infoPlistPath = join(resolvedApp, "Contents", "Info.plist");
+  const issues: string[] = [];
+
+  if (existsSync(unpackedAppDir)) {
+    issues.push(`unpacked Resources/app directory still exists alongside OnlyLoadAppFromAsar: ${unpackedAppDir}`);
+  }
+  if (!existsSync(archivePath)) {
+    issues.push(`missing Resources/app.asar archive: ${archivePath}`);
+    return { ok: false, archivePath, issues };
+  }
+
+  let actualHeaderHash: string | undefined;
+  try {
+    actualHeaderHash = readAsarHeader(archivePath).headerHash;
+  } catch (error) {
+    issues.push(error instanceof Error ? error.message : String(error));
+    return { ok: false, archivePath, issues };
+  }
+
+  const plistEntry = readInfoPlistAsarIntegrity(infoPlistPath, "Resources/app.asar");
+  if (plistEntry.error !== undefined) {
+    issues.push(plistEntry.error);
+  } else {
+    if (plistEntry.algorithm !== ASAR_INTEGRITY_ALGORITHM) {
+      issues.push(
+        `ElectronAsarIntegrity algorithm is ${String(plistEntry.algorithm)}, expected ${ASAR_INTEGRITY_ALGORITHM}`,
+      );
+    }
+    if (plistEntry.hash !== actualHeaderHash) {
+      issues.push(
+        `ElectronAsarIntegrity hash mismatch: Info.plist has ${String(plistEntry.hash)}, app.asar header is ${actualHeaderHash}`,
+      );
+    }
+  }
+
+  return {
+    ok: issues.length === 0,
+    archivePath,
+    ...(plistEntry.hash !== undefined ? { expectedHeaderHash: plistEntry.hash } : {}),
+    actualHeaderHash,
+    issues,
+  };
+}
+
+/** Verifies embedded codesign entitlements on a macOS .app bundle and its helpers contain 0% disable-library-validation. */
+export function verifySignedAppEntitlements(appPath: string): SignedEntitlementsAuditResult {
+  const resolvedApp = resolve(appPath);
+  const targets: string[] = [resolvedApp];
+  const frameworksDir = join(resolvedApp, "Contents", "Frameworks");
+  if (existsSync(frameworksDir)) {
+    for (const entry of readdirSync(frameworksDir).sort()) {
+      if (entry.endsWith(".app")) {
+        targets.push(join(frameworksDir, entry));
+      }
+    }
+  }
+
+  const entries: SignedEntitlementsAuditEntry[] = [];
+  const issues: string[] = [];
+
+  for (const target of targets) {
+    const targetIssues: string[] = [];
+    let xml = "";
+    try {
+      xml = execFileSync("/usr/bin/codesign", ["-d", "--entitlements", ":-", target], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch (error) {
+      targetIssues.push(
+        `codesign -d --entitlements failed for ${basename(target)}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      issues.push(...targetIssues);
+      entries.push({
+        target,
+        trueKeys: [],
+        hasDisableLibraryValidation: false,
+        issues: targetIssues,
+      });
+      continue;
+    }
+
+    const parsed = xml.trim() === "" ? { valid: true, keys: [], trueKeys: [], falseKeys: [] } : parsePlistBooleanKeys(xml);
+    if (!parsed.valid) {
+      targetIssues.push(`${basename(target)}: invalid embedded entitlements XML (${parsed.error ?? "parse error"})`);
+    }
+    const hasDisableLibVal = parsed.keys.includes(DISABLE_LIBRARY_VALIDATION_KEY);
+    for (const forbidden of FORBIDDEN_MAC_ENTITLEMENTS) {
+      if (parsed.keys.includes(forbidden)) {
+        targetIssues.push(`${basename(target)}: forbidden embedded entitlement (${forbidden})`);
+      }
+    }
+    issues.push(...targetIssues);
+    entries.push({
+      target,
+      trueKeys: parsed.trueKeys,
+      hasDisableLibraryValidation: hasDisableLibVal,
+      issues: targetIssues,
+    });
+  }
+
+  const disableLibraryValidationCount = entries.filter((e) => e.hasDisableLibraryValidation).length;
+  return {
+    ok: issues.length === 0 && disableLibraryValidationCount === 0,
+    entries,
+    disableLibraryValidationCount,
+    issues,
+  };
+}
+
+const DEFAULT_REPO_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
+const DEFAULT_ENTITLEMENTS_DIR = join(DEFAULT_REPO_ROOT, "apps", "desktop", "resources");
+const DEFAULT_EXTRA_PLISTS = [
+  join(DEFAULT_REPO_ROOT, "apps", "desktop", "native", "computer-use-helper", "entitlements.plist"),
+];
+
+/** Runs the full verification suite: 4-plist minimal entitlements, and (when --app is given) binary fuses, ASAR integrity, and codesign entitlements. */
+export async function verifyElectronFusesAndEntitlements(
+  options: VerifyElectronFusesOptions = {},
+): Promise<FullVerificationReport> {
+  const entitlementsDir = options.entitlementsDir ?? DEFAULT_ENTITLEMENTS_DIR;
+  const extraPlists = options.extraEntitlementPlists ?? (options.entitlementsDir === undefined ? DEFAULT_EXTRA_PLISTS : []);
+  const entitlements = verifyMacEntitlementPlists(entitlementsDir, extraPlists);
+  const allIssues: string[] = [...entitlements.issues];
+
+  let fuses: FuseAuditResult | undefined;
+  let asar: AsarAuditResult | undefined;
+  let signedEntitlements: SignedEntitlementsAuditResult | undefined;
+
+  if (options.appPath !== undefined) {
+    const resolvedApp = resolve(options.appPath);
+    const wire = await readElectronFuseWire(resolvedApp);
+    fuses = verifyFuseWireStates(wire, {
+      ...(options.allowDevInspect !== undefined ? { allowDevInspect: options.allowDevInspect } : {}),
+      ...(options.expectRunAsNode !== undefined ? { expectRunAsNode: options.expectRunAsNode } : {}),
+    });
+    allIssues.push(...fuses.issues);
+
+    const isAppBundle = resolvedApp.endsWith(".app") && existsSync(resolvedApp) && statSync(resolvedApp).isDirectory();
+    if (isAppBundle) {
+      asar = verifyAsarBundleIntegrity(resolvedApp);
+      allIssues.push(...asar.issues);
+      if (process.platform === "darwin" && options.skipCodesign !== true) {
+        signedEntitlements = verifySignedAppEntitlements(resolvedApp);
+        allIssues.push(...signedEntitlements.issues);
+      }
+    }
+  }
+
+  return {
+    ok: allIssues.length === 0,
+    entitlements,
+    ...(fuses !== undefined ? { fuses } : {}),
+    ...(asar !== undefined ? { asar } : {}),
+    ...(signedEntitlements !== undefined ? { signedEntitlements } : {}),
+    issues: allIssues,
+  };
+}
+
+export function formatVerificationReport(report: FullVerificationReport): string {
+  const lines: string[] = [];
+  lines.push("GOAT 2 Electron Fuses & macOS Entitlements Verification");
+  lines.push("");
+  lines.push(
+    `4-plist Minimal macOS Entitlements: ${report.entitlements.ok ? "PASS" : "FAIL"} ` +
+      `(disable-library-validation: ${report.entitlements.disableLibraryValidationCount}/${report.entitlements.requiredPlistCount} = ${report.entitlements.disableLibraryValidationPercent}%)`,
+  );
+  for (const entry of report.entitlements.plists) {
+    const badge = entry.issues.length === 0 ? "PASS" : "FAIL";
+    const keysText = entry.trueKeys.length === 0 ? "(empty)" : entry.trueKeys.join(", ");
+    lines.push(`  [${badge}] ${entry.role.padEnd(8)} ${entry.filename.padEnd(32)} ${keysText}`);
+  }
+
+  if (report.fuses !== undefined) {
+    lines.push("");
+    lines.push(`Electron Fuses (${ELECTRON_FUSE_SPECS.length} managed): ${report.fuses.ok ? "PASS" : "FAIL"}`);
+    for (const check of report.fuses.checks) {
+      const badge = check.ok ? "PASS" : "FAIL";
+      lines.push(
+        `  [${badge}] ${check.name.padEnd(38)} actual=${check.actual.padEnd(7)} expected=${check.expected}`,
+      );
+    }
+  } else {
+    lines.push("");
+    lines.push("Electron Fuse Policy Matrix (pass --app <path> to verify a packaged binary):");
+    for (const item of expectedElectronFuseStates({ allowDevInspect: false, runAsNode: true })) {
+      lines.push(
+        `  [SPEC] ${item.spec.name.padEnd(38)} ${formatFuseState(item.expectedState).padEnd(7)}  ${item.spec.rationale}`,
+      );
+    }
+  }
+
+  if (report.asar !== undefined) {
+    lines.push("");
+    lines.push(
+      `ASAR Integrity: ${report.asar.ok ? "PASS" : "FAIL"} ` +
+        `(SHA256=${report.asar.actualHeaderHash ?? "none"})`,
+    );
+  }
+
+  if (report.signedEntitlements !== undefined) {
+    lines.push("");
+    lines.push(
+      `Signed Bundle Entitlements: ${report.signedEntitlements.ok ? "PASS" : "FAIL"} ` +
+        `(disable-library-validation: ${report.signedEntitlements.disableLibraryValidationCount}/${report.signedEntitlements.entries.length})`,
+    );
+  }
+
+  if (report.issues.length > 0) {
+    lines.push("");
+    lines.push("Failures:");
+    for (const issue of report.issues) {
+      lines.push(`  - ${issue}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function parseCliArgs(argv: readonly string[]): {
+  readonly options: VerifyElectronFusesOptions;
+  readonly json: boolean;
+} {
+  let appPath: string | undefined;
+  let entitlementsDir: string | undefined;
+  let allowDevInspect = false;
+  let expectRunAsNode: RunAsNodeExpectation = "enabled";
+  let skipCodesign = false;
+  let json = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--app") {
+      const value = argv[i + 1];
+      if (value === undefined) throw new Error("--app requires a path");
+      appPath = value;
+      i += 1;
+    } else if (arg === "--entitlements-dir") {
+      const value = argv[i + 1];
+      if (value === undefined) throw new Error("--entitlements-dir requires a directory");
+      entitlementsDir = value;
+      i += 1;
+    } else if (arg === "--allow-dev-inspect") {
+      allowDevInspect = true;
+    } else if (arg === "--skip-codesign") {
+      skipCodesign = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg !== undefined && arg.startsWith("--expect-run-as-node=")) {
+      const mode = arg.slice("--expect-run-as-node=".length);
+      if (mode !== "enabled" && mode !== "disabled" && mode !== "any") {
+        throw new Error(`--expect-run-as-node must be enabled, disabled, or any (got ${mode})`);
+      }
+      expectRunAsNode = mode;
+    } else {
+      throw new Error(`unknown argument: ${String(arg)}`);
+    }
+  }
+
+  return {
+    json,
+    options: {
+      ...(appPath !== undefined ? { appPath } : {}),
+      ...(entitlementsDir !== undefined ? { entitlementsDir } : {}),
+      allowDevInspect,
+      expectRunAsNode,
+      skipCodesign,
+    },
+  };
+}
+
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  return entry !== undefined && resolve(entry) === fileURLToPath(import.meta.url);
+}
+
+if (isMainModule()) {
+  let parsed: { readonly options: VerifyElectronFusesOptions; readonly json: boolean };
+  try {
+    parsed = parseCliArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+  const report = await verifyElectronFusesAndEntitlements(parsed.options);
+  console.log(parsed.json ? JSON.stringify(report, null, 2) : formatVerificationReport(report));
+  process.exit(report.ok ? 0 : 1);
+}

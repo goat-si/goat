@@ -1,0 +1,383 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  buildElectronFuseConfig,
+  ELECTRON_FUSE_SENTINEL,
+  FuseState,
+  FuseV1Options,
+  parseElectronFuseEnv,
+} from "../apps/desktop/scripts/electron-fuses-config.ts";
+import {
+  ASAR_INTEGRITY_BLOCK_SIZE,
+  computeFileIntegrity,
+  packDirectoryToAsar,
+  readAsarHeader,
+} from "../apps/desktop/scripts/pack-app-asar.ts";
+import { applyElectronFuses } from "../apps/desktop/scripts/set-electron-fuses.ts";
+import {
+  classifyMacEntitlementRole,
+  MAC_ENTITLEMENT_FILENAMES,
+  resolveMacSigningOptions,
+  selectMacEntitlementsPath,
+} from "../apps/desktop/scripts/sign-macos-ad-hoc.ts";
+import {
+  DISABLE_LIBRARY_VALIDATION_KEY,
+  formatVerificationReport,
+  parsePlistBooleanKeys,
+  REQUIRED_MAC_ENTITLEMENT_PLISTS,
+  verifyAsarBundleIntegrity,
+  verifyElectronFusesAndEntitlements,
+  verifyFuseWireStates,
+  verifyMacEntitlementPlists,
+} from "./verify-electron-fuses.ts";
+
+const REPO_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
+const REAL_RESOURCES_DIR = join(REPO_ROOT, "apps", "desktop", "resources");
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/** Builds a synthetic Electron binary containing the V1 fuse sentinel and 9-byte fuse wire. */
+function writeSyntheticFuseBinary(filePath: string, initialWire: readonly number[]): void {
+  const sentinelBuf = Buffer.from(ELECTRON_FUSE_SENTINEL, "utf8");
+  const header = Buffer.from([1, initialWire.length, ...initialWire]);
+  const padding = Buffer.alloc(64, 0xaa);
+  writeFileSync(filePath, Buffer.concat([padding, sentinelBuf, header, padding]));
+}
+
+function defaultElectron45Wire(): number[] {
+  return [
+    FuseState.ENABLE, // 0 RunAsNode
+    FuseState.DISABLE, // 1 EnableCookieEncryption
+    FuseState.ENABLE, // 2 EnableNodeOptionsEnvironmentVariable
+    FuseState.ENABLE, // 3 EnableNodeCliInspectArguments
+    FuseState.DISABLE, // 4 EnableEmbeddedAsarIntegrityValidation
+    FuseState.DISABLE, // 5 OnlyLoadAppFromAsar
+    FuseState.DISABLE, // 6 LoadBrowserProcessSpecificV8Snapshot
+    FuseState.ENABLE, // 7 GrantFileProtocolExtraPrivileges
+    FuseState.ENABLE, // 8 WasmTrapHandlers
+  ];
+}
+
+function lockedWire(overrides: Partial<Record<number, number>> = {}): Record<number, number> {
+  return {
+    [FuseV1Options.RunAsNode]: FuseState.ENABLE,
+    [FuseV1Options.EnableCookieEncryption]: FuseState.ENABLE,
+    [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: FuseState.DISABLE,
+    [FuseV1Options.EnableNodeCliInspectArguments]: FuseState.DISABLE,
+    [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: FuseState.ENABLE,
+    [FuseV1Options.OnlyLoadAppFromAsar]: FuseState.ENABLE,
+    [FuseV1Options.LoadBrowserProcessSpecificV8Snapshot]: FuseState.DISABLE,
+    [FuseV1Options.GrantFileProtocolExtraPrivileges]: FuseState.DISABLE,
+    [FuseV1Options.WasmTrapHandlers]: FuseState.ENABLE,
+    ...overrides,
+  };
+}
+
+function copyRealPlists(destDir: string): void {
+  mkdirSync(destDir, { recursive: true });
+  for (const spec of REQUIRED_MAC_ENTITLEMENT_PLISTS) {
+    copyFileSync(join(REAL_RESOURCES_DIR, spec.filename), join(destDir, spec.filename));
+  }
+}
+
+function writeMinimalInfoPlist(infoPlistPath: string, hash: string, algorithm = "SHA256"): void {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>CFBundleIdentifier</key>
+    <string>si.goat.goat2.dev</string>
+    <key>ElectronAsarIntegrity</key>
+    <dict>
+      <key>Resources/app.asar</key>
+      <dict>
+        <key>algorithm</key>
+        <string>${algorithm}</string>
+        <key>hash</key>
+        <string>${hash}</string>
+      </dict>
+    </dict>
+  </dict>
+</plist>
+`;
+  writeFileSync(infoPlistPath, xml, "utf8");
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("4-plist minimal macOS entitlements", () => {
+  it("passes on the repository's 4 plists with 0% disable-library-validation", () => {
+    const result = verifyMacEntitlementPlists(REAL_RESOURCES_DIR, [
+      join(REPO_ROOT, "apps", "desktop", "native", "computer-use-helper", "entitlements.plist"),
+    ]);
+    assert.equal(result.ok, true, result.issues.join("\n"));
+    assert.equal(result.requiredPlistCount, 4);
+    assert.equal(result.disableLibraryValidationCount, 0);
+    assert.equal(result.disableLibraryValidationPercent, 0);
+
+    const byRole = new Map(result.plists.map((p) => [p.role, p]));
+    assert.deepEqual(byRole.get("main")?.trueKeys, [
+      "com.apple.security.cs.allow-jit",
+      "com.apple.security.device.audio-input",
+    ]);
+    assert.deepEqual(byRole.get("gpu")?.trueKeys, ["com.apple.security.cs.allow-jit"]);
+    assert.deepEqual(byRole.get("renderer")?.trueKeys, ["com.apple.security.cs.allow-jit"]);
+    assert.deepEqual(byRole.get("plugin")?.trueKeys, []);
+  });
+
+  for (const spec of REQUIRED_MAC_ENTITLEMENT_PLISTS) {
+    it(`fails when ${spec.filename} re-introduces ${DISABLE_LIBRARY_VALIDATION_KEY}`, () => {
+      const dir = makeTempDir("goat2-ent-dlv-");
+      copyRealPlists(dir);
+      writeFileSync(
+        join(dir, spec.filename),
+        `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>${DISABLE_LIBRARY_VALIDATION_KEY}</key><true/>
+</dict></plist>`,
+      );
+      const result = verifyMacEntitlementPlists(dir);
+      assert.equal(result.ok, false);
+      assert.equal(result.disableLibraryValidationCount, 1);
+      assert.equal(result.disableLibraryValidationPercent, 25);
+      assert.ok(result.issues.some((i) => i.includes(spec.filename) && i.includes(DISABLE_LIBRARY_VALIDATION_KEY)));
+    });
+  }
+
+  it("fails when a forbidden entitlement like allow-unsigned-executable-memory or camera is added", () => {
+    const dir = makeTempDir("goat2-ent-forbid-");
+    copyRealPlists(dir);
+    writeFileSync(
+      join(dir, MAC_ENTITLEMENT_FILENAMES.main),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>com.apple.security.cs.allow-jit</key><true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
+</dict></plist>`,
+    );
+    const result = verifyMacEntitlementPlists(dir);
+    assert.equal(result.ok, false);
+    assert.ok(result.issues.some((i) => i.includes("allow-unsigned-executable-memory")));
+    assert.ok(result.issues.some((i) => i.includes("device.camera")));
+  });
+
+  it("fails when any of the 4 required plists is missing", () => {
+    const dir = makeTempDir("goat2-ent-missing-");
+    copyRealPlists(dir);
+    rmSync(join(dir, MAC_ENTITLEMENT_FILENAMES.plugin));
+    const result = verifyMacEntitlementPlists(dir);
+    assert.equal(result.ok, false);
+    assert.ok(result.issues.some((i) => i.includes(MAC_ENTITLEMENT_FILENAMES.plugin)));
+  });
+
+  it("rejects malformed XML plists and parses empty dicts cleanly", () => {
+    assert.equal(parsePlistBooleanKeys("<not-a-plist/>").valid, false);
+    const empty = parsePlistBooleanKeys('<plist version="1.0"><dict/></plist>');
+    assert.equal(empty.valid, true);
+    assert.deepEqual(empty.trueKeys, []);
+  });
+
+  it("routes each macOS helper bundle to its minimal entitlement plist", () => {
+    const app = "/Applications/GOAT 2 (Dev).app";
+    assert.equal(classifyMacEntitlementRole(`${app}/Contents/MacOS/GOAT 2 (Dev)`), "main");
+    assert.equal(classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper.app`), "main");
+    assert.equal(classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (GPU).app`), "gpu");
+    assert.equal(
+      classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (Renderer).app`),
+      "renderer",
+    );
+    assert.equal(
+      classifyMacEntitlementRole(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (Plugin).app`),
+      "plugin",
+    );
+
+    assert.ok(selectMacEntitlementsPath(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (Plugin).app`).endsWith(MAC_ENTITLEMENT_FILENAMES.plugin));
+
+    const adHocOpts = resolveMacSigningOptions(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (GPU).app`, {
+      identity: "-",
+    });
+    assert.equal(adHocOpts.hardenedRuntime, false);
+    assert.ok(adHocOpts.entitlements.endsWith(MAC_ENTITLEMENT_FILENAMES.gpu));
+
+    const devIdOpts = resolveMacSigningOptions(`${app}/Contents/Frameworks/GOAT 2 (Dev) Helper (Renderer).app`, {
+      identity: "Developer ID Application: Example (TEAM123456)",
+    });
+    assert.equal(devIdOpts.hardenedRuntime, true);
+    assert.ok(devIdOpts.entitlements.endsWith(MAC_ENTITLEMENT_FILENAMES.renderer));
+  });
+});
+
+describe("@electron/fuses 6 security locks + Decision B1 RunAsNode", () => {
+  it("builds the exact 6 security locks and keeps Decision B1 RunAsNode configurable", () => {
+    const defaultPolicy = parseElectronFuseEnv({});
+    assert.equal(defaultPolicy.allowDevInspect, false);
+    assert.equal(defaultPolicy.runAsNode, true);
+
+    const cfg = buildElectronFuseConfig(defaultPolicy);
+    assert.equal(cfg[FuseV1Options.RunAsNode], true);
+    assert.equal(cfg[FuseV1Options.EnableCookieEncryption], true);
+    assert.equal(cfg[FuseV1Options.EnableNodeOptionsEnvironmentVariable], false);
+    assert.equal(cfg[FuseV1Options.EnableNodeCliInspectArguments], false);
+    assert.equal(cfg[FuseV1Options.EnableEmbeddedAsarIntegrityValidation], true);
+    assert.equal(cfg[FuseV1Options.OnlyLoadAppFromAsar], true);
+    assert.equal(cfg[FuseV1Options.GrantFileProtocolExtraPrivileges], false);
+
+    const b1Off = parseElectronFuseEnv({ GOAT2_ELECTRON_RUN_AS_NODE: "0" });
+    assert.equal(b1Off.runAsNode, false);
+    assert.equal(buildElectronFuseConfig(b1Off)[FuseV1Options.RunAsNode], false);
+
+    assert.throws(() => parseElectronFuseEnv({ GOAT2_DEV_INSPECT: "true" }), /GOAT2_DEV_INSPECT/);
+    assert.throws(() => parseElectronFuseEnv({ GOAT2_ELECTRON_RUN_AS_NODE: "yes" }), /GOAT2_ELECTRON_RUN_AS_NODE/);
+  });
+
+  it("passes when all 6 security locks are set and fails if any single lock is relaxed", () => {
+    assert.equal(verifyFuseWireStates(lockedWire()).ok, true);
+
+    const singleViolations: ReadonlyArray<readonly [string, number, number]> = [
+      ["EnableCookieEncryption", FuseV1Options.EnableCookieEncryption, FuseState.DISABLE],
+      ["EnableNodeOptionsEnvironmentVariable", FuseV1Options.EnableNodeOptionsEnvironmentVariable, FuseState.ENABLE],
+      ["EnableNodeCliInspectArguments", FuseV1Options.EnableNodeCliInspectArguments, FuseState.ENABLE],
+      ["EnableEmbeddedAsarIntegrityValidation", FuseV1Options.EnableEmbeddedAsarIntegrityValidation, FuseState.DISABLE],
+      ["OnlyLoadAppFromAsar", FuseV1Options.OnlyLoadAppFromAsar, FuseState.DISABLE],
+      ["GrantFileProtocolExtraPrivileges", FuseV1Options.GrantFileProtocolExtraPrivileges, FuseState.ENABLE],
+    ];
+    for (const [name, option, badState] of singleViolations) {
+      const res = verifyFuseWireStates(lockedWire({ [option]: badState }));
+      assert.equal(res.ok, false, `expected failure when ${name} is relaxed`);
+      assert.ok(res.issues.some((i) => i.includes(name)), `expected issue naming ${name}`);
+    }
+  });
+
+  it("supports --allow-dev-inspect and configurable Decision B1 RunAsNode expectations", () => {
+    const devInspectWire = lockedWire({ [FuseV1Options.EnableNodeCliInspectArguments]: FuseState.ENABLE });
+    assert.equal(verifyFuseWireStates(devInspectWire, { allowDevInspect: false }).ok, false);
+    assert.equal(verifyFuseWireStates(devInspectWire, { allowDevInspect: true }).ok, true);
+
+    const b1DisabledWire = lockedWire({ [FuseV1Options.RunAsNode]: FuseState.DISABLE });
+    assert.equal(verifyFuseWireStates(b1DisabledWire, { expectRunAsNode: "enabled" }).ok, false);
+    assert.equal(verifyFuseWireStates(b1DisabledWire, { expectRunAsNode: "disabled" }).ok, true);
+    assert.equal(verifyFuseWireStates(b1DisabledWire, { expectRunAsNode: "any" }).ok, true);
+  });
+
+  it("round-trips applyElectronFuses and verifyElectronFusesAndEntitlements on a synthetic binary", async () => {
+    const dir = makeTempDir("goat2-fuse-bin-");
+    const fakeBin = join(dir, "Electron");
+    writeSyntheticFuseBinary(fakeBin, defaultElectron45Wire());
+
+    // Before flipping, default Electron 45 wire fails verification.
+    const before = await verifyElectronFusesAndEntitlements({ appPath: fakeBin });
+    assert.equal(before.ok, false);
+    assert.equal(before.fuses?.ok, false);
+
+    // Apply the 6 security locks (B1 RunAsNode stays enabled).
+    const applied = await applyElectronFuses(fakeBin);
+    assert.equal(applied.sentinelsFlipped, 1);
+
+    const after = await verifyElectronFusesAndEntitlements({ appPath: fakeBin });
+    assert.equal(after.ok, true, after.issues.join("\n"));
+    assert.equal(after.fuses?.ok, true);
+    assert.equal(after.entitlements.disableLibraryValidationPercent, 0);
+
+    // Flip Decision B1 RunAsNode off and verify with expectRunAsNode: "disabled".
+    await applyElectronFuses(fakeBin, { runAsNode: false });
+    const afterB1Off = await verifyElectronFusesAndEntitlements({
+      appPath: fakeBin,
+      expectRunAsNode: "disabled",
+    });
+    assert.equal(afterB1Off.ok, true, afterB1Off.issues.join("\n"));
+  });
+});
+
+describe("ASAR packaging and ElectronAsarIntegrity verification", () => {
+  it("packs nested directories, empty files, multi-block hashes, and rejects symlinks", () => {
+    const dir = makeTempDir("goat2-asar-");
+    const src = join(dir, "app");
+    mkdirSync(join(src, "dist"), { recursive: true });
+    writeFileSync(join(src, "package.json"), JSON.stringify({ name: "test", main: "dist/main.js" }));
+    writeFileSync(join(src, "empty.txt"), "");
+    writeFileSync(join(src, "dist", "main.js"), "console.log('ok');\n");
+    chmodSync(join(src, "dist", "main.js"), 0o755);
+
+    const archivePath = join(dir, "app.asar");
+    const packed = packDirectoryToAsar(src, archivePath);
+    assert.equal(packed.fileCount, 3);
+    assert.match(packed.headerHash, /^[0-9a-f]{64}$/u);
+
+    const parsed = readAsarHeader(archivePath);
+    assert.equal(parsed.headerHash, packed.headerHash);
+    assert.ok("package.json" in parsed.header.files);
+    assert.ok("empty.txt" in parsed.header.files);
+    assert.ok("dist" in parsed.header.files);
+
+    // Multi-block file integrity check (> 4 MiB produces 2 blocks).
+    const twoBlockIntegrity = computeFileIntegrity(Buffer.alloc(ASAR_INTEGRITY_BLOCK_SIZE + 17, 0x42));
+    assert.equal(twoBlockIntegrity.blocks.length, 2);
+    assert.equal(twoBlockIntegrity.blockSize, ASAR_INTEGRITY_BLOCK_SIZE);
+
+    // Refuses symlinks inside sourceDir.
+    const symlinkSrc = join(dir, "symlink-src");
+    mkdirSync(symlinkSrc, { recursive: true });
+    symlinkSync("/etc/hosts", join(symlinkSrc, "escape"));
+    assert.throws(() => packDirectoryToAsar(symlinkSrc, join(dir, "bad.asar")), /symlink/i);
+  });
+
+  it("verifies .app ASAR integrity and fails on hash mismatch or leftover unpacked Resources/app", async () => {
+    const dir = makeTempDir("goat2-app-bundle-");
+    const appDir = join(dir, "Sample.app");
+    const resDir = join(appDir, "Contents", "Resources");
+    const fwDir = join(appDir, "Contents", "Frameworks", "Electron Framework.framework");
+    const stageDir = join(dir, "stage");
+    mkdirSync(resDir, { recursive: true });
+    mkdirSync(fwDir, { recursive: true });
+    mkdirSync(stageDir, { recursive: true });
+
+    writeFileSync(join(stageDir, "package.json"), JSON.stringify({ name: "sample", main: "main.js" }));
+    writeFileSync(join(stageDir, "main.js"), "console.log('ok');\n");
+    const packed = packDirectoryToAsar(stageDir, join(resDir, "app.asar"));
+    writeMinimalInfoPlist(join(appDir, "Contents", "Info.plist"), packed.headerHash);
+    writeSyntheticFuseBinary(join(fwDir, "Electron Framework"), defaultElectron45Wire());
+    await applyElectronFuses(appDir);
+
+    const passReport = await verifyElectronFusesAndEntitlements({ appPath: appDir, skipCodesign: true });
+    assert.equal(passReport.ok, true, passReport.issues.join("\n"));
+    assert.equal(passReport.asar?.ok, true);
+    assert.match(formatVerificationReport(passReport), /disable-library-validation: 0\/4 = 0%/);
+
+    // Tampered hash fails.
+    writeMinimalInfoPlist(join(appDir, "Contents", "Info.plist"), "0".repeat(64));
+    const badHash = verifyAsarBundleIntegrity(appDir);
+    assert.equal(badHash.ok, false);
+    assert.ok(badHash.issues.some((i) => i.includes("hash mismatch")));
+
+    // Restore hash, then add leftover unpacked Resources/app directory -> fails.
+    writeMinimalInfoPlist(join(appDir, "Contents", "Info.plist"), packed.headerHash);
+    mkdirSync(join(resDir, "app"), { recursive: true });
+    const leftover = verifyAsarBundleIntegrity(appDir);
+    assert.equal(leftover.ok, false);
+    assert.ok(leftover.issues.some((i) => i.includes("unpacked Resources/app")));
+  });
+
+  it("CLI exits 0 on the repository static audit", () => {
+    const out = execFileSync(process.execPath, [join(REPO_ROOT, "scripts", "verify-electron-fuses.ts")], {
+      encoding: "utf8",
+    });
+    assert.match(out, /4-plist Minimal macOS Entitlements: PASS \(disable-library-validation: 0\/4 = 0%\)/);
+  });
+});
