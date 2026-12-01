@@ -1338,7 +1338,42 @@ mod promote_and_delete_receipt_tests {
         );
         assert_eq!(git(&root, &["symbolic-ref", "--short", "HEAD"]), "develop");
 
-        // 3. Detached HEAD in workspace.root fails closed.
+        // 3. Promoting into a target branch checked out in another linked worktree fails closed
+        // without moving that worktree's HEAD.
+        let other_wt = tmp.path().join("wt-other-target");
+        git(
+            &root,
+            &["worktree", "add", "-q", other_wt.to_str().unwrap(), "main"],
+        );
+        std::fs::write(wt.join("TARGET_LOCKED.txt"), "blocked\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "blocked by linked target wt"]);
+        let other_head_before = git(&other_wt, &["rev-parse", "HEAD"]);
+        let locked_target_err = host
+            .promote_thread(
+                &tid,
+                PromoteRequest {
+                    target_branch: Some("main".into()),
+                    mode: PromoteMode::FastForward,
+                    commit_message: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            locked_target_err
+                .message
+                .contains("checked out in another worktree"),
+            "{}",
+            locked_target_err.message
+        );
+        assert_eq!(git(&other_wt, &["rev-parse", "HEAD"]), other_head_before);
+        git(
+            &root,
+            &["worktree", "remove", "--force", other_wt.to_str().unwrap()],
+        );
+
+        // 4. Detached HEAD in workspace.root fails closed.
         std::fs::remove_file(root.join("DEVELOP_LOCAL.txt")).unwrap();
         git(&root, &["checkout", "-q", "--detach", "HEAD"]);
         std::fs::write(wt.join("DETACHED_TEST.txt"), "x\n").unwrap();

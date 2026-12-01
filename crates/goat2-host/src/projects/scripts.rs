@@ -166,6 +166,42 @@ impl TrackedScriptHandle {
     pub async fn stop_and_reap(&self) -> bool {
         stop_tracked_child(&self.child, self.pgid, &self.reaped).await
     }
+
+    /// Waits (bounded by `timeout`) for this child to reach the exited-unreaped state using
+    /// POSIX `waitid(..., WEXITED | WNOHANG | WNOWAIT)` so tests on both Linux and macOS can
+    /// prove exit without reaping the child or relying on fixed sleeps.
+    #[cfg(all(test, unix))]
+    pub async fn wait_exited_unreaped(&self, timeout: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                // On POSIX, waitid with WNOHANG leaves si_pid == 0 when the child has not exited yet.
+                let exited_pid = unsafe { info.si_pid() };
+                if exited_pid == self.pid as libc::pid_t {
+                    return;
+                }
+            } else {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ECHILD) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!(
+            "tracked child pid {} did not exit within {:?}",
+            self.pid, timeout
+        );
+    }
 }
 
 /// v1 `appendOutputTail` (`ObservedCheckService.ts:83-90`): keeps the last lines a check printed,

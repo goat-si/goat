@@ -508,7 +508,8 @@ async fn live_peer_streams_enforce_roles_cordon_and_revocation() {
 
     let mut voter_status = dial(&streams, "voter", PEER_HOST_STATUS_PATH).await.unwrap();
     let st = next_frame(&mut voter_status).await.expect("status");
-    assert_eq!(st["drainState"], "active");
+    // Unbound PeerAccess without an explicit drain_state omits drainState rather than fabricating "active".
+    assert!(st.get("drainState").is_none(), "{st}");
 
     assert_eq!(dial_status_code(&streams, "voter", PEER_RPC_PATH).await, Some(403));
     assert_eq!(dial_status_code(&streams, "voter", PEER_MEMORY_PATH).await, Some(403));

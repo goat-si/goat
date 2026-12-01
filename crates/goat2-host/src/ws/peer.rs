@@ -368,6 +368,7 @@ struct PeerPolicy {
     roles: BTreeMap<String, PeerRole>,
     revoked: BTreeSet<String>,
     drain_state: DrainState,
+    drain_state_explicit: bool,
     bound_drain: Option<BoundDrainRegistry>,
 }
 
@@ -507,12 +508,33 @@ impl PeerAccess {
     pub fn set_drain_state(&self, state: DrainState) {
         let changed = {
             let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
-            let diff = policy.drain_state != state;
+            let diff = policy.drain_state != state || !policy.drain_state_explicit;
             policy.drain_state = state;
+            policy.drain_state_explicit = true;
             diff
         };
         if changed {
             self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Authoritative local [DrainState] for peer status reporting: `Some(...)` when bound to a
+    /// [crate::control::machine::MachineDrainRegistry] or explicitly configured via
+    /// [Self::set_drain_state], and `None` when unbound and unset so an unbound gate never
+    /// fabricates `active` while a persisted `drain-state.json` may be cordoned or corrupt.
+    pub fn reported_drain_state(&self) -> Option<DrainState> {
+        let (bound, explicit, fallback) = {
+            let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            let bound = policy
+                .bound_drain
+                .as_ref()
+                .map(|b| (b.registry.clone(), b.local_device_id.clone()));
+            (bound, policy.drain_state_explicit, policy.drain_state)
+        };
+        match bound {
+            Some((registry, device_id)) => Some(registry.state(&device_id)),
+            None if explicit => Some(fallback),
+            None => None,
         }
     }
 
@@ -876,7 +898,7 @@ async fn host_status_connection(
     let payload = build_peer_host_status_with_telemetry(
         app.host.as_ref(),
         machine,
-        Some(app.access.drain_state()),
+        app.access.reported_drain_state(),
         None,
     );
     let Ok(payload_text) = serde_json::to_string(&payload) else {
