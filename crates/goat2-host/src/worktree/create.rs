@@ -22,9 +22,9 @@ use serde::Serialize;
 
 use super::attach::outside_managed_note;
 use super::directory::{
-    WorktreesDirectoryStatus, ensure_unindexed, is_managed_worktree_path,
-    managed_worktrees_directories, resolve_available_worktrees_directory, scratch_dir,
-    scratch_root,
+    WorktreesDirectoryStatus, cache_scratch_root, ensure_unindexed, is_managed_worktree_path,
+    managed_worktrees_directories, resolve_available_worktrees_directory,
+    resolve_worktree_scratch_dir,
 };
 use super::git::{
     Git, GitCommandError, GitFailureReason, GitOptions, LineSink, NON_INTERACTIVE_ENV,
@@ -1296,15 +1296,17 @@ pub async fn create_worktree(
             Err(e) => log(&format!(".worktreeinclude was not applied: {}", e.detail)),
         }
     }
-    let scratch_root = scratch_root(&input.default_dir);
+    let scratch_root = cache_scratch_root(input.home.as_deref(), &input.default_dir);
     ensure_unindexed(&scratch_root).await;
-    let scratch = scratch_dir(&scratch_root, &path);
-    match std::fs::create_dir_all(&scratch) {
-        Ok(()) => created.scratch = Some(scratch),
-        Err(e) => log(&format!(
-            "Could not create the scratch folder {}: {e}",
-            scratch.display()
-        )),
+    match resolve_worktree_scratch_dir(input.home.as_deref(), &input.default_dir, &path) {
+        Ok(scratch) => match std::fs::create_dir_all(&scratch) {
+            Ok(()) => created.scratch = Some(scratch),
+            Err(e) => log(&format!(
+                "Could not create the scratch folder {}: {e}",
+                scratch.display()
+            )),
+        },
+        Err(e) => log(&format!("Refused invalid scratch folder location: {e}")),
     }
 
     if let (Some(branch), Some(base)) = (new_branch, &base) {
@@ -1445,6 +1447,14 @@ pub async fn release_worktree(git: &Git, cwd: &Path, created: &CreatedWorktree) 
     unlock_if_ours(git, cwd, &created.path, reason).await;
     ACTIVE_LOCKS.lock().unwrap().remove(reason);
     guard.armed = false;
+}
+
+/// Fail-closed SHA-256 verification for a repository hook before worktree setup uses it.
+pub fn verify_worktree_hook_digest(
+    hook_path: &Path,
+    expected_sha256: &str,
+) -> Result<String, super::setup_script::ScriptDigestError> {
+    super::setup_script::verify_hook_file_digest(hook_path, expected_sha256)
 }
 
 #[cfg(test)]

@@ -1074,3 +1074,235 @@ fn validators_cli_parser_and_redact_value_unit_checks() {
     );
     assert_eq!(machine::parse_interest("other"), None);
 }
+
+#[test]
+fn machine_drain_registry_enforces_transitions_persistence_and_placement_admission() {
+    use super::machine::{DrainRegistryError, MachineDrainRegistry};
+    use goat2_fleet::admission::{
+        AdmitContext, AdmitDecision, DrainState, DrainTransitionError, FencedRefusal, PlacementKey,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let reg = MachineDrainRegistry::load(dir.path());
+    assert_eq!(reg.state("node-1"), DrainState::Active);
+
+    // Invalid node id fails closed across every mutator.
+    assert_eq!(reg.cordon("-bad"), Err(DrainRegistryError::InvalidNodeId));
+    assert_eq!(reg.uncordon(""), Err(DrainRegistryError::InvalidNodeId));
+    assert_eq!(
+        reg.begin_drain(".bad", 0),
+        Err(DrainRegistryError::InvalidNodeId)
+    );
+    assert_eq!(
+        reg.complete_drain(".bad", 0),
+        Err(DrainRegistryError::InvalidNodeId)
+    );
+
+    // Completing drain before entering Draining fails closed.
+    assert_eq!(
+        reg.complete_drain("node-1", 0),
+        Err(DrainRegistryError::Transition(
+            DrainTransitionError::NotDraining
+        ))
+    );
+
+    // Active -> Cordoned -> persists across reload.
+    assert_eq!(reg.cordon("node-1"), Ok(DrainState::Cordoned));
+    assert_eq!(reg.state("node-1"), DrainState::Cordoned);
+    assert_eq!(
+        MachineDrainRegistry::load(dir.path()).state("node-1"),
+        DrainState::Cordoned
+    );
+
+    // Cordoned -> Draining (with 2 active runs) -> cannot complete until runs reach 0.
+    assert_eq!(reg.begin_drain("node-1", 2), Ok(DrainState::Draining));
+    assert_eq!(
+        reg.complete_drain("node-1", 2),
+        Err(DrainRegistryError::Transition(
+            DrainTransitionError::ActiveRunsRemaining { active_runs: 2 }
+        ))
+    );
+    assert_eq!(reg.complete_drain("node-1", 0), Ok(DrainState::Drained));
+    assert_eq!(
+        reg.complete_drain("node-1", 0),
+        Err(DrainRegistryError::Transition(
+            DrainTransitionError::AlreadyDrained
+        ))
+    );
+
+    // Placement admission fences new keys while Drained, admits after uncordon.
+    let key = PlacementKey {
+        owner_key: "goal:1".to_owned(),
+        attempt: 1,
+        issued_at_ms: 1_790_000_000_000,
+        fence: 1,
+    };
+    let ctx = AdmitContext {
+        now_ms: 1_790_000_000_000,
+        watermark_ms: 0,
+        placer_rows: 0,
+        cordoned: false,
+        pending: 0,
+        live: 0,
+        max_threads: None,
+    };
+    match reg.admit_placement("node-1", None, key.clone(), "placer-a", "d1", &ctx) {
+        AdmitDecision::RefusedFenced(row) => {
+            assert_eq!(row.refused, Some(FencedRefusal::Cordoned));
+        }
+        other => panic!("expected RefusedFenced(Cordoned), got {other:?}"),
+    }
+
+    assert_eq!(reg.uncordon("node-1"), Ok(DrainState::Active));
+    assert_eq!(
+        MachineDrainRegistry::load(dir.path()).state("node-1"),
+        DrainState::Active
+    );
+    assert!(matches!(
+        reg.admit_placement("node-1", None, key, "placer-a", "d1", &ctx),
+        AdmitDecision::Admitted(_)
+    ));
+}
+
+#[tokio::test]
+async fn host_cordon_drain_projects_to_machine_status_host_status_and_placement_admission() {
+    use super::machine::{
+        admit_placement_for_host, complete_drain_machine, cordon_machine, drain_machine,
+        machine_drain_state, select_placement_target, uncordon_machine,
+    };
+    use crate::api::{HostStatusArgs, HostStatusPlacementArgs};
+    use goat2_fleet::admission::{
+        AdmitContext, AdmitDecision, DrainState, FencedRefusal, PlacementKey,
+    };
+    use goat2_fleet::placement::{PlacementCandidate, PlacementRequirements};
+
+    let (host, codex, dir) = make_host(sample_probe(
+        None,
+        vec![sample_model("gpt-6.1-terra", Some(false))],
+    ))
+    .await;
+    let cwd = dir.path().display().to_string();
+    let (_id, caller) = start_person_run(&host, &codex, "drain-ops", RuntimeMode::Auto, &cwd).await;
+
+    assert_eq!(machine_drain_state(&host, "local-dev"), DrainState::Active);
+
+    // Invalid node id fails closed.
+    let (code, reason, _) = err_parts(cordon_machine(&host, "-invalid"));
+    assert_eq!(code, ErrorCode::InvalidRequest);
+    assert_eq!(reason, "invalid_node_id");
+
+    // Cordon local host and confirm machine.status and host.status reflect it.
+    let cordoned = ok_val(cordon_machine(&host, "local-dev"));
+    assert_eq!(cordoned["drainState"], "cordoned");
+    assert_eq!(cordoned["acceptingPlacements"], false);
+
+    let ms = ok_val(
+        host.machine_status(&caller, MachineStatusArgs { node_id: None })
+            .await,
+    );
+    assert_eq!(ms["machines"][0]["drainState"], "cordoned");
+
+    let hs = ok_val(
+        crate::mcp::host_status::execute(
+            &host,
+            HostStatusArgs {
+                local: Some(true),
+                placement: Some(HostStatusPlacementArgs::default()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(hs["hosts"][0]["drainState"], "cordoned");
+    assert!(hs["placement"]["eligible"].as_array().unwrap().is_empty());
+    assert_eq!(
+        hs["placement"]["skipped"][0]["reasons"],
+        json!(["cordoned"])
+    );
+    assert!(hs["placement"].get("recommended").is_none());
+
+    // Begin drain with 1 active run -> Draining; complete_drain fails with active_runs_remaining.
+    let draining = ok_val(drain_machine(&host, "local-dev", Some(1)));
+    assert_eq!(draining["drainState"], "draining");
+    let (code, reason, _) = err_parts(complete_drain_machine(&host, "local-dev", Some(1)));
+    assert_eq!(code, ErrorCode::FailedPrecondition);
+    assert_eq!(reason, "active_runs_remaining");
+
+    // Completing drain at 0 runs succeeds -> Drained.
+    let drained = ok_val(complete_drain_machine(&host, "local-dev", Some(0)));
+    assert_eq!(drained["drainState"], "drained");
+
+    // Placement admission on host fences new keys while Drained.
+    let key = PlacementKey {
+        owner_key: "goal:host-test".to_owned(),
+        attempt: 1,
+        issued_at_ms: 1_790_000_000_000,
+        fence: 9,
+    };
+    let ctx = AdmitContext {
+        now_ms: 1_790_000_000_000,
+        watermark_ms: 0,
+        placer_rows: 0,
+        cordoned: false,
+        pending: 0,
+        live: 0,
+        max_threads: None,
+    };
+    assert!(matches!(
+        admit_placement_for_host(&host, "local-dev", None, key.clone(), "p1", "dig", &ctx),
+        AdmitDecision::RefusedFenced(row) if row.refused == Some(FencedRefusal::Cordoned)
+    ));
+
+    // Placement ranking excludes drained host and selects active remote candidate.
+    let ranking = select_placement_target(
+        &[
+            PlacementCandidate {
+                host_key: None,
+                reachable: true,
+                compatible: true,
+                drain_state: machine_drain_state(&host, "local-dev"),
+                pressure_level: None,
+                load_per_core: Some(0.1),
+                running: 0,
+                pending: 0,
+                max_threads: None,
+                memory_free_ratio: Some(0.8),
+                disk_available_bytes: Some(50 * (1 << 30)),
+                platform_os: Some("linux".to_owned()),
+                providers: vec![],
+                relayed: false,
+            },
+            PlacementCandidate {
+                host_key: Some("remote-worker".to_owned()),
+                reachable: true,
+                compatible: true,
+                drain_state: DrainState::Active,
+                pressure_level: None,
+                load_per_core: Some(0.4),
+                running: 1,
+                pending: 0,
+                max_threads: Some(4),
+                memory_free_ratio: Some(0.5),
+                disk_available_bytes: Some(50 * (1 << 30)),
+                platform_os: Some("linux".to_owned()),
+                providers: vec![],
+                relayed: false,
+            },
+        ],
+        &PlacementRequirements {
+            prefer_direct: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(ranking.recommended, Some(Some("remote-worker".to_owned())));
+    assert_eq!(ranking.skipped.len(), 1);
+
+    // Uncordon restores Active state, placement eligibility, and admission.
+    let active = ok_val(uncordon_machine(&host, "local-dev"));
+    assert_eq!(active["drainState"], "active");
+    assert_eq!(active["acceptingPlacements"], true);
+    assert!(matches!(
+        admit_placement_for_host(&host, "local-dev", None, key, "p1", "dig", &ctx),
+        AdmitDecision::Admitted(_)
+    ));
+}

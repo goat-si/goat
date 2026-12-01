@@ -815,3 +815,451 @@ impl TapSeq for ThreadCard {
         self
     }
 }
+
+mod promote_and_delete_receipt_tests {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::Arc;
+
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, LogEvent, ModelSelection, RuntimeMode, ThreadChanged,
+        ThreadCreated, ThreadEnvMode, ThreadEnvModeKnown, ThreadId, ThreadKind, ThreadStatus,
+        ThreadWorkspace, WorktreePreparation,
+    };
+
+    use super::super::{
+        PromoteMode, PromoteRequest, THREAD_DELETE_RECEIPT_RETENTION_DAYS,
+        THREAD_DELETE_RECEIPTS_FILE, parse_ms, read_delete_receipts, validate_promote_card,
+        write_delete_receipts,
+    };
+    use super::rules::DAY_MS;
+    use super::{NOW, at, card};
+
+    fn git(cwd: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=GOAT Test",
+                "-c",
+                "user.email=test@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn init_repo_with_worktree(dir: &Path, branch: &str) -> (PathBuf, PathBuf) {
+        let root = dir.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "GOAT Test"]);
+        git(&root, &["config", "user.email", "test@goat.invalid"]);
+        git(&root, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("README.md"), "base\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+
+        let wt = dir.join("wt");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                wt.to_str().unwrap(),
+                "main",
+            ],
+        );
+        (root, wt)
+    }
+
+    async fn open_host(data: &Path, default_cwd: &Path) -> crate::core::Host {
+        std::fs::create_dir_all(data).unwrap();
+        let (store, _) = crate::store::LaneAStore::open(data).unwrap();
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(
+                data.to_path_buf(),
+                1,
+                "t".into(),
+                default_cwd.display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    fn create_worktree_thread(
+        host: &crate::core::Host,
+        id: &str,
+        root: &Path,
+        wt: &Path,
+        branch: &str,
+    ) -> ThreadId {
+        let tid = ThreadId::new(id);
+        let ws = ThreadWorkspace {
+            mode: ThreadEnvMode::from(ThreadEnvModeKnown::Worktree),
+            root: root.display().to_string(),
+            worktree_path: Some(wt.display().to_string()),
+            branch: Some(branch.to_owned()),
+            base_ref: Some("main".to_owned()),
+            managed: true,
+            preparation: Some(WorktreePreparation::Ready),
+            note: None,
+            repository: None,
+            same_repository: None,
+        };
+        host.create(
+            &tid,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: format!("Thread {id}"),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: Some(ws),
+                client_request_id: None,
+                request_hash: None,
+                engine: EngineConfig {
+                    provider_instance_id: "fake".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "fake".into(),
+                        model: "m".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: wt.display().to_string(),
+                },
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+        tid
+    }
+
+    #[test]
+    fn validate_promote_card_refuses_archived_running_missing_and_option_like_branches() {
+        let mut c = card();
+        c.workspace = Some(ThreadWorkspace {
+            mode: ThreadEnvMode::from(ThreadEnvModeKnown::Worktree),
+            root: "/repo".into(),
+            worktree_path: Some("/wt".into()),
+            branch: Some("feat/one".into()),
+            base_ref: Some("main".into()),
+            managed: true,
+            preparation: Some(WorktreePreparation::Ready),
+            note: None,
+            repository: None,
+            same_repository: None,
+        });
+
+        // Archived refused.
+        let mut archived = c.clone();
+        archived.archived_at = Some(at(NOW));
+        assert!(validate_promote_card(&archived, false, &PromoteRequest::default()).is_err());
+
+        // Active run refused (either actor running flag or card status Running).
+        assert!(validate_promote_card(&c, true, &PromoteRequest::default()).is_err());
+        let mut running_card = c.clone();
+        running_card.status = ThreadStatus::Running;
+        assert!(validate_promote_card(&running_card, false, &PromoteRequest::default()).is_err());
+
+        // Missing worktree refused.
+        let mut no_wt = c.clone();
+        no_wt.workspace = None;
+        assert!(validate_promote_card(&no_wt, false, &PromoteRequest::default()).is_err());
+
+        // Option-like target branch refused.
+        let opt_req = PromoteRequest {
+            target_branch: Some("--force".into()),
+            ..Default::default()
+        };
+        assert!(validate_promote_card(&c, false, &opt_req).is_err());
+
+        // Option-like source branch refused.
+        let mut bad_source = c.clone();
+        bad_source.workspace.as_mut().unwrap().branch = Some("-bad".into());
+        assert!(validate_promote_card(&bad_source, false, &PromoteRequest::default()).is_err());
+
+        // Identical source and target branch refused.
+        let same_req = PromoteRequest {
+            target_branch: Some("feat/one".into()),
+            ..Default::default()
+        };
+        assert!(validate_promote_card(&c, false, &same_req).is_err());
+    }
+
+    #[tokio::test]
+    async fn promote_thread_fast_forward_dirty_refusal_and_non_ff_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, wt) = init_repo_with_worktree(tmp.path(), "feat/promote-ff");
+        let host = open_host(&tmp.path().join("data"), &root).await;
+        let tid = create_worktree_thread(&host, "thr-ff", &root, &wt, "feat/promote-ff");
+
+        let main_before = git(&root, &["rev-parse", "main"]);
+        std::fs::write(wt.join("FEATURE.txt"), "hello feature\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "add feature"]);
+        let feat_oid = git(&wt, &["rev-parse", "HEAD"]);
+
+        // Dirty worktree is refused fail-closed.
+        std::fs::write(wt.join("UNTRACKED.txt"), "dirty\n").unwrap();
+        let dirty_err = host
+            .promote_thread(&tid, PromoteRequest::default())
+            .await
+            .unwrap_err();
+        assert!(
+            dirty_err.message.contains("uncommitted changes"),
+            "{}",
+            dirty_err.message
+        );
+        assert_eq!(git(&root, &["rev-parse", "main"]), main_before);
+        std::fs::remove_file(wt.join("UNTRACKED.txt")).unwrap();
+
+        // Clean fast-forward promote succeeds.
+        let outcome = host
+            .promote_thread(&tid, PromoteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(outcome.thread_id, tid);
+        assert_eq!(outcome.source_branch, "feat/promote-ff");
+        assert_eq!(outcome.target_branch, "main");
+        assert_eq!(outcome.previous_target_oid, main_before);
+        assert_eq!(outcome.promoted_oid, feat_oid);
+        assert_eq!(outcome.mode, PromoteMode::FastForward);
+        assert_eq!(git(&root, &["rev-parse", "main"]), feat_oid);
+        assert_eq!(
+            std::fs::read_to_string(root.join("FEATURE.txt")).unwrap(),
+            "hello feature\n"
+        );
+
+        // Diverge main and feat/promote-ff: FastForward must refuse cleanly without dirtying root.
+        std::fs::write(root.join("MAIN_ONLY.txt"), "main\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "main advance"]);
+        let diverged_main = git(&root, &["rev-parse", "main"]);
+
+        std::fs::write(wt.join("FEAT_ONLY.txt"), "feat\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "feat diverge"]);
+
+        let non_ff_err = host
+            .promote_thread(&tid, PromoteRequest::default())
+            .await
+            .unwrap_err();
+        assert!(
+            non_ff_err.message.contains("Fast-forward promote"),
+            "{}",
+            non_ff_err.message
+        );
+        assert_eq!(git(&root, &["rev-parse", "main"]), diverged_main);
+        assert!(git(&root, &["status", "--porcelain"]).is_empty());
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn promote_thread_squash_and_merge_conflict_abort_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, wt) = init_repo_with_worktree(tmp.path(), "feat/squash");
+        let host = open_host(&tmp.path().join("data"), &root).await;
+        let tid = create_worktree_thread(&host, "thr-squash", &root, &wt, "feat/squash");
+
+        // Two commits on feature branch.
+        std::fs::write(wt.join("A.txt"), "a\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "commit a"]);
+        std::fs::write(wt.join("B.txt"), "b\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "commit b"]);
+
+        let main_before = git(&root, &["rev-parse", "main"]);
+        let outcome = host
+            .promote_thread(
+                &tid,
+                PromoteRequest {
+                    target_branch: Some("main".into()),
+                    mode: PromoteMode::Squash,
+                    commit_message: Some("Squashed feature commit".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.mode, PromoteMode::Squash);
+        assert_eq!(outcome.previous_target_oid, main_before);
+        assert_ne!(outcome.promoted_oid, main_before);
+        assert_eq!(
+            git(&root, &["log", "-1", "--pretty=%s"]),
+            "Squashed feature commit"
+        );
+        assert_eq!(
+            git(
+                &root,
+                &["rev-list", "--count", &format!("{main_before}..HEAD")]
+            ),
+            "1"
+        );
+        assert!(root.join("A.txt").exists() && root.join("B.txt").exists());
+
+        // Create a real merge conflict on README.md and verify MergeNoFf aborts cleanly.
+        std::fs::write(root.join("README.md"), "main conflict side\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "main edits readme"]);
+        let main_conflict_oid = git(&root, &["rev-parse", "main"]);
+
+        std::fs::write(wt.join("README.md"), "feature conflict side\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "feat edits readme"]);
+
+        let err = host
+            .promote_thread(
+                &tid,
+                PromoteRequest {
+                    target_branch: Some("main".into()),
+                    mode: PromoteMode::MergeNoFf,
+                    commit_message: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("Merge promote"), "{}", err.message);
+        assert_eq!(git(&root, &["rev-parse", "main"]), main_conflict_oid);
+        assert!(git(&root, &["status", "--porcelain"]).is_empty());
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn soft_delete_receipt_persists_seven_days_restores_intact_and_prunes_expired() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_host(&data, &root).await;
+
+        let tid = create_worktree_thread(&host, "thr-recover", &root, &wt, "feat/recover");
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                title: Some("Updated Recoverable Title".into()),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+
+        let receipt = host.delete_thread_with_receipt(&tid).await.unwrap();
+        assert_eq!(receipt.thread_id, tid);
+        assert_eq!(receipt.title.as_deref(), Some("Updated Recoverable Title"));
+        assert_eq!(receipt.branch.as_deref(), Some("feat/recover"));
+        assert!(receipt.restored_at.is_none());
+        assert!(Path::new(&receipt.snapshot_dir).is_dir());
+        assert!(data.join(THREAD_DELETE_RECEIPTS_FILE).is_file());
+
+        // Verify 7-day retention window.
+        let deleted_ms = parse_ms(&receipt.deleted_at).unwrap();
+        let expires_ms = parse_ms(&receipt.expires_at).unwrap();
+        assert_eq!(
+            expires_ms - deleted_ms,
+            THREAD_DELETE_RECEIPT_RETENTION_DAYS * DAY_MS
+        );
+
+        // Thread is gone from live store, but receipt is listed.
+        assert!(host.inner.store.card(&tid).is_none());
+        assert_eq!(
+            host.get_delete_receipt(&receipt.receipt_id).unwrap(),
+            Some(receipt.clone())
+        );
+        assert_eq!(host.list_delete_receipts().unwrap().len(), 1);
+
+        // Restore recovers thread & card intact.
+        let restored = host.restore_deleted_thread(&receipt.receipt_id).unwrap();
+        assert_eq!(restored.id, tid);
+        assert_eq!(restored.title, "Updated Recoverable Title");
+        assert_eq!(
+            restored
+                .workspace
+                .as_ref()
+                .and_then(|w| w.branch.as_deref()),
+            Some("feat/recover")
+        );
+        assert_eq!(
+            host.inner.store.card(&tid).unwrap().title,
+            "Updated Recoverable Title"
+        );
+        let updated_receipt = host
+            .get_delete_receipt(&receipt.receipt_id)
+            .unwrap()
+            .unwrap();
+        assert!(updated_receipt.restored_at.is_some());
+
+        // Double restore is refused fail-closed.
+        let double_err = host
+            .restore_deleted_thread(&receipt.receipt_id)
+            .unwrap_err();
+        assert!(
+            double_err.message.contains("already been restored"),
+            "{}",
+            double_err.message
+        );
+
+        // Delete a second thread and expire its receipt past 7 days: restore fails closed & prunes snapshot.
+        let tid2 = create_worktree_thread(&host, "thr-expire", &root, &wt, "feat/expire");
+        let receipt2 = host.delete_thread_with_receipt(&tid2).await.unwrap();
+        let snap2 = PathBuf::from(&receipt2.snapshot_dir);
+        assert!(snap2.is_dir());
+
+        // Backdate expires_at to 1 second in the past.
+        let mut all = read_delete_receipts(&data).unwrap();
+        for item in &mut all {
+            if item.receipt_id == receipt2.receipt_id {
+                item.expires_at = super::super::format_ms(super::super::now_ms() - 1_000);
+            }
+        }
+        write_delete_receipts(&data, &all).unwrap();
+
+        let exp_err = host
+            .restore_deleted_thread(&receipt2.receipt_id)
+            .unwrap_err();
+        assert!(exp_err.message.contains("expired"), "{}", exp_err.message);
+        assert!(
+            !snap2.exists(),
+            "expired snapshot folder must be pruned on expiry"
+        );
+        assert!(host.inner.store.card(&tid2).is_none());
+        assert!(
+            host.get_delete_receipt(&receipt2.receipt_id)
+                .unwrap()
+                .is_none()
+        );
+
+        // Explicit prune with future timestamp removes remaining receipt + snapshot.
+        let future_ms = super::super::now_ms() + 8 * DAY_MS;
+        let pruned = host.prune_expired_delete_receipts(future_ms).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(!Path::new(&receipt.snapshot_dir).exists());
+
+        host.shutdown().await;
+    }
+}

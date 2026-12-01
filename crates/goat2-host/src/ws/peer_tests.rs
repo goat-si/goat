@@ -310,3 +310,257 @@ async fn peer_host_status_serves_members_only_and_is_absent_on_ui_listener() {
     assert_eq!(status2["machine"]["nodeId"], "this-host", "{status2}");
 }
 
+#[test]
+fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
+    use crate::ws::peer::PeerRole;
+    use goat2_fleet::admission::DrainState;
+    use std::collections::BTreeMap;
+
+    let access = PeerAccess::new("self-node");
+    access.set_members(members(&[
+        "self-node",
+        "peer-node",
+        "voter-node",
+        "worker-node",
+        "phone-node",
+    ]));
+    access.set_member_roles(BTreeMap::from([
+        ("voter-node".to_owned(), PeerRole::Voter),
+        ("worker-node".to_owned(), PeerRole::Worker),
+        ("phone-node".to_owned(), PeerRole::Phone),
+    ]));
+
+    assert_eq!(access.member_role("self-node"), None);
+    assert_eq!(access.member_role("stranger"), None);
+    assert_eq!(access.member_role("peer-node"), Some(PeerRole::Peer));
+    assert_eq!(access.member_role("voter-node"), Some(PeerRole::Voter));
+    assert_eq!(access.member_role("worker-node"), Some(PeerRole::Worker));
+    assert_eq!(access.member_role("phone-node"), Some(PeerRole::Phone));
+
+    let all_caps = [
+        PeerCapability::ReadCards,
+        PeerCapability::ReadHostStatus,
+        PeerCapability::RemoteDispatch,
+        PeerCapability::MemorySync,
+    ];
+
+    // Self, non-member, and Phone are denied every capability.
+    for node in ["self-node", "stranger", "phone-node"] {
+        assert!(!access.peer_has_any_capability(node), "{node}");
+        for cap in all_caps {
+            assert!(!access.peer_may(node, cap), "{node} {cap:?}");
+        }
+    }
+
+    // Active host role matrix.
+    for cap in all_caps {
+        assert!(access.peer_may("peer-node", cap), "peer {cap:?}");
+    }
+    assert!(access.peer_may("voter-node", PeerCapability::ReadCards));
+    assert!(access.peer_may("voter-node", PeerCapability::ReadHostStatus));
+    assert!(!access.peer_may("voter-node", PeerCapability::RemoteDispatch));
+    assert!(!access.peer_may("voter-node", PeerCapability::MemorySync));
+
+    assert!(access.peer_may("worker-node", PeerCapability::ReadCards));
+    assert!(access.peer_may("worker-node", PeerCapability::ReadHostStatus));
+    assert!(access.peer_may("worker-node", PeerCapability::RemoteDispatch));
+    assert!(!access.peer_may("worker-node", PeerCapability::MemorySync));
+
+    // Cordon / Draining / Drained deny RemoteDispatch while keeping ReadCards / ReadHostStatus / MemorySync.
+    for state in [DrainState::Cordoned, DrainState::Draining, DrainState::Drained] {
+        access.set_drain_state(state);
+        assert_eq!(access.drain_state(), state);
+        assert!(access.peer_may("peer-node", PeerCapability::ReadCards));
+        assert!(access.peer_may("peer-node", PeerCapability::ReadHostStatus));
+        assert!(access.peer_may("peer-node", PeerCapability::MemorySync));
+        assert!(!access.peer_may("peer-node", PeerCapability::RemoteDispatch));
+
+        assert!(access.peer_may("worker-node", PeerCapability::ReadCards));
+        assert!(access.peer_may("worker-node", PeerCapability::ReadHostStatus));
+        assert!(!access.peer_may("worker-node", PeerCapability::RemoteDispatch));
+        assert!(!access.peer_may("worker-node", PeerCapability::MemorySync));
+
+        assert!(access.peer_may("voter-node", PeerCapability::ReadCards));
+        assert!(access.peer_may("voter-node", PeerCapability::ReadHostStatus));
+        assert!(!access.peer_may("voter-node", PeerCapability::RemoteDispatch));
+    }
+
+    // Returning to Active restores RemoteDispatch.
+    access.set_drain_state(DrainState::Active);
+    assert!(access.peer_may("peer-node", PeerCapability::RemoteDispatch));
+    assert!(access.peer_may("worker-node", PeerCapability::RemoteDispatch));
+
+    // Revocation fails closed for all capabilities until cleared.
+    access.revoke_member("peer-node");
+    assert!(access.is_revoked("peer-node"));
+    assert!(!access.peer_has_any_capability("peer-node"));
+    for cap in all_caps {
+        assert!(!access.peer_may("peer-node", cap));
+    }
+    access.clear_revocation("peer-node");
+    assert!(!access.is_revoked("peer-node"));
+    assert!(access.peer_may("peer-node", PeerCapability::RemoteDispatch));
+}
+
+async fn dial_status_code(
+    streams: &mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>,
+    node: &str,
+    path: &str,
+) -> Option<u16> {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    streams
+        .send((
+            peer_io(Vec::new(), server),
+            Peer {
+                node_id: node.into(),
+                name: node.into(),
+            },
+        ))
+        .await
+        .unwrap();
+    match tokio_tungstenite::client_async(format!("ws://peer{path}"), client).await {
+        Ok(_) => None,
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => Some(resp.status().as_u16()),
+        Err(_) => Some(0),
+    }
+}
+
+#[tokio::test]
+async fn live_peer_streams_enforce_roles_cordon_and_revocation() {
+    use crate::ws::peer::{
+        PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_RPC_PATH, PeerRole,
+    };
+    use goat2_fleet::admission::DrainState;
+
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "peer", "voter", "worker", "phone"]));
+    access.set_member_role("voter", PeerRole::Voter);
+    access.set_member_role("worker", PeerRole::Worker);
+    access.set_member_role("phone", PeerRole::Phone);
+    let streams = serve(&host, &access);
+
+    // Voter can read cards and host_status, but receives 403 on /mesh/rpc and /mesh/memory.
+    let mut voter_cards = dial(&streams, "voter", PEER_CARDS_PATH).await.unwrap();
+    voter_cards
+        .send(ClientMessage::Text(
+            json!({"type":"subscribe_cards","subId":"v"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(next_frame(&mut voter_cards).await.unwrap()["type"], "card_changed");
+    assert_eq!(
+        next_frame(&mut voter_cards).await.unwrap()["type"],
+        "cards_caught_up"
+    );
+
+    let mut voter_status = dial(&streams, "voter", PEER_HOST_STATUS_PATH).await.unwrap();
+    let st = next_frame(&mut voter_status).await.expect("status");
+    assert_eq!(st["drainState"], "active");
+
+    assert_eq!(dial_status_code(&streams, "voter", PEER_RPC_PATH).await, Some(403));
+    assert_eq!(dial_status_code(&streams, "voter", PEER_MEMORY_PATH).await, Some(403));
+
+    // Phone receives 403 on every peer route.
+    for path in [
+        PEER_CARDS_PATH,
+        PEER_HOST_STATUS_PATH,
+        PEER_RPC_PATH,
+        PEER_MEMORY_PATH,
+    ] {
+        assert_eq!(
+            dial_status_code(&streams, "phone", path).await,
+            Some(403),
+            "phone on {path}"
+        );
+    }
+
+    // Open /mesh/rpc stream closes immediately when host is cordoned, while /mesh/cards stays open
+    // and /mesh/host_status reports drainState = "cordoned".
+    let mut peer_rpc = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
+    access.set_drain_state(DrainState::Cordoned);
+    assert_eq!(
+        next_frame(&mut peer_rpc).await,
+        None,
+        "open /mesh/rpc stream closes immediately on cordon"
+    );
+    assert_eq!(
+        dial_status_code(&streams, "peer", PEER_RPC_PATH).await,
+        Some(403),
+        "new /mesh/rpc stream refused while cordoned"
+    );
+
+    let mut cordoned_status = dial(&streams, "peer", PEER_HOST_STATUS_PATH).await.unwrap();
+    let cst = next_frame(&mut cordoned_status).await.expect("cordoned status");
+    assert_eq!(cst["drainState"], "cordoned");
+
+    // Uncordoning allows /mesh/rpc again; revoking or demoting closes it immediately.
+    access.set_drain_state(DrainState::Active);
+    let mut worker_rpc = dial(&streams, "worker", PEER_RPC_PATH).await.unwrap();
+    access.set_member_role("worker", PeerRole::Voter);
+    assert_eq!(
+        next_frame(&mut worker_rpc).await,
+        None,
+        "demoting worker to voter closes open /mesh/rpc stream immediately"
+    );
+
+    let mut peer_rpc_2 = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
+    access.revoke_member("peer");
+    assert_eq!(
+        next_frame(&mut peer_rpc_2).await,
+        None,
+        "revoking peer closes open /mesh/rpc stream immediately"
+    );
+    assert_eq!(
+        dial_status_code(&streams, "peer", PEER_CARDS_PATH).await,
+        Some(403)
+    );
+}
+
+#[test]
+fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
+    use crate::ws::peer::PeerHostStatus;
+    use goat2_fleet::RelayTrafficCounters;
+    use goat2_fleet::admission::DrainState;
+
+    let sample = PeerHostStatus {
+        machine: serde_json::from_value(json!({"nodeId": "dev-1", "name": "Dev 1"})).unwrap(),
+        server_version: "0.0.0".to_owned(),
+        platform: "linux".to_owned(),
+        arch: "x86_64".to_owned(),
+        collected_at: "2026-12-01T00:00:00Z".to_owned(),
+        protocol_version: 1,
+        min_protocol_version: 1,
+        capabilities: vec!["host_status".to_owned()],
+        pressure: None,
+        disk: None,
+        admission: None,
+        sample: None,
+        work: None,
+        threads: Default::default(),
+        providers: Vec::new(),
+        relay_telemetry: Some(RelayTrafficCounters {
+            bytes_in: 4096,
+            bytes_out: 2048,
+            relayed_connections: 1,
+            direct_connections: 2,
+            active_relay_url: Some("https://relay.example.invalid".to_owned()),
+        }),
+        drain_state: Some(DrainState::Draining),
+    };
+
+    let raw = serde_json::to_value(&sample).unwrap();
+    assert_eq!(raw["drainState"], "draining");
+    assert_eq!(raw["relayTelemetry"]["bytesIn"], 4096);
+    assert_eq!(raw["relayTelemetry"]["bytesOut"], 2048);
+    assert_eq!(raw["relayTelemetry"]["relayedConnections"], 1);
+    assert_eq!(raw["relayTelemetry"]["directConnections"], 2);
+    assert_eq!(
+        raw["relayTelemetry"]["activeRelayUrl"],
+        "https://relay.example.invalid"
+    );
+
+    let decoded: PeerHostStatus = serde_json::from_value(raw).unwrap();
+    assert_eq!(decoded, sample);
+}
+

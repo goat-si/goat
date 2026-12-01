@@ -161,6 +161,92 @@ pub fn summary_bytes(summary: &FleetSummary) -> Vec<u8> {
     bytes
 }
 
+/// Pen relay and direct traffic counters for fleet and host telemetry projection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelayTrafficCounters {
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub relayed_connections: u32,
+    pub direct_connections: u32,
+    pub active_relay_url: Option<String>,
+}
+
+impl RelayTrafficCounters {
+    /// Record inbound and outbound bytes transferred over the mesh link.
+    pub fn add_bytes(&mut self, in_bytes: u64, out_bytes: u64) {
+        self.bytes_in = self.bytes_in.saturating_add(in_bytes);
+        self.bytes_out = self.bytes_out.saturating_add(out_bytes);
+    }
+
+    /// Total inbound plus outbound bytes recorded.
+    pub fn total_bytes(&self) -> u64 {
+        self.bytes_in.saturating_add(self.bytes_out)
+    }
+
+    /// Merge another counter snapshot into this aggregate.
+    pub fn merge(&mut self, other: &Self) {
+        self.bytes_in = self.bytes_in.saturating_add(other.bytes_in);
+        self.bytes_out = self.bytes_out.saturating_add(other.bytes_out);
+        self.relayed_connections = self
+            .relayed_connections
+            .saturating_add(other.relayed_connections);
+        self.direct_connections = self
+            .direct_connections
+            .saturating_add(other.direct_connections);
+        if self.active_relay_url.is_none() {
+            self.active_relay_url = other.active_relay_url.clone();
+        }
+    }
+
+    /// True when any relayed connection or active relay URL is currently recorded.
+    pub fn is_relayed(&self) -> bool {
+        self.relayed_connections > 0 || self.active_relay_url.is_some()
+    }
+}
+
+/// Combined host sample telemetry with cordon/drain state and relay traffic counters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostSampleTelemetry {
+    pub sample: HostSample,
+    pub drain_state: admission::DrainState,
+    pub relay: RelayTrafficCounters,
+}
+
+/// Combined fleet machine telemetry with cordon/drain state and optional relay counters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FleetMachineTelemetry {
+    pub machine: FleetMachine,
+    pub drain_state: admission::DrainState,
+    pub relay: Option<RelayTrafficCounters>,
+}
+
+/// Project a [HostSample] together with its current [admission::DrainState] and [RelayTrafficCounters].
+pub fn project_host_sample_telemetry(
+    sample: &HostSample,
+    drain_state: admission::DrainState,
+    relay: RelayTrafficCounters,
+) -> HostSampleTelemetry {
+    HostSampleTelemetry {
+        sample: sample.clone(),
+        drain_state,
+        relay,
+    }
+}
+
+/// Project a [FleetMachine] together with its current [admission::DrainState] and optional
+/// [RelayTrafficCounters].
+pub fn project_fleet_machine_telemetry(
+    machine: &FleetMachine,
+    drain_state: admission::DrainState,
+    relay: Option<RelayTrafficCounters>,
+) -> FleetMachineTelemetry {
+    FleetMachineTelemetry {
+        machine: machine.clone(),
+        drain_state,
+        relay,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +419,73 @@ mod tests {
             assert!(r.disk_total_bytes >= r.disk_available_bytes);
             assert!(probe::hostname().is_some_and(|h| !h.is_empty()));
         }
+    }
+
+    #[test]
+    fn relay_counters_and_telemetry_projections_preserve_values_and_saturate() {
+        let mut a = RelayTrafficCounters::default();
+        assert_eq!(a.total_bytes(), 0);
+        assert!(!a.is_relayed());
+        a.add_bytes(120, 380);
+        assert_eq!(a.bytes_in, 120);
+        assert_eq!(a.bytes_out, 380);
+        assert_eq!(a.total_bytes(), 500);
+
+        let b = RelayTrafficCounters {
+            bytes_in: 50,
+            bytes_out: 70,
+            relayed_connections: 1,
+            direct_connections: 2,
+            active_relay_url: Some("https://relay.example.invalid".to_owned()),
+        };
+        a.merge(&b);
+        assert_eq!(a.bytes_in, 170);
+        assert_eq!(a.bytes_out, 450);
+        assert_eq!(a.total_bytes(), 620);
+        assert_eq!(a.relayed_connections, 1);
+        assert_eq!(a.direct_connections, 2);
+        assert_eq!(
+            a.active_relay_url.as_deref(),
+            Some("https://relay.example.invalid")
+        );
+        assert!(a.is_relayed());
+
+        // Saturating arithmetic prevents overflow on extreme byte counts.
+        let mut sat = RelayTrafficCounters {
+            bytes_in: u64::MAX - 5,
+            bytes_out: 10,
+            ..Default::default()
+        };
+        sat.add_bytes(100, 20);
+        assert_eq!(sat.bytes_in, u64::MAX);
+        assert_eq!(sat.total_bytes(), u64::MAX);
+
+        let sample = host_sample(&reading(), pressure(), disk(), admission()).unwrap();
+        let projected_sample =
+            project_host_sample_telemetry(&sample, admission::DrainState::Cordoned, a.clone());
+        assert_eq!(projected_sample.sample, sample);
+        assert_eq!(
+            projected_sample.drain_state,
+            admission::DrainState::Cordoned
+        );
+        assert_eq!(projected_sample.relay, a);
+
+        let snap = this_device(
+            machine_ref("box-id", "Box").unwrap(),
+            "0.0.0+abc",
+            Some(sample),
+            None,
+        );
+        let projected_machine = project_fleet_machine_telemetry(
+            &snap.machines[0],
+            admission::DrainState::Draining,
+            Some(a.clone()),
+        );
+        assert_eq!(projected_machine.machine, snap.machines[0]);
+        assert_eq!(
+            projected_machine.drain_state,
+            admission::DrainState::Draining
+        );
+        assert_eq!(projected_machine.relay, Some(a));
     }
 }

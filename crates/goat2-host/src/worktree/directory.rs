@@ -299,8 +299,82 @@ pub fn scratch_root(default_dir: &Path) -> PathBuf {
     default_dir.parent().unwrap_or(default_dir).join("scratch")
 }
 
-/// A worktree's own scratch folder (`GOAT_SCRATCH`, PRD part5/parallel-worktrees §5): named by the
-/// worktree folder and a hash of its real path, so two worktrees never share one.
+/// Returns whether `path` contains the `.cache/goat2/scratch` cache hierarchy.
+fn has_cache_scratch_hierarchy(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    parts
+        .windows(3)
+        .any(|w| w[0] == ".cache" && w[1] == "goat2" && w[2] == "scratch")
+}
+
+/// Returns `true` when `path` points to a raw system temp directory (such as `/tmp` or
+/// `/private/tmp`) rather than a dedicated `.cache/goat2/scratch` cache subtree.
+pub fn is_raw_tmp_path(path: &Path) -> bool {
+    let normalized = normalize(path);
+    let real = real_or(&normalized);
+    let temp_dir = std::env::temp_dir();
+    let mut temp_roots: Vec<PathBuf> = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    temp_roots.push(normalize(&temp_dir));
+    let mut expanded = temp_roots.clone();
+    for root in &temp_roots {
+        expanded.push(real_or(root));
+    }
+
+    let check_candidate = |candidate: &Path| {
+        if expanded.iter().any(|root| candidate == root.as_path()) {
+            return true;
+        }
+        if expanded.iter().any(|root| inside(root, candidate)) {
+            return !has_cache_scratch_hierarchy(candidate);
+        }
+        false
+    };
+
+    check_candidate(&normalized) || check_candidate(&real)
+}
+
+/// Validates that a scratch directory path is absolute and never targets a raw `/tmp` path.
+pub fn validate_scratch_path(path: &Path) -> std::io::Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("scratch path must be absolute: {}", path.display()),
+        ));
+    }
+    let normalized = normalize(path);
+    if is_raw_tmp_path(&normalized) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "scratch path must live under ~/.cache/goat2/scratch, never directly in a temp directory: {}",
+                normalized.display()
+            ),
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Resolves the scratch root: `<home>/.cache/goat2/scratch` when `home` is available,
+/// falling back to `<data dir>/scratch` otherwise.
+pub fn cache_scratch_root(home: Option<&Path>, default_dir: &Path) -> PathBuf {
+    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
+        normalize(&home.join(".cache").join("goat2").join("scratch"))
+    } else {
+        scratch_root(default_dir)
+    }
+}
+
+/// A worktree's own scratch folder (`GOAT_SCRATCH`): named by the worktree folder and a
+/// deterministic SHA-256 prefix of its real path, so two worktrees never share one.
 pub fn scratch_dir(scratch_root: &Path, worktree: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let real = real_location(worktree);
@@ -311,6 +385,48 @@ pub fn scratch_dir(scratch_root: &Path, worktree: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "worktree".into());
     scratch_root.join(format!("{name}-{hex}"))
+}
+
+/// Resolves and validates the per-worktree scratch directory under `~/.cache/goat2/scratch/`.
+pub fn resolve_worktree_scratch_dir(
+    home: Option<&Path>,
+    default_dir: &Path,
+    worktree: &Path,
+) -> std::io::Result<PathBuf> {
+    let root = cache_scratch_root(home, default_dir);
+    let dir = scratch_dir(&root, worktree);
+    if home.is_some() {
+        validate_scratch_path(&dir)
+    } else {
+        if !dir.is_absolute() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("scratch path must be absolute: {}", dir.display()),
+            ));
+        }
+        let normalized_root = normalize(&root);
+        let temp_dir = normalize(&std::env::temp_dir());
+        let raw_roots = [
+            PathBuf::from("/tmp"),
+            PathBuf::from("/private/tmp"),
+            PathBuf::from("/var/tmp"),
+            PathBuf::from("/private/var/tmp"),
+            temp_dir,
+        ];
+        if raw_roots
+            .iter()
+            .any(|r| normalized_root == *r || real_or(&normalized_root) == real_or(r))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "scratch root cannot be a raw system temp directory: {}",
+                    normalized_root.display()
+                ),
+            ));
+        }
+        Ok(normalize(&dir))
+    }
 }
 
 /// Marks a folder GOAT fills with build output so Spotlight does not index it and Time Machine

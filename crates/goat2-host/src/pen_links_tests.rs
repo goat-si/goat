@@ -259,3 +259,80 @@ fn a_binding_that_cannot_be_written_is_not_made() {
         Some("device-x")
     );
 }
+
+#[tokio::test]
+async fn relay_counters_drain_state_and_fleet_telemetry_projection() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    let pen = links(bindings.clone(), alerts.clone());
+    pen.sync(&[member(A), member(B)]);
+    assert_eq!(
+        d(&bindings, &alerts, A, "device-a"),
+        Decision::Link(hello("device-a").machine)
+    );
+    assert_eq!(
+        d(&bindings, &alerts, B, "device-b"),
+        Decision::Link(hello("device-b").machine)
+    );
+
+    // Record relayed traffic on A and direct traffic on B.
+    pen.record_relay_traffic(
+        A,
+        1024,
+        512,
+        Some("https://relay-a.example.invalid".to_owned()),
+    );
+    pen.record_relay_traffic(A, 256, 128, None);
+    pen.record_connection_path(B, false, None);
+    pen.record_relay_traffic(B, 64, 32, None);
+
+    let ca = pen.relay_counters_for_device("device-a");
+    assert_eq!(ca.bytes_in, 1280);
+    assert_eq!(ca.bytes_out, 640);
+    assert_eq!(ca.total_bytes(), 1920);
+    assert_eq!(ca.relayed_connections, 1);
+    assert_eq!(
+        ca.active_relay_url.as_deref(),
+        Some("https://relay-a.example.invalid")
+    );
+    assert!(ca.is_relayed());
+
+    let cb = pen.relay_counters_for_device("device-b");
+    assert_eq!(cb.bytes_in, 64);
+    assert_eq!(cb.bytes_out, 32);
+    assert_eq!(cb.direct_connections, 1);
+    assert!(!cb.is_relayed());
+
+    let agg = pen.aggregate_relay_counters();
+    assert_eq!(agg.bytes_in, 1344);
+    assert_eq!(agg.bytes_out, 672);
+    assert_eq!(agg.total_bytes(), 2016);
+    assert_eq!(agg.relayed_connections, 1);
+    assert_eq!(agg.direct_connections, 1);
+    assert_eq!(
+        agg.active_relay_url.as_deref(),
+        Some("https://relay-a.example.invalid")
+    );
+
+    // Drain state defaults to Active and updates cleanly per device.
+    assert_eq!(pen.machine_drain_state("device-a"), DrainState::Active);
+    pen.set_machine_drain_state("device-a", DrainState::Cordoned);
+    assert_eq!(pen.machine_drain_state("device-a"), DrainState::Cordoned);
+    assert_eq!(pen.machine_drain_state("device-b"), DrainState::Active);
+
+    // fleet_machine_telemetry projects FleetMachine + DrainState + RelayTrafficCounters.
+    let telemetry = pen.fleet_machine_telemetry();
+    assert_eq!(telemetry.len(), 2);
+    assert_eq!(telemetry[0].machine.status.machine.node_id, "device-a");
+    assert_eq!(telemetry[0].drain_state, DrainState::Cordoned);
+    assert_eq!(telemetry[0].relay, Some(ca));
+    assert_eq!(telemetry[1].machine.status.machine.node_id, "device-b");
+    assert_eq!(telemetry[1].drain_state, DrainState::Active);
+    assert_eq!(telemetry[1].relay, Some(cb));
+
+    // Resetting back to Active removes the override.
+    pen.set_machine_drain_state("device-a", DrainState::Active);
+    assert_eq!(pen.machine_drain_state("device-a"), DrainState::Active);
+}

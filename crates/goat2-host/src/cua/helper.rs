@@ -26,6 +26,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::driver::{HelperApp, HelperHello};
 use super::permissions::{CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM, is_valid_cdhash};
+#[cfg(any(target_os = "macos", test))]
 use super::pin;
 
 /// Protocol version spoken with `GOAT Computer Use.app` over stdio.

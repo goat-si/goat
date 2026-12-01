@@ -30,6 +30,8 @@ use goat2_contracts::{
     FleetAlert, FleetAlertKind, FleetAlertTone, FleetMachine, MachineInterest, MachinePath,
     MachineRef, MachineState, MachineStatus, MeshBinding, MeshCache,
 };
+use goat2_fleet::admission::DrainState;
+use goat2_fleet::{FleetMachineTelemetry, RelayTrafficCounters};
 use goat2_mesh::connect::DialRank;
 use goat2_mesh::link::{CardConn, CardSource, LinkError, SourceFrame};
 use goat2_mesh::pen::{PenChannel, PenNode, ServiceTarget, SnapshotMember, open_service};
@@ -715,6 +717,10 @@ pub struct PenLinks {
     /// Monotonic tick woken on any member connect/disconnect/status/binding change.
     state_tx: watch::Sender<u64>,
     members: Mutex<HashMap<String, Member>>,
+    /// Per-Pen-node relay and direct traffic byte counters.
+    relay_counters: Mutex<BTreeMap<String, RelayTrafficCounters>>,
+    /// Per-device drain states observed from peer status or updated locally.
+    drain_states: Mutex<BTreeMap<String, DrainState>>,
 }
 
 struct Member {
@@ -786,7 +792,133 @@ impl PenLinks {
             wanted_tx: watch::channel(BTreeMap::new()).0,
             state_tx: watch::channel(0u64).0,
             members: Mutex::new(HashMap::new()),
+            relay_counters: Mutex::new(BTreeMap::new()),
+            drain_states: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Record inbound/outbound traffic bytes for a Pen node, optionally noting an active relay URL.
+    pub fn record_relay_traffic(
+        &self,
+        pen_node_id: &str,
+        bytes_in: u64,
+        bytes_out: u64,
+        relay_url: Option<String>,
+    ) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry(pen_node_id.to_owned()).or_default();
+        entry.add_bytes(bytes_in, bytes_out);
+        if let Some(url) = relay_url.filter(|u| !u.trim().is_empty()) {
+            entry.active_relay_url = Some(url);
+            if entry.relayed_connections == 0 {
+                entry.relayed_connections = 1;
+            }
+        }
+    }
+
+    /// Record whether a Pen node's active connection uses a relay or a direct path.
+    pub fn record_connection_path(
+        &self,
+        pen_node_id: &str,
+        relayed: bool,
+        relay_url: Option<String>,
+    ) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry(pen_node_id.to_owned()).or_default();
+        if relayed {
+            entry.relayed_connections = entry.relayed_connections.saturating_add(1);
+            if let Some(url) = relay_url.filter(|u| !u.trim().is_empty()) {
+                entry.active_relay_url = Some(url);
+            }
+        } else {
+            entry.direct_connections = entry.direct_connections.saturating_add(1);
+        }
+    }
+
+    /// Return relay/direct traffic counters tracked for a specific Pen node id.
+    pub fn relay_counters_for_node(&self, pen_node_id: &str) -> RelayTrafficCounters {
+        self.relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Return relay/direct traffic counters tracked for a bound device id.
+    pub fn relay_counters_for_device(&self, device_id: &str) -> RelayTrafficCounters {
+        let map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(node_id) = self.bindings.node_of(device_id)
+            && let Some(counters) = map.get(&node_id)
+        {
+            return counters.clone();
+        }
+        map.get(device_id).cloned().unwrap_or_default()
+    }
+
+    /// Return aggregate relay/direct traffic counters summed across all tracked peers.
+    pub fn aggregate_relay_counters(&self) -> RelayTrafficCounters {
+        let map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut total = RelayTrafficCounters::default();
+        for counters in map.values() {
+            total.merge(counters);
+        }
+        total
+    }
+
+    /// Return the known [DrainState] for `device_id` (explicit state, else last reported status,
+    /// else [DrainState::Active]).
+    pub fn machine_drain_state(&self, device_id: &str) -> DrainState {
+        if let Some(state) = self
+            .drain_states
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(device_id)
+            .copied()
+        {
+            return state;
+        }
+        self.cached_host_status(device_id)
+            .and_then(|s| s.drain_state)
+            .unwrap_or(DrainState::Active)
+    }
+
+    /// Set the tracked [DrainState] for `device_id` and wake fleet subscribers.
+    pub fn set_machine_drain_state(&self, device_id: &str, state: DrainState) {
+        {
+            let mut map = self.drain_states.lock().unwrap_or_else(|p| p.into_inner());
+            if state == DrainState::Active {
+                map.remove(device_id);
+            } else {
+                map.insert(device_id.to_owned(), state);
+            }
+        }
+        self.notify_change();
+    }
+
+    /// Project all bound current mesh members with their [DrainState] and [RelayTrafficCounters].
+    pub fn fleet_machine_telemetry(&self) -> Vec<FleetMachineTelemetry> {
+        self.fleet_machines()
+            .into_iter()
+            .map(|machine| {
+                let device_id = machine.status.machine.node_id.clone();
+                let drain_state = self.machine_drain_state(&device_id);
+                let relay = self.relay_counters_for_device(&device_id);
+                goat2_fleet::project_fleet_machine_telemetry(&machine, drain_state, Some(relay))
+            })
+            .collect()
     }
 
     /// Observe the folded wanted Pen nodes (`Focus` / `Visible` / recently opened).
@@ -1109,6 +1241,7 @@ impl PenLinks {
                     }
                 }
             };
+            let payload_bytes = payload_text.len() as u64;
             let status: PeerHostStatus = serde_json::from_str(&payload_text).map_err(|_| {
                 PeerStatusError::Unsupported(
                     "remote host returned an unreadable status payload".into(),
@@ -1127,6 +1260,19 @@ impl PenLinks {
                 );
                 self.on_link_identity_refused(pen_node_id);
                 return Err(PeerStatusError::IdentityMismatch);
+            }
+            let relay_url = status
+                .relay_telemetry
+                .as_ref()
+                .and_then(|t| t.active_relay_url.clone());
+            self.record_relay_traffic(pen_node_id, payload_bytes, 0, relay_url);
+            if let Some(reported_drain) = status.drain_state {
+                let mut map = self.drain_states.lock().unwrap_or_else(|p| p.into_inner());
+                if reported_drain == DrainState::Active {
+                    map.remove(device_id);
+                } else {
+                    map.insert(device_id.to_owned(), reported_drain);
+                }
             }
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             {
@@ -1260,11 +1406,17 @@ impl PenLinks {
             let sample = m.last_status.as_ref().and_then(|s| s.sample.clone());
             let work = m.last_status.as_ref().and_then(|s| s.work.clone());
             let cached = (!connected && sample.is_some()).then_some(true);
+            let relayed = self.relay_counters_for_node(node_id).is_relayed();
+            let path = connected.then_some(if relayed {
+                MachinePath::Relay
+            } else {
+                MachinePath::Direct
+            });
             machines.push(FleetMachine {
                 status: MachineStatus {
                     machine,
                     state,
-                    path: connected.then_some(MachinePath::Direct),
+                    path,
                     direct_route: None,
                     last_seen_at: m.last_seen_at.clone(),
                     version,
@@ -1433,6 +1585,9 @@ impl PenLinks {
             m.last_seen_at = Some(now);
             m.conn_gen
         };
+        if !self.relay_counters_for_node(pen_node_id).is_relayed() {
+            self.record_connection_path(pen_node_id, false, None);
+        }
         self.notify_change();
         // Trigger a fresh status fetch on every connect/reconnect so FleetSnapshot updates live.
         let this = self.clone();

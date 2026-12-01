@@ -1716,3 +1716,461 @@ fn script_selectors_output_tail_bounds_and_restart_recovery_match_v1() {
         ObservedCheckStatus::Interrupted
     );
 }
+
+fn git_cmd(cwd: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=GOAT Test",
+            "-c",
+            "user.email=test@goat.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn make_remote_and_clone(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let seed = dir.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git_cmd(&seed, &["init", "-q", "-b", "main"]);
+    std::fs::write(seed.join("README.md"), "initial\n").unwrap();
+    git_cmd(&seed, &["add", "."]);
+    git_cmd(&seed, &["commit", "-q", "-m", "init"]);
+
+    let remote = dir.join("remote.git");
+    git_cmd(
+        dir,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    );
+
+    let clone = dir.join("clone");
+    git_cmd(
+        dir,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+
+    let pusher = dir.join("pusher");
+    git_cmd(
+        dir,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            pusher.to_str().unwrap(),
+        ],
+    );
+    (remote, clone, pusher)
+}
+
+#[tokio::test]
+async fn auto_pull_handles_disabled_dirty_fast_forward_diverged_detached_and_no_upstream() {
+    use crate::worktree::git::Git;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (_remote, clone, pusher) = make_remote_and_clone(tmp.path());
+    let data = tmp.path().join("data");
+    let projects = Projects::open(ProjectsOptions {
+        path: data.join(PROJECTS_FILE_NAME),
+        home: Some(tmp.path().to_path_buf()),
+        fsync: false,
+    })
+    .unwrap();
+    let mut project = projects.create(create("p-ap", &clone)).unwrap();
+    let git = Git::default();
+
+    // 1. Disabled skips without touching git.
+    assert_eq!(
+        run_auto_pull_for_project(&git, &project).await,
+        AutoPullOutcome::Disabled
+    );
+
+    // Enable auto_pull.
+    project = projects
+        .update(ProjectPatch {
+            auto_pull: Some(true),
+            ..ProjectPatch::new(pid("p-ap"))
+        })
+        .unwrap();
+
+    // 2. Up-to-date checkout returns UpToDate.
+    let head0 = git_cmd(&clone, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        run_auto_pull_for_project(&git, &project).await,
+        AutoPullOutcome::UpToDate {
+            head_oid: head0.clone()
+        }
+    );
+
+    // Push a new remote commit.
+    std::fs::write(pusher.join("REMOTE.txt"), "from-remote\n").unwrap();
+    git_cmd(&pusher, &["add", "."]);
+    git_cmd(&pusher, &["commit", "-q", "-m", "remote update"]);
+    git_cmd(&pusher, &["push", "-q", "origin", "main"]);
+    let remote_head1 = git_cmd(&pusher, &["rev-parse", "HEAD"]);
+
+    // 3. Dirty checkout skips safely and preserves local edits.
+    std::fs::write(clone.join("README.md"), "local-uncommitted\n").unwrap();
+    assert_eq!(
+        run_auto_pull_for_project(&git, &project).await,
+        AutoPullOutcome::SkippedDirty
+    );
+    assert_eq!(
+        std::fs::read_to_string(clone.join("README.md")).unwrap(),
+        "local-uncommitted\n"
+    );
+    assert_eq!(git_cmd(&clone, &["rev-parse", "HEAD"]), head0);
+
+    // Restore clean working tree.
+    git_cmd(&clone, &["checkout", "--", "README.md"]);
+
+    // 4. Clean checkout fast-forwards to the new remote commit.
+    assert_eq!(
+        run_auto_pull_for_project(&git, &project).await,
+        AutoPullOutcome::FastForwarded {
+            old_oid: head0,
+            new_oid: remote_head1.clone(),
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(clone.join("REMOTE.txt")).unwrap(),
+        "from-remote\n"
+    );
+    assert_eq!(git_cmd(&clone, &["rev-parse", "HEAD"]), remote_head1);
+
+    // 5. Diverged history skips safely without creating merge commits.
+    std::fs::write(pusher.join("DIVERGE_R.txt"), "remote\n").unwrap();
+    git_cmd(&pusher, &["add", "."]);
+    git_cmd(&pusher, &["commit", "-q", "-m", "remote diverge"]);
+    git_cmd(&pusher, &["push", "-q", "origin", "main"]);
+    let remote_head2 = git_cmd(&pusher, &["rev-parse", "HEAD"]);
+
+    std::fs::write(clone.join("DIVERGE_L.txt"), "local\n").unwrap();
+    git_cmd(&clone, &["add", "."]);
+    git_cmd(&clone, &["commit", "-q", "-m", "local diverge"]);
+    let local_head2 = git_cmd(&clone, &["rev-parse", "HEAD"]);
+
+    assert_eq!(
+        run_auto_pull_for_project(&git, &project).await,
+        AutoPullOutcome::SkippedDiverged {
+            local_oid: local_head2.clone(),
+            remote_oid: remote_head2,
+        }
+    );
+    assert_eq!(git_cmd(&clone, &["rev-parse", "HEAD"]), local_head2);
+    assert!(!clone.join("DIVERGE_R.txt").exists());
+
+    // 6. Branch without upstream skips cleanly.
+    git_cmd(&clone, &["checkout", "-q", "-b", "local-only"]);
+    assert_eq!(
+        run_auto_pull_for_project(&git, &project).await,
+        AutoPullOutcome::SkippedNoUpstream
+    );
+
+    // 7. Detached HEAD skips cleanly.
+    git_cmd(&clone, &["checkout", "-q", "--detach", "HEAD"]);
+    assert_eq!(
+        run_auto_pull_for_project(&git, &project).await,
+        AutoPullOutcome::SkippedDetachedHead
+    );
+
+    // 8. Non-git directory skips cleanly.
+    let plain = tmp.path().join("plain-dir");
+    std::fs::create_dir_all(&plain).unwrap();
+    let mut plain_proj = projects.create(create("p-plain", &plain)).unwrap();
+    plain_proj.auto_pull = Some(true);
+    assert_eq!(
+        run_auto_pull_for_project(&git, &plain_proj).await,
+        AutoPullOutcome::SkippedNotGitRepo
+    );
+
+    // 9. Archived project skips cleanly.
+    let mut archived = project.clone();
+    archived.archived_at = Some(Utc::now().to_rfc3339());
+    assert_eq!(
+        run_auto_pull_for_project(&git, &archived).await,
+        AutoPullOutcome::SkippedDeletedOrArchived
+    );
+}
+
+#[tokio::test]
+async fn sweep_auto_pull_and_project_id_helper_work_through_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_remote, clone, pusher) = make_remote_and_clone(tmp.path());
+    let data = tmp.path().join("host-data");
+    std::fs::create_dir_all(&data).unwrap();
+    let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+    let host = crate::core::Host::open(
+        crate::core::HostOptions::new(data.clone(), 1, "t".into(), clone.display().to_string()),
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let projects = host.inner.projects.as_ref().unwrap();
+    projects.create(create("p-sweep", &clone)).unwrap();
+    projects
+        .update(ProjectPatch {
+            auto_pull: Some(true),
+            ..ProjectPatch::new(pid("p-sweep"))
+        })
+        .unwrap();
+
+    let old_oid = git_cmd(&clone, &["rev-parse", "HEAD"]);
+    std::fs::write(pusher.join("SWEEP.txt"), "swept\n").unwrap();
+    git_cmd(&pusher, &["add", "."]);
+    git_cmd(&pusher, &["commit", "-q", "-m", "sweep commit"]);
+    git_cmd(&pusher, &["push", "-q", "origin", "main"]);
+    let new_oid = git_cmd(&pusher, &["rev-parse", "HEAD"]);
+
+    let results = sweep_auto_pull(&host).await;
+    assert_eq!(
+        results,
+        vec![(
+            pid("p-sweep"),
+            AutoPullOutcome::FastForwarded {
+                old_oid,
+                new_oid: new_oid.clone(),
+            }
+        )]
+    );
+    assert_eq!(
+        run_auto_pull_for_project_id(&host, &pid("p-sweep")).await,
+        Some(AutoPullOutcome::UpToDate { head_oid: new_oid })
+    );
+    host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharing_guard() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration as StdDuration, Instant};
+
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, ModelSelection, ProjectScriptIcon, ProjectScriptIconKnown,
+        RuntimeMode, SettledOverride, ThreadChanged, ThreadCreated, ThreadKind, ThreadWorkspace,
+        WorktreePreparation,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("host-data");
+    let repo_dir = tmp.path().join("repo");
+    let wt_dir = tmp.path().join("wt-1");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&wt_dir).unwrap();
+
+    let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+    let host = crate::core::Host::open(
+        crate::core::HostOptions::new(data.clone(), 1, "t".into(), repo_dir.display().to_string()),
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let mk_script = |id: &str, stop_on_settle: Option<bool>| ProjectScript {
+        id: ProjectText::parse(id).unwrap(),
+        name: ProjectText::parse(id).unwrap(),
+        command: ProjectText::parse("sleep 60").unwrap(),
+        icon: ProjectScriptIcon::from(ProjectScriptIconKnown::Play),
+        run_on_worktree_create: false,
+        run_on_settle: None,
+        stop_on_settle,
+        run_as_check: None,
+        check_in_shared_checkout: None,
+        run_async: None,
+        preview_url: None,
+        auto_open_preview: None,
+    };
+    let scripts = vec![
+        mk_script("dev-server", Some(true)),
+        mk_script("keep-alive", Some(false)),
+    ];
+    assert_eq!(stop_on_settle_scripts(&scripts).len(), 1);
+    assert_eq!(
+        stop_on_settle_scripts(&scripts)[0].id.as_str(),
+        "dev-server"
+    );
+
+    let projects = host.inner.projects.as_ref().unwrap();
+    let mut create_input = create("p-stop", &repo_dir);
+    create_input.scripts = Some(scripts);
+    projects.create(create_input).unwrap();
+
+    let make_thread = |id: &str| {
+        let tid = ThreadId::new(id);
+        let ws = ThreadWorkspace {
+            mode: ThreadEnvMode::from(ThreadEnvModeKnown::Worktree),
+            root: repo_dir.display().to_string(),
+            worktree_path: Some(wt_dir.display().to_string()),
+            branch: Some("feat/stop".into()),
+            base_ref: Some("main".into()),
+            managed: true,
+            preparation: Some(WorktreePreparation::Ready),
+            note: None,
+            repository: None,
+            same_repository: None,
+        };
+        host.create(
+            &tid,
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: id.into(),
+                project_id: Some(pid("p-stop")),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: Some(ws),
+                client_request_id: None,
+                request_hash: None,
+                engine: EngineConfig {
+                    provider_instance_id: "fake".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "fake".into(),
+                        model: "m".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: wt_dir.display().to_string(),
+                },
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+        tid
+    };
+
+    let t1 = make_thread("thr-stop-1");
+    let t2 = make_thread("thr-stop-2");
+
+    let spawn_ready_sleeper = |ready_path: &Path| {
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "echo ready > '{}'; exec sleep 60",
+                ready_path.display()
+            ))
+            .process_group(0)
+            .spawn()
+            .expect("spawn child");
+        let start = Instant::now();
+        while !ready_path.exists() {
+            assert!(
+                start.elapsed() < StdDuration::from_secs(10),
+                "child did not signal readiness"
+            );
+            std::thread::sleep(StdDuration::from_millis(20));
+        }
+        // Verify child has not already exited.
+        assert!(child.try_wait().unwrap().is_none());
+        child
+    };
+
+    let ready_stop = tmp.path().join("stop.ready");
+    let ready_keep = tmp.path().join("keep.ready");
+    let mut stop_child = spawn_ready_sleeper(&ready_stop);
+    let mut keep_child = spawn_ready_sleeper(&ready_keep);
+
+    host.inner.project_scripts.register_running_script(
+        t1.clone(),
+        wt_dir.display().to_string(),
+        "dev-server",
+        stop_child.id(),
+        true,
+    );
+    host.inner.project_scripts.register_running_script(
+        t1.clone(),
+        wt_dir.display().to_string(),
+        "keep-alive",
+        keep_child.id(),
+        false,
+    );
+
+    // Settle t1 while t2 is still unsettled on the same worktree -> sharing guard protects both!
+    let settled_at_1 = Utc::now().to_rfc3339();
+    host.append(
+        &t1,
+        vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+            ThreadChanged {
+                settled_override: Some(Some(SettledOverride::Settled)),
+                settled_at: Some(Some(settled_at_1)),
+                ..Default::default()
+            },
+        ))],
+    )
+    .unwrap();
+    super::scripts::run_settle_script_for_thread(&host, &t1).await;
+    assert!(
+        stop_child.try_wait().unwrap().is_none(),
+        "sharing guard must keep stop_on_settle process running while t2 is unsettled"
+    );
+    assert!(keep_child.try_wait().unwrap().is_none());
+
+    // Now settle t2 so no unsettled thread remains on wt_dir.
+    let settled_at_2 = Utc::now().to_rfc3339();
+    host.append(
+        &t2,
+        vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+            ThreadChanged {
+                settled_override: Some(Some(SettledOverride::Settled)),
+                settled_at: Some(Some(settled_at_2)),
+                ..Default::default()
+            },
+        ))],
+    )
+    .unwrap();
+    super::scripts::run_settle_script_for_thread(&host, &t2).await;
+
+    // Wait bounded for stop_child to exit and be reaped.
+    let wait_start = Instant::now();
+    let mut stop_exited = false;
+    while wait_start.elapsed() < StdDuration::from_secs(10) {
+        if stop_child.try_wait().unwrap().is_some() {
+            stop_exited = true;
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(25)).await;
+    }
+    assert!(stop_exited, "stop_on_settle process must be terminated");
+
+    // keep_child (stop_on_settle: false) must remain alive!
+    assert!(
+        keep_child.try_wait().unwrap().is_none(),
+        "stop_on_settle: false process must remain untouched"
+    );
+
+    // Cleanly terminate and reap keep_child before finishing test.
+    let _ = keep_child.kill();
+    let _ = keep_child.wait();
+    host.shutdown().await;
+}

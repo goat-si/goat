@@ -14,6 +14,7 @@
 //! - [goat_file]: `apps/server/src/project/GoatProjectFileLoader.ts` and v1's lenient JSON reader
 //!   (`packages/shared/src/schemaJson.ts:159-178`).
 
+pub mod auto_pull;
 pub mod clone;
 pub mod commands;
 pub mod frames;
@@ -23,13 +24,17 @@ pub mod paths;
 pub mod scripts;
 pub mod service;
 
+pub use auto_pull::{
+    AutoPullOutcome, run_auto_pull_for_project, run_auto_pull_for_project_id, sweep_auto_pull,
+};
 pub use commands::{ProjectCommand, ProjectCreate, ProjectKey, ProjectPatch, Rejection};
 pub use goat_file::load_goat_project_file;
 pub use paths::WorkspaceRootError;
 pub use scripts::{
     OBSERVED_CHECK_OUTPUT_TAIL_CHARS, OBSERVED_CHECK_OUTPUT_TAIL_LINES, OBSERVED_CHECK_TIMEOUT,
     ObservedCheck, ObservedCheckSkipReason, ObservedCheckState, ObservedCheckStatus,
-    ProjectScripts, append_output_tail, check_project_script, settle_project_script,
+    ProjectScripts, RunningScriptProcess, append_output_tail, check_project_script,
+    settle_project_script, stop_on_settle_scripts,
 };
 pub use service::{
     DELETED_PROJECT_RETENTION_DAYS, PROJECT_RECEIPT_RETENTION_HOURS, PROJECT_RECEIPTS_MAX,

@@ -16,7 +16,11 @@
 //! connection, pending, conflicting, unreadable store) or an unfenced refusal keeps the attempt
 //! unknown on its target. v1 kept a full or cordoned attempt unknown and pinned.
 
-use crate::admission::{FencedRefusal, PlacementKey, TargetAnswer};
+use std::cmp::Ordering;
+
+use goat2_contracts::HostPressureLevel;
+
+use crate::admission::{DrainState, FencedRefusal, PlacementKey, TargetAnswer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptState {
@@ -241,6 +245,288 @@ pub fn settle(attempt: &RecordedAttempt, answer: TargetAnswer) -> Settled {
                 message: other.message(),
             },
         },
+    }
+}
+
+/// Provider availability entry attached to a [PlacementCandidate].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementProvider {
+    pub instance_id: String,
+    pub driver: String,
+    pub active: bool,
+}
+
+/// Candidate host metrics and state evaluated for remote or local placement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacementCandidate {
+    /// `None` for the local host, `Some(id)` for a remote machine.
+    pub host_key: Option<String>,
+    pub reachable: bool,
+    pub compatible: bool,
+    pub drain_state: DrainState,
+    pub pressure_level: Option<HostPressureLevel>,
+    pub load_per_core: Option<f64>,
+    pub running: u32,
+    pub pending: u32,
+    pub max_threads: Option<u32>,
+    pub memory_free_ratio: Option<f64>,
+    pub disk_available_bytes: Option<u64>,
+    pub platform_os: Option<String>,
+    pub providers: Vec<PlacementProvider>,
+    pub relayed: bool,
+}
+
+/// Caller requirements used to filter and rank placement candidates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlacementRequirements {
+    pub platform: Option<String>,
+    pub provider_instance_id: Option<String>,
+    pub driver: Option<String>,
+    pub min_disk_bytes: Option<u64>,
+    pub prefer_direct: bool,
+}
+
+/// Fail-closed reason why a candidate was excluded from placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementExclusionReason {
+    Unreachable,
+    Incompatible,
+    Cordoned,
+    Draining,
+    Drained,
+    CriticalPressure,
+    AtCapacity,
+    InsufficientDisk,
+    PlatformMismatch,
+    MissingProviderInstance,
+    MissingDriver,
+}
+
+impl PlacementExclusionReason {
+    /// Canonical lowercase snake_case reason code.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Unreachable => "unreachable",
+            Self::Incompatible => "incompatible",
+            Self::Cordoned => "cordoned",
+            Self::Draining => "draining",
+            Self::Drained => "drained",
+            Self::CriticalPressure => "critical_pressure",
+            Self::AtCapacity => "at_capacity",
+            Self::InsufficientDisk => "insufficient_disk",
+            Self::PlatformMismatch => "platform_mismatch",
+            Self::MissingProviderInstance => "missing_provider_instance",
+            Self::MissingDriver => "missing_driver",
+        }
+    }
+}
+
+/// A candidate excluded from placement together with all failing checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedCandidate {
+    pub host_key: Option<String>,
+    pub reasons: Vec<PlacementExclusionReason>,
+}
+
+/// An eligible candidate ranked from best (`rank == 1`) to worst.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RankedCandidate {
+    pub rank: usize,
+    pub host_key: Option<String>,
+    pub score: f64,
+    pub pressure_level: Option<HostPressureLevel>,
+    pub load_per_core: Option<f64>,
+    pub running: u32,
+    pub relayed: bool,
+}
+
+/// Full result of scoring and ranking placement candidates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacementRanking {
+    pub recommended: Option<Option<String>>,
+    pub eligible: Vec<RankedCandidate>,
+    pub skipped: Vec<SkippedCandidate>,
+}
+
+fn platform_matches(actual: &str, wanted: &str) -> bool {
+    let norm = |s: &str| match s.trim().to_ascii_lowercase().as_str() {
+        "darwin" | "mac" | "osx" => "macos".to_owned(),
+        "win32" | "win" => "windows".to_owned(),
+        other => other.to_owned(),
+    };
+    norm(actual) == norm(wanted)
+}
+
+fn pressure_rank(level: Option<&HostPressureLevel>) -> u8 {
+    match level {
+        Some(HostPressureLevel::Ok) | None => 0,
+        Some(HostPressureLevel::Elevated) | Some(HostPressureLevel::Unknown(_)) => 1,
+        Some(HostPressureLevel::Critical) => 2,
+    }
+}
+
+fn normalized_load(load: Option<f64>) -> f64 {
+    load.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.5)
+}
+
+fn normalized_memory_free(ratio: Option<f64>) -> f64 {
+    ratio
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0))
+        .unwrap_or(0.0)
+}
+
+fn candidate_score(candidate: &PlacementCandidate, prefer_direct: bool) -> f64 {
+    let p_penalty = match pressure_rank(candidate.pressure_level.as_ref()) {
+        0 => 0.0,
+        1 => 25.0,
+        _ => 60.0,
+    };
+    let relay_penalty = if prefer_direct && candidate.relayed {
+        10.0
+    } else {
+        0.0
+    };
+    let load_penalty = normalized_load(candidate.load_per_core).clamp(0.0, 4.0) * 10.0;
+    let running_penalty = candidate.running.min(20) as f64 * 1.5;
+    let mem_bonus = normalized_memory_free(candidate.memory_free_ratio) * 5.0;
+    let raw = (100.0 - p_penalty - relay_penalty - load_penalty - running_penalty + mem_bonus)
+        .clamp(0.0, 100.0);
+    (raw * 100.0).round() / 100.0
+}
+
+/// Filter candidates fail-closed against health, drain, capacity, disk, platform, provider, and
+/// driver requirements, then rank eligible hosts deterministically.
+pub fn score_and_rank_candidates(
+    candidates: &[PlacementCandidate],
+    reqs: &PlacementRequirements,
+) -> PlacementRanking {
+    struct Eligible<'a> {
+        candidate: &'a PlacementCandidate,
+        pressure: u8,
+        relayed_penalty: bool,
+        load: f64,
+        mem_free: f64,
+        score: f64,
+    }
+
+    let mut eligible: Vec<Eligible<'_>> = Vec::new();
+    let mut skipped: Vec<SkippedCandidate> = Vec::new();
+
+    for candidate in candidates {
+        let mut reasons = Vec::new();
+        if !candidate.reachable {
+            reasons.push(PlacementExclusionReason::Unreachable);
+        }
+        if !candidate.compatible {
+            reasons.push(PlacementExclusionReason::Incompatible);
+        }
+        match candidate.drain_state {
+            DrainState::Active => {}
+            DrainState::Cordoned => reasons.push(PlacementExclusionReason::Cordoned),
+            DrainState::Draining => reasons.push(PlacementExclusionReason::Draining),
+            DrainState::Drained => reasons.push(PlacementExclusionReason::Drained),
+        }
+        if matches!(candidate.pressure_level, Some(HostPressureLevel::Critical)) {
+            reasons.push(PlacementExclusionReason::CriticalPressure);
+        }
+        if let Some(max) = candidate.max_threads
+            && candidate.running.saturating_add(candidate.pending) >= max
+        {
+            reasons.push(PlacementExclusionReason::AtCapacity);
+        }
+        if let Some(min_disk) = reqs.min_disk_bytes
+            && min_disk > 0
+            && candidate
+                .disk_available_bytes
+                .is_none_or(|avail| avail < min_disk)
+        {
+            reasons.push(PlacementExclusionReason::InsufficientDisk);
+        }
+        if let Some(want_os) = reqs.platform.as_deref().filter(|s| !s.trim().is_empty())
+            && !candidate
+                .platform_os
+                .as_deref()
+                .is_some_and(|os| platform_matches(os, want_os))
+        {
+            reasons.push(PlacementExclusionReason::PlatformMismatch);
+        }
+        if let Some(want_id) = reqs
+            .provider_instance_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            && !candidate
+                .providers
+                .iter()
+                .any(|p| p.active && p.instance_id == want_id)
+        {
+            reasons.push(PlacementExclusionReason::MissingProviderInstance);
+        }
+        if let Some(want_driver) = reqs.driver.as_deref().filter(|s| !s.trim().is_empty())
+            && !candidate
+                .providers
+                .iter()
+                .any(|p| p.active && p.driver.eq_ignore_ascii_case(want_driver))
+        {
+            reasons.push(PlacementExclusionReason::MissingDriver);
+        }
+
+        if reasons.is_empty() {
+            eligible.push(Eligible {
+                candidate,
+                pressure: pressure_rank(candidate.pressure_level.as_ref()),
+                relayed_penalty: reqs.prefer_direct && candidate.relayed,
+                load: normalized_load(candidate.load_per_core),
+                mem_free: normalized_memory_free(candidate.memory_free_ratio),
+                score: candidate_score(candidate, reqs.prefer_direct),
+            });
+        } else {
+            skipped.push(SkippedCandidate {
+                host_key: candidate.host_key.clone(),
+                reasons,
+            });
+        }
+    }
+
+    eligible.sort_by(|a, b| {
+        a.pressure
+            .cmp(&b.pressure)
+            .then_with(|| a.relayed_penalty.cmp(&b.relayed_penalty))
+            .then_with(|| a.load.partial_cmp(&b.load).unwrap_or(Ordering::Equal))
+            .then_with(|| a.candidate.running.cmp(&b.candidate.running))
+            .then_with(|| {
+                b.mem_free
+                    .partial_cmp(&a.mem_free)
+                    .unwrap_or(Ordering::Equal)
+            })
+            .then_with(|| {
+                b.candidate
+                    .disk_available_bytes
+                    .cmp(&a.candidate.disk_available_bytes)
+            })
+            .then_with(|| a.candidate.host_key.cmp(&b.candidate.host_key))
+    });
+
+    let ranked: Vec<RankedCandidate> = eligible
+        .into_iter()
+        .enumerate()
+        .map(|(idx, item)| RankedCandidate {
+            rank: idx + 1,
+            host_key: item.candidate.host_key.clone(),
+            score: item.score,
+            pressure_level: item.candidate.pressure_level.clone(),
+            load_per_core: item.candidate.load_per_core,
+            running: item.candidate.running,
+            relayed: item.candidate.relayed,
+        })
+        .collect();
+
+    let recommended = ranked.first().map(|r| r.host_key.clone());
+
+    PlacementRanking {
+        recommended,
+        eligible: ranked,
+        skipped,
     }
 }
 
