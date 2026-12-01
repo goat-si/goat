@@ -503,6 +503,59 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         .await;
         assert_eq!(res["error"]["reason"], "not_available", "{res}");
     }
+    for (kind, app) in [
+        ("list_computer_use_apps", None),
+        ("revoke_computer_use_app", Some("Notes")),
+    ] {
+        for req in ["c547-first", "c547-again"] {
+            let mut frame =
+                json!({"type":kind,"reqId":req,"clientRequestId":kind,"threadId":"thread-1"});
+            if let Some(app) = app {
+                frame["app"] = json!(app);
+            }
+            ws.send(Message::text(frame.to_string())).await.unwrap();
+            let res = until(&mut ws, &mut all, |f| {
+                f["type"] == "command_result" && f["reqId"] == req
+            })
+            .await;
+            assert_eq!(res["error"]["reason"], "not_available", "{res}");
+        }
+    }
+    // A read's reservation conflicts with changed arguments and with a revoke in either order.
+    for (req, kind, key, thread, app) in [
+        (
+            "c547-other",
+            "list_computer_use_apps",
+            "list_computer_use_apps",
+            "thread-2",
+            false,
+        ),
+        (
+            "c547-read-revoke",
+            "revoke_computer_use_app",
+            "list_computer_use_apps",
+            "thread-1",
+            true,
+        ),
+        (
+            "c547-revoke-read",
+            "list_computer_use_apps",
+            "revoke_computer_use_app",
+            "thread-1",
+            false,
+        ),
+    ] {
+        let mut frame = json!({"type":kind,"reqId":req,"clientRequestId":key,"threadId":thread});
+        if app {
+            frame["app"] = json!("Notes");
+        }
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let res = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(res["error"]["reason"], "idempotency_conflict", "{res}");
+    }
     // C5-36: a first message's attachments must be uploads (tests/attachment_upload.rs): an id
     // nothing uploaded is attachment_not_uploaded, checked before any thread is made
     let frame = json!({"type":"start_thread","reqId":"start-attached","clientRequestId":"c536-start","kind":"user",

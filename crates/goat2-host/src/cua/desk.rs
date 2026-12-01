@@ -202,6 +202,7 @@ impl HostDesk {
             return Err(());
         }
         let opened = RequestOpened {
+            computer_use_app: None,
             opened_at: None,
             request_id: id,
             run_id: Some(run.clone()),
@@ -461,6 +462,7 @@ mod tests {
 
     fn opened(id: RequestId, run: &str, origin: RequestOrigin) -> LogEvent {
         LogEvent::RequestOpened(RequestOpened {
+            computer_use_app: None,
             opened_at: None,
             request_id: id,
             run_id: Some(RunId::new(run)),

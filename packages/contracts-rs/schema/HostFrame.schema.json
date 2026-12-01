@@ -1269,6 +1269,10 @@
             }
           ]
         },
+        "computerUseApps": {
+          "$ref": "#/$defs/ComputerUseApps",
+          "description": "Result of listing or revoking always-allowed apps; absent-only."
+        },
         "computerUsePermissions": {
           "$ref": "#/$defs/ComputerUsePermissions",
           "description": "`computer_use_permissions` (C5-38). Absent-only; null is invalid."
@@ -1677,6 +1681,43 @@
           "type": "string"
         }
       ]
+    },
+    "ComputerUseApp": {
+      "additionalProperties": false,
+      "description": "An app name exactly as approved on the card.",
+      "properties": {
+        "app": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]([^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
+    "ComputerUseApps": {
+      "description": "Always-allowed apps for a thread, sorted by app name and unique.",
+      "properties": {
+        "apps": {
+          "items": {
+            "$ref": "#/$defs/ComputerUseApp"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "apps"
+      ],
+      "type": "object"
     },
     "ComputerUseGrant": {
       "anyOf": [
@@ -8153,6 +8194,10 @@
     "RequestOpened": {
       "description": "`request.opened`: a person is needed.",
       "properties": {
+        "computerUseApp": {
+          "$ref": "#/$defs/ComputerUseApp",
+          "description": "Exact approved app identity for computer-use approval and revoke audit records. P3-U writes\nthe same card-approved name for both, and scans this field (never the clamped summary).\nAbsent on other requests; null is invalid."
+        },
         "context": {
           "description": "What the person needs to know to decide (v1 `DecisionItem.context`), at most\n[crate::limits::REQUEST_CONTEXT_MAX_CHARS] characters.",
           "maxLength": 4000,
@@ -13881,6 +13926,10 @@
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
+        },
+        "computerUseApps": {
+          "description": "True when this host runs the real computer-use engine.",
+          "type": "boolean"
         },
         "computerUsePermissionGuide": {
           "description": "True when this host implements the permission guide relay. Absent when false.",

@@ -2084,6 +2084,7 @@ impl Actor {
                 let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
                     events.push(LogEvent::RequestOpened(RequestOpened {
+                        computer_use_app: None,
                         opened_at: None,
                         request_id,
                         run_id: Some(run_id.clone()),
@@ -2360,6 +2361,7 @@ impl Actor {
             summary
         };
         let mut opened = RequestOpened {
+            computer_use_app: None,
             opened_at: None,
             request_id: request_id.clone(),
             run_id: None,
@@ -4050,6 +4052,7 @@ impl Actor {
                     })));
                 }
                 let opened = RequestOpened {
+                    computer_use_app: None,
                     opened_at: None,
                     request_id,
                     run_id: Some(run_id),
@@ -4474,6 +4477,7 @@ impl Actor {
                     self.close_signins(&replaced, "a newer sign-in request replaced it");
                 let request_id = RequestId::new(new_id("req"));
                 open_events.push(LogEvent::RequestOpened(RequestOpened {
+                    computer_use_app: None,
                     opened_at: None,
                     request_id: request_id.clone(),
                     run_id: run_id.clone(),
@@ -4763,6 +4767,7 @@ impl Actor {
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
+                computer_use_app: None,
                 opened_at: None,
                 request_id: crate::store::resend_request_id(&run.run_id),
                 run_id: Some(run.run_id.clone()),
@@ -5986,6 +5991,7 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
 /// chooses resend (safe, nothing was sent) or drop.
 fn start_failed_hold(run_id: &RunId) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        computer_use_app: None,
         opened_at: None,
         request_id: crate::store::resend_request_id(run_id),
         run_id: Some(run_id.clone()),
@@ -6736,6 +6742,7 @@ mod switch_blocker_tests {
 
     fn request(kind: RequestKind, run: Option<&str>, agent: bool) -> RequestOpened {
         RequestOpened {
+            computer_use_app: None,
             opened_at: None,
             request_id: RequestId::new("req"),
             run_id: run.map(RunId::new),

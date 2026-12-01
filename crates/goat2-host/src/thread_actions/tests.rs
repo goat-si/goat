@@ -56,6 +56,7 @@ fn card() -> ThreadCard {
 
 fn request(kind: RequestKind) -> RequestOpened {
     RequestOpened {
+        computer_use_app: None,
         request_id: RequestId::from(format!("{kind:?}").as_str()),
         run_id: None,
         item_id: None,

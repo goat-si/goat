@@ -222,6 +222,7 @@ fn open_request(
     run_id: Option<&str>,
 ) -> goat2_contracts::LogEvent {
     goat2_contracts::LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+        computer_use_app: None,
         opened_at: None,
         request_id: goat2_contracts::RequestId::new(request_id),
         run_id: run_id.map(goat2_contracts::RunId::new),
@@ -1008,6 +1009,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
                             .append(
                                 &id,
                                 vec![LogEvent::RequestOpened(RequestOpened {
+                                    computer_use_app: None,
                                     opened_at: None,
                                     request_id: RequestId::new(format!("ask-{n}")),
                                     run_id: None,

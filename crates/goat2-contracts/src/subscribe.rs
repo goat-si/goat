@@ -2555,6 +2555,46 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
     },
+    /// Reserved read: identical repeats rerun, never replay. Other commands or arguments under
+    /// the key yield idempotency_conflict. Answer: computerUseApps, or not_available.
+    #[serde(deserialize_with = "closed_list_computer_use_apps")]
+    #[schemars(extend("additionalProperties" = false))]
+    ListComputerUseApps {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    /// Keyed write for UI clients only: never exposed to MCP or agents; the phone router's
+    /// R-D slice 4 allow list must deny it unless the owner widens it. Revoking an absent grant
+    /// succeeds. Answer computerUseApps contains the list after revoke. An unknown thread returns
+    /// not_found / thread_not_found; malformed or out-of-bounds frames are bad_frame without echoing input.
+    /// Always allow has no expiry and only person-started runs inherit it. P3-U records an engine-origin
+    /// approval opened and resolved Withdrawn in one append, audit row "Always allow revoked: <app>".
+    /// Both approval and revoke request.opened records carry the exact card name in computerUseApp.app;
+    /// scans use that structured identity, never the clamped summary, and a Withdrawn revoke supersedes
+    /// earlier AcceptForSession for that app. A running engine drops the app immediately.
+    #[serde(deserialize_with = "closed_revoke_computer_use_app")]
+    #[schemars(extend("additionalProperties" = false))]
+    RevokeComputerUseApp {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(
+            length(min = 1, max = 256),
+            regex(
+                pattern = r"^[^\s\x00-\x1f\x7f-\x9f\u2028\u2029]([^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029])?$"
+            )
+        )]
+        app: String,
+    },
     /// "Pair a device" (R-D; R-E's Settings > Machines): a new Pen service invite for this machine, answered by
     /// command_result with value.phoneInvite {inviteId, qr, expiresAt}. It replaces this machine's live invite (one
     /// at a time; the old QR stops pairing). Code `resource_exhausted`, reason `phones_full` when MAX_PHONES (8)
@@ -3069,6 +3109,12 @@ impl ClientFrame {
             | Self::CreatePhoneInvite {
                 client_request_id, ..
             }
+            | Self::ListComputerUseApps {
+                client_request_id, ..
+            }
+            | Self::RevokeComputerUseApp {
+                client_request_id, ..
+            }
             | Self::ComputerUsePermissions {
                 client_request_id, ..
             }
@@ -3346,6 +3392,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::AttachmentUploadUrl")]
     pub attachment_upload: Option<crate::AttachmentUploadUrl>,
+    /// Result of listing or revoking always-allowed apps; absent-only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ComputerUseApps")]
+    pub computer_use_apps: Option<crate::ComputerUseApps>,
     /// `computer_use_permissions` (C5-38). Absent-only; null is invalid.
     #[serde(
         default,
@@ -3703,6 +3758,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keep_awake_while_agents_work: bool,
+        /// True when this host runs the real computer-use engine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        computer_use_apps: bool,
         /// True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the
         /// computer-use driver can report its grants, macOS first). The UI shows Settings >
         /// Permissions' live grants only then. Omitted when false, as a host before this field sends.
@@ -4788,6 +4847,17 @@ closed_frame!(closed_subscribe_phones, String, { #[serde(deserialize_with = "cli
 closed_frame!(closed_create_phone_invite, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_list_computer_use_apps, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    #[serde(deserialize_with = "crate::computer_use_permissions::read_app")] app: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.app));
 closed_frame!(closed_computer_use_permissions, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));

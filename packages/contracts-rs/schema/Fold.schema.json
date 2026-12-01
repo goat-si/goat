@@ -394,6 +394,22 @@
         }
       ]
     },
+    "ComputerUseApp": {
+      "additionalProperties": false,
+      "description": "An app name exactly as approved on the card.",
+      "properties": {
+        "app": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]([^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
     "ContextHandoffId": {
       "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
       "type": "string"
@@ -1467,6 +1483,10 @@
     "RequestOpened": {
       "description": "`request.opened`: a person is needed.",
       "properties": {
+        "computerUseApp": {
+          "$ref": "#/$defs/ComputerUseApp",
+          "description": "Exact approved app identity for computer-use approval and revoke audit records. P3-U writes\nthe same card-approved name for both, and scans this field (never the clamped summary).\nAbsent on other requests; null is invalid."
+        },
         "context": {
           "description": "What the person needs to know to decide (v1 `DecisionItem.context`), at most\n[crate::limits::REQUEST_CONTEXT_MAX_CHARS] characters.",
           "maxLength": 4000,

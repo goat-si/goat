@@ -968,6 +968,15 @@ async fn handle_merge_back_inner(
             }
         };
     }
+    // C5-47: reserve the read even while the handler is unavailable, so identical requests
+    // rerun and a different thread or command cannot reuse the key.
+    if matches!(frame, Command::ListComputerUseApps { .. }) {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Err(command_error(
+            Reason::NotAvailable,
+            "computer use apps are not available on this host",
+        ));
+    }
     if matches!(frame, Command::GetThreadWorkspaceStatus { .. }) {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Err(command_error(
@@ -2087,6 +2096,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::BrowseDirectory { .. }
         | Command::CancelPhoneInvite { .. }
         | Command::ComputerUsePermissions { .. }
+        | Command::ListComputerUseApps { .. }
+        | Command::RevokeComputerUseApp { .. }
         | Command::CreateAttachmentUploadUrl { .. }
         | Command::CreatePhoneInvite { .. }
         | Command::GetThreadWorkspaceStatus { .. }
@@ -2800,6 +2811,12 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
         // C5-38: answered above where crate::cua::status serves it (macOS); elsewhere it passes
+        Command::ListComputerUseApps { .. } | Command::RevokeComputerUseApp { .. } => {
+            Err(Refused::passing(
+                Reason::NotAvailable,
+                "computer use apps are not available on this host",
+            ))
+        }
         Command::ComputerUsePermissions { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "computer use permissions are not available on this host",
@@ -5081,6 +5098,37 @@ mod dedupe_tests {
             entry.reply.is_ok(),
             "reads must not retain the refusal as a cached reply"
         );
+    }
+
+    #[tokio::test]
+    async fn computer_use_apps_read_reserves_key_without_caching_the_refusal() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let frame: Command = serde_json::from_value(serde_json::json!({
+            "type":"list_computer_use_apps", "reqId":"r", "clientRequestId":"apps-key", "threadId":"t"
+        })).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                host.command(frame.clone()).await.unwrap_err().reason,
+                "not_available"
+            );
+            let entry = host.inner.dedupe.lock().unwrap().get("apps-key").unwrap();
+            assert!(entry.rerun);
+            assert!(entry.reply.is_ok(), "a read must not cache its refusal");
+        }
     }
 
     /// C5-36 review P1: a start recovered from the log after a restart matches a resend only when

@@ -6,6 +6,7 @@ import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
+import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
@@ -68,6 +69,10 @@ phoneInvite?: PhoneInvite,
  * `create_attachment_upload_url` (C5-36): where to POST the bytes. Absent-only; null is invalid.
  */
 attachmentUpload?: AttachmentUploadUrl,
+/**
+ * Result of listing or revoking always-allowed apps; absent-only.
+ */
+computerUseApps?: ComputerUseApps,
 /**
  * `computer_use_permissions` (C5-38). Absent-only; null is invalid.
  */

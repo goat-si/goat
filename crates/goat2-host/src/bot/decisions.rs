@@ -738,6 +738,7 @@ mod tests {
 
     fn opened(request: &str, run: Option<&str>, item: &str) -> RequestOpened {
         RequestOpened {
+            computer_use_app: None,
             opened_at: None,
             request_id: request.into(),
             run_id: run.map(Into::into),

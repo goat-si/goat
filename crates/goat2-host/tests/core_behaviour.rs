@@ -8223,6 +8223,7 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
     let open =
         |request_id: &str, kind: RequestKind, handoff: Option<goat2_contracts::RequestHandoff>| {
             LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                computer_use_app: None,
                 opened_at: None,
                 request_id: request_id.into(),
                 run_id: None,
@@ -9985,6 +9986,7 @@ async fn operation_handoff_reads_store_without_an_active_run() {
     let id = start_user_thread(&t, "operation-handoff-read", None).await;
     let opened = |id: &str| {
         LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+            computer_use_app: None,
             opened_at: None,
             request_id: id.into(),
             run_id: None,
@@ -10073,6 +10075,7 @@ async fn operation_handoff_pages_past_unknown_only_events() {
         Box::pin(async move {
             let id = start_user_thread(&t, "handoff-skipped-page", None).await;
             let opened = goat2_contracts::RequestOpened {
+                computer_use_app: None,
                 opened_at: None,
                 request_id: "older-approval".into(),
                 run_id: None,

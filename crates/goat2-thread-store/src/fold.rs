@@ -205,6 +205,7 @@ fn ensure_resend(fold: &mut Fold, run: &RunId, at: &str) -> usize {
         .any(|r| r.request_id == request_id)
     {
         fold.open_requests.push(RequestOpened {
+            computer_use_app: None,
             opened_at: Some(at.to_owned()),
             request_id: request_id.clone(),
             run_id: Some(run.clone()),

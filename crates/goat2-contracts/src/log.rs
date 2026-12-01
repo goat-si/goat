@@ -742,6 +742,17 @@ pub struct RequestOpened {
     #[ts(optional = nullable, as = "Option<String>")]
     #[schemars(with = "Option<String>")]
     pub opened_at: Option<String>,
+    /// Exact approved app identity for computer-use approval and revoke audit records. P3-U writes
+    /// the same card-approved name for both, and scans this field (never the clamped summary).
+    /// Absent on other requests; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ComputerUseApp")]
+    pub computer_use_app: Option<crate::ComputerUseApp>,
     pub request_id: RequestId,
     pub run_id: Option<RunId>,
     /// The approval/question item, when the request came from the engine.

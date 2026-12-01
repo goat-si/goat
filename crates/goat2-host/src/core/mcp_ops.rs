@@ -3726,6 +3726,7 @@ impl McpHost for Host {
             id
         });
         let opened = RequestOpened {
+            computer_use_app: None,
             opened_at: None,
             request_id: request_id.clone(),
             // An agent's own ask is thread-level (runId null), like P2-E's decision asks: it stays
@@ -4260,6 +4261,7 @@ impl McpHost for Host {
                 .unwrap_or_else(chrono::Utc::now)
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let opened = RequestOpened {
+                    computer_use_app: None,
                     opened_at: None,
                     request_id: request_id.clone(),
                     // Agent-initiated request: thread-level (`runId` null), like `request.ask`, so
@@ -4961,6 +4963,7 @@ mod handoff_tests {
         let attempt = RequestId::new(format!("{base}_1"));
         let opened = |id: &RequestId| {
             LogEvent::RequestOpened(RequestOpened {
+                computer_use_app: None,
                 opened_at: None,
                 request_id: id.clone(),
                 run_id: Some(caller.run_id.clone()),
@@ -5818,6 +5821,7 @@ mod handoff_tests {
 
         // Browser/desktop RequestKind::Handoff cannot be withdrawn via handoff.withdraw.
         let browser_handoff = RequestOpened {
+            computer_use_app: None,
             opened_at: None,
             request_id: RequestId::new("ho_browser_1"),
             run_id: None,

@@ -1,0 +1,7 @@
+{
+  "type": "revoke_computer_use_app",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "thread-1",
+  "app": "Notes"
+}

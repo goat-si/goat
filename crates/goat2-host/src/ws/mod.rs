@@ -1726,6 +1726,7 @@ async fn host_status(
                         std::env::consts::OS,
                     ),
                     // C5-38: where the host answers computer_use_permissions (crate::cua::status).
+                    computer_use_apps: false,
                     computer_use_permissions: host.serves_computer_use_permissions(),
                     // C5-44: macOS, relay served and a desktop that listed "permission_guide"
                     // attached (attach and detach wake this feed).

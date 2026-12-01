@@ -207,3 +207,81 @@ impl<'de> Deserialize<'de> for ComputerUsePermissions {
         if v.valid() { Ok(v) } else { Err(bad()) }
     }
 }
+
+/// An app name exactly as approved on the card.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComputerUseApp {
+    #[serde(deserialize_with = "read_app")]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(
+            pattern = r"^[^\s\x00-\x1f\x7f-\x9f\u2028\u2029]([^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029])?$"
+        )
+    )]
+    pub app: String,
+}
+
+pub(crate) fn read_app<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if valid_app(&s) {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom("invalid app"))
+    }
+}
+fn valid_app(s: &str) -> bool {
+    (1..=256).contains(&s.encode_utf16().count()) && s.trim() == s && plain_line(s)
+}
+
+/// Always-allowed apps for a thread, sorted by app name and unique.
+#[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUseApps {
+    pub thread_id: crate::ThreadId,
+    #[schemars(length(max = 256), extend("uniqueItems" = true))]
+    pub apps: Vec<ComputerUseApp>,
+}
+impl<'de> Deserialize<'de> for ComputerUseApps {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Wire {
+            thread_id: crate::ThreadId,
+            apps: Vec<ComputerUseApp>,
+        }
+        let bad = || serde::de::Error::custom("invalid computer use apps");
+        let w = Wire::deserialize(d).map_err(|_| bad())?;
+        if w.apps.len() > 256 || w.apps.windows(2).any(|v| v[0].app >= v[1].app) {
+            return Err(bad());
+        }
+        Ok(Self {
+            thread_id: w.thread_id,
+            apps: w.apps,
+        })
+    }
+}
+
+impl Serialize for ComputerUseApp {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if !valid_app(&self.app) {
+            return Err(serde::ser::Error::custom("invalid computer use app"));
+        }
+        use serde::ser::SerializeStruct;
+        let mut out = s.serialize_struct("ComputerUseApp", 1)?;
+        out.serialize_field("app", &self.app)?;
+        out.end()
+    }
+}
+impl Serialize for ComputerUseApps {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.apps.len() > 256 || self.apps.windows(2).any(|v| v[0].app >= v[1].app) {
+            return Err(serde::ser::Error::custom("invalid computer use apps"));
+        }
+        use serde::ser::SerializeStruct;
+        let mut out = s.serialize_struct("ComputerUseApps", 2)?;
+        out.serialize_field("threadId", &self.thread_id)?;
+        out.serialize_field("apps", &self.apps)?;
+        out.end()
+    }
+}

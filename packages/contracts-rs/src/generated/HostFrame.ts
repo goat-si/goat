@@ -66,6 +66,10 @@ phones?: PhoneCapacity,
  */
 keepAwakeWhileAgentsWork?: boolean,
 /**
+ * True when this host runs the real computer-use engine.
+ */
+computerUseApps?: boolean,
+/**
  * True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the
  * computer-use driver can report its grants, macOS first). The UI shows Settings >
  * Permissions' live grants only then. Omitted when false, as a host before this field sends.

@@ -9,6 +9,7 @@ use goat2_thread_store::contract::*;
 
 fn secret_request(id: &str, kind: RequestKind, secret: Option<RequestSecret>) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        computer_use_app: None,
         opened_at: None,
         request_id: RequestId::new(id),
         run_id: None,
@@ -468,4 +469,43 @@ fn a_compacted_log_from_an_older_checkpoint_counts_resends_on_replay() {
     assert_ne!(read.cursor.epoch, old_cursor.epoch);
     let listed = read.cards.iter().find(|c| c.id == t).unwrap();
     assert_eq!(listed.open_resends, Some(1));
+}
+
+#[test]
+fn computer_use_revoke_audit_preserves_full_identity_in_one_append() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t-audit");
+    let (store, _) = open(dir.path());
+    store
+        .create_thread(Some(t.clone()), created("audit", "/w"))
+        .unwrap();
+    let app = "a".repeat(256);
+    let mut opened = match request("revoke-1", None, RequestKind::Approval) {
+        LogEvent::RequestOpened(opened) => opened,
+        _ => unreachable!(),
+    };
+    opened.summary = format!("Always allow revoked: {app}");
+    opened.computer_use_app = Some(ComputerUseApp { app: app.clone() });
+    store
+        .append(
+            &t,
+            vec![
+                LogEvent::RequestOpened(opened),
+                resolved("revoke-1", RequestOutcome::Withdrawn),
+            ],
+        )
+        .unwrap();
+    let lines = store.read(&t, None).unwrap().lines;
+    let audit = lines
+        .iter()
+        .find_map(|line| match &line.event {
+            LogEvent::RequestOpened(opened) if opened.request_id == RequestId::new("revoke-1") => {
+                Some(opened)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(audit.computer_use_app.as_ref().unwrap().app, app);
+    assert!(audit.summary.chars().count() < "Always allow revoked: ".chars().count() + 256);
+    assert!(lines.iter().any(|line| matches!(&line.event, LogEvent::RequestResolved(r) if r.request_id == RequestId::new("revoke-1") && r.outcome == RequestOutcome::Withdrawn)));
 }

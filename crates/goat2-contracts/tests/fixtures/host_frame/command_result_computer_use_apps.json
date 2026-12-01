@@ -1,0 +1,18 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "computerUseApps": {
+      "threadId": "thread-1",
+      "apps": [
+        {
+          "app": "Mail"
+        },
+        {
+          "app": "Notes"
+        }
+      ]
+    }
+  }
+}

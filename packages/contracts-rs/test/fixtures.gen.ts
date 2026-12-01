@@ -910,6 +910,13 @@ export const client_frame__list_bot_notes = {
   "type": "list_bot_notes"
 } satisfies ClientFrame;
 
+export const client_frame__list_computer_use_apps = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "list_computer_use_apps"
+} satisfies ClientFrame;
+
 export const client_frame__list_refs = {
   "clientRequestId": "c",
   "cursor": 100,
@@ -1308,6 +1315,14 @@ export const client_frame__retry_thread = {
   "reqId": "r",
   "threadId": "t",
   "type": "retry_thread"
+} satisfies ClientFrame;
+
+export const client_frame__revoke_computer_use_app = {
+  "app": "Notes",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "revoke_computer_use_app"
 } satisfies ClientFrame;
 
 export const client_frame__screen_tab_event = {
@@ -3040,6 +3055,25 @@ export const host_frame__command_result_attachment_upload = {
   }
 } satisfies HostFrame;
 
+export const host_frame__command_result_computer_use_apps = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "computerUseApps": {
+      "apps": [
+        {
+          "app": "Mail"
+        },
+        {
+          "app": "Notes"
+        }
+      ],
+      "threadId": "thread-1"
+    }
+  }
+} satisfies HostFrame;
+
 export const host_frame__command_result_computer_use_permissions = {
   "ok": true,
   "reqId": "r",
@@ -3725,6 +3759,39 @@ export const host_frame__host_status = {
       "thread-1"
     ]
   },
+  "disk": {
+    "availableBytes": 100,
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "totalBytes": 200
+  },
+  "pressure": {
+    "eventLoopDelayMs": null,
+    "level": "elevated",
+    "loadPerCore": 1.5,
+    "reasons": [
+      {
+        "level": "elevated",
+        "message": "CPU busy",
+        "signal": "cpu"
+      }
+    ],
+    "since": "2026-11-29T00:00:00Z"
+  },
+  "subId": "status",
+  "type": "host_status"
+} satisfies HostFrame;
+
+export const host_frame__host_status_computer_use_apps = {
+  "admission": {
+    "maxRuns": null,
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ]
+  },
+  "computerUseApps": true,
   "disk": {
     "availableBytes": 100,
     "level": "ok",
