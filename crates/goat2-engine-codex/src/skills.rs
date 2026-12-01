@@ -39,19 +39,38 @@ fn carry(text: &str, max: usize) -> Option<String> {
     (!text.is_empty() && text.encode_utf16().count() <= max).then(|| text.to_owned())
 }
 
-/// A skill rebuilt so the contract can carry it: required texts that cannot be carried leave
-/// the skill out, optional ones are dropped, and the result must serialize (the contract is the
-/// last word, so a rule this copy misses still never reaches the wire).
+/// A description as the contract's producer policy carries it (C5-42 PROVENANCE): trimmed,
+/// cut at a character boundary to `max` UTF-16 units (trimmed again after the cut), None when
+/// blank.
+fn cut(text: &str, max: usize) -> Option<String> {
+    let text = text.trim_matches(is_ecmascript_whitespace);
+    let mut units = 0;
+    let end = text
+        .char_indices()
+        .find(|(_, c)| {
+            units += c.len_utf16();
+            units > max
+        })
+        .map_or(text.len(), |(i, _)| i);
+    let text = text[..end].trim_end_matches(is_ecmascript_whitespace);
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// A skill rebuilt so the contract can carry it (C5-42 producer policy): a blank or over-limit
+/// name or path leaves the skill out, a blank or over-limit scope or display name is omitted,
+/// descriptions are cut to their limit, and the result must serialize (the contract is the last
+/// word, so a rule this copy misses still never reaches the wire).
 fn carried(skill: ServerProviderSkill) -> Option<ServerProviderSkill> {
     let opt = |text: Option<String>, max: usize| text.and_then(|t| carry(&t, max));
+    let cut_opt = |text: Option<String>| text.and_then(|t| cut(&t, DESCRIPTION_MAX));
     let skill = ServerProviderSkill {
         name: carry(&skill.name, NAME_MAX)?,
         path: carry(&skill.path, PATH_MAX)?,
         enabled: skill.enabled,
-        description: opt(skill.description, DESCRIPTION_MAX),
+        description: cut_opt(skill.description),
         scope: opt(skill.scope, NAME_MAX),
         display_name: opt(skill.display_name, NAME_MAX),
-        short_description: opt(skill.short_description, DESCRIPTION_MAX),
+        short_description: cut_opt(skill.short_description),
         user_invocation_only: skill.user_invocation_only,
         user_invocable: skill.user_invocable,
     };
@@ -60,7 +79,7 @@ fn carried(skill: ServerProviderSkill) -> Option<ServerProviderSkill> {
 
 /// `skills` with `redact` applied to every text, each skill carried again afterwards: a
 /// replacement can change a text's length, and a result that no longer fits the contract must
-/// not fall back to the unredacted text.
+/// be cut or dropped, never fall back to the unredacted text.
 pub fn redacted(
     skills: Vec<ServerProviderSkill>,
     redact: impl Fn(&str) -> String,
@@ -82,10 +101,9 @@ pub fn redacted(
         .collect()
 }
 
-/// v1 parseCodexSkillsListResponse: the entry for `cwd`, else every entry's skills. The contract
-/// trims and refuses blank or over-limit strings (lane C, C5-42), so a skill whose name or path
-/// cannot be carried is left out and an optional text that cannot be carried is dropped; at most
-/// 500 are kept. None when the answer is not a skills/list response.
+/// v1 parseCodexSkillsListResponse: the entry for `cwd`, else every entry's skills, mapped by the
+/// contract's producer policy (lane C, C5-42; see `carried`); the first 500 are kept. None when
+/// the answer is not a skills/list response.
 pub fn skills_from_list(response: &Value, cwd: &str) -> Option<Vec<ServerProviderSkill>> {
     let data = response.get("data")?.as_array()?;
     let entries: Vec<&Value> = match data
@@ -107,23 +125,20 @@ pub fn skills_from_list(response: &Value, cwd: &str) -> Option<Vec<ServerProvide
 }
 
 fn skill(value: &Value) -> Option<ServerProviderSkill> {
-    let text =
-        |v: Option<&Value>, max: usize| v.and_then(Value::as_str).and_then(|s| carry(s, max));
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
     let interface = value.get("interface").filter(|i| i.is_object());
     carried(ServerProviderSkill {
-        name: text(value.get("name"), NAME_MAX)?,
-        path: text(value.get("path"), PATH_MAX)?,
+        name: text(value.get("name"))?,
+        path: text(value.get("path"))?,
         enabled: value.get("enabled")?.as_bool()?,
-        description: text(value.get("description"), DESCRIPTION_MAX),
-        scope: text(value.get("scope"), NAME_MAX),
-        display_name: text(interface.and_then(|i| i.get("displayName")), NAME_MAX),
-        // v1: skill.shortDescription ?? skill.interface?.shortDescription.
-        short_description: text(value.get("shortDescription"), DESCRIPTION_MAX).or_else(|| {
-            text(
-                interface.and_then(|i| i.get("shortDescription")),
-                DESCRIPTION_MAX,
-            )
-        }),
+        description: text(value.get("description")),
+        scope: text(value.get("scope")),
+        display_name: text(interface.and_then(|i| i.get("displayName"))),
+        // v1: skill.shortDescription ?? skill.interface?.shortDescription (a blank top-level one,
+        // which the contract omits, falls back too).
+        short_description: text(value.get("shortDescription"))
+            .filter(|s| cut(s, DESCRIPTION_MAX).is_some())
+            .or_else(|| text(interface.and_then(|i| i.get("shortDescription")))),
         user_invocation_only: None,
         user_invocable: None,
     })
