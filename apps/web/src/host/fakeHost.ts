@@ -740,11 +740,12 @@ export class FakeHost implements Transport {
       case "respond_worktree_cleanup_preview": {
         if (!this.cleanupServed) return this.fail("not_available", "storage cleanup is not available on this host yet");
         // v1 respondWorktreeCleanupPreview: seen starts the one-day wait (none when confirmation is required), confirm runs it.
-        const preview = this.cleanupReport?.worktreePreview;
-        if (!preview || preview.id !== frame.previewId) return { type: "command_result", ok: false, error: { code: "conflict", reason: "preview_changed", message: "The cleanup preview changed.", retryable: false } };
+        const report = this.cleanupReport;
+        const preview = report?.worktreePreview;
+        if (!report || !preview || preview.id !== frame.previewId) return { type: "command_result", ok: false, error: { code: "conflict", reason: "preview_changed", message: "The cleanup preview changed.", retryable: false } };
         if (frame.response === "seen") {
           const seenAt = preview.seenAt ?? this.opts.now();
-          this.cleanupReport = { ...this.cleanupReport!, worktreePreview: { ...preview, seenAt, activatesAt: preview.requiresConfirmation ? null : new Date(Date.parse(seenAt) + 86_400_000).toISOString() } };
+          this.cleanupReport = { ...report, worktreePreview: { ...preview, seenAt, activatesAt: preview.requiresConfirmation ? null : new Date(Date.parse(seenAt) + 86_400_000).toISOString() } };
           for (const subId of this.cleanupSubs) this.emitCleanup(subId);
         } else {
           this.clearCleanupPreview();
