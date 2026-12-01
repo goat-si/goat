@@ -180,7 +180,7 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
   it("renders ProvidersMode refresh error state using --goat2-danger", async () => {
     const entries = demoProviderEntries(AT);
     const failingCall = vi.fn().mockRejectedValue(new Error("Host refresh failed"));
-    const hostValue = { now: () => new Date(NOW) } as unknown as HostContextValue;
+    const hostValue = { client: { setDocumentHidden: () => {} }, now: () => new Date(NOW) } as unknown as HostContextValue;
 
     const container = mount(
       <HostProvider value={hostValue}>

@@ -154,7 +154,7 @@ function mountProvidersMode(options?: {
 }) {
   const entries = options?.entries ?? demoProviderEntries(AT);
   const handle = makeReactivePort(entries, options?.customCall);
-  const hostValue = { now: () => new Date(NOW) } as unknown as HostContextValue;
+  const hostValue = { client: { setDocumentHidden: () => {} }, now: () => new Date(NOW) } as unknown as HostContextValue;
   let currentUi: UiState = { ...DEFAULT_UI, mode: "settings", ...options?.initialUi };
 
   function Harness() {
@@ -453,7 +453,7 @@ describe("ProvidersMode UX requirements", () => {
         watchState: () => () => {},
         call: call as HostProviderPort["call"],
       } as unknown as HostProviderPort;
-      const hostValue = { now: () => new Date(NOW) } as unknown as HostContextValue;
+      const hostValue = { client: { setDocumentHidden: () => {} }, now: () => new Date(NOW) } as unknown as HostContextValue;
 
       const container = mount(
         <HostProvider value={hostValue}>

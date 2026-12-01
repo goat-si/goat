@@ -591,6 +591,7 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
         return () => {};
       },
       rescanGlobalSkills,
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
 
     let latestItems: ReadonlyArray<{ id: string }> = [];
@@ -676,6 +677,7 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       watchSettings: () => () => {},
       subscribe: () => () => {},
       getSnapshot: () => emptySnap,
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
 
     let editorHandle: ComposerEditorHandle | null = null;

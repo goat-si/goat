@@ -44,6 +44,7 @@ function makeMockClient(initialCapability: boolean | null) {
         watchers.delete(cb);
       };
     }),
+    setDocumentHidden: () => {},
   } as unknown as HostClient;
   const setCapability = (next: boolean | null) => {
     capability = next;

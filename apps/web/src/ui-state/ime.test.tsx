@@ -181,6 +181,7 @@ describe("W7-3b IME guards in apps/web/src", () => {
       command: vi.fn(),
       getSnapshot: () => ({ state: { cards: {} }, connection: "open" }),
       subscribe: () => () => {},
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
     const fakePort = {
       subscribe: () => () => {},

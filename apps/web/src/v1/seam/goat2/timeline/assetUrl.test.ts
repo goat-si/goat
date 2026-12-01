@@ -96,7 +96,7 @@ describe("assetUrl safety & minting", () => {
       }
       return { ok: false };
     });
-    const fakeClient = { command } as unknown as HostClient;
+    const fakeClient = { command, setDocumentHidden: () => {} } as unknown as HostClient;
 
     const att = await mintThreadAssetUrl(fakeClient, "t-1", "a-1");
     expect(att?.url).toContain("/api/assets/att-1");
@@ -269,6 +269,7 @@ describe("ChatMarkdownDirectMedia & ExpandedImageDialog", () => {
         listeners.add(cb);
         return () => listeners.delete(cb);
       },
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
 
     const envId = EnvironmentId.make("goat2-local");
@@ -393,7 +394,7 @@ describe("asset URL minted already stale by this clock", () => {
     const snapshot: HostSnapshot = { state: emptyState(), connection: "open", everConnected: true, disconnectCount: 0, fromCache: false, outbox: [], demo: null };
     // The demo host (fixed clock) and a host whose clock runs behind both answer with an expiresAt in this clock's past.
     const command = vi.fn(() => Promise.resolve({ ok: true, value: { assetUrl: { relativeUrl: "/api/assets/old", expiresAt: Date.now() - 3_600_000 } } }));
-    const fakeClient = { command, getSnapshot: () => snapshot, subscribe: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb); } } as unknown as HostClient;
+    const fakeClient = { command, getSnapshot: () => snapshot, subscribe: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb); }, setDocumentHidden: () => {} } as unknown as HostClient;
     const resources = [{ _tag: "attachment" as const, attachmentId: "img-1" }];
     function Probe() {
       const [url] = useAssetUrls(EnvironmentId.make("goat2-local"), resources);

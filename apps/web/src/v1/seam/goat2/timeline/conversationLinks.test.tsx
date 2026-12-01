@@ -95,6 +95,7 @@ function makeFakeHost(cards: Record<string, ThreadCard>) {
   return {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
+    setDocumentHidden: () => {},
   } as unknown as HostClient;
 }
 

@@ -783,6 +783,7 @@ describe("Wave 6-W5: InlineAudioPreview & audio URL safety", () => {
       command,
       getSnapshot: () => snapshot,
       subscribe: () => () => {},
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
 
     const host = render(
@@ -909,6 +910,7 @@ describe("Wave 6-W5: UserVideoAttachment", () => {
       command,
       getSnapshot: () => snapshot,
       subscribe: () => () => {},
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
     const ctx = {
       activeThreadEnvironmentId: ENV_ID,

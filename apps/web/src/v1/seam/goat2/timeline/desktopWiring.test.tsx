@@ -472,6 +472,7 @@ describe("Wave 3-3 quote-reply, composerReply, and ComposerHandleContext", () =>
       workspaceListEntries: vi.fn().mockResolvedValue({ ok: true, value: { workspaceListing: { entries: [], truncated: false } } }),
       // P3-F git colours: the tree asks for the workspace's git status too.
       workspaceGitStatus: vi.fn().mockResolvedValue({ ok: true, value: { workspaceGitStatus: { entries: [], truncated: false } } }),
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
 
     const host = render(

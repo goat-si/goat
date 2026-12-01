@@ -37,6 +37,7 @@ function makeFakeHostClient(
 ): HostClient {
   return {
     workspaceSearchEntries,
+    setDocumentHidden: () => {},
   } as unknown as HostClient;
 }
 

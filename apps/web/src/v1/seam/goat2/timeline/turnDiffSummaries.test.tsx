@@ -123,7 +123,7 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
       patch: "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n",
       truncated: false,
     }));
-    const fakeClient = { vcsDiff, vcsPatch } as unknown as HostClient;
+    const fakeClient = { vcsDiff, vcsPatch, setDocumentHidden: () => {} } as unknown as HostClient;
 
     const t0 = "2026-11-30T00:00:00.000Z";
     const lines: LogLine[] = [

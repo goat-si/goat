@@ -64,6 +64,7 @@ describe("Timeline UX closures", () => {
       getSnapshot: () => snapshot,
       subscribe: () => () => {},
       watchWorkspace: () => ({ update: () => {}, close: () => {} }),
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
     const save = (relativePath: string) =>
       projectEnvironment.writeFile.run(appAtomRegistry, {
@@ -158,6 +159,7 @@ describe("Timeline UX closures", () => {
     const fakeClient = {
       getSnapshot: () => snapshot,
       subscribe: () => () => {},
+      setDocumentHidden: () => {},
     } as unknown as HostClient;
 
     const host = render(
