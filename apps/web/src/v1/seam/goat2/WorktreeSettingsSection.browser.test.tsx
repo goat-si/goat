@@ -46,3 +46,23 @@ for (const theme of ["light", "dark"] as const) {
     }
   });
 }
+
+it("leaves the section out when the host's storageCleanup cannot be read (never throws)", async () => {
+  const fake = new FakeHost(demoWorld());
+  // A newer host's value this client cannot decode.
+  (fake as unknown as { settings: { storageCleanup: unknown } }).settings.storageCleanup = { worktreeKeepRecent: "lots" };
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><p>other settings</p><WorktreeSettingsSection /></HostProvider>));
+    await expect.poll(() => fake.received.some((frame) => frame.type === "subscribe_settings")).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(host.textContent).toContain("other settings");
+    expect(host.textContent).not.toContain("Keep the most recently used worktrees");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove(); client.close();
+  }
+});
