@@ -979,14 +979,24 @@ async fn start_inner(
     // goat2-host; approvals through the thread's needs-you requests). The fake engine's hosts
     // (tests) keep none, so app calls there answer computer_use_unavailable as before.
     let cua_desk = std::sync::Arc::new(crate::cua::desk::HostDesk::default());
+    let mut cua_engine = None;
     if real_engine && crate::cua::status::serves() {
-        opts.app_engine = Some(std::sync::Arc::new(
-            crate::cua::engine::CuaAppEngine::for_host(&data_dir, cua_desk.clone()),
+        let engine = std::sync::Arc::new(crate::cua::engine::CuaAppEngine::for_host(
+            &data_dir,
+            cua_desk.clone(),
         ));
+        cua_engine = Some(engine.clone());
+        opts.app_engine = Some(engine);
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     cua_desk.attach(&host);
+    // G36 H3 part 2: the engine's permission guide goes through the attached desktop (the
+    // screen relay's C5-44 frames, P3-S); the relay itself refuses when no capable desktop is
+    // attached or the host does not serve the guide.
+    if let (Some(engine), Some(relay)) = (&cua_engine, crate::api::WsHost::screen_relay(&host)) {
+        engine.set_guide(std::sync::Arc::new(RelayGuide(relay)));
+    }
     if let Some(index) = search {
         host.set_search(index.clone());
         crate::search::catch_up_at_start(index, host.store().clone()).await;
@@ -1771,6 +1781,44 @@ fn built_in_factories(
     factories
 }
 
+/// The computer use engine's permission guide over the screen relay (G36 H3 part 2).
+struct RelayGuide(std::sync::Arc<crate::screen::relay::TabRelay>);
+
+#[async_trait::async_trait]
+impl crate::cua::engine::PermissionGuide for RelayGuide {
+    async fn show(
+        &self,
+        _thread: &goat2_contracts::ThreadId,
+        permission: &'static str,
+        app: &std::path::Path,
+        name: &'static str,
+        deadline: tokio::time::Instant,
+    ) -> Option<String> {
+        use goat2_contracts::screen_relay::{
+            PermissionGuideBundlePath, PermissionGuideName, PermissionGuidePermission,
+            PermissionGuideTarget,
+        };
+        let permission = match permission {
+            "accessibility" => PermissionGuidePermission::Accessibility,
+            "screen_recording" => PermissionGuidePermission::ScreenRecording,
+            _ => return None,
+        };
+        let target = PermissionGuideTarget {
+            bundle_path: PermissionGuideBundlePath::new(app.to_str()?.to_owned())?,
+            name: PermissionGuideName::new(name)?,
+        };
+        self.0
+            .show_permission_guide(permission, target, deadline)
+            .await
+            .open_id()
+            .map(String::from)
+    }
+
+    async fn close(&self, id: &str) {
+        self.0.close_permission_guide(id);
+    }
+}
+
 /// `GOAT2_MAX_RUNS` parsed: unset or empty = None; otherwise 1..=MAX_CONCURRENT_RUNS.
 fn max_runs_from_env() -> Result<Option<usize>, String> {
     parse_max_runs(std::env::var("GOAT2_MAX_RUNS").ok().as_deref())
@@ -1847,6 +1895,39 @@ mod tests {
     }
     use super::test_support::fake_cfg;
     use super::*;
+
+    /// G36 H3 part 2: with no capable desktop attached the relay sends no guide, so the
+    /// adapter answers None and the engine shows nothing.
+    #[tokio::test]
+    async fn the_relay_guide_shows_nothing_without_a_desktop() {
+        use crate::cua::engine::PermissionGuide;
+        let guide = RelayGuide(std::sync::Arc::new(crate::screen::relay::TabRelay::new()));
+        let shown = guide
+            .show(
+                &goat2_contracts::ThreadId::new("t"),
+                "accessibility",
+                std::path::Path::new(
+                    "/Applications/GOAT 2 (Dev).app/Contents/Helpers/GOAT 2 Computer Use (Dev).app",
+                ),
+                "GOAT 2 Computer Use (Dev)",
+                tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+            )
+            .await;
+        assert_eq!(shown, None);
+        assert_eq!(
+            guide
+                .show(
+                    &goat2_contracts::ThreadId::new("t"),
+                    "microphone",
+                    std::path::Path::new("/x.app"),
+                    "GOAT 2 Computer Use (Dev)",
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+                )
+                .await,
+            None
+        );
+        guide.close("unknown-id").await;
+    }
 
     /// The raise never lowers the soft limit, stays within the hard limit and the cap, and a
     /// second call changes nothing. (Other tests in this process raise it too: host starts and
