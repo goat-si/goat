@@ -1,7 +1,10 @@
 //! Dev smoke for the screen tab relay (P3-S, owner 2026-12-01): against a running GOAT 2 Dev app,
 //! a Codex thread runs one screen cell that opens a tab, reads its title and closes it.
 //!
-//! goat2-parity-dev-screen-smoke --data-dir <Dev data dir> [--model <model>] [--cwd <dir>] [--timeout-s 240]
+//! goat2-parity-dev-screen-smoke --data-dir <Dev data dir> --model <Codex model> [--cwd <dir>] [--timeout-s 240]
+//!
+//! --model is required: the host has no default model for a new thread and refuses start_thread
+//! without a modelSelection (first mac-studio run, 2026-12-01).
 //!
 //! It reads <data dir>/host.json (port and UI token), checks host_status (screenRelay and
 //! screenRelayReady: the Dev app's desktop must be attached), serves a local page whose title is a
@@ -113,12 +116,10 @@ fn serve(nonce: &str) -> Result<(u16, Arc<AtomicUsize>), String> {
 }
 
 /// The start_thread command: a person's thread on Codex in full access with the prompt.
-fn start_frame(req: &str, prompt: &str, model: Option<&str>, cwd: Option<&str>) -> Value {
+fn start_frame(req: &str, prompt: &str, model: &str, cwd: Option<&str>) -> Value {
     let mut start = json!({"type":"start_thread","reqId":req,"clientRequestId":req,"kind":"user",
-        "title":"Dev smoke: screen tab","runtimeMode":"full-access","text":prompt});
-    if let Some(model) = model {
-        start["modelSelection"] = json!({"instanceId":"codex","model":model});
-    }
+        "title":"Dev smoke: screen tab","runtimeMode":"full-access","text":prompt,
+        "modelSelection":{"instanceId":"codex","model":model}});
     if let Some(cwd) = cwd {
         start["cwd"] = json!(cwd);
     }
@@ -128,6 +129,11 @@ fn start_frame(req: &str, prompt: &str, model: Option<&str>, cwd: Option<&str>) 
 fn run() -> Result<bool, (i32, String)> {
     let args: Vec<String> = std::env::args().collect();
     let fail = |e: String| (1, e);
+    let Some(model) = arg(&args, "--model").filter(|m| !m.trim().is_empty()) else {
+        return Err(fail(
+            "usage: goat2-parity-dev-screen-smoke --data-dir <Dev data dir> --model <Codex model> [--cwd <dir>] [--timeout-s 240] (--model is required: the host has no default model for a new thread)".into(),
+        ));
+    };
     let data_dir =
         arg(&args, "--data-dir").ok_or((1, "--data-dir <Dev data dir> is required".to_owned()))?;
     let timeout = Duration::from_secs(
@@ -191,7 +197,7 @@ fn run() -> Result<bool, (i32, String)> {
     let start = start_frame(
         &req,
         &prompt,
-        arg(&args, "--model").as_deref(),
+        &model,
         arg(&args, "--cwd")
             .or_else(|| std::env::var("HOME").ok())
             .as_deref(),
@@ -278,11 +284,12 @@ mod tests {
 
     #[test]
     fn the_start_frame_is_a_valid_client_frame() {
-        for model in [None, Some("gpt-test")] {
-            let frame = start_frame("smoke-1", "prompt", model, Some("/tmp"));
+        for cwd in [None, Some("/tmp")] {
+            let frame = start_frame("smoke-1", "prompt", "gpt-test", cwd);
+            assert_eq!(frame["modelSelection"]["model"], "gpt-test");
             assert!(
                 serde_json::from_value::<ClientFrame>(frame).is_ok(),
-                "{model:?}"
+                "{cwd:?}"
             );
         }
     }

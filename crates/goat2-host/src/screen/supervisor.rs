@@ -198,6 +198,38 @@ mod tests {
             json!({"baseObservationId":"obs","delivery":"background"})
         );
     }
+    #[test]
+    fn a_cells_action_label_names_what_its_calls_did() {
+        use super::super::{app_port::AppMethod, tabs::TabMethod};
+        use goat2_contracts::ScreenCellActionKind as K;
+        let label = |tabs: &[TabMethod], apps: &[AppMethod]| {
+            let mut actions = super::CellActions::default();
+            tabs.iter().for_each(|m| actions.note_tab(*m));
+            apps.iter().for_each(|m| actions.note_app(*m));
+            actions.kind()
+        };
+        assert_eq!(label(&[], &[]), K::Observe);
+        // The Dev smoke's cell: open a tab, read its title, close it.
+        assert_eq!(
+            label(
+                &[TabMethod::Open, TabMethod::Observe, TabMethod::Close],
+                &[]
+            ),
+            K::Open
+        );
+        assert_eq!(
+            label(&[], &[AppMethod::BindApp, AppMethod::Screenshot]),
+            K::Observe
+        );
+        assert_eq!(label(&[], &[AppMethod::LaunchApp]), K::Launch);
+        assert_eq!(
+            label(&[], &[AppMethod::BindApp, AppMethod::Click]),
+            K::Input
+        );
+        assert_eq!(label(&[TabMethod::Back], &[]), K::Input);
+        assert_eq!(label(&[TabMethod::Open], &[AppMethod::TypeText]), K::Mixed);
+    }
+
     #[tokio::test]
     async fn app_error_receipts_and_landed_calls_are_conservative() {
         use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
@@ -636,6 +668,7 @@ pub struct Ticket {
     thread_id: String,
     landed: Arc<Mutex<std::collections::BTreeSet<u64>>>,
     images: Arc<Mutex<Vec<super::app_port::AppImage>>>,
+    actions: Arc<Mutex<CellActions>>,
     thread: Arc<Thread>,
     cancel: watch::Receiver<u64>,
     owns_child: bool,
@@ -653,6 +686,55 @@ impl Ticket {
     /// whose imageRef the cell returned and drops the rest.
     pub fn images(&self) -> Arc<Mutex<Vec<super::app_port::AppImage>>> {
         self.images.clone()
+    }
+
+    /// What the cell's calls did, for its row's action label.
+    pub fn actions(&self) -> Arc<Mutex<CellActions>> {
+        self.actions.clone()
+    }
+}
+
+/// The kinds of call a cell made, for its ScreenCell row's fixed action label (no target, value
+/// or title): opening a page, launching an app, input, or only observing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CellActions {
+    pub open: bool,
+    pub launch: bool,
+    pub input: bool,
+}
+
+impl CellActions {
+    pub(super) fn note_tab(&mut self, method: super::tabs::TabMethod) {
+        use super::tabs::TabMethod::*;
+        match method {
+            Open | Navigate => self.open = true,
+            Back | Forward => self.input = true,
+            // Closing a tab ends what the cell opened; it is not input of its own.
+            Close | Observe | Logs => {}
+        }
+    }
+
+    pub(super) fn note_app(&mut self, method: super::app_port::AppMethod) {
+        use super::app_port::AppMethod::*;
+        match method {
+            LaunchApp => self.launch = true,
+            Click | RightClick | Hover | Drag | Scroll | TypeText | PressKey | SetValue
+            | SelectText | InvokeMenu => self.input = true,
+            ListApps | ListWindows | ListMenuBarExtras | BindApp | BringToFront | EndForeground
+            | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot => {}
+        }
+    }
+
+    /// The row's label: the one kind it did, mixed for more than one, observe for none.
+    pub fn kind(self) -> goat2_contracts::ScreenCellActionKind {
+        use goat2_contracts::ScreenCellActionKind as K;
+        match (self.open, self.launch, self.input) {
+            (false, false, false) => K::Observe,
+            (true, false, false) => K::Open,
+            (false, true, false) => K::Launch,
+            (false, false, true) => K::Input,
+            _ => K::Mixed,
+        }
     }
 }
 
@@ -744,6 +826,7 @@ impl Supervisor {
             thread_id: thread_id.to_owned(),
             landed: Arc::default(),
             images: Arc::default(),
+            actions: Arc::default(),
             thread,
             cancel,
             owns_child: false,
@@ -873,7 +956,7 @@ impl Supervisor {
         let reset = request.reset;
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone()) => result,
+            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         let frame = result?;
         let expired = matches!(frame["status"].as_str(), Some("deadline" | "stopped"));

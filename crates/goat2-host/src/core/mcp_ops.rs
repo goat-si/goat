@@ -537,6 +537,7 @@ impl Host {
         }
         let landed_calls = ticket.landed_calls();
         let held_images = ticket.images();
+        let cell_actions = ticket.actions();
         let cell_id = new_id("cell");
         let started = std::time::Instant::now();
         let started_at = crate::util::now_rfc3339();
@@ -635,10 +636,15 @@ impl Host {
             updated_at: completed_at,
             body: goat2_contracts::TurnItemBody::ScreenCell {
                 cell_status: status.clone(),
-                action: if possibly_landed.is_empty() {
+                // From the calls the cell made (v1 ScreenCellRow verbs): an effect the label
+                // cannot name still never reads as observe-only.
+                action: match cell_actions.lock().unwrap().kind() {
                     goat2_contracts::ScreenCellActionKind::Observe
-                } else {
-                    goat2_contracts::ScreenCellActionKind::Input
+                        if !possibly_landed.is_empty() =>
+                    {
+                        goat2_contracts::ScreenCellActionKind::Input
+                    }
+                    kind => kind,
                 },
                 engine: None,
                 duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,

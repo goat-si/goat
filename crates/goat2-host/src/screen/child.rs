@@ -324,6 +324,7 @@ impl ScreenChild {
             Default::default(),
             Default::default(),
             Default::default(),
+            Default::default(),
         )
         .await
     }
@@ -338,6 +339,7 @@ impl ScreenChild {
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
+        actions: std::sync::Arc<std::sync::Mutex<super::supervisor::CellActions>>,
     ) -> Result<Value, ChildError> {
         let CellRequest {
             run_id,
@@ -422,6 +424,7 @@ impl ScreenChild {
                             if method.effecting() {
                                 landed.lock().unwrap().insert(call_id);
                             }
+                            actions.lock().unwrap().note_tab(method);
                             let ctx = super::tabs::TabCallCtx {
                                 thread,
                                 run_id,
@@ -457,6 +460,7 @@ impl ScreenChild {
                             .as_str()
                             .and_then(super::app_port::AppMethod::from_wire);
                         if let (Some(method), Some(engine)) = (app, engine.as_ref()) {
+                            actions.lock().unwrap().note_app(method);
                             use super::app_port::{AppCallCtx, AppReadiness};
                             let thread_id = goat2_contracts::ThreadId::new(thread);
                             let ready = match &readiness {
@@ -726,6 +730,7 @@ mod tests {
                 Default::default(),
                 landed.clone(),
                 Default::default(),
+                Default::default(),
             )
             .await;
         let landed = landed.lock().unwrap().clone();
@@ -917,6 +922,7 @@ read reply
                 Default::default(),
                 Default::default(),
                 Default::default(),
+                Default::default(),
             )
             .await;
         assert!(result.is_ok(), "{result:?}");
@@ -1034,6 +1040,7 @@ read reply
                 Default::default(),
                 landed.clone(),
                 Default::default(),
+                Default::default(),
             )
             .await;
         assert!(result.is_ok(), "{result:?}");
@@ -1127,6 +1134,7 @@ read reply
                 Default::default(),
                 landed.clone(),
                 held.clone(),
+                Default::default(),
             )
             .await;
         assert!(result.is_ok(), "{result:?}");
