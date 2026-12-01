@@ -13,7 +13,8 @@ Home’s accounts without a provider sign-in on that machine; see
 <pre class="astro-code github-dark" style="background-color:#24292e;color:#e1e4e8; overflow-x: auto;" tabindex="0" data-language="powershell"><code><span class="line"><span style="color:#E1E4E8">irm https:</span><span style="color:#F97583">//</span><span style="color:#79B8FF">raw.githubusercontent.com</span><span style="color:#F97583">/</span><span style="color:#E1E4E8">goat</span><span style="color:#F97583">-</span><span style="color:#E1E4E8">si</span><span style="color:#F97583">/</span><span style="color:#E1E4E8">goat</span><span style="color:#F97583">-</span><span style="color:#E1E4E8">releases</span><span style="color:#F97583">/</span><span style="color:#E1E4E8">main</span><span style="color:#F97583">/</span><span style="color:#E1E4E8">install.ps1 </span><span style="color:#F97583">|</span><span style="color:#E1E4E8"> iex</span></span></code></pre>
 <p>This installs the <code>goat</code> binary to <code>~/.local/bin</code>. If your shell reports <code>command not found</code>
 afterwards, that directory is not on your <code>PATH</code> yet; the installer prints the
-line to add. Set <code>GOAT_CHANNEL=nightly</code> to install the nightly train, or
+line to add. The shell and PowerShell scripts default to Nightly. Set
+<code>GOAT_CHANNEL=stable</code> for the stable release, or
 <code>GOAT_VERSION</code> to pin an exact version.</p>
 <table>
 <thead>
