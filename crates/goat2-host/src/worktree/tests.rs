@@ -4647,3 +4647,169 @@ mod snapshot_tests {
         assert!(store.latest_for_thread(&git, "thread:a/b").await.is_none());
     }
 }
+
+mod snapshot_fix_tests {
+    use super::*;
+    use crate::worktree::snapshot::*;
+
+    fn capture_input(root: &Path, wt: &Path, thread: &str) -> CaptureInput {
+        CaptureInput {
+            thread_id: thread.into(),
+            project_id: None,
+            workspace_root: root.to_path_buf(),
+            worktree_path: wt.to_path_buf(),
+            branch: None,
+            base_ref: None,
+            reason: "test".into(),
+        }
+    }
+
+    fn snapshot_refs(root: &Path) -> String {
+        sh(
+            root,
+            &["for-each-ref", "--format=%(refname)", "refs/goat/snapshots"],
+        )
+    }
+
+    // cc-03 P3s on a95d6ad2c4d: unreadable or newer ledger never overwritten and a published ref
+    // deleted again; a ref deleted outside GOAT expires; fixed capture reason; purge.
+    #[tokio::test]
+    async fn ledger_failures_keep_the_file_and_take_the_ref_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let root = repo(dir.path(), "project");
+        std::fs::write(root.join("README.md"), "dirty\n").unwrap();
+        let git = Git::default();
+        let store = SnapshotStore::new(&data);
+        let ledger = data.join("worktree-snapshots.json");
+
+        std::fs::write(&ledger, "not json").unwrap();
+        let e = store
+            .capture(&git, &capture_input(&root, &root, "t1"))
+            .await
+            .unwrap_err();
+        assert_eq!(e.detail, "snapshot ledger failed");
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), "not json");
+        assert_eq!(
+            snapshot_refs(&root),
+            "",
+            "the published ref was deleted again"
+        );
+
+        let newer = r#"{"version":2,"snapshots":[],"extra":true}"#;
+        std::fs::write(&ledger, newer).unwrap();
+        assert!(store.rows().unwrap_err().contains("version 2"));
+        assert!(
+            store
+                .capture(&git, &capture_input(&root, &root, "t1"))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&ledger).unwrap(), newer);
+        assert_eq!(snapshot_refs(&root), "");
+        std::fs::remove_file(&ledger).unwrap();
+
+        // A ref deleted outside GOAT: its row expires with it.
+        let row = store
+            .capture(&git, &capture_input(&root, &root, "t1"))
+            .await
+            .unwrap();
+        sh(&root, &["update-ref", "-d", &row.snapshot_ref]);
+        assert_eq!(store.expire(&git, now_ms() + 31 * 86_400_000, 30).await, 1);
+        assert!(store.rows().unwrap().is_empty());
+
+        // purge_deleted_threads: only the named threads' rows a day old or more.
+        let a = store
+            .capture(&git, &capture_input(&root, &root, "gone"))
+            .await
+            .unwrap();
+        store
+            .capture(&git, &capture_input(&root, &root, "kept"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .purge_deleted_threads(&git, now_ms(), &["gone".into()])
+                .await,
+            0,
+            "younger than a day"
+        );
+        assert_eq!(
+            store
+                .purge_deleted_threads(&git, now_ms() + 86_400_001, &["gone".into()])
+                .await,
+            1
+        );
+        let left: Vec<String> = store
+            .rows()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.thread_id)
+            .collect();
+        assert_eq!(left, ["kept"]);
+        assert!(!snapshot_refs(&root).contains(&a.snapshot_ref));
+
+        // An unexpected git failure reads as v1's fixed reason, never git's text.
+        let plain = dir.path().join("not-a-repo");
+        std::fs::create_dir_all(&plain).unwrap();
+        let e = capture(&git, &plain).await.unwrap_err();
+        assert_eq!(e.detail, "snapshot capture failed");
+    }
+}
+
+mod snapshot_racy_tests {
+    use super::*;
+    use crate::worktree::snapshot::*;
+
+    // cc-03 P1 on 686327b07bb: a same-size edit in the same clock tick as its index entry. Made
+    // deterministic: ctime ignored (core.trustctime false), the edited file and the index both
+    // carry the entry's mtime, so only git's racy-entry rule finds the edit.
+    #[tokio::test]
+    async fn a_same_tick_same_size_edit_is_in_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        sh(&root, &["config", "core.trustctime", "false"]);
+        std::fs::write(root.join("note.txt"), "hello\n").unwrap();
+        sh(&root, &["add", "note.txt"]);
+        sh(&root, &["commit", "-q", "-m", "note"]);
+        let file = root.join("note.txt");
+        let tick = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, "dirty\n").unwrap();
+        let set = |p: &Path| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(tick)
+                .unwrap()
+        };
+        set(&file);
+        set(&root.join(".git").join("index"));
+        assert_eq!(
+            sh(
+                &root,
+                &[
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain",
+                    "--",
+                    "note.txt"
+                ]
+            ),
+            "M note.txt",
+            "git status on the real index sees the edit"
+        );
+        // --no-optional-locks: status must not rewrite the index (a rewrite smudges racy entries).
+        set(&root.join(".git").join("index"));
+        let git = Git::default();
+        let captured = capture(&git, &root).await.unwrap();
+        assert_eq!(
+            sh(
+                &root,
+                &["show", &format!("{}:note.txt", captured.snapshot_sha)]
+            ),
+            "dirty"
+        );
+    }
+}

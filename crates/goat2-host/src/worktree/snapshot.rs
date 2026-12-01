@@ -25,6 +25,8 @@ const SNAPSHOT_STDOUT_CAP: usize = 16 << 20;
 const MAX_FILE_BYTES: u64 = 100 << 20;
 const MAX_TOTAL_BYTES: u64 = 256 << 20;
 const DAY_MS: i64 = 86_400_000;
+/// The ledger format this build writes and reads; a higher version is refused, never rewritten.
+const LEDGER_VERSION: u32 = 1;
 
 const IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "GOAT"),
@@ -84,12 +86,20 @@ impl Run<'_> {
                 },
             )
             .await
-            .map_err(|e| self.fail(e.detail))?;
+            .map_err(|e| self.capture_failed(&e.detail))?;
         if out.stdout_truncated {
             return Err(self.fail("Git output exceeded snapshot inspection limit"));
         }
-        complete("worktree.snapshot", self.cwd, &out).map_err(|e| self.fail(e.detail))?;
+        complete("worktree.snapshot", self.cwd, &out)
+            .map_err(|e| self.capture_failed(&e.detail))?;
         Ok(out.stdout)
+    }
+
+    /// v1 maps every unexpected git failure to the fixed "snapshot capture failed" (it becomes
+    /// the reason cleanup kept the worktree); the command and git's text go to the log only.
+    fn capture_failed(&self, detail: &str) -> SnapshotError {
+        tracing::warn!(worktree = %self.cwd.display(), detail, "worktree snapshot git call failed");
+        self.fail("snapshot capture failed")
     }
 
     async fn plain(&self, args: &[&str]) -> Result<String, SnapshotError> {
@@ -106,6 +116,21 @@ fn identity(extra: Option<(&str, &Path)>) -> Vec<(String, String)> {
         env.push((k.to_string(), v.to_string_lossy().into_owned()));
     }
     env
+}
+
+/// Copies the index keeping its modification time. Git re-reads a file whose mtime is not older
+/// than the index's own (its racy-entry rule); a copy with a fresh mtime would make git trust the
+/// stat of a same-size file edited in the same clock tick as its entry, and `git add -A` would
+/// keep the old content while `git status` (on the real index) shows the edit. v1's
+/// `fs.copyFile` has that gap (review on 686327b07bb).
+fn copy_index(source: &Path, target: &Path) -> std::io::Result<()> {
+    // Read first: an index rewritten meanwhile then only gets an older mtime, so git re-reads more.
+    let modified = std::fs::metadata(source)?.modified()?;
+    std::fs::copy(source, target)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(target)?
+        .set_modified(modified)
 }
 
 /// A private folder for the temporary index, removed on drop (v1 `makeTempDirectoryScoped`).
@@ -355,7 +380,7 @@ pub async fn capture(git: &Git, cwd: &Path) -> Result<Captured, SnapshotError> {
     let index_path = cwd.join(index_path.trim());
     let tmp = TempDir::new().map_err(|_| run.fail("snapshot capture failed"))?;
     let temp_index = tmp.0.join("index");
-    std::fs::copy(&index_path, &temp_index).map_err(|_| run.fail("snapshot capture failed"))?;
+    copy_index(&index_path, &temp_index).map_err(|_| run.fail("snapshot capture failed"))?;
     let env = identity(Some(("GIT_INDEX_FILE", &temp_index)));
     // A sparse checkout's tracked files outside its patterns are left out by a plain add.
     let sparse = run
@@ -519,6 +544,28 @@ pub struct SnapshotStore {
     lock: Mutex<()>,
 }
 
+/// The row's ref no longer exists in its repository (deleted outside GOAT), so its
+/// row can go too. Any other answer keeps the row.
+async fn ref_is_gone(git: &Git, row: &SnapshotRow) -> bool {
+    // A missing repository (an unmounted volume, say) keeps its row, as v1: the ref may come back.
+    match git
+        .run(
+            "worktree.snapshot",
+            &row.workspace_root,
+            &["rev-parse", "--verify", "--quiet", &row.snapshot_ref],
+            GitOptions {
+                allow_non_zero_exit: true,
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        // --quiet: exit 1 and no output means no such ref.
+        Ok(out) => out.exit_code == Some(1) && out.stdout.trim().is_empty(),
+        Err(_) => false,
+    }
+}
+
 /// v1 ref name: `refs/goat/snapshots/<thread segment>/<yyyymmddThhmmssZ>-<6 hex>`.
 fn ref_name(thread_id: &str, now_ms: i64) -> String {
     let segment: String = thread_id
@@ -560,9 +607,18 @@ impl SnapshotStore {
 
     fn read(&self) -> Result<Vec<SnapshotRow>, String> {
         match std::fs::read(&self.file) {
-            Ok(bytes) => serde_json::from_slice::<LedgerFile>(&bytes)
-                .map(|f| f.snapshots)
-                .map_err(|e| format!("cannot read the worktree snapshot ledger: {e}")),
+            Ok(bytes) => {
+                let file = serde_json::from_slice::<LedgerFile>(&bytes)
+                    .map_err(|e| format!("cannot read the worktree snapshot ledger: {e}"))?;
+                // A newer build's ledger may carry fields this one would drop on rewrite.
+                if file.version > LEDGER_VERSION {
+                    return Err(format!(
+                        "the worktree snapshot ledger is version {}, newer than this GOAT reads ({LEDGER_VERSION})",
+                        file.version
+                    ));
+                }
+                Ok(file.snapshots)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(format!("cannot read the worktree snapshot ledger: {e}")),
         }
@@ -572,7 +628,7 @@ impl SnapshotStore {
         let dir = self.file.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec_pretty(&LedgerFile {
-            version: 1,
+            version: LEDGER_VERSION,
             snapshots,
         })
         .map_err(|e| e.to_string())?;
@@ -671,6 +727,8 @@ impl SnapshotStore {
             .into_iter()
             .filter(|r| r.thread_id == thread_id)
             .collect();
+        // v1 ORDER BY created_at DESC, rowid DESC: rows are appended, so reverse then sort stably.
+        rows.reverse();
         rows.sort_by_key(|r| std::cmp::Reverse(r.created_at));
         for row in rows {
             let resolved = git
@@ -717,7 +775,7 @@ impl SnapshotStore {
                     GitOptions::default(),
                 )
                 .await;
-            if deleted.is_ok() {
+            if deleted.is_ok() || ref_is_gone(git, row).await {
                 gone.push((row.snapshot_ref.clone(), row.snapshot_sha.clone()));
             }
         }
@@ -731,6 +789,23 @@ impl SnapshotStore {
             before - rows.len()
         })
         .unwrap_or(0)
+    }
+
+    /// v1 purgeDeletedThreads: snapshots of deleted threads, once a day old.
+    pub async fn purge_deleted_threads(
+        &self,
+        git: &Git,
+        now_ms: i64,
+        thread_ids: &[String],
+    ) -> usize {
+        if thread_ids.is_empty() {
+            return 0;
+        }
+        let cutoff = now_ms - DAY_MS;
+        self.remove(git, |r| {
+            r.created_at <= cutoff && thread_ids.contains(&r.thread_id)
+        })
+        .await
     }
 
     pub async fn delete_for_thread(&self, git: &Git, thread_id: &str) -> usize {
