@@ -314,6 +314,9 @@ pub enum Msg {
     /// (the caller checked [super::commands::provider_switch]). Written only while the thread is
     /// idle; refused while a run is going (see [Actor::switch_provider]).
     SwitchProvider(goat2_contracts::ModelSelection, Reply<()>),
+    /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
+    /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
+    StopIdleForWorkspace(Reply<()>),
     /// One run, fenced ([Host::interrupt_thread]): interrupts the active run when it is
     /// `run_id` (or any active run when `run_id` is none), never its wait-mode children; with
     /// `hold` the queue is held as a Stop holds it.
@@ -429,6 +432,7 @@ impl std::fmt::Debug for Msg {
             Msg::RetryPreparation(_) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
+            Msg::StopIdleForWorkspace(_) => "stop_idle_for_workspace",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
         })
@@ -1543,6 +1547,21 @@ impl Actor {
                         // Only finished items are still on the way: look again later.
                         self.arm_idle();
                     }
+                }
+            }
+            Msg::StopIdleForWorkspace(reply) => {
+                self.prune_ended_subagents();
+                let busy = !matches!(self.phase, Phase::Idle)
+                    || self.pending_starts > 0
+                    || !self.session_requests.is_empty()
+                    || !self.live_subagents.is_empty();
+                if busy {
+                    let _ = reply.send(Err(Refusal::new(Reason::NotAllowed, "thread is busy")));
+                } else {
+                    if self.session.is_some() {
+                        self.stop_session("workspace restored").await;
+                    }
+                    let _ = reply.send(Ok(()));
                 }
             }
             Msg::RestartIfStale(reply) => {
@@ -2928,7 +2947,8 @@ impl Actor {
         // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
         // removal): a cleanup removing it holds it exclusively, and then the start waits, with
         // its inputs queued, and tries again shortly.
-        match crate::worktree::lease::try_share(std::path::Path::new(&card.engine.cwd)) {
+        let engine = crate::worktree::wiring::engine_in_workspace(&card);
+        match crate::worktree::lease::try_share(std::path::Path::new(&engine.cwd)) {
             Ok(hold) => self.workspace_hold = Some(hold),
             Err(reason) => {
                 self.phase = Phase::Idle;

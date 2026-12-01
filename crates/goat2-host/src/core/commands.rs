@@ -977,12 +977,13 @@ async fn handle_merge_back_inner(
             "computer use apps are not available on this host",
         ));
     }
-    if matches!(frame, Command::GetThreadWorkspaceStatus { .. }) {
+    if let Command::GetThreadWorkspaceStatus { thread_id, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        return Err(command_error(
-            Reason::NotAvailable,
-            "storage cleanup is not available on this host yet",
-        ));
+        let status = crate::worktree::restore::get_thread_workspace_status(host, thread_id).await;
+        return Ok(CommandValue {
+            thread_workspace_status: Some(status),
+            ..CommandValue::default()
+        });
     }
     // P3-G forge & Git status reads: key reserved with arguments, every identical repeat reads afresh.
     let frame = match crate::forge::ws::take_read_frame(frame) {
@@ -1286,6 +1287,7 @@ async fn handle_merge_back_inner(
             | Command::StopAgents { .. }
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
+            | Command::RestoreThreadWorkspace { .. }
             // Local Git commit/push/create-PR (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
             | Command::RunStorageCleanup { .. }
@@ -2709,12 +2711,59 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 Err(e) => Err(Refused::passing(Reason::Internal, e)),
             }
         }
-        Command::GetThreadWorkspaceStatus { .. }
-        | Command::ListWorktrees { .. }
-        | Command::RestoreThreadWorkspace { .. } => Err(Refused::passing(
+        Command::GetThreadWorkspaceStatus { thread_id, .. } => {
+            let status =
+                crate::worktree::restore::get_thread_workspace_status(host, &thread_id).await;
+            Ok(CommandValue {
+                thread_workspace_status: Some(status),
+                ..CommandValue::default()
+            })
+        }
+        Command::ListWorktrees { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "storage cleanup is not available on this host yet",
         )),
+        // P5-W A4: restore a thread's missing/cleaned worktree in place or start fresh (v1 ThreadWorkspaceService.restore).
+        Command::RestoreThreadWorkspace {
+            thread_id, mode, ..
+        } => {
+            use crate::worktree::restore::{RestoreErrorKind, restore_thread_workspace};
+            use goat2_contracts::AgentSurfaceErrorCode as Code;
+            match Box::pin(restore_thread_workspace(host, &thread_id, mode)).await {
+                Ok(restored) => Ok(CommandValue {
+                    thread_workspace_restore: Some(restored),
+                    ..CommandValue::default()
+                }),
+                Err(err) => {
+                    let code = match err.kind {
+                        RestoreErrorKind::ThreadNotFound | RestoreErrorKind::ProjectUnavailable => {
+                            Code::NotFound
+                        }
+                        RestoreErrorKind::NotAWorktreeThread
+                        | RestoreErrorKind::RestartRequired => Code::FailedPrecondition,
+                        RestoreErrorKind::Busy | RestoreErrorKind::SnapshotConflict => {
+                            Code::Conflict
+                        }
+                        RestoreErrorKind::GitFailed
+                        | RestoreErrorKind::SetupFailed
+                        | RestoreErrorKind::VerifyFailed => Code::Internal,
+                        RestoreErrorKind::Unavailable => Code::Unavailable,
+                    };
+                    let wire_error = CommandError {
+                        code,
+                        reason: err.wire_reason().to_string(),
+                        message: err.message,
+                        retryable: false,
+                        details: None,
+                    };
+                    if err.passing {
+                        Err(Refused::passing_error(wire_error))
+                    } else {
+                        Err(wire_error.into())
+                    }
+                }
+            }
+        }
         // C5-39 remove_worktree (P5-W, worktree/remove_host.rs): keyed. Refusals made before the
         // folder moved pass (a same-key retry runs again); an outcome after it is unknown and kept.
         Command::RemoveWorktree {

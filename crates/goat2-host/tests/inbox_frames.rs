@@ -605,28 +605,64 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         .await;
         assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
     }
-    // Cleanup commands pass not_available, including the second use of the same key.
-    for (kind, extra) in [
-        ("get_thread_workspace_status", json!({"threadId":"t"})),
-        (
-            "restore_thread_workspace",
-            json!({"threadId":"t","mode":"restore"}),
-        ),
-    ] {
-        for attempt in 0..2 {
-            let req = format!("{kind}-{attempt}");
-            let mut frame = json!({"type":kind,"reqId":req,"clientRequestId":kind});
-            frame
-                .as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            ws.send(Message::text(frame.to_string())).await.unwrap();
-            let response = until(&mut ws, &mut all, |f| {
-                f["type"] == "command_result" && f["reqId"] == req
+    // get_thread_workspace_status answers (P5-W A4): missing thread reports state "none", and
+    // identical repeats with the same key re-read cleanly without caching.
+    for attempt in 0..2 {
+        let req = format!("get_thread_workspace_status-{attempt}");
+        ws.send(Message::text(
+            json!({
+                "type": "get_thread_workspace_status",
+                "reqId": req,
+                "clientRequestId": "get_thread_workspace_status",
+                "threadId": "t"
             })
-            .await;
-            assert_eq!(response["error"]["reason"], "not_available", "{response}");
-        }
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let response = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(
+            response["value"]["threadWorkspaceStatus"],
+            json!({
+                "threadId": "t",
+                "state": "none",
+                "worktreePath": null,
+                "branch": null,
+                "snapshot": null
+            }),
+            "{response}"
+        );
+    }
+    // restore_thread_workspace answers (P5-W A4): missing thread is refused thread_not_found
+    // (a passing refusal, so the same key runs again rather than replaying a cached failure).
+    for attempt in 0..2 {
+        let req = format!("restore_thread_workspace-{attempt}");
+        ws.send(Message::text(
+            json!({
+                "type": "restore_thread_workspace",
+                "reqId": req,
+                "clientRequestId": "restore_thread_workspace",
+                "threadId": "t",
+                "mode": "restore"
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let response = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(response["error"]["code"], "not_found", "{response}");
+        assert_eq!(
+            response["error"]["reason"], "thread_not_found",
+            "{response}"
+        );
     }
     // list_worktrees answers (P5-W): no project, so an empty inventory, each use scanned again.
     for attempt in 0..2 {

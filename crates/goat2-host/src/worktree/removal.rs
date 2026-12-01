@@ -357,6 +357,11 @@ async fn forget_entry(git: &Git, prepared: &Prepared) -> Result<(), String> {
                 e.detail
             )
         })?;
+    if prepared.real_path.exists() {
+        return Err(
+            "the worktree folder returned before its git entry was removed, so it was left".into(),
+        );
+    }
     let gitdir = std::fs::read_to_string(prepared.admin_dir.join("gitdir"))
         .map_err(|e| format!("could not read git's entry for the worktree: {e}"))?;
     let named = Path::new(gitdir.trim());

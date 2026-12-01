@@ -1483,6 +1483,23 @@ impl Host {
             .clone()
     }
 
+    /// Ask an existing thread actor to stop its warm idle engine session before restoring or
+    /// rebinding its worktree. Returns `Err(())` if the actor is busy.
+    pub(crate) async fn stop_idle_session_for_workspace(&self, id: &ThreadId) -> Result<(), ()> {
+        let tx = self.inner.actors.lock().expect("actors").get(id).cloned();
+        let Some(tx) = tx else {
+            return Ok(());
+        };
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        if tx.send(actor::Msg::StopIdleForWorkspace(reply_tx)).is_err() {
+            return Ok(());
+        }
+        match reply_rx.await {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(()),
+        }
+    }
+
     /// Interrupt one run of a thread (stop_agents; P5-M's v1 `thread.interrupt`), fenced in the
     /// thread's actor: with `args.run_id` only that run (another active run, or none, answers
     /// already_finished and does nothing), else the active run (or nothing_to_interrupt). It

@@ -34,6 +34,7 @@ pub mod redact;
 pub mod removal;
 pub mod remove;
 pub mod remove_host;
+pub mod restore;
 pub mod setup_script;
 pub mod snapshot;
 pub mod space;
