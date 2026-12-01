@@ -4352,6 +4352,23 @@ impl Actor {
                 }));
             }
         }
+        // Lane P3-U: the computer use app approvals the host opened for this run (cua::desk)
+        // close with it; they are no engine request, and a closed one grants nothing.
+        if let Some(fold) = self.host.inner.store.fold(&self.id) {
+            for request in &fold.open_requests {
+                if request.run_id.as_ref() == Some(&run.run_id)
+                    && crate::cua::desk::is_desk_request(&request.request_id)
+                {
+                    events.push(LogEvent::RequestResolved(RequestResolved {
+                        request_id: request.request_id.clone(),
+                        outcome: RequestOutcome::Cancel,
+                        option_id: None,
+                        text: Some("the run ended".to_owned()),
+                        answers: None,
+                    }));
+                }
+            }
+        }
         // Preserve open in-turn sign-in requests when the run failed while the session is still
         // alive (e.g. Codex/Claude/ACP emit AuthRequired right before TurnFinished(Failed)), so
         // the person actually sees and can answer the sign-in request. Successful completion,

@@ -2765,6 +2765,12 @@ Sources read from GOAT v1 (`goat-si/goat`, MIT) @ `25cd07b7ba5` and goat-cu (`go
 | `crates/goat2-host/Cargo.toml` -> `cua-driver-contract` | goat-cu `rust/crates/cua-driver-contract` | used as a git dependency at the pinned rev (not copied). |
 | `scripts/fetch-cua-driver.sh` | v1 `packages/shared/src/cuaDriverRelease.ts` (archive pins) | adapted: release assets checked against the release SHA256SUMS, the pinned sha256 and `gh attestation verify` (goat-ci workflow, pinned commit). |
 
+## Computer use engine (lane P3-U `goat2_computer_use`, slice 5a, 2026-12-01)
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `crates/goat2-host/src/cua/engine.rs` (CuaAppEngine), `cua/desk.rs` (HostDesk), `server.rs` (installs it) | v1 `apps/server/src/screenCode/DesktopTargetHost.ts` (discover, bindApp, observe, invoke) @ `916b5ccc1b2`; v1 `apps/server/src/cua/ComputerUseLeases.ts`, `ComputerUseAppLeases.ts`, `ComputerUseLeaseProxyManifest.ts` @ `25cd07b7ba5` | adapted: the dispatcher (P3-S) owns refs, caps and deadlines, so the engine keeps bound windows by the dispatcher's target ref and answers bind with a binding; approvals ask through a needs-you decision (GOAT 2 scopes) instead of v1's computer_use.request handoff; the manifest admits approved apps and the driver restarts on a new one, as v1; inputs follow v1 prepareDesktopInput and the driver's verdict (v1 runInputAlone without verify); errors are static text (port rule). Missing parts are listed in docs/parity/computer-use-engine.md. |
+
 ## Computer use permissions status (lane P3-U `goat2_computer_use`, C5-38 host side, 2026-12-01)
 
 | GOAT 2 path | Source | How |
