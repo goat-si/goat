@@ -265,3 +265,4 @@ export { V1WorktreeSettingsSection } from "./WorktreeSettingsSection";
 export { installDiskUsagePort } from "./diskUsage";
 export { V1DiskUsageSection } from "./DiskUsageSection";
 export { DiskPressureNotificationCoordinator as V1DiskPressureNotificationCoordinator } from "../../components/DiskPressureNotificationCoordinator";
+export { V1WorktreeTableSection } from "./WorktreeTableSection";

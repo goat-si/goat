@@ -1118,6 +1118,14 @@ export class HostClient {
     return this.command({ type: "get_thread_workspace_status", threadId });
   }
 
+  listWorktrees(input: { repo?: string } = {}): Promise<CommandResult> {
+    return this.command({ type: "list_worktrees", ...input });
+  }
+
+  removeWorktree(target: { path: string; threadId?: never } | { threadId: string; path?: never }, opts: Pick<CommandBody<"remove_worktree">, "force" | "deleteBranch" | "deleteUnsavedBranch"> = {}): Promise<CommandResult> {
+    return this.command({ type: "remove_worktree", ...target, ...opts });
+  }
+
   restoreThreadWorkspace(threadId: string, mode: WorkspaceRestoreMode): Promise<CommandResult> {
     return this.command({ type: "restore_thread_workspace", threadId, mode });
   }

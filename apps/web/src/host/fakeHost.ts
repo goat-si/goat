@@ -3,6 +3,8 @@
 // (crates/goat2-contracts subscribe.rs) and implements the commands per structure/30_wire.md. It never
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport } from "./wire.ts";
+import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
+import type { WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, isKnownTurnItem } from "@goat2/contracts-rs";
 import type { AttachmentUploadRequest, ChatAttachment, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
@@ -132,6 +134,9 @@ function cascadeStamp(at: string): string {
 
 export class FakeHost implements Transport {
   private restoredWorktrees = new Set<string>();
+  private worktreeInventory: WorktreeInventory | null = null;
+  private worktreeRemovalAvailable = true;
+  enableWorktreeInventoryScene(removalAvailable = true) { this.worktreeInventory = fakeWorktreeInventory(); this.worktreeRemovalAvailable = removalAvailable; }
   /** The worktree-cleanup scenes serve C5-37 storage cleanup with a preview; every other scene refuses it (not_available). */
   private cleanupServed = false;
   private cleanupSubs = new Set<string>();
@@ -765,9 +770,19 @@ export class FakeHost implements Transport {
         }
         return this.ok({});
       }
-      case "list_worktrees":
-      case "remove_worktree":
-        return this.fail("not_available", "Worktree inventory is not available on this host yet.");
+      case "list_worktrees": {
+        const inventory = this.worktreeInventory;
+        if (!inventory) return this.fail("not_available", "Worktree inventory is not available on this host yet.");
+        if (frame.repo !== undefined && frame.repo !== "/demo/project") return this.fail("invalid_request", "Unknown repository.");
+        const worktrees = inventory.worktrees.filter(row => frame.repo === undefined || row.repository === frame.repo);
+        const paths = new Set(worktrees.map(row => row.path));
+        return this.ok({ worktreeInventory: { ...inventory, worktrees, snapshots: inventory.snapshots.filter(snapshot => frame.repo === undefined || paths.has(snapshot.worktreePath)) } });
+      }
+      case "remove_worktree": {
+        if (!this.worktreeInventory || !this.worktreeRemovalAvailable) return this.fail("not_available", "Worktree removal is not available on this host yet.");
+        const result = fakeRemoveWorktree(this.worktreeInventory, frame);
+        return "error" in result ? { type: "command_result", ok: false, error: result.error } : this.ok({ worktreeRemoval: result.value });
+      }
       case "get_thread_workspace_status": {
         const card = this.world.threads[frame.threadId]?.card;
         const path = card?.workspace?.worktreePath;
@@ -777,6 +792,13 @@ export class FakeHost implements Transport {
         return this.ok({ threadWorkspaceStatus: { threadId: frame.threadId, state: this.restoredWorktrees.has(frame.threadId) ? "present" : "cleaned", worktreePath: path, branch, snapshot } });
       }
       case "restore_thread_workspace": {
+        const inventoryRow = this.worktreeInventory?.worktrees.find(row => row.missing && row.threads.some(thread => thread.threadId === frame.threadId));
+        if (inventoryRow && inventoryRow.branch !== null) {
+          inventoryRow.missing = false;
+          const snapshot = this.worktreeInventory?.snapshots.find(item => item.threadId === frame.threadId);
+          if (snapshot) snapshot.restoredAt = now;
+          return this.ok({ threadWorkspaceRestore: { threadId: frame.threadId, worktreePath: inventoryRow.path, branch: inventoryRow.branch, headSha: "abc123", restoredFrom: snapshot ? "snapshot" : "branch", setupScript: "none" } });
+        }
         const card = this.world.threads[frame.threadId]?.card;
         const path = card?.workspace?.worktreePath;
         if (!this.world.workspaceRestoreScene || !path) return this.fail("not_available", "Worktree restore is not available.");
