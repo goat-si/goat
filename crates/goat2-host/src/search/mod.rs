@@ -27,6 +27,7 @@ pub mod backfill;
 mod query;
 pub mod rules;
 mod wrapper;
+pub mod ws;
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +45,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::store::{Appended, ThreadStore};
 pub use backfill::{LoadPressure, Pressure, Step};
-pub use wrapper::{SearchingStore, catch_up_at_start};
+pub use wrapper::{SearchingStore, catch_up_at_start, run_search};
 
 /// The index file in the data dir.
 pub const FILE_NAME: &str = "search.sqlite";
@@ -115,9 +116,11 @@ fn store_err(e: impl std::fmt::Display) -> SearchError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchRequest {
     pub query: String,
-    /// None searches every project.
-    pub project_id: Option<ProjectId>,
+    /// Only threads in these projects (v1 `projectIds`); None searches every project.
+    pub project_ids: Option<Vec<ProjectId>>,
     pub include_archived: bool,
+    /// Titles only, no message search (v1 `titlesOnly`).
+    pub titles_only: bool,
     /// Only threads with one of these card statuses.
     pub statuses: Option<Vec<ThreadStatus>>,
     /// RFC 3339 bounds on the thread's last update: `>= after`, `< before`.
@@ -145,6 +148,9 @@ pub struct SearchMatch {
     /// The matched message (an input id for a person's message, else the assistant message id).
     pub message_id: Option<String>,
     pub message_created_at: Option<String>,
+    /// An answer's run (message ids can repeat across runs in older ACP logs); None for a
+    /// person's message or a title.
+    pub run_id: Option<String>,
 }
 
 /// How far the backfill of an incomplete index got, for "Indexing 120 of 980 threads".

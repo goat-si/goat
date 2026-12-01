@@ -220,7 +220,27 @@ includeMatchingRemoteRefs?: boolean, refKind?: VcsRefKind, refresh?: boolean,
 /**
  * 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
  */
-limit?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
+limit?: number, } | { "type": "search_threads", reqId: string, clientRequestId: string, query: string,
+/**
+ * Only threads in these projects (v1 `projectIds`); absent searches every project.
+ */
+projectIds?: Array<ProjectId>,
+/**
+ * Archived threads too (default false).
+ */
+includeArchived?: boolean,
+/**
+ * Titles only, no message search (v1 `titlesOnly`, for pickers).
+ */
+titlesOnly?: boolean,
+/**
+ * Page size, 1..=50 (v1 `limit`); 50 when absent.
+ */
+limit?: number,
+/**
+ * Matches to skip: a previous answer's `nextOffset`.
+ */
+offset?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
 /**
  * An absent file answers `exists: false` with empty contents instead of a refusal.
  */

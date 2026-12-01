@@ -1521,6 +1521,68 @@ pub enum ClientFrame {
         #[schemars(with = "u32", range(min = 1, max = 200))]
         limit: Option<u32>,
     },
+    /// Search thread titles and finished messages (P5-S; v1 `orchestration.searchThreads`,
+    /// threadSearch.ts:15-53 @ 916b5ccc1b2). Answer: `command_result` with `searchThreads`,
+    /// a read outside the command lock: its `clientRequestId` is reserved with its arguments
+    /// (another command or other arguments under it: `idempotency_conflict`), an identical repeat
+    /// searches again and nothing is replayed. `query` is
+    /// trimmed: under 2 or over 200 characters is `invalid_request`; a host without a search index
+    /// answers `not_available`. Every option is absent-only (null invalid).
+    SearchThreads {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 2, max = 200))]
+        query: String,
+        /// Only threads in these projects (v1 `projectIds`); absent searches every project.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(max = 200))]
+        project_ids: Option<Vec<crate::ProjectId>>,
+        /// Archived threads too (default false).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_archived: Option<bool>,
+        /// Titles only, no message search (v1 `titlesOnly`, for pickers).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        titles_only: Option<bool>,
+        /// Page size, 1..=50 (v1 `limit`); 50 when absent.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 50))]
+        limit: Option<u32>,
+        /// Matches to skip: a previous answer's `nextOffset`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        offset: Option<u32>,
+    },
     /// Stream a terminal's output: the buffer from `after` (the start when absent or from another
     /// attach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.
     SubscribeTerminal {
@@ -2890,6 +2952,9 @@ impl ClientFrame {
             | Self::ListRefs {
                 client_request_id, ..
             }
+            | Self::SearchThreads {
+                client_request_id, ..
+            }
             | Self::WorkspaceListEntries {
                 client_request_id, ..
             }
@@ -3089,6 +3154,14 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub list_refs: Option<crate::VcsListRefsResult>,
+    /// Result of search_threads (P5-S).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub search_threads: Option<crate::ThreadSearchResults>,
     /// `create_asset_url`: the minted URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

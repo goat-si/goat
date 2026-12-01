@@ -1436,6 +1436,17 @@
             }
           ]
         },
+        "searchThreads": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSearchResults"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of search_threads (P5-S)."
+        },
         "stopAgents": {
           "description": "`stop_agents`: one result per target, in request order. Absent for every other command;\nnever null.",
           "items": {
@@ -9541,6 +9552,157 @@
             "bot",
             "worker",
             "user"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadSearchHit": {
+      "description": "One matching thread: its best hit (newest matching message, else its title).",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "messageCreatedAt": {
+          "description": "When that message was written; absent for a title hit.",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "The message the snippet is from; absent for a title hit.",
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "runId": {
+          "description": "The run of an answer hit. Message ids can repeat across runs in older logs (ACP before\nP2-B's fix), so a jump to the hit addresses the turn by (runId, messageId).",
+          "type": "string"
+        },
+        "snippet": {
+          "description": "At most 240 characters around the match (v1 `buildSearchSnippet`).",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ThreadSearchSource",
+          "description": "`title`, `user` (a person's message) or `assistant` (a finished answer)."
+        },
+        "status": {
+          "$ref": "#/$defs/ThreadStatus"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "The card's last update (RFC 3339).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "status",
+        "updatedAt",
+        "archived",
+        "source",
+        "snippet"
+      ],
+      "type": "object"
+    },
+    "ThreadSearchProgress": {
+      "description": "How far the index's background fill has come (threads read of all threads).",
+      "properties": {
+        "indexed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "indexed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ThreadSearchResults": {
+      "description": "`command_result.value.searchThreads`.",
+      "properties": {
+        "hasMore": {
+          "description": "Another page follows (`nextOffset`).",
+          "type": "boolean"
+        },
+        "indexComplete": {
+          "description": "False while the index is still being filled after a start or rebuild: results can miss\nthreads not read yet; `indexProgress` says how far it is.",
+          "type": "boolean"
+        },
+        "indexProgress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSearchProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "matches": {
+          "description": "Newest first (the thread's last update), one per thread, this page only.",
+          "items": {
+            "$ref": "#/$defs/ThreadSearchHit"
+          },
+          "type": "array"
+        },
+        "nextOffset": {
+          "description": "The `offset` of the next page, `null` on the last page.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "Matching threads across all pages.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "The scan stopped at its row cap, so older matches may be missing (v1 `truncated`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "matches",
+        "total",
+        "hasMore",
+        "nextOffset",
+        "truncated",
+        "indexComplete"
+      ],
+      "type": "object"
+    },
+    "ThreadSearchSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "user",
+            "assistant",
+            "title"
           ],
           "type": "string"
         },

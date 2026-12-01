@@ -1271,6 +1271,20 @@ export const client_frame__search_acp_registry = {
   "type": "search_acp_registry"
 } satisfies ClientFrame;
 
+export const client_frame__search_threads = {
+  "clientRequestId": "c1",
+  "includeArchived": false,
+  "limit": 20,
+  "offset": 0,
+  "projectIds": [
+    "p1"
+  ],
+  "query": "결제",
+  "reqId": "r1",
+  "titlesOnly": false,
+  "type": "search_threads"
+} satisfies ClientFrame;
+
 export const client_frame__send_input = {
   "clientRequestId": "example",
   "mode": "steer",
@@ -3101,6 +3115,49 @@ export const host_frame__command_result_provider_notes = {
     },
     "registrySearch": {
       "agents": []
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_search_threads = {
+  "ok": true,
+  "reqId": "r1",
+  "type": "command_result",
+  "value": {
+    "searchThreads": {
+      "hasMore": true,
+      "indexComplete": false,
+      "indexProgress": {
+        "indexed": 120,
+        "total": 980
+      },
+      "matches": [
+        {
+          "archived": false,
+          "messageCreatedAt": "2026-12-01T01:02:03.456789Z",
+          "messageId": "msg-1",
+          "projectId": "p1",
+          "runId": "run-1",
+          "snippet": "결제 흐름도 확인했습니다",
+          "source": "assistant",
+          "status": "idle",
+          "threadId": "t1",
+          "title": "결제 모듈",
+          "updatedAt": "2026-12-01T01:02:03.456789Z"
+        },
+        {
+          "archived": true,
+          "snippet": "결제 정리",
+          "source": "title",
+          "status": "running",
+          "threadId": "t2",
+          "title": "결제 정리",
+          "updatedAt": "2026-11-30T09:00:00Z"
+        }
+      ],
+      "nextOffset": 2,
+      "total": 3,
+      "truncated": false
     }
   }
 } satisfies HostFrame;

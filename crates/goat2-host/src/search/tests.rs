@@ -372,7 +372,7 @@ fn filters_titles_and_deletes() {
     // Project scope.
     let in_p1 = w.search(SearchRequest {
         query: "migration".into(),
-        project_id: Some(ProjectId::new("p1")),
+        project_ids: Some(vec![ProjectId::new("p1")]),
         limit: 50,
         ..SearchRequest::default()
     });
@@ -2303,4 +2303,103 @@ fn kept_tool_output_is_not_indexed_or_read() {
         let ops = super::ops_of(&store, &thread, &line, &HashMap::new()).unwrap();
         assert!(ops.is_empty());
     }
+}
+
+fn search_frame(w: &World, frame: serde_json::Value) -> serde_json::Value {
+    let frame: goat2_contracts::ClientFrame = serde_json::from_value(frame).unwrap();
+    let Ok(taken) = super::ws::take_frame(frame) else {
+        panic!("not a search_threads frame");
+    };
+    let reply = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(super::ws::reply(
+            Some(w.index().clone()),
+            taken.req_id,
+            taken.request,
+        ));
+    serde_json::to_value(reply).unwrap()
+}
+
+#[test]
+fn search_threads_frame_scopes_projects_titles_only_pages_and_names_the_answers_run() {
+    let mut w = World::new();
+    let a = w.thread("a", "plover notes", Some("p1"));
+    w.say(
+        &a,
+        "where does it nest",
+        Some("the plover nests on the shore"),
+    );
+    let b = w.thread("b", "other", Some("p2"));
+    w.say(&b, "a plover again", None);
+    let c = w.thread("c", "unrelated", Some("p3"));
+    w.say(&c, "a plover in p3", None);
+    // Two projects of three; newest first; an answer hit names its run.
+    let reply = search_frame(
+        &w,
+        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
+            "query":"plover","projectIds":["p1","p2"]}),
+    );
+    let found = &reply["value"]["searchThreads"];
+    let ids: Vec<&str> = found["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["threadId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["b", "a"], "{reply}");
+    let hit_a = &found["matches"][1];
+    assert_eq!(hit_a["source"], "assistant", "{reply}");
+    assert_eq!(hit_a["projectId"], "p1", "{reply}");
+    assert_eq!(hit_a["runId"], "r1", "{reply}");
+    assert!(
+        hit_a["messageId"].is_string() && hit_a["messageCreatedAt"].is_string(),
+        "{reply}"
+    );
+    assert!(
+        found["matches"][0].get("runId").is_none(),
+        "a person's message has no run: {reply}"
+    );
+    // Titles only: the message hits are left out.
+    let reply = search_frame(
+        &w,
+        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
+            "query":"plover","titlesOnly":true}),
+    );
+    let found = &reply["value"]["searchThreads"];
+    assert_eq!(found["total"], 1, "{reply}");
+    assert_eq!(found["matches"][0]["threadId"], "a", "{reply}");
+    assert_eq!(found["matches"][0]["source"], "title", "{reply}");
+    // Paging over all three.
+    let reply = search_frame(
+        &w,
+        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
+            "query":"plover","limit":2}),
+    );
+    let found = &reply["value"]["searchThreads"];
+    assert_eq!(
+        (
+            found["total"].as_u64(),
+            found["hasMore"].as_bool(),
+            found["nextOffset"].as_u64()
+        ),
+        (Some(3), Some(true), Some(2)),
+        "{reply}"
+    );
+    let reply = search_frame(
+        &w,
+        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
+            "query":"plover","limit":2,"offset":2}),
+    );
+    let found = &reply["value"]["searchThreads"];
+    assert_eq!(found["matches"][0]["threadId"], "a", "{reply}");
+    assert_eq!(found["hasMore"], false, "{reply}");
+    // An empty projectIds list matches nothing.
+    let reply = search_frame(
+        &w,
+        serde_json::json!({"type":"search_threads","reqId":"r","clientRequestId":"k",
+            "query":"plover","projectIds":[]}),
+    );
+    assert_eq!(reply["value"]["searchThreads"]["total"], 0, "{reply}");
 }

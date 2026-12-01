@@ -12,6 +12,7 @@ import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
+import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
 import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
@@ -628,8 +629,8 @@ export class FakeHost implements Transport {
     // A take over is state-free and repeatable, like the real host: its key is reserved with its
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
-    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "list_worktrees") {
+    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S).
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "list_worktrees" || frame.type === "search_threads") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
@@ -903,6 +904,13 @@ export class FakeHost implements Transport {
         const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;
         if (!frame.cwd.startsWith("/")) return this.fail("invalid_request", "cwd must be an absolute path");
         return this.ok({ listRefs: listFakeRefs(this.world.refs?.[frame.cwd], input) });
+      }
+      case "search_threads": {
+        // As goat2-host (search/ws.rs): v1's query bounds (2..=200 once trimmed) and limit 1..=50.
+        const chars = [...frame.query.trim()].length;
+        if (chars < 2 || chars > 200) return this.fail("invalid_request", "query must be 2 to 200 characters");
+        if (frame.limit !== undefined && (frame.limit < 1 || frame.limit > 50)) return this.fail("invalid_request", "limit must be 1 to 50");
+        return this.ok({ searchThreads: searchFakeThreads(Object.values(this.world.threads), frame) });
       }
       case "send_input": {
         const t = this.world.threads[frame.threadId];

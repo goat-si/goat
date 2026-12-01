@@ -418,6 +418,9 @@ impl Tx {
 /// Changes tab reads (vcs_diff / vcs_patch) one connection may have in flight (v1 review.ts:48 reads 4
 /// patches at once); more are refused with busy.
 const VCS_READS_IN_FLIGHT: usize = 4;
+/// Thread searches (`search_threads`, P5-S) running at once on one connection; later ones wait for
+/// a slot, so a UI searching on every keystroke cannot pile up index reads.
+const SEARCHES_IN_FLIGHT: usize = 2;
 
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     let Ok(text) = serde_json::to_string(&frame) else {
@@ -663,6 +666,7 @@ async fn connection(socket: WebSocket, app: App) {
     // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
     // each answer waits for the client to read the queue down before it is queued.
     let vcs_slots = Arc::new(tokio::sync::Semaphore::new(VCS_READS_IN_FLIGHT));
+    let search_slots = Arc::new(tokio::sync::Semaphore::new(SEARCHES_IN_FLIGHT));
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
     let mut files_conn = crate::files::ws::Conn::default();
     // Terminal command results and errors: small control frames, never dropped.
@@ -700,6 +704,11 @@ async fn connection(socket: WebSocket, app: App) {
                         // list_refs (lane R-REF) is a git read: answered by the vcs_refs module, outside the command lock.
                         let frame = match crate::vcs_refs::take_frame(frame) {
                             Ok((req_id, request)) => { let tx=tx.clone(); tokio::spawn(async move { send(&tx, crate::vcs_refs::reply(req_id, request).await) }); continue; }
+                            Err(frame) => frame,
+                        };
+                        // search_threads (P5-S) is an index read: answered by the search module, outside the command lock.
+                        let frame = match crate::search::ws::take_frame(frame) {
+                            Ok(taken) => { let (tx, host, slots) = (tx.clone(), app.host.clone(), search_slots.clone()); tokio::spawn(async move { let Ok(_slot) = slots.acquire_owned().await else { return }; send(&tx, crate::search::ws::serve(&*host, taken).await) }); continue; }
                             Err(frame) => frame,
                         };
                         if is_command(&frame) {
@@ -3570,11 +3579,16 @@ mod tests {
         store_override: std::sync::Mutex<Option<Arc<dyn ThreadStore>>>,
         /// The desktop tab relay (P3-S).
         screen_relay: Arc<crate::screen::relay::TabRelay>,
+        /// What [WsHost::search_index] answers (P5-S `search_threads`).
+        search: std::sync::Mutex<Option<Arc<crate::search::SearchIndex>>>,
     }
     /// The start of the large answers the fake host gives, so a test can tell content in a log.
     const ANSWER_MARK: &str = "ANSWER-CONTENT-";
     #[async_trait]
     impl WsHost for Fake {
+        fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
+            self.search.lock().unwrap().clone()
+        }
         fn remote_cards(&self) -> Option<Arc<RemoteCards>> {
             self.remote.lock().unwrap().clone()
         }
@@ -3834,6 +3848,7 @@ mod tests {
             attention_reads: Default::default(),
             answer_bytes: std::sync::atomic::AtomicUsize::new(0),
             store_override: std::sync::Mutex::new(None),
+            search: Default::default(),
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
             )),
@@ -3973,6 +3988,106 @@ mod tests {
         assert_eq!(reply["code"], "bad_frame");
         assert!(reply.get("reqId").is_none());
         assert!(reply.to_string().len() < 256);
+    }
+    #[tokio::test]
+    async fn search_threads_answers_from_the_index_outside_the_command_path() {
+        let (dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        // No index on this host: not_available.
+        write(
+            &mut ws,
+            json!({"type":"search_threads","reqId":"s1","clientRequestId":"k1","query":"test"}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(
+            (
+                reply["reqId"].as_str(),
+                reply["ok"].as_bool(),
+                reply["error"]["reason"].as_str()
+            ),
+            (Some("s1"), Some(false), Some("not_available")),
+            "{reply}"
+        );
+        let index = crate::search::SearchIndex::open(dir.path()).unwrap();
+        index.rebuild(&*host.store).unwrap();
+        *host.search.lock().unwrap() = Some(index);
+        write(
+            &mut ws,
+            json!({"type":"search_threads","reqId":"s2","clientRequestId":"k1","query":" test ","limit":10}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(
+            (
+                reply["type"].as_str(),
+                reply["reqId"].as_str(),
+                reply["ok"].as_bool()
+            ),
+            (Some("command_result"), Some("s2"), Some(true)),
+            "{reply}"
+        );
+        let found = &reply["value"]["searchThreads"];
+        assert_eq!(found["matches"][0]["threadId"], "t", "{reply}");
+        assert_eq!(found["matches"][0]["source"], "title", "{reply}");
+        assert_eq!(found["matches"][0]["snippet"], "test", "{reply}");
+        assert_eq!(
+            (
+                found["total"].as_u64(),
+                found["hasMore"].as_bool(),
+                found["indexComplete"].as_bool()
+            ),
+            (Some(1), Some(false), Some(true)),
+            "{reply}"
+        );
+        assert!(found["nextOffset"].is_null(), "{reply}");
+        // Another query under its own key (the real host reserves keys, tests/search_threads.rs).
+        write(
+            &mut ws,
+            json!({"type":"search_threads","reqId":"s3","clientRequestId":"k2","query":"nothing like it"}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["value"]["searchThreads"]["total"], 0, "{reply}");
+        // v1 query bounds (2..=200 once trimmed) and limit 1..=50: invalid_request.
+        for (req, frame) in [
+            (
+                "b1",
+                json!({"type":"search_threads","reqId":"b1","clientRequestId":"k","query":" a "}),
+            ),
+            (
+                "b2",
+                json!({"type":"search_threads","reqId":"b2","clientRequestId":"k","query":"x".repeat(201)}),
+            ),
+            (
+                "b3",
+                json!({"type":"search_threads","reqId":"b3","clientRequestId":"k","query":"test","limit":51}),
+            ),
+            (
+                "b4",
+                json!({"type":"search_threads","reqId":"b4","clientRequestId":"k","query":"test","limit":0}),
+            ),
+        ] {
+            write(&mut ws, frame).await;
+            let reply = read(&mut ws).await;
+            assert_eq!(
+                (
+                    reply["reqId"].as_str(),
+                    reply["ok"].as_bool(),
+                    reply["error"]["reason"].as_str()
+                ),
+                (Some(req), Some(false), Some("invalid_request")),
+                "{reply}"
+            );
+        }
+        // Options are absent-only: null is a bad frame.
+        write(
+            &mut ws,
+            json!({"type":"search_threads","reqId":"b5","clientRequestId":"k","query":"test","limit":null}),
+        )
+        .await;
+        assert_eq!(read(&mut ws).await["type"], "error");
     }
     #[tokio::test]
     async fn list_refs_answers_the_folders_refs_or_is_repo_false() {
@@ -6515,6 +6630,7 @@ mod tests {
             attention_reads: Default::default(),
             answer_bytes: std::sync::atomic::AtomicUsize::new(0),
             store_override: std::sync::Mutex::new(None),
+            search: Default::default(),
             screen_relay: Arc::new(crate::screen::relay::TabRelay::with_credential(
                 crate::screen::relay::new_credential(),
             )),

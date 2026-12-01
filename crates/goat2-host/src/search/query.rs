@@ -94,7 +94,11 @@ fn word_matches(
     let titles = rules::build_message_search(&req.query, false)
         .expect("a query with a long token also has one without the index");
     let matcher = MessageMatcher::new(&req.query);
-    let rows = message_hits(conn, messages, eligible)?;
+    let rows = if req.titles_only {
+        Vec::new()
+    } else {
+        message_hits(conn, messages, eligible)?
+    };
     let message_rows_capped = rows.len() >= MESSAGE_HIT_LIMIT;
     let mut best: HashMap<String, Hit> = HashMap::new();
     for row in rows {
@@ -131,6 +135,7 @@ fn word_matches(
             rules::build_search_snippet(&hit.text, hit.offset),
             Some(hit.row.message_id),
             Some(hit.row.created_at),
+            Some(hit.row.run_id).filter(|run| !run.is_empty()),
         ));
     }
     for thread in title_hits(conn, &titles, eligible)? {
@@ -143,7 +148,7 @@ fn word_matches(
         };
         order.push(thread.order_key());
         let snippet = rules::build_search_snippet(&title, m.offset);
-        found.push(thread.into_match(ThreadSearchSource::Title, snippet, None, None));
+        found.push(thread.into_match(ThreadSearchSource::Title, snippet, None, None, None));
     }
     Ok((found, order, message_rows_capped))
 }
@@ -176,7 +181,7 @@ fn short_title_matches(
             .unwrap_or(0);
         order.push(thread.order_key());
         let snippet = rules::build_search_snippet(&title, at);
-        found.push(thread.into_match(ThreadSearchSource::Title, snippet, None, None));
+        found.push(thread.into_match(ThreadSearchSource::Title, snippet, None, None, None));
     }
     Ok((found, order, false))
 }
@@ -225,6 +230,7 @@ impl ThreadRow {
         snippet: String,
         message_id: Option<String>,
         message_created_at: Option<String>,
+        run_id: Option<String>,
     ) -> SearchMatch {
         SearchMatch {
             thread_id: ThreadId::from(self.thread_id.as_str()),
@@ -237,6 +243,7 @@ impl ThreadRow {
             snippet,
             message_id,
             message_created_at,
+            run_id,
         }
     }
 }
@@ -247,6 +254,8 @@ struct MessageRow {
     role: String,
     text: String,
     created_at: String,
+    /// '' for a person's message.
+    run_id: String,
 }
 
 const THREAD_COLUMNS: &str = "t.thread_id, t.title, t.project_id, t.status, t.updated_at, \
@@ -279,9 +288,14 @@ impl Eligibility {
         if !req.include_archived {
             sql.push_str(" AND t.archived = 0");
         }
-        if let Some(project) = &req.project_id {
-            sql.push_str(" AND t.project_id = ?");
-            params.push(Value::Text(project.as_str().to_owned()));
+        if let Some(projects) = &req.project_ids {
+            sql.push_str(" AND t.project_id IN (");
+            sql.push_str(&vec!["?"; projects.len()].join(", "));
+            sql.push(')');
+            params.extend(projects.iter().map(|p| Value::Text(p.as_str().to_owned())));
+            if projects.is_empty() {
+                sql.push_str(" AND 0");
+            }
         }
         if let Some(statuses) = &req.statuses {
             sql.push_str(" AND t.status IN (");
@@ -352,7 +366,7 @@ fn message_hits(
             params.extend(eligible.params.iter().cloned());
             let narrow = narrowing("m.text", search, &mut params);
             format!(
-                "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at
+                "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id
                  FROM message_search
                  JOIN messages AS m ON m.rowid = message_search.rowid
                  JOIN threads AS t ON t.thread_id = m.thread_id
@@ -372,7 +386,7 @@ fn message_hits(
             params.extend(eligible.params.iter().cloned());
             let narrow = narrowing("m.text", search, &mut params);
             format!(
-                "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at
+                "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id
                  FROM messages AS m
                  JOIN threads AS t ON t.thread_id = m.thread_id
                  WHERE m.indexed = 1
@@ -397,6 +411,7 @@ fn message_hits(
                 role: r.get(9)?,
                 text: r.get(10)?,
                 created_at: r.get(11)?,
+                run_id: r.get(12)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

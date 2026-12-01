@@ -1911,6 +1911,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TerminalClear { .. }
         | Command::TerminalRestart { .. }
         | Command::ListRefs { .. }
+        | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
         | Command::TerminalInput { .. }
         | Command::TerminalResize { .. }
@@ -4220,6 +4221,9 @@ impl WsHost for Host {
     }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.fenced_threads()
+    }
+    fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
+        Host::search_index(self).cloned()
     }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())

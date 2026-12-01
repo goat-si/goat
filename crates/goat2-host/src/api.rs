@@ -296,6 +296,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         tokio::sync::watch::channel(None).1
     }
+    /// The thread search index (`search_threads`, P5-S); None = this host serves no search.
+    fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
+        None
+    }
     /// The `projects` list (live projects, stored order): the current value and every change, or why
     /// this host serves no projects.
     fn watch_projects(

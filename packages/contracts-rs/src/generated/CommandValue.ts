@@ -26,6 +26,7 @@ import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
+import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
 import type { ThreadWorkspaceRestoreResult } from "./ThreadWorkspaceRestoreResult.ts";
 import type { ThreadWorkspaceStatus } from "./ThreadWorkspaceStatus.ts";
 import type { TurnItem } from "./TurnItem.ts";
@@ -75,6 +76,10 @@ terminals?: Array<TerminalSummary>,
  * Result of list_refs.
  */
 listRefs?: VcsListRefsResult,
+/**
+ * Result of search_threads (P5-S).
+ */
+searchThreads?: ThreadSearchResults,
 /**
  * `create_asset_url`: the minted URL.
  */

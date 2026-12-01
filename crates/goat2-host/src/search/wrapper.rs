@@ -266,8 +266,18 @@ impl ThreadStore for SearchingStore {
     }
 }
 
-/// The host's search entry points. The UI command frame and the `thread.search` MCP entry are
-/// lane C's types and P5-M's registration; until they land these are the entry points.
+/// One search on a blocking thread (the index reads SQLite), for every caller: the UI's
+/// `search_threads` frame ([super::ws]) and [crate::core::Host::search_threads].
+pub async fn run_search(
+    index: Arc<SearchIndex>,
+    req: SearchRequest,
+) -> SearchResult<SearchResults> {
+    tokio::task::spawn_blocking(move || index.search(&req))
+        .await
+        .unwrap_or_else(|e| Err(SearchError::Store(e.to_string())))
+}
+
+/// The host's search entry points (the MCP `thread.search` entry is to call [Self::search_threads]).
 impl crate::core::Host {
     /// Serve searches from `index`. Set once, at start.
     pub fn set_search(&self, index: Arc<SearchIndex>) {
@@ -280,12 +290,7 @@ impl crate::core::Host {
 
     /// Run a search off the async runtime; None when search is off.
     pub async fn search_threads(&self, req: SearchRequest) -> Option<SearchResult<SearchResults>> {
-        let index = self.search_index()?.clone();
-        Some(
-            tokio::task::spawn_blocking(move || index.search(&req))
-                .await
-                .unwrap_or_else(|e| Err(SearchError::Store(e.to_string()))),
-        )
+        Some(run_search(self.search_index()?.clone(), req).await)
     }
 
     /// Rebuild the index from the thread folders (maintenance, on demand); None when search is

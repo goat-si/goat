@@ -1,0 +1,13 @@
+{
+  "type": "search_threads",
+  "reqId": "r1",
+  "clientRequestId": "c1",
+  "query": "결제",
+  "projectIds": [
+    "p1"
+  ],
+  "includeArchived": false,
+  "titlesOnly": false,
+  "limit": 20,
+  "offset": 0
+}
