@@ -340,6 +340,8 @@ export class HostClient {
   }
   private writeCard(id: string, card: ThreadCard | null) {
     const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[id];
+    if (card === null && prev === undefined) return;
+    if (card !== null && prev === card) return;
     const d = (this.cardDraft ??= {
       cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
       ids: new Set(),
@@ -685,6 +687,17 @@ export class HostClient {
   }
 
   private applyFrame(frame: HostFrame) {
+    // Hot path: streaming text / tool-output deltas only ever fold through store.apply (never match feeds below).
+    if (frame.type === "text_append") {
+      const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
+      const { state, outgoing } = apply(this.snapshot.state, frame);
+      if (state !== this.snapshot.state) {
+        if (toolOutput) this.setToolOutput(state);
+        else this.setState(state);
+      }
+      for (const f of outgoing) this.send(f);
+      return;
+    }
     if (frame.type === "vcs_diff" || frame.type === "vcs_patch" || (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))) {
       const reqId = frame.reqId;
       if (reqId === undefined) return;
@@ -875,19 +888,43 @@ export class HostClient {
         // A machine-scoped reset forgets only that machine's cards (its fresh ones follow); a full one forgets all.
         if (frame.machine) {
           const nodeId = frame.machine.nodeId;
-          for (const id of [...full.cards]) if (s.cards[id]?.machine?.nodeId === nodeId) full.cards.delete(id);
+          for (const id of full.cards) if (s.cards[id]?.machine?.nodeId === nodeId) full.cards.delete(id);
           return false;
         }
         full.cards.clear();
         full.bots.clear();
         return false;
       case "cards_caught_up": {
-        const cards = Object.fromEntries(Object.entries(s.cards).filter(([id]) => full.cards.has(id)));
-        const bots = Object.fromEntries(Object.entries(s.bots).filter(([id]) => full.bots.has(id)));
+        let droppedCard = false;
+        for (const id in s.cards) {
+          if (!full.cards.has(id)) { droppedCard = true; break; }
+        }
+        let cards = s.cards;
+        if (droppedCard) {
+          const kept: Record<string, ThreadCard> = {};
+          for (const id in s.cards) {
+            const c = s.cards[id];
+            if (c && full.cards.has(id)) kept[id] = c;
+          }
+          cards = kept;
+        }
+        let droppedBot = false;
+        for (const id in s.bots) {
+          if (!full.bots.has(id)) { droppedBot = true; break; }
+        }
+        let bots = s.bots;
+        if (droppedBot) {
+          const kept: typeof s.bots = {};
+          for (const id in s.bots) {
+            const b = s.bots[id];
+            if (b && full.bots.has(id)) kept[id] = b;
+          }
+          bots = kept;
+        }
         this.fullSync = null;
         // The host's answer is complete: the cached view is replaced (the real host sends no cards_reset here, which
         // is what cleared fromCache before, so the "Updating" line would never go away).
-        this.set({ state: { ...s, cards, bots }, fromCache: false });
+        this.set({ state: cards === s.cards && bots === s.bots ? s : { ...s, cards, bots }, fromCache: false });
         return false;
       }
       default:
@@ -975,6 +1012,7 @@ export class HostClient {
     if (t.botId) {
       const bot = this.snapshot.state.bots[t.botId];
       if (bot) return bot.sessionThreadId;
+      this.cardsShared = true;
       const row = botRows(this.snapshot.state).find((r) => r.botId === t.botId);
       return row?.threadId ?? null;
     }

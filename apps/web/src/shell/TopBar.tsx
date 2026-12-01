@@ -3,6 +3,7 @@
 // History Back/Forward, GOAT brand mark, and live Bell without hand-editing generated paper/parts.tsx.
 import type { HTMLAttributes, ReactNode } from "react";
 import { ThreadTitlebarControls, V1Boundary } from "@v1/surfaces";
+import { useWebT } from "../i18n/index.ts";
 
 export const TOPBAR_HEIGHT = 40;
 export const RAIL_WIDTH = 44;
@@ -37,6 +38,7 @@ export function SharedTitlebarControls({
   fill = false,
   probe,
 }: SharedTitlebarControlsProps) {
+  const webT = useWebT();
   return (
     <V1Boundary
       style={{
@@ -60,7 +62,7 @@ export function SharedTitlebarControls({
               bell: {
                 count: bellCount,
                 props: {
-                  "aria-label": "Open Inbox",
+                  "aria-label": webT("nav.openInbox"),
                   ...(inboxActive ? { "aria-current": "page" as const } : {}),
                   ...(onOpenInbox ? { onClick: onOpenInbox } : {}),
                 } as HTMLAttributes<HTMLButtonElement>,

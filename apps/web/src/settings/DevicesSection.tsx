@@ -11,6 +11,9 @@ import { useClient } from "../host/HostProvider.tsx";
 import { PAIRING_OUTCOME as OUTCOME, phoneCommandMessage as message, type PhonePairing, type PhonesFeed } from "../host/phones.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { SECURITY_RED } from "../fleet/machineActions.tsx";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
+
+type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -38,16 +41,24 @@ function remaining(expiresAt: string, now: number): string | null {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-const ago = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-function since(at: string, now: number): string {
+const agoByLocale: Record<WebLocale, Intl.RelativeTimeFormat> = {
+  en: new Intl.RelativeTimeFormat("en", { numeric: "auto" }),
+  ko: new Intl.RelativeTimeFormat("ko", { numeric: "auto" }),
+};
+function since(at: string, now: number, locale: WebLocale): string {
+  const ago = agoByLocale[locale];
   const minutes = Math.round((Date.parse(at) - now) / 60_000);
   if (Math.abs(minutes) < 60) return ago.format(minutes, "minute");
   const hours = Math.round(minutes / 60);
   return Math.abs(hours) < 48 ? ago.format(hours, "hour") : ago.format(Math.round(hours / 24), "day");
 }
 
-function phoneLine(phone: PhoneRow, now: number): string {
-  const seen = phone.connected ? "Connected now" : phone.lastSeenAt === undefined ? `Paired ${since(phone.pairedAt, now)}` : `Last seen ${since(phone.lastSeenAt, now)}`;
+function phoneLine(phone: PhoneRow, now: number, locale: WebLocale, webT: WebTranslate): string {
+  const seen = phone.connected
+    ? webT("settings.devices.connectedNow")
+    : phone.lastSeenAt === undefined
+      ? webT("settings.devices.pairedAgo", { time: since(phone.pairedAt, now, locale) })
+      : webT("settings.devices.lastSeenAgo", { time: since(phone.lastSeenAt, now, locale) });
   return `${phone.platform} · ${seen}`;
 }
 
@@ -61,16 +72,17 @@ function Phone() {
 }
 
 function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; readonly busy: boolean; readonly onAnswer: (accept: boolean) => void }) {
+  const webT = useWebT();
   return (
     <div data-phone-pairing={pairing.pairingId} style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
       <Phone />
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-        <div style={t(13, 18, INK, 500)}>{`${pairing.name} wants to connect`}</div>
-        <div style={t(12, 16, MUTED)}>{`${pairing.platform} · Accept only if the phone shows this code`}</div>
+        <div style={t(13, 18, INK, 500)}>{webT("settings.devices.wantsToConnect", { name: pairing.name })}</div>
+        <div style={t(12, 16, MUTED)}>{webT("settings.devices.acceptCodeDetail", { platform: pairing.platform })}</div>
       </div>
-      <div aria-label="Pairing code" style={{ ...t(20, 24, INK, 600), fontVariantNumeric: "tabular-nums", letterSpacing: 2 }}>{`${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`}</div>
-      <button type="button" disabled={busy} onClick={() => onAnswer(false)} style={{ ...BUTTON, ...t(13, 16, MUTED), opacity: busy ? 0.5 : 1 }}>Decline</button>
-      <button type="button" disabled={busy} onClick={() => onAnswer(true)} style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy ? 0.5 : 1 }}>Accept</button>
+      <div aria-label={webT("settings.devices.pairingCodeAria")} style={{ ...t(20, 24, INK, 600), fontVariantNumeric: "tabular-nums", letterSpacing: 2 }}>{`${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`}</div>
+      <button type="button" disabled={busy} onClick={() => onAnswer(false)} style={{ ...BUTTON, ...t(13, 16, MUTED), opacity: busy ? 0.5 : 1 }}>{webT("settings.devices.decline")}</button>
+      <button type="button" disabled={busy} onClick={() => onAnswer(true)} style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy ? 0.5 : 1 }}>{webT("settings.devices.accept")}</button>
     </div>
   );
 }
@@ -78,6 +90,8 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
 /** The live section; `planned` is the board's disabled section, shown while the host serves no phones. */
 export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const client = useClient();
+  const locale = useWebLocale();
+  const webT = useWebT();
   const feed = usePhonesFeed();
   const [invite, setInvite] = useState<PhoneInvite | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -136,34 +150,34 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
     });
   };
   return (
-    <section aria-label="Devices that can connect" data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <section aria-label={webT("settings.devices.title")} data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
         <div style={{ alignItems: "baseline", display: "flex", gap: 8 }}>
-          <div style={t(13, 18, INK, 600)}>Devices that can connect</div>
-          <div style={t(12, 16, FAINT)}>{`${phones.length} of ${max}`}</div>
+          <div style={t(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>
+          <div style={t(12, 16, FAINT)}>{webT("settings.devices.countOfMax", { count: phones.length, max })}</div>
         </div>
         <div style={{ display: "flex", gap: 6 }}>
           {phones.length > 0
             ? <button type="button" disabled={busy.has("remove")} style={{ ...BUTTON, ...t(13, 16, MUTED) }}
-              onClick={() => remove(phones, `Revoke all ${phones.length === 1 ? "paired devices" : `${phones.length} paired devices`}?\nEach one is disconnected at once and has to pair again with a new QR code.`)}>Revoke all others</button>
+              onClick={() => remove(phones, phones.length === 1 ? webT("settings.devices.confirmRevokeOne") : webT("settings.devices.confirmRevokeMany", { count: phones.length }))}>{webT("settings.devices.revokeAllOthers")}</button>
             : null}
           <button type="button" disabled={busy.has("invite") || phones.length >= max} onClick={pair}
             style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("invite") || phones.length >= max ? 0.5 : 1 }}>
             <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" /></svg>
-            Pair a device
+            {webT("settings.devices.pairDevice")}
           </button>
         </div>
       </div>
       <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
         {invite !== null && left !== null ? (
           <div data-phone-invite="" style={{ alignItems: "center", borderBottom: "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 16, padding: 14 }}>
-            <V1QRCodeSvg value={invite.qr} size={148} level="M" marginSize={1} title="Pairing QR code" />
+            <V1QRCodeSvg value={invite.qr} size={148} level="M" marginSize={1} title={webT("settings.devices.qrTitle")} />
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
-              <div style={t(13, 18, INK, 500)}>Scan with GOAT on your phone</div>
-              <div style={t(12, 16, MUTED)}>The phone then shows a six-digit code; accept it here if it matches.</div>
-              <div role="timer" style={t(12, 16, FAINT)}>{`Expires in ${left}`}</div>
+              <div style={t(13, 18, INK, 500)}>{webT("settings.devices.scanTitle")}</div>
+              <div style={t(12, 16, MUTED)}>{webT("settings.devices.scanDetail")}</div>
+              <div role="timer" style={t(12, 16, FAINT)}>{webT("settings.devices.expiresIn", { time: left })}</div>
             </div>
-            <button type="button" onClick={() => { cancelInvite(); setInvite(null); }} style={{ ...BUTTON, ...t(13, 16, MUTED) }}>Cancel</button>
+            <button type="button" onClick={() => { cancelInvite(); setInvite(null); }} style={{ ...BUTTON, ...t(13, 16, MUTED) }}>{webT("settings.devices.cancel")}</button>
           </div>
         ) : null}
         {feed.pairings.map((pairing) => (
@@ -175,14 +189,14 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
             <Phone />
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
               <div style={{ ...t(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{phone.name}</div>
-              <div style={t(12, 16, MUTED)}>{phoneLine(phone, Date.now())}</div>
+              <div style={t(12, 16, MUTED)}>{phoneLine(phone, Date.now(), locale, webT)}</div>
             </div>
             <button type="button" disabled={busy.has("remove")} style={{ ...BUTTON, ...t(13, 16, SECURITY_RED, 500) }}
-              onClick={() => remove([phone], `Remove "${phone.name}"?\nIt is disconnected at once and has to pair again with a new QR code.`)}>Remove…</button>
+              onClick={() => remove([phone], webT("settings.devices.confirmRemove", { name: phone.name }))}>{webT("settings.devices.removeAction")}</button>
           </div>
         ))}
         {invite === null && feed.pairings.length === 0 && phones.length === 0
-          ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{feed.phones === null ? (feed.unavailable ?? "Reading paired devices…") : "No paired devices. Pair a device to use GOAT from your phone."}</div>
+          ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{feed.phones === null ? (feed.unavailable ?? webT("settings.devices.reading")) : webT("settings.devices.empty")}</div>
           : null}
         {note === null ? null : <div role="alert" style={{ ...t(12, 16, SECURITY_RED), paddingBlock: 10, paddingInline: 14 }}>{note}</div>}
       </div>

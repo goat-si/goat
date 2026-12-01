@@ -4,7 +4,6 @@
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ConnectionState } from "../host/transport.ts";
 import type { LogLine, ThreadCard } from "../host/wire.ts";
-import { FENCED_TEXT } from "../host/store.ts";
 import type { UsageSelection } from "../agents/usageSelection.ts";
 import {
   COMPOSER_USAGE_THRESHOLD_PERCENT,
@@ -13,6 +12,7 @@ import {
   type ComposerUsageThresholdState,
 } from "../composer/usageThreshold.ts";
 import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
+import { getWebLocale, t as webT, useWebT, type WebLocale } from "../i18n/index.ts";
 import type { MouseEvent, ReactNode } from "react";
 
 export {
@@ -40,6 +40,7 @@ const RATE_LIMIT_RE =
 export function detectRunRateLimitMessage(
   lines: ReadonlyArray<LogLine> | undefined,
   cardStatus?: ThreadCard["status"] | null,
+  locale?: WebLocale,
 ): string | null {
   if (!lines || lines.length === 0) return null;
   let lastRunId: string | null = null;
@@ -77,7 +78,7 @@ export function detectRunRateLimitMessage(
             RATE_LIMIT_RE.test(failureCode) ||
             RATE_LIMIT_RE.test(failureMsg)
           ) {
-            return failureMsg.trim() || "The model provider reported a rate or usage limit.";
+            return failureMsg.trim() || webT("status.rateLimit.fallbackDetail", undefined, locale);
           }
         }
       }
@@ -96,7 +97,9 @@ export function deriveStatusBanners(input: {
   readonly providerUsage?: UsageSelection | null | undefined;
   readonly lines?: ReadonlyArray<LogLine> | undefined;
   readonly cardStatus?: ThreadCard["status"] | null | undefined;
+  readonly locale?: WebLocale | undefined;
 }): ReadonlyArray<StatusBannerItem> {
+  const locale = input.locale ?? getWebLocale();
   const items: StatusBannerItem[] = [];
   const everConnected = input.everConnected === true;
   const disconnectCount = input.disconnectCount ?? 0;
@@ -108,24 +111,24 @@ export function deriveStatusBanners(input: {
       items.push({
         id: "host-crash",
         kind: "host-crash",
-        label: "Host disconnected",
-        detail: "Connection to GOAT host was lost. Reconnecting automatically — unsent messages wait safely here.",
+        label: webT("status.hostDisconnected.label", undefined, locale),
+        detail: webT("status.hostDisconnected.detail", undefined, locale),
         urgent: true,
       });
     } else if (!input.demo) {
       items.push({
         id: "offline",
         kind: "offline",
-        label: "Offline",
-        detail: "Not connected to GOAT host. Messages you send will wait here until it connects.",
+        label: webT("status.offline.label", undefined, locale),
+        detail: webT("status.offline.detail", undefined, locale),
       });
     }
   } else if (input.connection === "connecting" && everConnected) {
     items.push({
       id: "reconnecting",
       kind: "reconnecting",
-      label: "Reconnecting",
-      detail: "Restoring connection to GOAT host…",
+      label: webT("status.reconnecting.label", undefined, locale),
+      detail: webT("status.reconnecting.detail", undefined, locale),
     });
   }
 
@@ -133,8 +136,8 @@ export function deriveStatusBanners(input: {
     items.push({
       id: "fenced",
       kind: "fenced",
-      label: "Thread stopped",
-      detail: FENCED_TEXT,
+      label: webT("status.fenced.label", undefined, locale),
+      detail: webT("status.fenced.detail", undefined, locale),
       urgent: true,
     });
   }
@@ -143,25 +146,33 @@ export function deriveStatusBanners(input: {
     input.providerUsage?.state === "value" &&
     !input.providerUsage.stale &&
     (input.providerUsage.exhausted || input.providerUsage.remainingPercent === 0);
-  const runRateLimit = detectRunRateLimitMessage(input.lines, input.cardStatus);
+  const runRateLimit = detectRunRateLimitMessage(input.lines, input.cardStatus, locale);
 
   if (usageExhausted && input.providerUsage) {
     const parsedReset = input.providerUsage.resetsAt ? Date.parse(input.providerUsage.resetsAt) : Number.NaN;
-    const resetText = Number.isFinite(parsedReset)
-      ? ` Resets ${new Date(parsedReset).toLocaleString()}.`
-      : "";
+    const label = input.providerUsage.label ?? webT("status.usageLimit.defaultProvider", undefined, locale);
+    const detail = Number.isFinite(parsedReset)
+      ? webT(
+          "status.usageLimit.detailWithReset",
+          {
+            label,
+            resetTime: new Date(parsedReset).toLocaleString(locale === "ko" ? "ko-KR" : undefined),
+          },
+          locale,
+        )
+      : webT("status.usageLimit.detail", { label }, locale);
     items.push({
       id: "rate-limit-usage",
       kind: "rate-limit",
-      label: "Usage limit reached",
-      detail: `${input.providerUsage.label ?? "Provider usage"} is exhausted.${resetText} Switch models or wait for reset.`,
+      label: webT("status.usageLimit.label", undefined, locale),
+      detail,
       recovery: "switch-model",
     });
   } else if (runRateLimit) {
     items.push({
       id: "rate-limit-run",
       kind: "rate-limit",
-      label: "Rate limit",
+      label: webT("status.rateLimit.label", undefined, locale),
       detail: runRateLimit,
       recovery: "retry-or-switch",
     });
@@ -259,6 +270,7 @@ export function StatusBanners(props: {
   readonly onSwitchModel?: (() => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
 }) {
+  const tr = useWebT();
   if (props.items.length === 0 && !props.workspace) return null;
   const handleSwitchModel = (event: MouseEvent<HTMLButtonElement>) =>
     openModelPickerForTrigger(event, props.onSwitchModel);
@@ -330,7 +342,7 @@ export function StatusBanners(props: {
                     onClick={props.onRetry}
                     style={RECOVERY_BUTTON_STYLE}
                   >
-                    Retry
+                    {tr("status.action.retry")}
                   </button>
                 ) : null}
                 <button
@@ -339,7 +351,7 @@ export function StatusBanners(props: {
                   onClick={handleSwitchModel}
                   style={RECOVERY_BUTTON_STYLE}
                 >
-                  Switch model
+                  {tr("status.action.switchModel")}
                 </button>
               </span>
             ) : null}

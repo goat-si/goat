@@ -38,6 +38,7 @@ import { AgentsSurface } from "../agents/AgentsSurface.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "./ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./StatusBanners.tsx";
+import { useWebLocale } from "../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "@v1/surfaces";
 import { createStopAgentsPort } from "../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
@@ -746,6 +747,7 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
   const displayedSelection = card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection ?? DEFAULT_SELECTION;
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
+  const locale = useWebLocale();
   const statusBanners = useMemo(
     () =>
       deriveStatusBanners({
@@ -758,8 +760,9 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
         providerUsage: usage,
         lines: view?.lines,
         cardStatus: card?.status ?? null,
+        locale,
       }),
-    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, usage, view?.lines, card?.status],
+    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, usage, view?.lines, card?.status, locale],
   );
   // The new thread's project (v1 draft hero): its folder is start_thread's cwd, and choosing it applies its default model
   // as v1 applies project defaults to a fresh draft.

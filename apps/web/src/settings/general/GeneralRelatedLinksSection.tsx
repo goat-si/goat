@@ -7,6 +7,7 @@ import {
 } from "@v1/surfaces";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { SettingsPagePath } from "../settingsSearch.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export interface GeneralRelatedLinksSectionProps {
   readonly onOpenSettings?: ((path: SettingsPagePath, hash?: string) => void) | undefined;
@@ -15,35 +16,36 @@ export interface GeneralRelatedLinksSectionProps {
 export function GeneralRelatedLinksSection({
   onOpenSettings,
 }: GeneralRelatedLinksSectionProps = {}) {
+  const webT = useWebT();
   const client = useOptionalHostClient();
   const forge: boolean | null | undefined = useForgeCapability(client);
 
   const forgeStatus =
     forge === true
-      ? "Forge integration is active on this host."
+      ? webT("settings.general.related.forgeActive")
       : forge === false
-        ? "Forge integration is not available on this host."
-        : "Checking host Forge capability…";
+        ? webT("settings.general.related.forgeUnavailable")
+        : webT("settings.general.related.forgeChecking");
 
   return (
-    <V1SettingsSection id="related-settings" title="Related settings">
+    <V1SettingsSection id="related-settings" title={webT("settings.general.related.title")}>
       <V1SettingsRow
         id="pr-watch-status"
-        title="Pull requests & Git integration"
-        description="Per-thread pull request watching and Git actions live in each thread's Pull Requests panel."
+        title={webT("settings.general.related.prTitle")}
+        description={webT("settings.general.related.prDescription")}
         status={forgeStatus}
       />
 
       <V1SettingsRow
         id="related-storage"
-        title="Worktree cleanup & storage"
-        description="Configure automatic worktree retention rules, snapshots, and disk cleanup."
+        title={webT("settings.general.related.storageTitle")}
+        description={webT("settings.general.related.storageDescription")}
         control={
           onOpenSettings ? (
             <V1SettingsButton
               onClick={() => onOpenSettings("/settings/storage", "storage-worktrees")}
             >
-              Open Storage
+              {webT("settings.general.related.openStorage")}
             </V1SettingsButton>
           ) : null
         }
@@ -51,12 +53,12 @@ export function GeneralRelatedLinksSection({
 
       <V1SettingsRow
         id="related-diagnostics"
-        title="Diagnostics & developer info"
-        description="Inspect live host connection status, build metadata, store counts, and redacted diagnostics."
+        title={webT("settings.general.related.diagnosticsTitle")}
+        description={webT("settings.general.related.diagnosticsDescription")}
         control={
           onOpenSettings ? (
             <V1SettingsButton onClick={() => onOpenSettings("/settings/developer")}>
-              Open Developer
+              {webT("settings.general.related.openDeveloper")}
             </V1SettingsButton>
           ) : null
         }
@@ -64,12 +66,12 @@ export function GeneralRelatedLinksSection({
 
       <V1SettingsRow
         id="related-updates"
-        title="Updates & version"
-        description="View app version, build stamp, and open-source notices. Automatic updates are not wired in GOAT 2 yet."
+        title={webT("settings.general.related.updatesTitle")}
+        description={webT("settings.general.related.updatesDescription")}
         control={
           onOpenSettings ? (
             <V1SettingsButton onClick={() => onOpenSettings("/settings/about")}>
-              Open About
+              {webT("settings.general.related.openAbout")}
             </V1SettingsButton>
           ) : null
         }

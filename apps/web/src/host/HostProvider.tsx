@@ -2,7 +2,7 @@ import { withManyThreads } from "./demoManyThreads.ts";
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
@@ -142,11 +142,25 @@ export function useHost(): HostSnapshot {
 export function shallowEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  const ka = Object.keys(a), kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  for (const k of ka) if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
-  return true;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  let countA = 0;
+  for (const k in objA) {
+    if (!Object.prototype.hasOwnProperty.call(objA, k)) continue;
+    countA++;
+    if (!Object.prototype.hasOwnProperty.call(objB, k) || !Object.is(objA[k], objB[k])) return false;
+  }
+  let countB = 0;
+  for (const k in objB) {
+    if (Object.prototype.hasOwnProperty.call(objB, k)) countB++;
+  }
+  return countA === countB;
 }
 
 /**
@@ -169,10 +183,15 @@ export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T,
 }
 export function useClient(): HostClient { return useHostContext().client; }
 
+function hasOwnKeys(record: Record<string, unknown>): boolean {
+  for (const _ in record) return true;
+  return false;
+}
+
 // deriveThread folds the finished log lines (and the checkpoint fold), then appends live answer text. The store keeps a
 // thread's lines array while text streams, so the line fold is computed once per new line and cached by that array;
 // each delta only appends the current streaming entries to it (no refold).
-const foldByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; base: DerivedThread; live: { streaming: object; derived: DerivedThread } | null }>();
+const foldByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; base: DerivedThread; live: { streaming: object; streamKinds: object; derived: DerivedThread } | null }>();
 const derivedEmpty = deriveThread(undefined);
 export function deriveThreadCached(view: ThreadView | undefined): DerivedThread {
   if (!view) return derivedEmpty;
@@ -181,15 +200,44 @@ export function deriveThreadCached(view: ThreadView | undefined): DerivedThread 
     hit = { fold: view.checkpointFold, base: deriveThread({ ...view, streaming: {}, streamKinds: {} }), live: null };
     foldByLines.set(view.lines, hit);
   }
-  if (Object.keys(view.streaming).length === 0) return hit.base;
-  if (hit.live?.streaming === view.streaming) return hit.live.derived;
-  const derived = { ...hit.base, entries: [...hit.base.entries, ...streamingEntries(view)] };
-  hit.live = { streaming: view.streaming, derived };
+  if (!hasOwnKeys(view.streaming)) return hit.base;
+  if (hit.live && hit.live.streaming === view.streaming && hit.live.streamKinds === view.streamKinds) return hit.live.derived;
+  const liveEntries = streamingEntries(view);
+  const derived = liveEntries.length === 0 ? hit.base : { ...hit.base, entries: [...hit.base.entries, ...liveEntries] };
+  hit.live = { streaming: view.streaming, streamKinds: view.streamKinds, derived };
   return derived;
 }
 
+type ThreadResult = DerivedThread & { caughtUp: boolean; hasOlder: boolean };
+const stoppedByDerived = new WeakMap<DerivedThread, { fencedAt: string; stopped: DerivedThread }>();
+const threadResultByDerived = new WeakMap<DerivedThread, Array<ThreadResult | undefined>>();
+
+function withFence(cached: DerivedThread, fencedAt: string | null): DerivedThread {
+  if (fencedAt === null) return cached;
+  const hit = stoppedByDerived.get(cached);
+  if (hit && hit.fencedAt === fencedAt) return hit.stopped;
+  const stopped = stoppedThread(cached, fencedAt);
+  stoppedByDerived.set(cached, { fencedAt, stopped });
+  return stopped;
+}
+
+export function withThreadMeta(derived: DerivedThread, caughtUp: boolean, hasOlder: boolean): ThreadResult {
+  const idx = (caughtUp ? 2 : 0) | (hasOlder ? 1 : 0);
+  let slots = threadResultByDerived.get(derived);
+  if (!slots) {
+    slots = [undefined, undefined, undefined, undefined];
+    threadResultByDerived.set(derived, slots);
+  }
+  let hit = slots[idx];
+  if (!hit) {
+    hit = { ...derived, caughtUp, hasOlder };
+    slots[idx] = hit;
+  }
+  return hit;
+}
+
 /** Subscribe to a thread while mounted; returns its derived view. */
-export function useThread(threadId: string | null): DerivedThread & { caughtUp: boolean; hasOlder: boolean } {
+export function useThread(threadId: string | null): ThreadResult {
   const { client } = useHostContext();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
   const remoteMachine = useHostSelector(
@@ -200,9 +248,8 @@ export function useThread(threadId: string | null): DerivedThread & { caughtUp: 
   const view = useThreadView(threadId);
   // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
   const fencedAt = useHostSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
-  const cached = deriveThreadCached(view);
-  const derived = useMemo(() => (fencedAt === null ? cached : stoppedThread(cached, fencedAt)), [cached, fencedAt]);
-  return { ...derived, caughtUp: view?.caughtUp ?? false, hasOlder: view?.hasOlder ?? false };
+  const derived = withFence(deriveThreadCached(view), fencedAt);
+  return withThreadMeta(derived, view?.caughtUp ?? false, view?.hasOlder ?? false);
 }
 
 /** The raw view of a thread (log lines, streaming text) for the v1 timeline; subscribe with useThread. */

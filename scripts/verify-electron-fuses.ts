@@ -18,7 +18,12 @@ import {
   formatFuseState,
   readElectronFuseWire,
 } from "../apps/desktop/scripts/electron-fuses-config.ts";
-import { ASAR_INTEGRITY_ALGORITHM, readAsarHeader } from "../apps/desktop/scripts/pack-app-asar.ts";
+import {
+  ASAR_INTEGRITY_ALGORITHM,
+  isExcludedAsarEntry,
+  readAsarHeader,
+  type AsarDirectoryEntry,
+} from "../apps/desktop/scripts/pack-app-asar.ts";
 import { MAC_ENTITLEMENT_FILENAMES, type MacEntitlementRole } from "../apps/desktop/scripts/sign-macos-ad-hoc.ts";
 
 export const DISABLE_LIBRARY_VALIDATION_KEY = "com.apple.security.cs.disable-library-validation";
@@ -396,6 +401,22 @@ function readInfoPlistAsarIntegrity(
   };
 }
 
+function findExcludedAsarPaths(dir: AsarDirectoryEntry, prefix = ""): string[] {
+  const hits: string[] = [];
+  for (const [name, node] of Object.entries(dir.files)) {
+    const rel = prefix === "" ? name : `${prefix}/${name}`;
+    const isDirectory = "files" in node;
+    if (isExcludedAsarEntry(name, isDirectory)) {
+      hits.push(rel);
+      continue;
+    }
+    if (isDirectory) {
+      hits.push(...findExcludedAsarPaths(node, rel));
+    }
+  }
+  return hits;
+}
+
 /** Verifies Resources/app.asar exists (with no unpacked Resources/app) and matches Info.plist ElectronAsarIntegrity. */
 export function verifyAsarBundleIntegrity(appPath: string): AsarAuditResult {
   const resolvedApp = resolve(appPath);
@@ -415,7 +436,14 @@ export function verifyAsarBundleIntegrity(appPath: string): AsarAuditResult {
 
   let actualHeaderHash: string | undefined;
   try {
-    actualHeaderHash = readAsarHeader(archivePath).headerHash;
+    const parsed = readAsarHeader(archivePath);
+    actualHeaderHash = parsed.headerHash;
+    const forbiddenEntries = findExcludedAsarPaths(parsed.header);
+    if (forbiddenEntries.length > 0) {
+      issues.push(
+        `app.asar contains forbidden packaging hygiene entries: ${forbiddenEntries.slice(0, 10).join(", ")}`,
+      );
+    }
   } catch (error) {
     issues.push(error instanceof Error ? error.message : String(error));
     return { ok: false, archivePath, issues };

@@ -63,6 +63,7 @@ import { useProviderLock } from "./providers/lock.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
+import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -125,6 +126,8 @@ function WithProviders({ children }: { children: ReactNode }) {
 }
 
 function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
+  const locale = useWebLocale();
+  const webT = useWebT();
   const [ui, setUi] = useUi(store);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
@@ -256,7 +259,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
     </span>
   ) : demo ? (
-    <span data-demo-tag="" title="No GOAT host is connected: this prototype runs a demo host in the page." style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? `Demo · ${import.meta.env.VITE_GOAT2_COMMIT}` : "Demo"}</span>
+    <span data-demo-tag="" title={webT("app.demoTooltip")} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span>
   ) : null;
   const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = expandedWithSidebar) => (
     <TopBar
@@ -277,7 +280,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
     <P.TopActions split={plannedProps("multiplexer")} share={plannedProps("share")} stamp={stamp}
-      panel={btn("Toggle right panel", toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
+      panel={btn(webT("nav.toggleRightPanel"), toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
   );
 
   const forgeEnabled = useForgeCapability(client);
@@ -299,7 +302,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     renderRailItem: () => ReactNode;
   }>>(() => ({
     activity: {
-      label: "Activity",
+      label: webTForLocale("nav.activity", undefined, locale),
       live: false,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -310,7 +313,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       renderRailItem: () => <P.RailActivity key="activity" button={plannedProps("activity")} />,
     },
     decisions: {
-      label: "Inbox",
+      label: webTForLocale("nav.inbox", undefined, locale),
       live: true,
       badgeCount: inbox.count,
       icon: (
@@ -322,14 +325,25 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       onOpen: () => setUi({ mode: "inbox" }),
       renderRailItem: () => (
         <div key="decisions" style={{ position: "relative" }} data-rail-inbox="">
-          <P.RailInbox button={btn(inbox.count > 0 ? `Inbox, ${inbox.count} waiting on you` : "Inbox", () => setUi({ mode: "inbox" }),
-            { "data-active": ui.mode === "inbox", title: inbox.count > 0 ? `Inbox · ${inbox.count} waiting on you` : "Inbox", ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}) })} />
+          <P.RailInbox button={btn(
+            inbox.count > 0
+              ? webTForLocale("nav.inboxWaitingAria", { count: inbox.count }, locale)
+              : webTForLocale("nav.inbox", undefined, locale),
+            () => setUi({ mode: "inbox" }),
+            {
+              "data-active": ui.mode === "inbox",
+              title: inbox.count > 0
+                ? webTForLocale("nav.inboxWaitingTitle", { count: inbox.count }, locale)
+                : webTForLocale("nav.inbox", undefined, locale),
+              ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}),
+            },
+          )} />
           {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
         </div>
       ),
     },
     usage: {
-      label: "Usage",
+      label: webTForLocale("nav.usage", undefined, locale),
       live: true,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -342,12 +356,20 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       renderRailItem: () => (
         <P.RailUsage
           key="usage"
-          button={btn("Usage", () => setUi({ mode: "usage" }), { "data-active": ui.mode === "usage", title: "Usage (⌘U)", ...(ui.mode === "usage" ? { "aria-current": "page" as const } : {}) })}
+          button={btn(
+            webTForLocale("nav.usage", undefined, locale),
+            () => setUi({ mode: "usage" }),
+            {
+              "data-active": ui.mode === "usage",
+              title: webTForLocale("nav.usageShortcut", undefined, locale),
+              ...(ui.mode === "usage" ? { "aria-current": "page" as const } : {}),
+            },
+          )}
         />
       ),
     },
     pullRequests: {
-      label: "Pulls",
+      label: webTForLocale("nav.pulls", undefined, locale),
       live: forgeEnabled,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -364,7 +386,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       renderRailItem: () => forgeEnabled ? (
         <P.RailPulls
           key="pullRequests"
-          button={btn("Pull requests", () => {
+          button={btn(webTForLocale("nav.pullRequests", undefined, locale), () => {
             setUi({ mode: "threads" });
             openThreadPullRequestsList(ui.threadId);
           })}
@@ -372,7 +394,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       ) : <P.RailPulls key="pullRequests" button={plannedProps("pull-requests")} />,
     },
     memory: {
-      label: "Memory",
+      label: webTForLocale("nav.memory", undefined, locale),
       live: false,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -387,7 +409,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       renderRailItem: () => <P.RailMemory key="memory" button={plannedProps("library-memory")} />,
     },
     scheduled: {
-      label: "Routines",
+      label: webTForLocale("nav.routines", undefined, locale),
       live: false,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -401,7 +423,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       renderRailItem: () => <P.RailRoutines key="scheduled" button={plannedProps("routines")} />,
     },
     fleet: {
-      label: "Fleet",
+      label: webTForLocale("nav.fleet", undefined, locale),
       live: true,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -413,11 +435,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       renderRailItem: () => (
         <P.RailMachines
           key="fleet"
-          button={btn("Fleet", () => setUi({ mode: "fleet" }), { "data-active": ui.mode === "fleet", title: "Fleet", ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}) })}
+          button={btn(
+            webTForLocale("nav.fleet", undefined, locale),
+            () => setUi({ mode: "fleet" }),
+            {
+              "data-active": ui.mode === "fleet",
+              title: webTForLocale("nav.fleet", undefined, locale),
+              ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}),
+            },
+          )}
         />
       ),
     },
-  }), [forgeEnabled, inbox.count, setUi, ui.mode, ui.threadId]);
+  }), [forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.threadId]);
 
   const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
     () =>
@@ -445,9 +475,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       main={main ? <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
         button={btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId, title: main.name })} /> : null}
       extra={railExtra}
-      home={<P.RailHome button={btn("Threads", () => setUi({ mode: "threads" }), { "data-active": ui.mode === "threads", title: "Threads" })} />}
+      home={<P.RailHome button={btn(webT("nav.threads"), () => setUi({ mode: "threads" }), { "data-active": ui.mode === "threads", title: webT("nav.threads") })} />}
       more={<div ref={railMoreRef} style={{ position: "relative" }}>
-        <P.RailMore button={btn("More & customize rail", () => setRailSearch((v) => !v), { "data-active": railSearch, title: "More & customize rail" })} />
+        <P.RailMore button={btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch, title: webT("nav.moreCustomizeRail") })} />
         {railSearch && (
           <RailMorePopover
             bots={rows.map((r) => ({
@@ -636,7 +666,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     <V1CommandPalette
       browse={async (partialPath, cwd) => {
         const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}) });
-        return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: "The host did not take this." } };
+        return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
       }}
       openProjectFolder={(workspaceRoot, options) => openPaletteProject(client, workspaceRoot, options)}
       cards={() => shortcutStateRef.current.cards}
@@ -681,16 +711,16 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     screen = (
       <FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
-        top={renderTopBar(<TopBarTitle>Fleet</TopBarTitle>)} />
+        top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} />
     );
   } else if (ui.mode === "usage") {
     screen = (
       <UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
-        top={renderTopBar(<TopBarTitle>Usage</TopBarTitle>)} />
+        top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} />
     );
   } else if (ui.mode === "inbox") {
     screen = (
-      <P.Frame top={renderTopBar(<TopBarTitle>Inbox</TopBarTitle>, stamp, true)} rail={rail} sidebar={null}
+      <P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp, true)} rail={rail} sidebar={null}
         main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
           {/* An item opens where it is answered (docs/structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
           <V1InboxScreen onOpenThread={(threadId) => {
@@ -700,8 +730,12 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </V1Boundary>} />
     );
   } else if (ui.mode === "settings") {
+    const activeSettingsSection = settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH);
+    const activeSettingsLabel = activeSettingsSection
+      ? webT(activeSettingsSection.labelKey)
+      : webT("settings.section.providers");
     const top = renderTopBar(
-      <TopBarTitle>{`Settings › ${settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH)?.label ?? "Providers"}`}</TopBarTitle>,
+      <TopBarTitle>{webT("settings.topbar.breadcrumb", { section: activeSettingsLabel })}</TopBarTitle>,
     );
     const settingsNav = (
       <SettingsNav
@@ -766,7 +800,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<DeveloperSettingsMain />} />
         : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
           ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} sidebar={settingsSidebar} />
-          : <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />
+          : <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PlannedSettingsPage label={activeSettingsSection ? webT(activeSettingsSection.labelKey) : webT("nav.settings")} />} />
     );
   } else {
     screen = (
@@ -801,10 +835,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 }
 
 function Disconnected() {
+  const webT = useWebT();
   const connection = useHostSelector((s) => s.connection, Object.is);
   return (
     <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
-      {connection === "open" ? "Loading bots…" : "Not connected to GOAT host. Messages you send wait here until it connects."}
+      {connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}
     </div>
   );
 }
@@ -812,6 +847,7 @@ function Disconnected() {
 // ---------------------------------------------------------------- sidebar
 
 function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: { rows: BotRowData[]; ui: ReturnType<typeof useUi>[0]; setUi: ReturnType<typeof useUi>[1]; onNewBot: () => void; onOpenPalette: () => void; onSelectBot?: () => void }) {
+  const webT = useWebT();
   const pinned = ui.pinned.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r);
   const rest = sortBots(rows.filter((r) => !ui.pinned.includes(r.botId)));
   const needs = rest.filter((r) => r.state === "needs-you");
@@ -861,7 +897,7 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
   const showTiles = pinned.length > 0 || dragging !== null;
   return (
     <P.Sidebar>
-      <P.SidebarSearch search={btn("Search & commands (⌘K)", onOpenPalette, { title: "Search & commands (⌘K)", "data-command-palette-trigger": "" })} compose={btn("New bot", onNewBot, { title: "New bot" })} />
+      <P.SidebarSearch search={btn(webT("nav.searchCommands"), onOpenPalette, { title: webT("nav.searchCommands"), "data-command-palette-trigger": "" })} compose={btn(webT("nav.newBot"), onNewBot, { title: webT("nav.newBot") })} />
       <NowStrip items={now3} providers={providerEntries} onOpen={openNow} />
       {showTiles && (pinned.length > 0 ? (
         <P.PinnedGrid root={{ ...dropOnTiles(), "data-pinned-grid": "" }}>
@@ -872,12 +908,12 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
           ))}
         </P.PinnedGrid>
       ) : (
-        <div {...(dropOnTiles() as object)} data-pin-slot="" style={{ margin: "2px 0 8px", height: 44, borderRadius: 12, background: "var(--goat2-input-bg, #EDEDED)", color: "var(--goat2-faint, #8F8F8F)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>Drag here to pin</div>
+        <div {...(dropOnTiles() as object)} data-pin-slot="" style={{ margin: "2px 0 8px", height: 44, borderRadius: 12, background: "var(--goat2-input-bg, #EDEDED)", color: "var(--goat2-faint, #8F8F8F)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{webT("nav.dragHereToPin")}</div>
       ))}
       <div {...(dropOnList as object)} style={{ display: "flex", flexDirection: "column", minHeight: 0, overflow: "auto", flex: 1 }}>
-        {needs.length > 0 && <P.SectionHeaderCount label="Needs you" count={needs.length} root={btn(needsOpen ? "Collapse Needs you" : "Expand Needs you", () => setNeedsOpen((v) => !v), { "aria-expanded": needsOpen })} />}
+        {needs.length > 0 && <P.SectionHeaderCount label={webT("nav.needsYou")} count={needs.length} root={btn(needsOpen ? webT("nav.collapseNeedsYou") : webT("nav.expandNeedsYou"), () => setNeedsOpen((v) => !v), { "aria-expanded": needsOpen })} />}
         {needsOpen && needs.map(row)}
-        {others.length > 0 && <P.SectionHeader label="Bots" />}
+        {others.length > 0 && <P.SectionHeader label={webT("nav.bots")} />}
         {others.map(row)}
       </div>
     </P.Sidebar>
@@ -888,9 +924,10 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
 
 /** Settings > GOAT Bot: the bot's model (board 1QYE-2), the same picker and change_thread as the composer. */
 function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
+  const webT = useWebT();
   const { change, error, selection } = useThreadModelChange(bot?.threadId ?? null, bot?.card?.engine.modelSelection);
   const locked = useProviderLock(bot?.card);
-  if (!bot) return <div style={{ padding: 32, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>Loading bots…</div>;
+  if (!bot) return <div style={{ padding: 32, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>{webT("app.loadingBots")}</div>;
   return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} locked={locked} />;
 }
 
@@ -988,6 +1025,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
   );
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
+  const locale = useWebLocale();
   const statusBanners = useMemo(
     () =>
       deriveStatusBanners({
@@ -1000,8 +1038,9 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
         providerUsage,
         lines: view?.lines,
         cardStatus: bot.card?.status ?? null,
+        locale,
       }),
-    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, providerUsage, view?.lines, bot.card?.status],
+    [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, providerUsage, view?.lines, bot.card?.status, locale],
   );
   const followUpBehavior = useFollowUpBehavior();
   const runCommand = async (body: Parameters<typeof client.command>[0]) => {

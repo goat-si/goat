@@ -39,7 +39,27 @@ export interface PackAsarResult {
   readonly headerHash: string;
   readonly algorithm: typeof ASAR_INTEGRITY_ALGORITHM;
   readonly fileCount: number;
+  readonly skippedCount: number;
   readonly totalPayloadBytes: number;
+}
+
+/**
+ * Packaging hygiene filter for ASAR archives: skips OS metadata, sourcemaps, debug bundles,
+ * secrets/env files, and test files so they are never shipped inside Resources/app.asar.
+ * File-only patterns (.map, *.test.*, .env*, .npmrc, *.tsbuildinfo) do not match directories
+ * such as npm packages named `array.prototype.map`.
+ */
+export function isExcludedAsarEntry(name: string, isDirectory = false): boolean {
+  if (name === ".DS_Store" || name === "Thumbs.db" || name === ".metadata_never_index") return true;
+  if (name === "__MACOSX") return true;
+  if (name.startsWith("._")) return true;
+  if (name.endsWith(".dSYM")) return true;
+  if (!isDirectory) {
+    if (name === ".npmrc" || name === ".env" || name.startsWith(".env.")) return true;
+    if (name.endsWith(".map") || name.endsWith(".tsbuildinfo")) return true;
+    if (/\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/u.test(name)) return true;
+  }
+  return false;
 }
 
 export interface ReadAsarHeaderResult {
@@ -92,6 +112,7 @@ export function packDirectoryToAsar(sourceDir: string, archivePath: string): Pac
   const payloads: Buffer[] = [];
   let nextOffset = 0;
   let fileCount = 0;
+  let skippedCount = 0;
 
   const walkDirectory = (dirPath: string): AsarDirectoryEntry => {
     const entries = readdirSync(dirPath).sort(compareCodePoints);
@@ -99,6 +120,10 @@ export function packDirectoryToAsar(sourceDir: string, archivePath: string): Pac
     for (const name of entries) {
       const fullPath = join(dirPath, name);
       const st = lstatSync(fullPath);
+      if (isExcludedAsarEntry(name, st.isDirectory())) {
+        skippedCount += 1;
+        continue;
+      }
       if (st.isSymbolicLink()) {
         throw new Error(`Refusing to pack symlink into ASAR archive: ${fullPath}`);
       }
@@ -147,6 +172,7 @@ export function packDirectoryToAsar(sourceDir: string, archivePath: string): Pac
     headerHash: sha256Hex(headerBytes),
     algorithm: ASAR_INTEGRITY_ALGORITHM,
     fileCount,
+    skippedCount,
     totalPayloadBytes: nextOffset,
   };
 }
@@ -263,6 +289,6 @@ if (isMainModule()) {
     stampAsarIntegrityPlist(infoPlistPath, archiveKey, packed.headerHash);
   }
   console.log(
-    `asar: packed ${packed.fileCount} files (${packed.totalPayloadBytes} bytes), SHA256=${packed.headerHash}`,
+    `asar: packed ${packed.fileCount} files (${packed.totalPayloadBytes} bytes${packed.skippedCount > 0 ? `, skipped ${packed.skippedCount} hygiene entries` : ""}), SHA256=${packed.headerHash}`,
   );
 }

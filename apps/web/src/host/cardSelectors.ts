@@ -1,0 +1,105 @@
+// WeakMap-indexed selectors over HostState.cards / bots (keeps repeated reads O(1) at 30-machine / 1,000+ thread scale).
+import type { BotProfile, ThreadCard } from "./wire.ts";
+import type { HostState } from "./store.ts";
+
+/** P5-W: the thread's workspace preparation failed. No run exists, and the waiting input starts none until a retry (v1 run
+ * status failed), so nothing about the thread shows running. */
+export const preparationFailed = (card: Pick<ThreadCard, "workspace"> | null | undefined): boolean => card?.workspace?.preparation === "failed";
+
+export type BotState = "needs-you" | "working" | "idle";
+export interface BotRowData {
+  botId: string;
+  threadId: string | null;
+  name: string;
+  purpose: string;
+  face: BotProfile["face"] | null;
+  role: "main" | "member";
+  state: BotState;
+  line: string;
+  updatedAt: string | null;
+  card: ThreadCard | null;
+}
+
+interface CardIndex {
+  readonly cardsByBot: Map<string, ThreadCard>;
+  readonly workersByParent: Map<string, ThreadCard[]>;
+  readonly sortedWorkersByParent: Map<string, ThreadCard[]>;
+  readonly botRowsByBots: WeakMap<Record<string, BotProfile>, BotRowData[]>;
+}
+
+const cardIndexCache = new WeakMap<Record<string, ThreadCard>, CardIndex>();
+const EMPTY_WORKERS: ThreadCard[] = Object.freeze([]) as unknown as ThreadCard[];
+
+function getCardIndex(cards: Record<string, ThreadCard>): CardIndex {
+  let index = cardIndexCache.get(cards);
+  if (index) return index;
+  const cardsByBot = new Map<string, ThreadCard>();
+  const workersByParent = new Map<string, ThreadCard[]>();
+  for (const id in cards) {
+    const c = cards[id];
+    if (!c) continue;
+    if (c.kind === "bot" && c.botId) cardsByBot.set(c.botId, c);
+    const parentId = c.parent?.threadId;
+    if (parentId && !c.archivedAt) {
+      let list = workersByParent.get(parentId);
+      if (!list) {
+        list = [];
+        workersByParent.set(parentId, list);
+      }
+      list.push(c);
+    }
+  }
+  index = {
+    cardsByBot,
+    workersByParent,
+    sortedWorkersByParent: new Map(),
+    botRowsByBots: new WeakMap(),
+  };
+  cardIndexCache.set(cards, index);
+  return index;
+}
+
+export function botRows(state: HostState): BotRowData[] {
+  const index = getCardIndex(state.cards);
+  const cached = index.botRowsByBots.get(state.bots);
+  if (cached) return cached;
+  const { cardsByBot } = index;
+  const ids = new Set<string>();
+  for (const botId in state.bots) ids.add(botId);
+  for (const botId of cardsByBot.keys()) ids.add(botId);
+  const rows: BotRowData[] = [];
+  for (const botId of ids) {
+    const bot = state.bots[botId];
+    const card = (bot ? state.cards[bot.sessionThreadId] : undefined) ?? cardsByBot.get(botId) ?? null;
+    // A queued card whose workspace preparation failed (P5-W) waits for Retry: nothing works on it.
+    const st: BotState = card?.status === "needs_you" ? "needs-you" : card?.status === "running" || (card?.status === "queued" && !preparationFailed(card)) ? "working" : "idle";
+    rows.push({
+      botId,
+      threadId: bot?.sessionThreadId ?? card?.id ?? null,
+      name: bot?.name ?? card?.title ?? botId,
+      purpose: bot?.purpose ?? "",
+      face: bot?.face ?? null,
+      role: bot?.role ?? (botId === "main" ? "main" : "member"),
+      state: st,
+      line: card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "",
+      updatedAt: card?.updatedAt ?? null,
+      card,
+    });
+  }
+  index.botRowsByBots.set(state.bots, rows);
+  return rows;
+}
+
+/** Worker threads started by a thread (cards whose parent is that thread), newest first. */
+export function workerThreads(state: HostState, parentThreadId: string): ThreadCard[] {
+  const index = getCardIndex(state.cards);
+  const cached = index.sortedWorkersByParent.get(parentThreadId);
+  if (cached) return cached;
+  const raw = index.workersByParent.get(parentThreadId);
+  if (!raw || raw.length === 0) return EMPTY_WORKERS;
+  const sorted = raw.length === 1
+    ? raw
+    : [...raw].sort((a, b) => (a.status === "running" ? -1 : 0) - (b.status === "running" ? -1 : 0) || b.updatedAt.localeCompare(a.updatedAt));
+  index.sortedWorkersByParent.set(parentThreadId, sorted);
+  return sorted;
+}

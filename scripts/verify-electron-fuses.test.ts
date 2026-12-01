@@ -432,6 +432,64 @@ describe("ASAR packaging and ElectronAsarIntegrity verification", () => {
     assert.equal(missingExplicit.mode, "error");
   });
 
+  it("skips OS metadata, sourcemaps, debug bundles, and test files when packing ASAR and audits existing archives", () => {
+    const dir = makeTempDir("goat2-asar-hygiene-");
+    const src = join(dir, "stage");
+    mkdirSync(join(src, "dist"), { recursive: true });
+    mkdirSync(join(src, "dist", "app.dSYM"), { recursive: true });
+    mkdirSync(join(src, "dist", "__MACOSX"), { recursive: true });
+    mkdirSync(join(src, "dist", "array.prototype.map"), { recursive: true });
+    writeFileSync(join(src, "package.json"), JSON.stringify({ name: "hygiene", main: "dist/main.js" }));
+    writeFileSync(join(src, ".DS_Store"), "finder");
+    writeFileSync(join(src, "Thumbs.db"), "win");
+    writeFileSync(join(src, "._icon.png"), "appledouble");
+    writeFileSync(join(src, ".env.local"), "SECRET=1");
+    writeFileSync(join(src, ".npmrc"), "//registry/:_authToken=x");
+    writeFileSync(join(src, "dist", "main.js"), "console.log('clean');\n");
+    writeFileSync(join(src, "dist", "main.js.map"), "{}");
+    writeFileSync(join(src, "dist", "main.test.js"), "test();");
+    writeFileSync(join(src, "dist", "tsconfig.tsbuildinfo"), "{}");
+    writeFileSync(join(src, "dist", "app.dSYM", "dwarf"), "debug");
+    writeFileSync(join(src, "dist", "__MACOSX", "junk"), "mac");
+    writeFileSync(join(src, "dist", "array.prototype.map", "index.js"), "export default 1;\n");
+
+    const archivePath = join(dir, "app.asar");
+    const packed = packDirectoryToAsar(src, archivePath);
+    assert.equal(packed.fileCount, 3);
+    assert.equal(packed.skippedCount, 10);
+
+    const parsed = readAsarHeader(archivePath);
+    assert.deepEqual(Object.keys(parsed.header.files).sort(), ["dist", "package.json"]);
+    const distNode = parsed.header.files.dist;
+    assert.ok(distNode && "files" in distNode);
+    assert.deepEqual(Object.keys(distNode.files).sort(), ["array.prototype.map", "main.js"]);
+
+    // Verify verifyAsarBundleIntegrity catches a hand-crafted ASAR containing forbidden .DS_Store / .map entries.
+    const appDir = join(dir, "Dirty.app");
+    const resDir = join(appDir, "Contents", "Resources");
+    mkdirSync(resDir, { recursive: true });
+    const dirtyHeader = JSON.stringify({
+      files: {
+        ".DS_Store": { size: 0, offset: "0", integrity: computeFileIntegrity(Buffer.alloc(0)) },
+        "main.js.map": { size: 0, offset: "0", integrity: computeFileIntegrity(Buffer.alloc(0)) },
+      },
+    });
+    const headerBytes = Buffer.from(dirtyHeader, "utf8");
+    const alignedLen = Math.ceil(headerBytes.length / 4) * 4;
+    const prefix = Buffer.alloc(16);
+    prefix.writeUInt32LE(4, 0);
+    prefix.writeUInt32LE(8 + alignedLen, 4);
+    prefix.writeUInt32LE(4 + alignedLen, 8);
+    prefix.writeUInt32LE(headerBytes.length, 12);
+    writeFileSync(join(resDir, "app.asar"), Buffer.concat([prefix, headerBytes, Buffer.alloc(alignedLen - headerBytes.length)]));
+    const dirtyHash = readAsarHeader(join(resDir, "app.asar")).headerHash;
+    writeMinimalInfoPlist(join(appDir, "Contents", "Info.plist"), dirtyHash);
+
+    const audit = verifyAsarBundleIntegrity(appDir);
+    assert.equal(audit.ok, false);
+    assert.ok(audit.issues.some((i) => i.includes("forbidden packaging hygiene entries") && i.includes(".DS_Store") && i.includes("main.js.map")));
+  });
+
   it("CLI exits 0 on the repository static audit", () => {
     const out = execFileSync(process.execPath, [join(REPO_ROOT, "scripts", "verify-electron-fuses.ts")], {
       encoding: "utf8",

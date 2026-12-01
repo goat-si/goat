@@ -14,33 +14,44 @@ import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
 import { normalizeSettingsQuery, SETTINGS_SEARCH_ENTRIES } from "./settingsSearch.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 
-export interface SettingsSection { path: string; label: string; icon: ComponentType<{ size?: number }>; live: boolean }
-export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyArray<SettingsSection> }> = [
-  { label: "General", sections: [
-    { path: SETTINGS_GENERAL_PATH, label: "General", icon: Settings2Icon, live: true },
-    { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", icon: PaletteIcon, live: true },
-    { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", icon: MonitorIcon, live: true },
-    { path: SETTINGS_PERMISSIONS_PATH, label: "Permissions", icon: Settings2Icon, live: true },
-    { path: "/settings/notifications", label: "Notifications", icon: BellIcon, live: true },
-    { path: SETTINGS_KEYBINDINGS_PATH, label: "Shortcuts", icon: KeyboardIcon, live: true },
+export interface SettingsSection {
+  path: string;
+  label: string;
+  labelKey: WebTranslationKey;
+  icon: ComponentType<{ size?: number }>;
+  live: boolean;
+}
+export const SETTINGS_GROUPS: ReadonlyArray<{
+  label: string;
+  labelKey: WebTranslationKey;
+  sections: ReadonlyArray<SettingsSection>;
+}> = [
+  { label: "General", labelKey: "settings.group.general", sections: [
+    { path: SETTINGS_GENERAL_PATH, label: "General", labelKey: "settings.section.general", icon: Settings2Icon, live: true },
+    { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", labelKey: "settings.section.appearance", icon: PaletteIcon, live: true },
+    { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", labelKey: "settings.section.computerUse", icon: MonitorIcon, live: true },
+    { path: SETTINGS_PERMISSIONS_PATH, label: "Permissions", labelKey: "settings.section.permissions", icon: Settings2Icon, live: true },
+    { path: "/settings/notifications", label: "Notifications", labelKey: "settings.section.notifications", icon: BellIcon, live: true },
+    { path: SETTINGS_KEYBINDINGS_PATH, label: "Shortcuts", labelKey: "settings.section.shortcuts", icon: KeyboardIcon, live: true },
   ] },
-  { label: "Agents", sections: [
-    { path: SETTINGS_PROVIDERS_PATH, label: "Providers", icon: BotIcon, live: true },
-    { path: SETTINGS_GOAT_BOT_PATH, label: "Bots", icon: MessageCircleIcon, live: true },
-    { path: SETTINGS_INTEGRATIONS_PATH, label: "Skills & MCP", icon: BlocksIcon, live: true },
+  { label: "Agents", labelKey: "settings.group.agents", sections: [
+    { path: SETTINGS_PROVIDERS_PATH, label: "Providers", labelKey: "settings.section.providers", icon: BotIcon, live: true },
+    { path: SETTINGS_GOAT_BOT_PATH, label: "Bots", labelKey: "settings.section.bots", icon: MessageCircleIcon, live: true },
+    { path: SETTINGS_INTEGRATIONS_PATH, label: "Skills & MCP", labelKey: "settings.section.skillsMcp", icon: BlocksIcon, live: true },
   ] },
-  { label: "Machines", sections: [{ path: "/settings/machines", label: "Machines", icon: ServerIcon, live: true }] },
-  { label: "Data", sections: [
-    { path: SETTINGS_PROJECTS_PATH, label: "Projects", icon: FolderIcon, live: true },
-    { path: SETTINGS_STORAGE_PATH, label: "Storage", icon: HardDriveIcon, live: true },
-    { path: SETTINGS_MEMORY_PATH, label: "Memory", icon: BrainIcon, live: true },
-    { path: SETTINGS_ARCHIVED_PATH, label: "Archived threads", icon: ArchiveIcon, live: true },
-    { path: "/settings/snap-shot", label: "Snapshots", icon: SnapShotIcon, live: false },
+  { label: "Machines", labelKey: "settings.group.machines", sections: [{ path: "/settings/machines", label: "Machines", labelKey: "settings.section.machines", icon: ServerIcon, live: true }] },
+  { label: "Data", labelKey: "settings.group.data", sections: [
+    { path: SETTINGS_PROJECTS_PATH, label: "Projects", labelKey: "settings.section.projects", icon: FolderIcon, live: true },
+    { path: SETTINGS_STORAGE_PATH, label: "Storage", labelKey: "settings.section.storage", icon: HardDriveIcon, live: true },
+    { path: SETTINGS_MEMORY_PATH, label: "Memory", labelKey: "settings.section.memory", icon: BrainIcon, live: true },
+    { path: SETTINGS_ARCHIVED_PATH, label: "Archived threads", labelKey: "settings.section.archivedThreads", icon: ArchiveIcon, live: true },
+    { path: "/settings/snap-shot", label: "Snapshots", labelKey: "settings.section.snapshots", icon: SnapShotIcon, live: false },
   ] },
-  { label: "Advanced", sections: [
-    { path: SETTINGS_DEVELOPER_PATH, label: "Developer", icon: CodeIcon, live: true },
-    { path: SETTINGS_ABOUT_PATH, label: "About", icon: InfoIcon, live: true },
+  { label: "Advanced", labelKey: "settings.group.advanced", sections: [
+    { path: SETTINGS_DEVELOPER_PATH, label: "Developer", labelKey: "settings.section.developer", icon: CodeIcon, live: true },
+    { path: SETTINGS_ABOUT_PATH, label: "About", labelKey: "settings.section.about", icon: InfoIcon, live: true },
   ] },
 ];
 export const settingsSection = (path: string) => SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === path) ?? null;
@@ -329,6 +340,7 @@ function sectionIconForPath(targetPath: string): ComponentType<{ size?: number }
 }
 
 export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {
+  const webT = useWebT();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -353,7 +365,10 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
 
   const groups = SETTINGS_GROUPS.map((g) => ({
     ...g,
-    sections: g.sections.filter((s) => s.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable()),
+    displayLabel: webT(g.labelKey),
+    sections: g.sections
+      .filter((s) => s.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable())
+      .map((s) => ({ ...s, displayLabel: webT(s.labelKey) })),
   })).filter((g) => g.sections.length > 0);
 
   const clearSearch = () => {
@@ -404,18 +419,18 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
   };
 
   return (
-    <nav aria-label="Settings" data-settings-nav="" style={{ alignSelf: "stretch", backgroundColor: "var(--goat2-sidebar, #F7F7F7)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 256, minHeight: 0, overflow: "auto" }}>
+    <nav aria-label={webT("settings.nav.ariaLabel")} data-settings-nav="" style={{ alignSelf: "stretch", backgroundColor: "var(--goat2-sidebar, #F7F7F7)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 256, minHeight: 0, overflow: "auto" }}>
       <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, paddingInline: 10 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
         <input
           ref={input}
           role="combobox"
-          aria-label="Search settings"
+          aria-label={webT("settings.nav.searchPlaceholder")}
           aria-autocomplete="list"
           aria-expanded={isSearching && results.length > 0}
           aria-controls={isSearching && results.length > 0 ? RESULTS_LISTBOX_ID : undefined}
           aria-activedescendant={activeResult ? `settings-nav-search-result-${activeResult.id}` : undefined}
-          placeholder="Search settings"
+          placeholder={webT("settings.nav.searchPlaceholder")}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -443,7 +458,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
 
       {isSearching ? (
         results.length === 0 ? (
-          <div role="status" style={{ ...text(12, FAINT), padding: "12px 8px" }}>No setting matches.</div>
+          <div role="status" style={{ ...text(12, FAINT), padding: "12px 8px" }}>{webT("settings.nav.noMatches")}</div>
         ) : (
           <div
             id={RESULTS_LISTBOX_ID}
@@ -503,8 +518,8 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {groups.map((g) => (
-            <div key={g.label} role="group" aria-label={g.label} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-              <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12, ...text(12, FAINT), lineHeight: "16px" }}>{g.label}</div>
+            <div key={g.label} role="group" aria-label={g.displayLabel} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+              <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12, ...text(12, FAINT), lineHeight: "16px" }}>{g.displayLabel}</div>
               {g.sections.map((s) => {
                 const on = s.path === path;
                 const Icon = s.icon;
@@ -546,7 +561,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
                         ...(on ? { fontWeight: 500 } : {}),
                       }}
                     >
-                      {s.label}
+                      {s.displayLabel}
                     </span>
                     {!s.live ? (
                       <span

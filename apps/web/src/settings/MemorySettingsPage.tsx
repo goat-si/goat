@@ -30,6 +30,7 @@ import { MemorySearchPanel } from "./memory/MemorySearchPanel.tsx";
 import { MemoryStorageMeter } from "./memory/MemoryStorageMeter.tsx";
 import { MemorySyncPanel } from "./memory/MemorySyncPanel.tsx";
 import { formatMemoryBytes } from "./memory/memoryViewModel.ts";
+import { useWebT } from "../i18n/index.ts";
 
 export { SETTINGS_MEMORY_PATH };
 
@@ -56,6 +57,7 @@ function chooseInitialFile(
 }
 
 export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {}) {
+  const webT = useWebT();
   const hostCtx = useHostContext();
   const { client } = hostCtx;
   const memoryTransport = hostCtx.rawTransport ?? hostCtx.transport ?? null;
@@ -548,16 +550,16 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>Memory</h1>
+            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.memory.title")}</h1>
             <p style={{ ...text(13, MUTED), margin: 0 }}>
-              Agents read USER.md and MEMORY.md at the start of each conversation.
+              {webT("settings.memory.subtitle")}
             </p>
           </div>
           {status ? (
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
-              <span style={text(13, INK, 500)}>Use GOAT memory in conversations</span>
+              <span style={text(13, INK, 500)}>{webT("settings.memory.useInConversations")}</span>
               <Toggle
-                label="Use GOAT memory in conversations"
+                label={webT("settings.memory.useInConversations")}
                 on={status.enabled}
                 disabled={headerSaving || feed.state !== "ready"}
                 onChange={handleToggleMemoryEnabled}
@@ -584,13 +586,13 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
               ...text(12, "var(--goat2-status-warn, #C27A0E)", 500),
             }}
           >
-            {feed.message ?? "Disconnected from host. Reconnecting…"}
+            {feed.message ?? webT("settings.memory.disconnected")}
           </div>
         ) : null}
 
         {feed.state === "loading" && !status ? (
           <section
-            aria-label="Memory status"
+            aria-label={webT("settings.memory.statusAria")}
             data-memory-loading=""
             style={{
               backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -600,13 +602,13 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
               ...text(13, MUTED),
             }}
           >
-            Loading memory…
+            {webT("settings.memory.loading")}
           </section>
         ) : null}
 
         {feed.state === "unavailable" && !status ? (
           <section
-            aria-label="Memory unavailable"
+            aria-label={webT("settings.memory.unavailableAria")}
             data-memory-unavailable=""
             style={{
               backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -618,7 +620,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
               gap: 6,
             }}
           >
-            <div style={text(14, INK, 600)}>Memory is not available on this host yet.</div>
+            <div style={text(14, INK, 600)}>{webT("settings.memory.unavailable")}</div>
             {feed.message && feed.message !== "Memory is not available on this host yet." ? (
               <p style={{ ...text(12, MUTED), margin: 0 }}>{feed.message}</p>
             ) : null}
@@ -644,7 +646,7 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
             />
 
             <section
-              aria-label="Memory files browser"
+              aria-label={webT("settings.memory.browserAria")}
               data-memory-browser=""
               style={{
                 backgroundColor: "var(--goat2-surface, #FFFFFF)",

@@ -1,6 +1,7 @@
 // Settings › General: localStorage-backed confirmation toggle for closing side chat tabs.
 import { useSyncExternalStore } from "react";
 import { V1SettingResetButton, V1SettingsRow, V1SettingsSwitch } from "@v1/surfaces";
+import { useWebT } from "../../i18n/index.ts";
 
 export const SIDE_CHAT_CLOSE_WITHOUT_ASKING_KEY = "goat2:side-chat:close-without-asking";
 
@@ -55,6 +56,7 @@ function subscribeConfirmSideChatClose(listener: () => void): () => void {
 }
 
 export function GeneralSideChatConfirmRow() {
+  const webT = useWebT();
   const confirm = useSyncExternalStore(
     subscribeConfirmSideChatClose,
     readConfirmSideChatClose,
@@ -64,12 +66,12 @@ export function GeneralSideChatConfirmRow() {
   return (
     <V1SettingsRow
       id="side-chat-close-confirmation"
-      title="Confirm closing side chat"
-      description="Ask before closing a side chat tab that has messages."
+      title={webT("settings.general.sideChat.title")}
+      description={webT("settings.general.sideChat.description")}
       resetAction={
         confirm === false ? (
           <V1SettingResetButton
-            label="confirm closing side chat"
+            label={webT("settings.general.sideChat.resetLabel")}
             onClick={() => writeConfirmSideChatClose(true)}
           />
         ) : null
@@ -77,7 +79,7 @@ export function GeneralSideChatConfirmRow() {
       control={
         <V1SettingsSwitch
           checked={confirm}
-          ariaLabel="Confirm closing side chat"
+          ariaLabel={webT("settings.general.sideChat.title")}
           onCheckedChange={(checked) => writeConfirmSideChatClose(checked)}
         />
       }

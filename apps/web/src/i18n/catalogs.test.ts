@@ -1,0 +1,257 @@
+// @vitest-environment jsdom
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import enCatalog from "./translations/en.json";
+import koCatalog from "./translations/ko.json";
+import {
+  DEFAULT_WEB_LOCALE,
+  getWebLocale,
+  normalizeWebLocale,
+  setWebLocaleForTest,
+  t,
+} from "./index.ts";
+import { SettingsNav } from "../settings/SettingsNav.tsx";
+import { PlannedSettingsPage } from "../settings/PlannedSettingsPage.tsx";
+import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
+import { SharedTitlebarControls } from "../shell/TopBar.tsx";
+
+const SRC_ROOT = path.resolve(__dirname, "..");
+
+const FORBIDDEN_KO_TRANSLATIONESE = [
+  "처리가 완료되었습니다",
+  "원활한 경험을 제공합니다",
+  "하실 수 있으십니다",
+  "정상적으로 조회되었습니다",
+  "혁신적인 솔루션",
+  "진행하시겠습니까",
+];
+
+function extractPlaceholders(value: string): string[] {
+  const matches = [...value.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1] ?? "");
+  return matches.sort();
+}
+
+function walkSourceFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      // Skip lifted v1 tree (checked by v1-lift.py) and build/test fixtures.
+      if (entry.name === "v1" || entry.name === "node_modules") continue;
+      out.push(...walkSourceFiles(full));
+    } else if (/\.tsx?$/.test(entry.name) && !/\.(test\.tsx?|d\.ts)$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function collectReferencedWebI18nKeys(): Array<{ readonly file: string; readonly key: string }> {
+  const refs: Array<{ readonly file: string; readonly key: string }> = [];
+  const callRe = /(?<![.\w])(?:webT|webTForLocale|tr)\(\s*"([^"]+)"/g;
+  for (const file of walkSourceFiles(SRC_ROOT)) {
+    const rel = path.relative(SRC_ROOT, file);
+    if (rel.startsWith("i18n/")) continue;
+    const text = fs.readFileSync(file, "utf8");
+    for (const match of text.matchAll(callRe)) {
+      const key = match[1];
+      if (key) refs.push({ file: rel, key });
+    }
+    // Also capture SettingsNav's typed `labelKey: "..."` registry entries.
+    for (const match of text.matchAll(/labelKey:\s*"([^"]+)"/g)) {
+      const key = match[1];
+      if (key) refs.push({ file: rel, key });
+    }
+  }
+  return refs;
+}
+
+function mount(node: React.ReactElement) {
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(node);
+  });
+  return {
+    container,
+    unmount: () => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+afterEach(() => {
+  setWebLocaleForTest(null);
+  document.documentElement.lang = "en";
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+describe("web i18n catalogs and copy quality", () => {
+  it("maintains 100% key parity between en.json and ko.json", () => {
+    const enKeys = Object.keys(enCatalog).sort();
+    const koKeys = Object.keys(koCatalog).sort();
+    expect(enKeys.length).toBeGreaterThan(0);
+    expect(koKeys).toEqual(enKeys);
+  });
+
+  it("ensures every translation value is non-empty and placeholder sets match identically", () => {
+    const en = enCatalog as Record<string, string>;
+    const ko = koCatalog as Record<string, string>;
+    for (const key of Object.keys(en)) {
+      const enVal = en[key] ?? "";
+      const koVal = ko[key] ?? "";
+      expect(enVal.trim().length, `en[${key}] must be non-empty`).toBeGreaterThan(0);
+      expect(koVal.trim().length, `ko[${key}] must be non-empty`).toBeGreaterThan(0);
+      expect(extractPlaceholders(koVal), `placeholder mismatch on ${key}`).toEqual(
+        extractPlaceholders(enVal),
+      );
+    }
+  });
+
+  it("verifies every referenced web i18n key in apps/web/src exists in both en.json and ko.json", () => {
+    const en = enCatalog as Record<string, string>;
+    const ko = koCatalog as Record<string, string>;
+    const refs = collectReferencedWebI18nKeys();
+    expect(refs.length).toBeGreaterThan(0);
+
+    const missing = refs.filter(({ key }) => !(key in en) || !(key in ko));
+    expect(missing).toEqual([]);
+  });
+
+  it("enforces Korean copy quality guardrails (zero forbidden translationese tells)", () => {
+    const violations: string[] = [];
+    for (const [key, value] of Object.entries(koCatalog)) {
+      for (const banned of FORBIDDEN_KO_TRANSLATIONESE) {
+        if (value.includes(banned)) {
+          violations.push(`${key}: contains forbidden phrase "${banned}"`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("defaults to English and normalizes Korean locale tags", () => {
+    expect(DEFAULT_WEB_LOCALE).toBe("en");
+    expect(getWebLocale()).toBe("en");
+    expect(normalizeWebLocale("ko")).toBe("ko");
+    expect(normalizeWebLocale("ko-KR")).toBe("ko");
+    expect(normalizeWebLocale("KO_KR")).toBe("ko");
+    expect(normalizeWebLocale("en-US")).toBe("en");
+    expect(normalizeWebLocale("")).toBe("en");
+    expect(normalizeWebLocale(undefined)).toBe("en");
+
+    expect(t("settings.nav.searchPlaceholder")).toBe("Search settings");
+    expect(t("settings.nav.searchPlaceholder", undefined, "ko")).toBe("설정 검색");
+    expect(t("settings.topbar.breadcrumb", { section: "메모리" }, "ko")).toBe("설정 › 메모리");
+  });
+});
+
+describe("web i18n live rendering in English and Korean", () => {
+  it("renders SettingsNav labels, placeholder, and empty state in Korean and reacts to document.documentElement.lang", async () => {
+    const onOpen = vi.fn();
+    const view = mount(createElement(SettingsNav, { path: "/settings/general", onOpen }));
+
+    const input = view.container.querySelector("input");
+    expect(input?.getAttribute("placeholder")).toBe("Search settings");
+    expect(view.container.textContent).toContain("Appearance");
+    expect(view.container.textContent).toContain("Archived threads");
+
+    await act(async () => {
+      document.documentElement.lang = "ko-KR";
+      await Promise.resolve();
+    });
+
+    expect(input?.getAttribute("placeholder")).toBe("설정 검색");
+    expect(view.container.textContent).toContain("모양");
+    expect(view.container.textContent).toContain("보관된 스레드");
+    expect(view.container.textContent).toContain("프로바이더");
+    expect(view.container.textContent).toContain("스킬 및 MCP");
+
+    view.unmount();
+  });
+
+  it("renders PlannedSettingsPage, TopBar bell aria-label, and StatusBanners in Korean vs English", () => {
+    setWebLocaleForTest("en");
+    const enBanners = deriveStatusBanners({
+      connection: "closed",
+      everConnected: true,
+      disconnectCount: 1,
+      fenced: true,
+      providerUsage: {
+        state: "value",
+        kind: "session",
+        stale: false,
+        exhausted: true,
+        low: true,
+        remainingPercent: 0,
+        label: "5-hour window",
+        checkedAt: "2026-11-30T00:00:00Z",
+        resetsAt: null,
+      },
+    });
+    expect(enBanners.map((b) => b.label)).toEqual([
+      "Host disconnected",
+      "Thread stopped",
+      "Usage limit reached",
+    ]);
+
+    setWebLocaleForTest("ko");
+    const koBanners = deriveStatusBanners({
+      connection: "closed",
+      everConnected: true,
+      disconnectCount: 1,
+      fenced: true,
+      providerUsage: {
+        state: "value",
+        kind: "session",
+        stale: false,
+        exhausted: true,
+        low: true,
+        remainingPercent: 0,
+        label: "5시간 한도",
+        checkedAt: "2026-11-30T00:00:00Z",
+        resetsAt: null,
+      },
+    });
+    expect(koBanners.map((b) => b.label)).toEqual([
+      "호스트 연결 끊김",
+      "스레드 중단됨",
+      "사용량 한도 도달",
+    ]);
+
+    const bannersView = mount(
+      createElement(StatusBanners, { items: koBanners, onRetry: vi.fn(), onSwitchModel: vi.fn() }),
+    );
+    expect(bannersView.container.textContent).toContain("다시 시도");
+    expect(bannersView.container.textContent).toContain("모델 전환");
+    bannersView.unmount();
+
+    const plannedView = mount(createElement(PlannedSettingsPage, { label: "스냅샷" }));
+    expect(plannedView.container.textContent).toContain("스냅샷");
+    expect(plannedView.container.textContent).toContain("다음 GOAT 2 업데이트에서 지원할 예정이에요.");
+    plannedView.unmount();
+
+    const topBarView = mount(
+      createElement(SharedTitlebarControls, {
+        sidebarOpen: true,
+        wordmark: true,
+        onToggleSidebar: vi.fn(),
+        onOpenGoat: vi.fn(),
+        onOpenInbox: vi.fn(),
+        bellCount: 2,
+      }),
+    );
+    const bellButton = topBarView.container.querySelector("[data-thread-sidebar-bell] button");
+    expect(bellButton?.getAttribute("aria-label")).toBe("대기함 열기");
+    topBarView.unmount();
+  });
+});

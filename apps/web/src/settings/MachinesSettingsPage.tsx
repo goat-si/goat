@@ -11,6 +11,9 @@ import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { forgetKey, IdentityAlertCard, identityAlerts, SECURITY_RED, useMachineActions, type MachineActions } from "../fleet/machineActions.tsx";
 import { useMachineInterest } from "../host/HostProvider.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
+import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
+
+type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
 export const SETTINGS_MACHINES_PATH = "/settings/machines";
 
@@ -40,10 +43,19 @@ const Plus = () => (
 );
 
 /** Status line of a machine (board copy): "Online · This Mac · GOAT <version>". Nothing guessed: no "Up to date" without a check. */
-function statusLine(machine: FleetMachine, current: boolean, live: boolean): string {
-  const state = !live ? "Reconnecting…" : machine.status.state === "online" ? "Online" : machine.status.state === "goat_off" ? "Switched off"
-    : machine.status.state === "update_needed" ? "Update available" : machine.status.state === "blocked" ? "Needs attention" : "Offline";
-  return [state, current ? "This Mac" : null, machine.status.version ? `GOAT ${machine.status.version}` : null].filter(Boolean).join(" · ");
+function statusLine(machine: FleetMachine, current: boolean, live: boolean, webT: WebTranslate): string {
+  const state = !live
+    ? webT("settings.machines.status.reconnecting")
+    : machine.status.state === "online"
+      ? webT("settings.machines.status.online")
+      : machine.status.state === "goat_off"
+        ? webT("settings.machines.status.switchedOff")
+        : machine.status.state === "update_needed"
+          ? webT("settings.machines.status.updateAvailable")
+          : machine.status.state === "blocked"
+            ? webT("settings.machines.status.needsAttention")
+            : webT("settings.machines.status.offline");
+  return [state, current ? webT("settings.machines.thisMac") : null, machine.status.version ? `GOAT ${machine.status.version}` : null].filter(Boolean).join(" · ");
 }
 /** Outside the Fleet panel: blue-only (owner 2026-11-30); a grey dot when away, none when fine. */
 function dotOf(machine: FleetMachine, live: boolean): string | null {
@@ -111,21 +123,23 @@ const heldAlerts = (alerts: readonly FleetAlert[], id: string) => alerts.filter(
 
 /** "Forget device" on another machine's page (R-D forget_machine): drops its pairing; it pairs again on its next hello. */
 function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; readonly actions: MachineActions }) {
+  const webT = useWebT();
   const ref = machine.status.machine;
   const key = forgetKey(ref.nodeId);
   const busy = actions.pending.has(key);
   const error = actions.errors.get(key);
   return (
-    <Row title="Forget device" last
-      line={error ?? "Drops this machine's pairing and its link. It pairs again on its own when it next connects."}
+    <Row title={webT("settings.machines.forgetDevice")} last
+      line={error ?? webT("settings.machines.forgetDeviceLine")}
       control={<button type="button" disabled={busy} onClick={() => actions.forget(ref)}
         style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, height: 30, paddingInline: 12, opacity: busy ? 0.5 : 1, ...t(13, 16, SECURITY_RED, 500) }}>
-        Forget device…
+        {webT("settings.machines.forgetDeviceAction")}
       </button>} />
   );
 }
 
 function Detail({ machine, current, live, alerts, actions }: { readonly machine: FleetMachine; readonly current: boolean; readonly live: boolean; readonly alerts: readonly FleetAlert[]; readonly actions: MachineActions }) {
+  const webT = useWebT();
   const sample = machine.sample ?? null;
   const held = heldAlerts(alerts, machine.status.machine.nodeId);
   const dot = held.length > 0 ? SECURITY_RED : dotOf(machine, live);
@@ -140,65 +154,65 @@ function Detail({ machine, current, live, alerts, actions }: { readonly machine:
           <h1 style={{ margin: 0, ...t(20, 26, INK, 600) }}>{machine.status.machine.name}</h1>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
             {dot === null ? null : <div style={{ backgroundColor: dot, borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />}
-            <div role="status" style={t(13, 18, MUTED)}>{statusLine(machine, current, live)}</div>
+            <div role="status" style={t(13, 18, MUTED)}>{statusLine(machine, current, live, webT)}</div>
           </div>
         </div>
       </div>
       <div style={{ display: "flex", gap: 10 }}>
-        <Card label="Running" value={sample === null ? "—" : String(sample.admission.running)} />
+        <Card label={webT("settings.machines.card.running")} value={sample === null ? "—" : String(sample.admission.running)} />
         {/* Unknown until the host sends need-you counts (lane C's FleetMachine.work, R-C3): a dash, not a measured 0. */}
-        <Card label="Waiting on you" value={(() => { const work = (machine as { work?: { attention: number } }).work; return work === undefined ? "—" : String(work.attention); })()} />
-        <Card label="Load" value={loadPercent === null ? "—" : `${loadPercent}%`} unit={loadPercent === null ? undefined : "per core"} />
-        <Card label="Memory free" value={freeGiB === null ? "—" : `${freeGiB} GB`} unit={totalGiB === null ? undefined : `of ${totalGiB} GB`} />
+        <Card label={webT("settings.machines.card.waitingOnYou")} value={(() => { const work = (machine as { work?: { attention: number } }).work; return work === undefined ? "—" : String(work.attention); })()} />
+        <Card label={webT("settings.machines.card.load")} value={loadPercent === null ? "—" : `${loadPercent}%`} unit={loadPercent === null ? undefined : webT("settings.machines.card.perCore")} />
+        <Card label={webT("settings.machines.card.memoryFree")} value={freeGiB === null ? "—" : `${freeGiB} GB`} unit={totalGiB === null ? undefined : webT("settings.machines.card.ofTotalGb", { total: totalGiB })} />
       </div>
       {held.length === 0 ? null : (
-        <section aria-label="Security alerts" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <section aria-label={webT("settings.machines.securityAlerts")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {held.map((alert) => <IdentityAlertCard key={alert.key} alert={alert} actions={actions} />)}
         </section>
       )}
       {current ? (
-        <section aria-label="On this Mac" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ alignItems: "center", display: "flex", height: 24 }}><div style={t(13, 18, INK, 600)}>On this Mac</div></div>
+        <section aria-label={webT("settings.machines.onThisMac")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ alignItems: "center", display: "flex", height: 24 }}><div style={t(13, 18, INK, 600)}>{webT("settings.machines.onThisMac")}</div></div>
           <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
-            <Row title="Run agents on this Mac" line="Turn off to only use your other machines. GOAT restarts to apply it."
+            <Row title={webT("settings.machines.runAgentsTitle")} line={webT("settings.machines.runAgentsLine")}
               planned="machines-run-agents" control={<PlannedToggle id="machines-run-agents" on />} />
-            <Row title="Let other devices connect" line="Phones and computers on your network or Tailscale can pair with this Mac. GOAT restarts to apply it."
+            <Row title={webT("settings.machines.letConnectTitle")} line={webT("settings.machines.letConnectLine")}
               planned="machines-connect" control={<PlannedToggle id="machines-connect" on={false} />}
               extra={<div style={{ alignItems: "center", display: "flex", gap: 6, opacity: 0.5 }} title={plannedTooltip("machines-connect")}>
-                <div style={t(12, 16, FAINT)}>Reachable from</div><Chip>Same network</Chip><Chip>Your tailnet</Chip><Chip faint>Anywhere · GOAT Connect, soon</Chip>
+                <div style={t(12, 16, FAINT)}>{webT("settings.machines.reachableFrom")}</div><Chip>{webT("settings.machines.sameNetwork")}</Chip><Chip>{webT("settings.machines.yourTailnet")}</Chip><Chip faint>{webT("settings.machines.anywhereSoon")}</Chip>
               </div>} />
-            <Row title="Phone notifications" line="Send bot activity to your phone as notifications and Live Activities." last
+            <Row title={webT("settings.machines.phoneNotificationsTitle")} line={webT("settings.machines.phoneNotificationsLine")} last
               planned="machines-phone-notifications" control={<PlannedToggle id="machines-phone-notifications" on={false} />} />
           </div>
         </section>
       ) : null}
       {current ? (
         // Live once the host serves phones (host_status.phones); until then the board's section, Planned.
-        <DevicesSection planned={<section aria-label="Devices that can connect" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <DevicesSection planned={<section aria-label={webT("settings.devices.title")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
             <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
-              <div style={t(13, 18, INK, 600)}>Devices that can connect</div>
+              <div style={t(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>
               <Planned id="machines-pairing" />
             </div>
             <div style={{ display: "flex", gap: 6 }}>
-              <PlannedButton id="machines-pairing" framed={false}><span style={t(13, 16, MUTED)}>Revoke all others</span></PlannedButton>
-              <PlannedButton id="machines-pairing"><Plus /><span style={t(13, 16, INK, 500)}>Pair a device</span></PlannedButton>
+              <PlannedButton id="machines-pairing" framed={false}><span style={t(13, 16, MUTED)}>{webT("settings.devices.revokeAllOthers")}</span></PlannedButton>
+              <PlannedButton id="machines-pairing"><Plus /><span style={t(13, 16, INK, 500)}>{webT("settings.devices.pairDevice")}</span></PlannedButton>
             </div>
           </div>
           <div style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", paddingBlock: 12, paddingInline: 14 }}>
-            <div style={t(12, 16, FAINT)}>Pairing phones and computers comes with a later GOAT 2 update.</div>
+            <div style={t(12, 16, FAINT)}>{webT("settings.devices.plannedLine")}</div>
           </div>
         </section>} />
       ) : null}
       <button type="button" disabled {...plannedProps("machines-details")}
         style={{ all: "unset", alignItems: "center", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14, opacity: 0.5, cursor: "default" }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="m9 6 6 6-6 6" fill="none" stroke={MUTED} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        <span style={t(13, 18, INK, 600)}>Details</span>
+        <span style={t(13, 18, INK, 600)}>{webT("settings.machines.details")}</span>
         <Planned id="machines-details" />
-        <span style={{ ...t(12, 16, FAINT), flex: "1 1 0%" }}>Port · Tailscale HTTPS · GOAT Connect · held webhooks · worktree checkouts · copy MCP URL / trace ID</span>
+        <span style={{ ...t(12, 16, FAINT), flex: "1 1 0%" }}>{webT("settings.machines.detailsSummary")}</span>
       </button>
       {current ? null : (
-        <section aria-label="Pairing" style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
+        <section aria-label={webT("settings.machines.pairing")} style={{ borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
           <ForgetDevice machine={machine} actions={actions} />
         </section>
       )}
@@ -208,13 +222,14 @@ function Detail({ machine, current, live, alerts, actions }: { readonly machine:
 
 /** A refused node's page: the host's fixed text and the one next step (trust with a holder, else forget the replaced device). */
 function AlertDetail({ alert, actions }: { readonly alert: FleetAlert; readonly actions: MachineActions }) {
+  const webT = useWebT();
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22, maxWidth: 760 }}>
       <div style={{ alignItems: "center", display: "flex", gap: 14 }}>
         <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 12, display: "flex", flexShrink: 0, height: 44, justifyContent: "center", width: 44 }}><Laptop size={22} color={MUTED} /></div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 3, minWidth: 0 }}>
           <h1 style={{ margin: 0, ...t(20, 26, INK, 600) }}>{alert.machine.name}</h1>
-          <div role="status" style={t(13, 18, MUTED)}>{`Not paired · Pen node ${alert.machine.nodeId}`}</div>
+          <div role="status" style={t(13, 18, MUTED)}>{webT("settings.machines.notPairedNode", { nodeId: alert.machine.nodeId })}</div>
         </div>
       </div>
       <IdentityAlertCard alert={alert} actions={actions} />
@@ -223,6 +238,7 @@ function AlertDetail({ alert, actions }: { readonly alert: FleetAlert; readonly 
 }
 
 function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly live: boolean; readonly selected: string | null; readonly onSelect: (id: string) => void; readonly alerts: readonly FleetAlert[] }) {
+  const webT = useWebT();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const all = props.snapshot?.machines ?? [];
@@ -234,7 +250,7 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
     const id = machine.status.machine.nodeId;
     const held = heldAlerts(props.alerts, id).length > 0;
     const dot = held ? SECURITY_RED : dotOf(machine, props.live);
-    const shown = held ? `${line} · Claimed by an unknown machine` : line;
+    const shown = held ? webT("settings.machines.claimedByUnknown", { line }) : line;
     return (
       <button key={id} type="button" aria-pressed={props.selected === id} onClick={() => props.onSelect(id)}
         style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selected === id ? "var(--goat2-row-selected, #ECECEC)" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8 }}>
@@ -250,23 +266,30 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
     );
   };
   // No sample yet: say so, never a measured 0.
-  const running = (m: FleetMachine) => (!props.live ? "Reconnecting…" : m.status.state !== "online" ? statusLine(m, false, true).split(" · ")[0]!
-    : m.sample == null ? "Reading…" : `${m.sample.admission.running} running`);
+  const running = (m: FleetMachine) => (
+    !props.live
+      ? webT("settings.machines.status.reconnecting")
+      : m.status.state !== "online"
+        ? (statusLine(m, false, true, webT).split(" · ")[0] ?? webT("settings.machines.status.offline"))
+        : m.sample == null
+          ? webT("settings.machines.reading")
+          : webT("settings.machines.runningCount", { count: m.sample.admission.running })
+  );
   const group = (label: string) => <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12 }}><div style={t(12, 16, FAINT, 500)}>{label}</div></div>;
   return (
-    <nav aria-label="Machines" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 280 }}>
+    <nav aria-label={webT("settings.machines.navAria")} style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 280 }}>
       <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 34, paddingInline: 10 }}>
         <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
           <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           <path d="m20 20-3.5-3.5" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search machines" aria-label="Search machines"
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={webT("settings.machines.searchPlaceholder")} aria-label={webT("settings.machines.searchPlaceholder")}
           style={{ all: "unset", flex: "1 1 0%", minWidth: 0, ...t(13, 18, INK) }} />
       </label>
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
-        {current === null ? null : <>{group("This Mac")}{row(current, `This Mac · ${running(current)}`)}</>}
-        {others.length > 0 ? <>{group("Your machines")}{others.map((m) => row(m, running(m)))}</> : null}
-        {props.alerts.length > 0 ? <>{group("Refused")}{props.alerts.map((alert) => (
+        {current === null ? null : <>{group(webT("settings.machines.thisMac"))}{row(current, `${webT("settings.machines.thisMac")} · ${running(current)}`)}</>}
+        {others.length > 0 ? <>{group(webT("settings.machines.yourMachines"))}{others.map((m) => row(m, running(m)))}</> : null}
+        {props.alerts.length > 0 ? <>{group(webT("settings.machines.refused"))}{props.alerts.map((alert) => (
           <button key={alert.key} type="button" aria-pressed={props.selected === alert.machine.nodeId} onClick={() => props.onSelect(alert.machine.nodeId)}
             style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selected === alert.machine.nodeId ? "var(--goat2-row-selected, #ECECEC)" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8 }}>
             <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 8, boxShadow: "var(--goat2-border, #E6E6E6) 0px 0px 0px 1px inset", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
@@ -275,14 +298,14 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
             </div>
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
               <div style={{ ...t(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{alert.label}</div>
-              <div style={{ ...t(12, 16, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{alert.holder === undefined ? "Refused" : `Says it is ${alert.holder.name}`}</div>
+              <div style={{ ...t(12, 16, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{alert.holder === undefined ? webT("settings.machines.refused") : webT("settings.machines.saysItIs", { name: alert.holder.name })}</div>
             </div>
           </button>
         ))}</> : null}
       </div>
       <button type="button" disabled {...plannedProps("machines-add")}
         style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center", opacity: 0.5, cursor: "default" }}>
-        <Plus /><span style={t(13, 18, INK, 500)}>Add a machine</span>
+        <Plus /><span style={t(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
         <Planned id="machines-add" style={{ marginLeft: 4 }} />
       </button>
     </nav>
@@ -291,6 +314,7 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
 
 /** Settings › Machines main area: the list column and the picked machine (search `machine` = node id; else this Mac). */
 export function MachinesSettingsMain({ machineId, onSelect }: { readonly machineId: string | null; readonly onSelect: (machineId: string) => void }) {
+  const webT = useWebT();
   const feed = useFleetFeed();
   const live = feed.live && feed.unavailable === null;
   const machines = feed.snapshot?.machines ?? [];
@@ -307,7 +331,7 @@ export function MachinesSettingsMain({ machineId, onSelect }: { readonly machine
       <div style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 24, paddingInline: 40, paddingTop: 28 }}>
         {pickedAlert !== null ? <AlertDetail alert={pickedAlert} actions={actions} />
           : picked === null
-          ? <div role="status" style={t(13, 18, MUTED)}>{feed.unavailable ?? (feed.live ? "Reading this machine…" : "Not connected to GOAT host.")}</div>
+          ? <div role="status" style={t(13, 18, MUTED)}>{feed.unavailable ?? (feed.live ? webT("settings.machines.readingMachine") : webT("settings.machines.notConnected"))}</div>
           : <Detail machine={picked} current={picked === machines[0]} live={live} alerts={alerts} actions={actions} />}
       </div>
     </div>

@@ -23,7 +23,7 @@
 #   no merge lock; waiting for it starved the build while lanes merged back to back);
 # - builds that SHA in a detached worktree ~/.cache/goat2/devbuild (cleaned, node_modules and target
 #   kept), never in ~/Developer/goat2, at nice 10, on GOAT2_DEVBUILD_HOST (default mac-studio, so this Mac
-#   keeps its CPU; GOAT2_DEVBUILD_HOST=local builds here). ~/Developer holds only goat2 and goat2-design
+#   keeps its CPU; GOAT2_DEVBUILD_HOST=local builds here). ~/Developer holds only the merge checkout
 #   (owner 2026-12-01); a build worktree left at the old ~/Developer/goat2_devbuild is moved over once;
 # - a remote build is copied back with rsync, quarantine is stripped (xattr -cr), the signature and the
 #   stamp (that SHA, clean) are verified, then it is installed;

@@ -46,6 +46,7 @@ import {
   StatusPill,
   SUBTLE_BOX_STYLE,
 } from "./projects/styles.tsx";
+import { useWebT } from "../i18n/index.ts";
 
 export { projectRemovalQuestion };
 
@@ -58,6 +59,7 @@ function ProjectDetails({
   readonly allScriptIds: ReadonlyArray<string>;
   readonly onRemoved: (removedId: string) => void;
 }) {
+  const webT = useWebT();
   const client = useClient();
   const entries = useProviderEntries();
   const [name, setName] = useState(project.title);
@@ -553,17 +555,17 @@ function ProjectDetails({
             }
             style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
           >
-            {isArchived ? "Unarchive" : "Archive"}
+            {isArchived ? webT("settings.projects.unarchive") : webT("settings.projects.archive")}
           </button>
         </SettingRow>
       </div>
 
       {/* Danger Zone */}
       <div data-project-danger-card="" style={DANGER_CARD_STYLE}>
-        <CardHeader title="Danger" />
+        <CardHeader title={webT("settings.projects.dangerTitle")} />
         <SettingRow
-          label="Remove project"
-          description="Deletes the project entry and its threads. Files on disk are not touched."
+          label={webT("settings.projects.removeTitle")}
+          description={webT("settings.projects.removeDescription")}
           first
         >
           <button
@@ -577,7 +579,7 @@ function ProjectDetails({
               ...disabledStyle(busy),
             }}
           >
-            Remove
+            {webT("settings.projects.removeAction")}
           </button>
         </SettingRow>
       </div>
@@ -592,6 +594,7 @@ export function ProjectsSettingsMain({
   readonly projectId?: string | null;
   readonly onSelect?: (projectId: string) => void;
 } = {}) {
+  const webT = useWebT();
   const { projects, unavailable } = useHostProjects();
   const [localSelected, setLocalSelected] = useState<string | null>(projectId);
   const [adding, setAdding] = useState(false);
@@ -631,9 +634,9 @@ export function ProjectsSettingsMain({
       <div style={PAGE_COLUMN}>
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>Projects</h1>
+            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.projects.title")}</h1>
             <p style={{ ...text(13, MUTED), margin: 0 }}>
-              Manage workspace folders, icons, thread defaults, project scripts, and worktrees.
+              {webT("settings.projects.subtitle")}
             </p>
           </div>
           {!unavailable && (
@@ -642,7 +645,7 @@ export function ProjectsSettingsMain({
               onClick={() => setAdding((open) => !open)}
               style={adding ? SECONDARY_BUTTON : PRIMARY_BUTTON}
             >
-              {adding ? "Close" : "Add project"}
+              {adding ? webT("settings.projects.close") : webT("settings.projects.addProject")}
             </button>
           )}
         </div>
@@ -657,14 +660,14 @@ export function ProjectsSettingsMain({
           </div>
         ) : sortedProjects.length === 0 ? (
           <div style={CARD_STYLE}>
-            <div style={text(14, INK, 500)}>No projects yet</div>
+            <div style={text(14, INK, 500)}>{webT("settings.projects.emptyTitle")}</div>
             <p style={{ ...text(12, MUTED), margin: 0 }}>
-              Add an existing repository folder or create a new project from a title to configure defaults and scripts.
+              {webT("settings.projects.emptyDescription")}
             </p>
             {!adding && (
               <div>
                 <button type="button" onClick={() => setAdding(true)} style={PRIMARY_BUTTON}>
-                  Add project
+                  {webT("settings.projects.addProject")}
                 </button>
               </div>
             )}
@@ -682,9 +685,9 @@ export function ProjectsSettingsMain({
               }}
             >
               <label style={{ display: "flex", alignItems: "center", gap: 10, flex: "1 1 280px", minWidth: 0 }}>
-                <span style={text(13, INK, 500)}>Project</span>
+                <span style={text(13, INK, 500)}>{webT("settings.projects.projectLabel")}</span>
                 <select
-                  aria-label="Project"
+                  aria-label={webT("settings.projects.projectLabel")}
                   value={project?.id ?? ""}
                   onChange={(e) => selectProject(e.target.value)}
                   style={{ ...SELECT_STYLE, flex: "1 1 200px", maxWidth: 380, padding: "6px 10px", ...text(13, INK) }}
@@ -697,7 +700,9 @@ export function ProjectsSettingsMain({
                 </select>
               </label>
               <span style={text(12, FAINT)}>
-                {sortedProjects.length} {sortedProjects.length === 1 ? "project" : "projects"}
+                {sortedProjects.length === 1
+                  ? webT("settings.projects.countOne", { count: sortedProjects.length })
+                  : webT("settings.projects.countOther", { count: sortedProjects.length })}
               </span>
             </div>
 

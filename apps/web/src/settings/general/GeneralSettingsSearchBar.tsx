@@ -9,6 +9,9 @@ import {
   type SettingsPagePath,
   type SettingsSearchEntry,
 } from "../settingsSearch.ts";
+import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
+
+type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
 export interface GeneralSettingsSearchBarProps {
   readonly onOpenSettings?: ((path: SettingsPagePath, hash?: string) => void) | undefined;
@@ -21,13 +24,16 @@ function optionId(entry: SettingsSearchEntry): string {
   return `${OPTION_ID_PREFIX}${entry.id}`;
 }
 
-function scopeLabel(entry: SettingsSearchEntry): string {
-  return entry.scope === "host" ? "Host" : "This device";
+function scopeLabel(entry: SettingsSearchEntry, webT: WebTranslate): string {
+  return entry.scope === "host"
+    ? webT("settings.general.search.scopeHost")
+    : webT("settings.general.search.scopeDevice");
 }
 
 export function GeneralSettingsSearchBar({
   onOpenSettings,
 }: GeneralSettingsSearchBarProps = {}) {
+  const webT = useWebT();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -128,12 +134,12 @@ export function GeneralSettingsSearchBar({
           role="combobox"
           value={query}
           data-general-settings-search=""
-          aria-label="Filter General settings or jump to any setting"
+          aria-label={webT("settings.general.search.ariaLabel")}
           aria-expanded={hasQuery}
           aria-controls={hasQuery ? LISTBOX_ID : undefined}
           aria-autocomplete="list"
           aria-activedescendant={activeEntry ? optionId(activeEntry) : undefined}
-          placeholder="Search settings (e.g. diff, math, browser, snooze, worktree…)"
+          placeholder={webT("settings.general.search.placeholder")}
           onChange={(event) => {
             setQuery(event.target.value);
             setActiveIndex(0);
@@ -144,7 +150,7 @@ export function GeneralSettingsSearchBar({
         {query.length > 0 ? (
           <button
             type="button"
-            aria-label="Clear settings search"
+            aria-label={webT("settings.general.search.clearAria")}
             onClick={() => {
               clearSearch();
               inputRef.current?.focus();
@@ -168,19 +174,19 @@ export function GeneralSettingsSearchBar({
         <div
           id={LISTBOX_ID}
           role="listbox"
-          aria-label="Matching settings"
+          aria-label={webT("settings.general.search.resultsAria")}
           className="mt-2.5 flex flex-col gap-3"
         >
           {allResults.length === 0 ? (
             <p className="px-2 py-2 text-xs text-muted-foreground">
-              No matching settings found.
+              {webT("settings.general.search.noResults")}
             </p>
           ) : (
             <>
               {onThisPage.length > 0 ? (
                 <div className="flex flex-col gap-1">
                   <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                    On this page
+                    {webT("settings.general.search.onThisPage")}
                   </div>
                   {onThisPage.map((entry, index) => {
                     const isActive = index === clampedActiveIndex;
@@ -207,7 +213,7 @@ export function GeneralSettingsSearchBar({
                             {entry.section}
                           </span>
                           <span className="rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] text-muted-foreground">
-                            {scopeLabel(entry)}
+                            {scopeLabel(entry, webT)}
                           </span>
                         </div>
                         <span className="text-xs leading-relaxed text-muted-foreground">
@@ -222,7 +228,7 @@ export function GeneralSettingsSearchBar({
               {otherPages.length > 0 ? (
                 <div className="flex flex-col gap-1">
                   <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                    Other settings pages
+                    {webT("settings.general.search.otherPages")}
                   </div>
                   {otherPages.map((entry, index) => {
                     const flatIndex = onThisPage.length + index;
@@ -247,7 +253,7 @@ export function GeneralSettingsSearchBar({
                             {entry.title}
                           </span>
                           <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-                            {`Settings › ${entry.pageLabel}`}
+                            {webT("settings.topbar.breadcrumb", { section: entry.pageLabel })}
                           </span>
                         </div>
                         <span className="text-xs leading-relaxed text-muted-foreground">
@@ -265,7 +271,7 @@ export function GeneralSettingsSearchBar({
         <div
           data-general-section-jumps=""
           role="navigation"
-          aria-label="General settings sections"
+          aria-label={webT("settings.general.search.sectionsAria")}
           className="mt-2.5 flex flex-wrap items-center gap-1.5"
         >
           {GENERAL_SECTION_ANCHORS.map((anchor) => (
