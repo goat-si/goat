@@ -134,11 +134,11 @@ mod tests {
     #[test]
     fn captured_running_and_stopped_jobs_are_parsed() {
         let running = parse_job(capture("$ launchctl print gui/$(id -u)/si.goat.pen\n")).unwrap();
-        assert_eq!(running.program, "/Users/jun/.local/bin/pen");
+        assert_eq!(running.program, "/Users/user/.local/bin/pen");
         assert_eq!(
             running.arguments,
             [
-                "/Users/jun/.local/bin/pen",
+                "/Users/user/.local/bin/pen",
                 "up",
                 "--foreground",
                 "--service"
@@ -162,14 +162,14 @@ mod tests {
     #[test]
     fn ownership_requires_exact_program_arguments_and_job_environment() {
         let spec = super::super::Spec {
-            exe: "/Users/jun/bin/goat2-host".into(),
-            data_dir: "/Users/jun/data".into(),
+            exe: "/Users/user/bin/goat2-host".into(),
+            data_dir: "/Users/user/data".into(),
             port: 0,
             path_env: "/bin".into(),
         };
         let unit = format!("{}.plist", super::super::label(&spec.data_dir));
         let text = format!(
-            "gui/501/example = {{\n\tstate = running\n\tprogram = /Users/jun/bin/goat2-host\n\targuments = {{\n\t\t/Users/jun/bin/goat2-host\n\t\tserve\n\t\t--wait\n\t\t--data-dir\n\t\t/Users/jun/data\n\t}}\n\tenvironment = {{\n\t\tGOAT2_HOST_OWNER => service\n\t\tGOAT2_SERVICE_UNIT => {unit}\n\t}}\n\tpid = 42\n}}\n"
+            "gui/501/example = {{\n\tstate = running\n\tprogram = /Users/user/bin/goat2-host\n\targuments = {{\n\t\t/Users/user/bin/goat2-host\n\t\tserve\n\t\t--wait\n\t\t--data-dir\n\t\t/Users/user/data\n\t}}\n\tenvironment = {{\n\t\tGOAT2_HOST_OWNER => service\n\t\tGOAT2_SERVICE_UNIT => {unit}\n\t}}\n\tpid = 42\n}}\n"
         );
         let job = parse_job(&text).unwrap();
         assert!(verify_loaded(&job, &spec).is_ok());

@@ -17,22 +17,22 @@ $ launchctl list | grep -i -E 'goat|pen'
 $ launchctl print gui/$(id -u)/si.goat.pen
 gui/501/si.goat.pen = {
 	active count = 1
-	path = /Users/jun/Library/LaunchAgents/si.goat.pen.plist
+	path = /Users/user/Library/LaunchAgents/si.goat.pen.plist
 	type = LaunchAgent
 	state = running
 
-	program = /Users/jun/.local/bin/pen
+	program = /Users/user/.local/bin/pen
 	arguments = {
-		/Users/jun/.local/bin/pen
+		/Users/user/.local/bin/pen
 		up
 		--foreground
 		--service
 	}
 
-	stdout path = /Users/jun/.pen/daemon.log
-	stderr path = /Users/jun/.pen/daemon.log
+	stdout path = /Users/user/.pen/daemon.log
+	stderr path = /Users/user/.pen/daemon.log
 	inherited environment = {
-		SSH_AUTH_SOCK => /var/run/com.apple.launchd.ksmbyQCszA/Listeners
+		SSH_AUTH_SOCK => /private/tmp/com.apple.launchd.XXXX/Listeners
 	}
 
 	default environment = {
@@ -99,21 +99,21 @@ gui/501/si.goat.pen = {
 $ launchctl print gui/$(id -u)/ninja.kunobi.kache
 gui/501/ninja.kunobi.kache = {
 	active count = 1
-	path = /Users/jun/Library/LaunchAgents/ninja.kunobi.kache.plist
+	path = /Users/user/Library/LaunchAgents/ninja.kunobi.kache.plist
 	type = LaunchAgent
 	state = running
 
-	program = /Users/jun/.cargo/bin/kache-engine
+	program = /Users/user/.cargo/bin/kache-engine
 	arguments = {
-		/Users/jun/.cargo/bin/kache-engine
+		/Users/user/.cargo/bin/kache-engine
 		daemon
 		run
 	}
 
-	stdout path = /Users/jun/Library/Logs/kache/out.log
-	stderr path = /Users/jun/Library/Logs/kache/err.log
+	stdout path = /Users/user/Library/Logs/kache/out.log
+	stderr path = /Users/user/Library/Logs/kache/err.log
 	inherited environment = {
-		SSH_AUTH_SOCK => /var/run/com.apple.launchd.ksmbyQCszA/Listeners
+		SSH_AUTH_SOCK => /private/tmp/com.apple.launchd.XXXX/Listeners
 	}
 
 	default environment = {
@@ -181,19 +181,19 @@ gui/501/ninja.kunobi.kache = {
 $ launchctl print gui/$(id -u)/local.reap-skycomputeruseclient
 gui/501/local.reap-skycomputeruseclient = {
 	active count = 0
-	path = /Users/jun/Library/LaunchAgents/local.reap-skycomputeruseclient.plist
+	path = /Users/user/Library/LaunchAgents/local.reap-skycomputeruseclient.plist
 	type = LaunchAgent
 	state = not running
 
-	program = /Users/jun/.local/bin/reap-skycomputeruseclient
+	program = /Users/user/.local/bin/reap-skycomputeruseclient
 	arguments = {
-		/Users/jun/.local/bin/reap-skycomputeruseclient
+		/Users/user/.local/bin/reap-skycomputeruseclient
 	}
 
 	stdout path = /tmp/reap-skycomputeruseclient.out
 	stderr path = /tmp/reap-skycomputeruseclient.err
 	inherited environment = {
-		SSH_AUTH_SOCK => /var/run/com.apple.launchd.ksmbyQCszA/Listeners
+		SSH_AUTH_SOCK => /private/tmp/com.apple.launchd.XXXX/Listeners
 	}
 
 	default environment = {
@@ -248,34 +248,18 @@ Bad request.
 Could not find service "si.goat.goat2.host.doesnotexist" in domain for user gui: 501
 [exit code: 113]
 
-$ plutil -convert json -o - /Users/jun/Library/LaunchAgents/si.goat.pen.plist
-{"ProgramArguments":["\/Users\/jun\/.local\/bin\/pen","up","--foreground","--service"],"KeepAlive":{"SuccessfulExit":false},"Label":"si.goat.pen","RunAtLoad":true,"StandardOutPath":"\/Users\/jun\/.pen\/daemon.log","StandardErrorPath":"\/Users\/jun\/.pen\/daemon.log"}
+$ plutil -convert json -o - /Users/user/Library/LaunchAgents/si.goat.pen.plist
+{"ProgramArguments":["\/Users\/user\/.local\/bin\/pen","up","--foreground","--service"],"KeepAlive":{"SuccessfulExit":false},"Label":"si.goat.pen","RunAtLoad":true,"StandardOutPath":"\/Users\/user\/.pen\/daemon.log","StandardErrorPath":"\/Users\/user\/.pen\/daemon.log"}
 [exit code: 0]
 
-$ plutil -lint /Users/jun/Library/LaunchAgents/si.goat.pen.plist
-/Users/jun/Library/LaunchAgents/si.goat.pen.plist: OK
+$ plutil -lint /Users/user/Library/LaunchAgents/si.goat.pen.plist
+/Users/user/Library/LaunchAgents/si.goat.pen.plist: OK
 [exit code: 0]
 
 $ launchctl print-disabled gui/$(id -u) | head -20
 
 	disabled services = {
-		"com.docker.helper" => enabled
-		"com.cli-jaw.local.cli-jaw-3459" => disabled
-		"com.cli-jaw.cli-jaw-3459" => disabled
-		"com.cli-jaw.cli-jaw-3462-2d8c0c4c" => enabled
-		"com.jun.sugang.macro" => disabled
-		"org.pqrs.service.agent.Karabiner-Console-User-Server" => enabled
-		"com.jun.clisu-oracle-rdp-tunnel" => disabled
-		"com.ahnlab.astxagent" => disabled
-		"us.zoom.updater" => disabled
-		"com.google.keystone.agent" => disabled
-		"com.google.keystone.xpcservice" => disabled
-		"com.apple.ManagedClientAgent.enrollagent" => disabled
-		"com.surfshark.vpnclient.macos.direct.launchAgent" => enabled
-		"com.cli-jaw.jaw-work-f4d6d260" => disabled
-		"com.cli-jaw.--port-7ae09c28" => disabled
-		"com.wizvera.veraport" => disabled
-		"com.chatgpt-web.ocx-sidecar" => enabled
-		"si.goat.goat2.00a19420" => enabled
+		"com.example.agent-one" => enabled
+		"com.example.agent-two" => disabled
 [exit code: 0]
 
