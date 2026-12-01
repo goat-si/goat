@@ -24,6 +24,7 @@ export has no `.git`, so its identity rests on how it was made, not on a runtime
 
 | File | Covers |
 |---|---|
+| [worktree-removal.md](worktree-removal.md) | removing a worktree for cleanup: snapshot gate, rename to trash, prune, re-hash, residual risks |
 | [follow-up-modes.md](follow-up-modes.md) | messages that arrive while a run is active: steer, queue, interrupt, refusal, provider decline |
 | [queue.md](queue.md) | queued messages and queue edit / cancel / reorder / promote_to_steer |
 | [thread-tools.md](thread-tools.md) | MCP thread.send / wait / watch / unwatch / watch_list / report_result |

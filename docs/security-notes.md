@@ -36,3 +36,18 @@ Dev app for such a build alone; a child's or a provider instance's environment c
   start real Node children (direct, a symlink under another name, a relative symlink in the child's
   directory, a non-executable earlier PATH match, the probe runners, `node inspect`) from a host
   environment with `NODE_OPTIONS=--inspect-brk`; each pauses and fails when its guard is disabled.
+
+## Worktree cleanup removal
+
+Owner decision 2026-12-01. Cleanup never deletes a worktree in place: it saves and verifies a snapshot,
+renames the folder into `<data dir>/trash/worktrees` (same filesystem only), prunes git's entry, re-hashes
+the moved folder and deletes it only when it still equals the snapshot (`crates/goat2-host/src/worktree/removal.rs`,
+`docs/parity/worktree-removal.md`).
+
+- **Guaranteed:** nothing is moved without a verified snapshot ref; a process with a file open under the
+  folder at the final check keeps it; a moved folder that changed is kept in trash and reported; a failure
+  after the move is reported as unknown and never retried automatically.
+- **Best-effort:** `lsof` lists this user's processes only; an incomplete listing keeps a worktree with
+  changes but not a clean one (v1).
+- **Known residual (accepted):** a file descriptor opened before the rename can still write into the moved
+  folder; a write between the re-hash and the delete is lost; ignored files are not in the snapshot.

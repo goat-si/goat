@@ -146,6 +146,8 @@ pub enum GitFailureReason {
     BranchAlreadyExists,
     Carry,
     InvalidInput,
+    /// The checkout is being cleaned up (worktree/lease.rs exclusive holder): nothing was done.
+    WorkspaceBusy,
 }
 
 /// v1 `GitCommandError` (operation, command, cwd, detail, reason, exit code).
