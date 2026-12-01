@@ -50,7 +50,6 @@ export interface PendingPairInvite {
     readonly sas: string;
     readonly code: string;
     readonly label: string;
-    readonly replacesDeviceId?: string;
   };
   outcome?: PairSettledOutcome;
   readonly settled: Deferred.Deferred<PairSettledOutcome>;
@@ -84,9 +83,9 @@ export const makePenPhonePairing = (deps: {
   readonly enrollClient: (input: {
     readonly noisePub: string;
     readonly label?: string;
-    readonly replacesDeviceId?: string;
     readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
     readonly principalKind: PenPhoneClientPrincipalKind;
+    readonly enrolledBySessionId?: null;
     readonly canReplace?: boolean;
   }) => Effect.Effect<EnrollPenClientResult, PenPhoneError>;
   readonly onPairResultArmed?: Effect.Effect<void>;
@@ -167,7 +166,7 @@ export const makePenPhonePairing = (deps: {
 
   const submitPair = Effect.fn("PenPhoneRuntime.submitPair")(function* (
     connection: PenPairingConnection,
-    input: { readonly label: string; readonly replacesDeviceId?: string },
+    input: { readonly label: string },
   ): Effect.fn.Return<SubmitPairResponse> {
     if (!connection.alive()) {
       return { status: 409 as const, reason: "Pairing connection closed." };
@@ -217,7 +216,6 @@ export const makePenPhonePairing = (deps: {
       sas: connection.pairing.sas,
       code: pairingCode(sasBytes),
       label: cleanLabel(input.label),
-      ...(input.replacesDeviceId === undefined ? {} : { replacesDeviceId: input.replacesDeviceId }),
     };
     return { status: 202 as const };
   });
@@ -318,10 +316,8 @@ export const makePenPhonePairing = (deps: {
       label: submission.label,
       scopes: input.scopes ?? [AuthOrchestrationReadScope],
       principalKind: "person",
+      enrolledBySessionId: null,
       ...(input.canReplace === undefined ? {} : { canReplace: input.canReplace }),
-      ...(submission.replacesDeviceId === undefined
-        ? {}
-        : { replacesDeviceId: submission.replacesDeviceId }),
     });
     const live = yield* deps.getLive;
     if (live?.registration.cancelInvite !== undefined) {

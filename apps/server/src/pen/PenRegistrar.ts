@@ -22,6 +22,8 @@ const READY_CAP = 128;
 const OP_LINE_CAP = 4096;
 const ANSWER_LINE_CAP = 64 * 1024;
 const STDERR_TAIL = 2048;
+/** Matches `serviceReplaced` in `apps/pen/internal/cli/svcregister.go`. */
+const SERVICE_REPLACED_EXIT_CODE = 3;
 const REGISTERED = new RegExp(
   `^pen-service v1 registered ${PEN_SERVICE_NAME} ([a-z2-7]{1,64})$`,
   "u",
@@ -59,6 +61,8 @@ export interface PenRegistration extends Partial<PenRegistrationControls> {
   readonly id: string;
   /** Completes when Pen no longer holds this registration (released, replaced or the daemon gone). */
   readonly lost: Deferred.Deferred<void>;
+  /** True when `pen service register` exited with code 3 because another server took the service name. */
+  readonly wasReplaced?: () => boolean;
 }
 
 export interface PenRegisterInput {
@@ -93,6 +97,7 @@ export const register = Effect.fn("PenRegistrar.register")(function* (input: Pen
   const opLock = yield* Semaphore.make(1);
   let stderr = "";
   let closed = false;
+  let replaced = false;
   let pendingOp: Deferred.Deferred<Record<string, unknown>, PenRegistrationError> | undefined;
 
   const failPendingOp = (reason: string) => {
@@ -197,7 +202,10 @@ export const register = Effect.fn("PenRegistrar.register")(function* (input: Pen
       proc.stdin?.on("error", (error) => {
         failPendingOp(`pen control write failed: ${error.message}`);
       });
-      proc.once("exit", (code) => fail(`pen service register exited with code ${code}`));
+      proc.once("exit", (code) => {
+        if (code === SERVICE_REPLACED_EXIT_CODE) replaced = true;
+        fail(`pen service register exited with code ${code}`);
+      });
       proc.stdin?.write(`${encodeKey32(input.key)}\n`);
       return proc;
     }),
@@ -333,6 +341,7 @@ export const register = Effect.fn("PenRegistrar.register")(function* (input: Pen
   return {
     id,
     lost,
+    wasReplaced: () => replaced,
     setClients,
     setInvite,
     cancelInvite,

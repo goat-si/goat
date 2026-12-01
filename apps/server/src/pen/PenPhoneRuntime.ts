@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import {
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
+  type AuthSessionId,
   type ServerPenClientEndpoint,
 } from "@goat/contracts";
 import { decodeKey32 } from "@goat/pen-protocol/service";
@@ -12,6 +13,7 @@ import * as HostProcess from "@goat/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -102,6 +104,7 @@ export class PenPhoneRuntime extends Context.Service<
       readonly replacesDeviceId?: string;
       readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
       readonly principalKind: PenPhoneClientPrincipalKind;
+      readonly enrolledBySessionId?: AuthSessionId | null;
       readonly canReplace?: boolean;
     }) => Effect.Effect<EnrollPenClientResult, PenPhoneError>;
     readonly issueClientSession: (
@@ -110,7 +113,7 @@ export class PenPhoneRuntime extends Context.Service<
     readonly mintPairInvite: () => Effect.Effect<MintedPairInvite, PenPhoneError>;
     readonly submitPair: (
       connection: PenPairingConnection,
-      input: { readonly label: string; readonly replacesDeviceId?: string },
+      input: { readonly label: string },
     ) => Effect.Effect<SubmitPairResponse>;
     readonly awaitPairResult: (
       connection: PenPairingConnection,
@@ -152,12 +155,15 @@ const endpointOf = (live: LivePhoneState | undefined): ServerPenClientEndpoint |
         relays: [...live.relays],
       };
 
+const MAX_REGISTRATION_RETRIES = 3;
+
 export interface PenPhoneRuntimeOptions {
   readonly penExecutable?: Effect.Effect<string | undefined>;
   readonly stateDir?: string;
   readonly probe?: PlatformProbe;
   readonly allowInDev?: boolean;
   readonly onStateChanged?: Effect.Effect<void>;
+  readonly onClientsChanged?: Effect.Effect<void>;
   readonly onPairResultArmed?: Effect.Effect<void>;
   readonly listenerNonce?: () => Uint8Array;
 }
@@ -191,6 +197,7 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
   const clientsRef = yield* Ref.make<ReadonlyArray<PersistedPhoneClient>>(initialClients);
   const liveRef = yield* Ref.make<LivePhoneState | undefined>(undefined);
   const generationRef = yield* Ref.make(0);
+  const retryAttemptRef = yield* Ref.make(0);
   const inviteRef = yield* Ref.make<PendingPairInvite | undefined>(undefined);
   const lock = yield* Semaphore.make(1);
   const endpointPubSub = yield* PubSub.sliding<ServerPenClientEndpoint | undefined>(1);
@@ -288,7 +295,10 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
     "PenPhoneRuntime.scheduleRegistrationRetry",
   )(
     function* (expectedGeneration: number): Effect.fn.Return<void> {
-      yield* Effect.sleep(REGISTRATION_RETRY_DELAY);
+      const attempt = yield* Ref.getAndUpdate(retryAttemptRef, (current) => current + 1);
+      if (attempt >= MAX_REGISTRATION_RETRIES) return;
+      const delayMs = Duration.toMillis(REGISTRATION_RETRY_DELAY) * 2 ** attempt;
+      yield* Effect.sleep(Duration.millis(delayMs));
       if ((yield* Ref.get(generationRef)) !== expectedGeneration) return;
       const currentView = yield* watch.current;
       if (currentView.kind !== "ready") return;
@@ -296,6 +306,10 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
         Effect.gen(function* () {
           if ((yield* Ref.get(generationRef)) !== expectedGeneration) return;
           yield* reconcileViewLocked(currentView);
+          if ((yield* Ref.get(liveRef)) === undefined) {
+            const nextGen = yield* Ref.get(generationRef);
+            yield* scheduleRegistrationRetry(nextGen);
+          }
         }),
       );
     },
@@ -433,11 +447,26 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
       yield* pushClientsToRegistration(liveState, clients);
       yield* Deferred.await(registration.lost).pipe(
         Effect.andThen(
-          teardownGenerationLater(
-            currentGen,
-            "Pen no longer holds GOAT's phone registration.",
-            true,
-          ),
+          Effect.suspend(() => {
+            if (registration.wasReplaced?.() === true) {
+              return Effect.logInfo(
+                "Pen phone registration was replaced by another GOAT server; staying inactive until membership changes.",
+              ).pipe(
+                Effect.andThen(
+                  teardownGenerationLater(
+                    currentGen,
+                    "Pen phone registration was replaced by another GOAT server.",
+                    false,
+                  ),
+                ),
+              );
+            }
+            return teardownGenerationLater(
+              currentGen,
+              "Pen no longer holds GOAT's phone registration.",
+              true,
+            );
+          }),
         ),
         Effect.forkScoped,
       );
@@ -463,7 +492,9 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
   });
 
   const reconcileView = (view: Effect.Success<PenMembershipWatch["Service"]["current"]>) =>
-    lock.withPermits(1)(reconcileViewLocked(view));
+    lock.withPermits(1)(
+      Ref.set(retryAttemptRef, 0).pipe(Effect.andThen(reconcileViewLocked(view))),
+    );
 
   if (enabled) {
     yield* watch.changes.pipe(Stream.runForEach(reconcileView), Effect.forkScoped);
@@ -477,6 +508,7 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
     readonly replacesDeviceId?: string;
     readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
     readonly principalKind: PenPhoneClientPrincipalKind;
+    readonly enrolledBySessionId?: AuthSessionId | null;
     readonly canReplace?: boolean;
   }) {
     const keyBytes = decodeKey32(input.noisePub);
@@ -519,6 +551,7 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
     }
     const current = yield* Ref.get(clientsRef);
     const existing = current.find((client) => client.noisePub === input.noisePub);
+    const enrolledBySessionId = input.enrolledBySessionId ?? null;
     let deviceId: string;
     let nextClients: Array<PersistedPhoneClient>;
     let replacedDeviceId: string | undefined;
@@ -551,6 +584,7 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
           label,
           scopes: grantedScopes,
           principalKind: input.principalKind,
+          enrolledBySessionId,
         },
       ];
     } else {
@@ -580,6 +614,7 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
           label,
           scopes: grantedScopes,
           principalKind: input.principalKind,
+          enrolledBySessionId,
           createdAt: DateTime.formatIso(DateTime.toUtc(now)),
         },
       ];
@@ -599,6 +634,7 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
       yield* revokeClientSessions(replacedDeviceId).pipe(Effect.ignore);
       yield* live.listener.closeClient(replacedDeviceId);
     }
+    yield* options.onClientsChanged ?? Effect.void;
     return {
       deviceId,
       nodeId: live.nodeId,
@@ -610,43 +646,84 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
   const enrollClient: PenPhoneRuntime["Service"]["enrollClient"] = (input) =>
     lock.withPermits(1)(enrollClientLocked(input));
 
+  const revokeClientLocked = Effect.fn("PenPhoneRuntime.revokeClientLocked")(function* (
+    deviceId: string,
+    exceptConnectionId?: string,
+  ) {
+    const current = yield* Ref.get(clientsRef);
+    const existing = current.find((client) => client.id === deviceId);
+    if (existing === undefined) return false;
+    const nextClients = current.filter((client) => client.id !== deviceId);
+    yield* secrets.set(PEN_PHONE_CLIENTS_SECRET, encodePersistedClients(nextClients)).pipe(
+      Effect.mapError(
+        () =>
+          new PenPhoneError({
+            code: "unavailable",
+            message: "Could not persist revoked phone client list.",
+          }),
+      ),
+    );
+    yield* Ref.set(clientsRef, nextClients);
+    const live = yield* Ref.get(liveRef);
+    if (live !== undefined) {
+      yield* pushClientsToRegistration(live, nextClients).pipe(
+        Effect.catch(() =>
+          teardownLocked("Pen refused client revocation sync.").pipe(
+            Effect.andThen(Ref.set(retryAttemptRef, 0)),
+            Effect.andThen(Ref.get(generationRef)),
+            Effect.tap(() => notifyStateChanged),
+            Effect.flatMap((postTeardownGen) => scheduleRegistrationRetry(postTeardownGen)),
+          ),
+        ),
+      );
+    }
+    yield* revokeClientSessions(deviceId).pipe(
+      Effect.ensuring(
+        live !== undefined ? live.listener.closeClient(deviceId, exceptConnectionId) : Effect.void,
+      ),
+    );
+    yield* options.onClientsChanged ?? Effect.void;
+    return true;
+  });
+
   const revokeClient: PenPhoneRuntime["Service"]["revokeClient"] = Effect.fn(
     "PenPhoneRuntime.revokeClient",
   )(function* (deviceId) {
-    return yield* lock.withPermits(1)(
-      Effect.gen(function* () {
-        const current = yield* Ref.get(clientsRef);
-        const existing = current.find((client) => client.id === deviceId);
-        if (existing === undefined) return false;
-        const nextClients = current.filter((client) => client.id !== deviceId);
-        yield* secrets.set(PEN_PHONE_CLIENTS_SECRET, encodePersistedClients(nextClients)).pipe(
-          Effect.mapError(
-            () =>
-              new PenPhoneError({
-                code: "unavailable",
-                message: "Could not persist revoked phone client list.",
-              }),
-          ),
-        );
-        yield* Ref.set(clientsRef, nextClients);
-        const live = yield* Ref.get(liveRef);
-        if (live !== undefined) {
-          yield* pushClientsToRegistration(live, nextClients).pipe(
-            Effect.catch(() =>
-              teardownLocked("Pen refused client revocation sync.").pipe(
-                Effect.andThen(notifyStateChanged),
-              ),
-            ),
-          );
-        }
-        yield* revokeClientSessions(deviceId);
-        if (live !== undefined) {
-          yield* live.listener.closeClient(deviceId);
-        }
-        return true;
-      }),
-    );
+    return yield* lock.withPermits(1)(revokeClientLocked(deviceId));
   });
+
+  const handleRevocationEvent = Effect.fn("PenPhoneRuntime.handleRevocationEvent")(function* (
+    event: SessionStore.SessionRevocationEvent,
+  ) {
+    const current = yield* Ref.get(clientsRef);
+    if (event.kind === "session") {
+      const deviceIds = new Set<string>();
+      if (event.penBindingSignPub?.startsWith(PEN_CLIENT_SIGN_PUB_PREFIX)) {
+        deviceIds.add(event.penBindingSignPub.slice(PEN_CLIENT_SIGN_PUB_PREFIX.length));
+      }
+      for (const client of current) {
+        if (client.enrolledBySessionId === event.sessionId) {
+          deviceIds.add(client.id);
+        }
+      }
+      for (const deviceId of deviceIds) {
+        yield* revokeClient(deviceId).pipe(Effect.ignore);
+      }
+      return;
+    }
+    for (const client of current) {
+      if (client.enrolledBySessionId !== event.keepSessionId) {
+        yield* revokeClient(client.id).pipe(Effect.ignore);
+      }
+    }
+  });
+
+  if (sessions.revocations !== undefined) {
+    yield* sessions.revocations.pipe(
+      Stream.runForEach(handleRevocationEvent),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+  }
 
   const issueClientSession: PenPhoneRuntime["Service"]["issueClientSession"] = Effect.fn(
     "PenPhoneRuntime.issueClientSession",
@@ -682,6 +759,31 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
             code: "forbidden",
             message: "This phone client is not enrolled.",
           });
+        }
+        if (enrolled.enrolledBySessionId !== null) {
+          const enrollingSession = yield* authSessionRepository
+            .getById({ sessionId: enrolled.enrolledBySessionId })
+            .pipe(
+              Effect.mapError(
+                () =>
+                  new PenPhoneError({
+                    code: "unavailable",
+                    message: "Could not verify the session that enrolled this phone client.",
+                  }),
+              ),
+            );
+          const now = yield* DateTime.now;
+          if (
+            Option.isNone(enrollingSession) ||
+            enrollingSession.value.revokedAt !== null ||
+            enrollingSession.value.expiresAt.epochMilliseconds <= now.epochMilliseconds
+          ) {
+            yield* revokeClientLocked(enrolled.id, connection.connectionId).pipe(Effect.ignore);
+            return yield* new PenPhoneError({
+              code: "forbidden",
+              message: "The session that enrolled this phone client is no longer active.",
+            });
+          }
         }
         const issued = yield* sessions
           .issue({

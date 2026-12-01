@@ -225,7 +225,6 @@ const SubmitPairBody = Schema.Struct({
   label: Schema.optionalKey(Schema.String),
   platform: Schema.optionalKey(Schema.String),
   appVersion: Schema.optionalKey(Schema.String),
-  replacesDeviceId: Schema.optionalKey(Schema.String),
 });
 const decodeSubmitPairBody = Schema.decodeUnknownEffect(Schema.fromJsonString(SubmitPairBody));
 
@@ -388,6 +387,7 @@ export const layerPenPhoneRoutes = Layer.unwrap(
             ...parsed.value,
             scopes: grantedScopes,
             principalKind,
+            enrolledBySessionId: authed.session.sessionId,
             canReplace,
           })
           .pipe(
@@ -555,7 +555,20 @@ export const layerPenPhoneRoutes = Layer.unwrap(
         if (connection?.kind !== "pen-client") return empty(404);
         return yield* phone.issueClientSession(connection).pipe(
           Effect.map((issued) => noStoreJson(issued)),
-          Effect.catchTags({ PenPhoneError: (error) => Effect.succeed(phoneErrorResponse(error)) }),
+          Effect.catchTags({
+            PenPhoneError: (error) =>
+              Effect.succeed(
+                error.code === "forbidden"
+                  ? HttpServerResponse.jsonUnsafe(
+                      { code: error.code, message: error.message },
+                      {
+                        status: 403,
+                        headers: { "cache-control": "no-store", connection: "close" },
+                      },
+                    )
+                  : phoneErrorResponse(error),
+              ),
+          }),
         );
       }),
     );
@@ -578,9 +591,6 @@ export const layerPenPhoneRoutes = Layer.unwrap(
         }
         const outcome = yield* phone.submitPair(connection, {
           label: parsed.value.name ?? parsed.value.label ?? "Mobile",
-          ...(parsed.value.replacesDeviceId === undefined
-            ? {}
-            : { replacesDeviceId: parsed.value.replacesDeviceId }),
         });
         return outcome.status === 202
           ? HttpServerResponse.empty({ status: 202, headers: { "cache-control": "no-store" } })

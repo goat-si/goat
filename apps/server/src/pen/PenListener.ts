@@ -110,7 +110,7 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
   const activity = new WeakMap<object, Activity>();
   const socketKind = new WeakMap<object, SocketRouteKind>();
   const perMember = new Map<string, number>();
-  const clientSockets = new Map<string, Set<NodeNet.Socket>>();
+  const clientSockets = new Map<string, Map<string, NodeNet.Socket>>();
   const sockets = new Set<NodeNet.Socket>();
   let handshaking = 0;
   let total = 0;
@@ -208,6 +208,7 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
       return socket.destroy();
     perMember.set(bucketKey, member + 1);
     total += 1;
+    const connectionId = NodeCrypto.randomUUID();
     const clientId =
       delivery.kind === "phone" && delivery.proof.kind === "client"
         ? delivery.proof.client.clientId
@@ -215,10 +216,10 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
     if (clientId !== undefined) {
       let openForClient = clientSockets.get(clientId);
       if (openForClient === undefined) {
-        openForClient = new Set();
+        openForClient = new Map();
         clientSockets.set(clientId, openForClient);
       }
-      openForClient.add(socket);
+      openForClient.set(connectionId, socket);
     }
     const closed = yield* Deferred.make<void>();
     let open = true;
@@ -230,14 +231,13 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
       else perMember.set(bucketKey, left);
       if (clientId !== undefined) {
         const openForClient = clientSockets.get(clientId);
-        openForClient?.delete(socket);
+        openForClient?.delete(connectionId);
         if (openForClient !== undefined && openForClient.size === 0) {
           clientSockets.delete(clientId);
         }
       }
       Deferred.doneUnsafe(closed, Effect.void);
     });
-    const connectionId = NodeCrypto.randomUUID();
     const alive = () => open && !socket.destroyed;
     let connection: PenConnection | PenClientConnection | PenPairingConnection;
     let routeKind: SocketRouteKind;
@@ -359,12 +359,15 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
     closeAll: Effect.sync(() => {
       for (const socket of sockets) socket.destroy();
     }),
-    /** Ends every live pen-client socket belonging to `clientId`. */
-    closeClient: (clientId: string) =>
+    /** Ends every live pen-client socket belonging to `clientId` (optionally sparing one in-flight response). */
+    closeClient: (clientId: string, exceptConnectionId?: string) =>
       Effect.sync(() => {
         const openForClient = clientSockets.get(clientId);
         if (openForClient === undefined) return;
-        for (const socket of openForClient) socket.destroy();
+        for (const [id, socket] of openForClient) {
+          if (id === exceptConnectionId) continue;
+          socket.destroy();
+        }
       }),
   };
 });

@@ -505,7 +505,36 @@ export const make = Effect.gen(function* () {
       const state = states.get(nodeId);
       if (state === undefined || route === undefined || state.routeKey !== routeKey(route))
         return Option.none();
-      for (const session of [...state.sessions.values(), ...state.linkedSessions.values()]) {
+      if (route.kind === "ssh") {
+        if (ssh.activeProxyEndpoint === undefined) return Option.none();
+        let hasCandidate = false;
+        for (const session of state.sessions.values()) {
+          if (
+            session.generation === state.generation &&
+            session.expiresAtMs > now &&
+            session.scopes.includes(requiredScope)
+          ) {
+            hasCandidate = true;
+            break;
+          }
+        }
+        if (!hasCandidate) return Option.none();
+        const active = yield* ssh.activeProxyEndpoint(route.target).pipe(expectingPen(route.pen));
+        if (active === undefined) return Option.none();
+        for (const session of state.sessions.values()) {
+          if (
+            session.generation === state.generation &&
+            session.expiresAtMs > now &&
+            session.scopes.includes(requiredScope) &&
+            session.httpBaseUrl === active.httpBaseUrl
+          ) {
+            return Option.some(session);
+          }
+        }
+        return Option.none();
+      }
+      if (state.enrollmentRejected) return Option.none();
+      for (const session of state.linkedSessions.values()) {
         if (
           session.generation === state.generation &&
           session.expiresAtMs > now &&

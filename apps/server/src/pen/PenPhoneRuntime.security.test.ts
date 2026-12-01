@@ -5,14 +5,17 @@ import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { AuthStandardClientScopes } from "@goat/contracts";
+import { pairingCode } from "@goat/pen-protocol/client/pairing";
 import { base32 } from "@goat/pen-protocol/identity";
 import { encodeKey32 } from "@goat/pen-protocol/service";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import { penClientConnection } from "../auth/connectionContext.testkit.ts";
 import { dial, http, response } from "./penDaemon.testkit.ts";
@@ -23,6 +26,7 @@ import {
   MESH_ID,
   phoneHarness,
   proveClient,
+  provePairing,
   readyView,
   safeProbeFor,
   SELF_ID,
@@ -410,6 +414,414 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptoLayer.layer))(
           yield* h.pushView({ kind: "unavailable", reason: "stale" });
           yield* Queue.take(h.stateChanges);
           expect(yield* Queue.take(observed)).toBeUndefined();
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "revoking the enrolling session immediately unenrolls the Pen phone client, syncs daemon clients, closes live sockets, and refuses future sessions",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* phoneHarness();
+          yield* h.pushView(readyView(1));
+          yield* Queue.take(h.stateChanges);
+          const reg = h.registrations[0]!;
+
+          const enrolling = yield* h.auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+          const phoneKey = encodeKey32(NodeCrypto.randomBytes(32));
+          const enrollRes = yield* callMain(
+            h.mainPort,
+            "POST",
+            "/api/pen/clients/enroll",
+            {
+              authorization: `Bearer ${enrolling.token}`,
+              "content-type": "application/json",
+            },
+            JSON.stringify({ noisePub: phoneKey, label: "Hub Phone" }),
+          );
+          expect(enrollRes.status).toBe(200);
+          yield* Queue.take(h.clientsChanges);
+          const enrolled = JSON.parse(enrollRes.body) as { deviceId: string };
+          expect((yield* h.phone.listClients())[0]?.enrolledBySessionId).toBe(enrolling.sessionId);
+
+          const client = { id: enrolled.deviceId, noisePub: phoneKey };
+          const sessionRes = yield* proveClient(
+            reg.port,
+            reg.key,
+            client,
+            http("POST", "/api/pen/client/session"),
+          ).pipe(Effect.flatMap(response));
+          expect(sessionRes.status).toBe(200);
+          const issued = JSON.parse(sessionRes.body) as { token: string };
+
+          const liveKeepAlive = yield* proveClient(
+            reg.port,
+            reg.key,
+            client,
+            http("GET", "/api/projects", {
+              authorization: `Bearer ${issued.token}`,
+              connection: "keep-alive",
+            }),
+          );
+          expect(yield* liveKeepAlive.line()).toContain("200");
+          expect(yield* Deferred.isDone(liveKeepAlive.closed)).toBe(false);
+
+          // Revoking the enrolling bearer token immediately unenrolls the phone and closes its socket.
+          expect(yield* h.sessionStore.revoke(enrolling.sessionId)).toBe(true);
+          yield* Queue.take(h.clientsChanges);
+          yield* Deferred.await(liveKeepAlive.closed);
+          expect(yield* h.phone.listClients()).toEqual([]);
+          expect(reg.clientSyncs.at(-1)?.clients).toEqual([]);
+
+          const reIssue = yield* proveClient(
+            reg.port,
+            reg.key,
+            client,
+            http("POST", "/api/pen/client/session"),
+          ).pipe(Effect.flatMap(response));
+          expect(reIssue.status).toBe(403);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "revoking a pen-client session immediately unenrolls that phone client so it cannot mint a fresh session",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* phoneHarness();
+          yield* h.pushView(readyView(1));
+          yield* Queue.take(h.stateChanges);
+          const reg = h.registrations[0]!;
+
+          const enrolling = yield* h.auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+          const phoneKey = encodeKey32(NodeCrypto.randomBytes(32));
+          const enrollRes = yield* callMain(
+            h.mainPort,
+            "POST",
+            "/api/pen/clients/enroll",
+            {
+              authorization: `Bearer ${enrolling.token}`,
+              "content-type": "application/json",
+            },
+            JSON.stringify({ noisePub: phoneKey, label: "Revoked Phone" }),
+          );
+          expect(enrollRes.status).toBe(200);
+          yield* Queue.take(h.clientsChanges);
+          const enrolled = JSON.parse(enrollRes.body) as { deviceId: string };
+
+          const client = { id: enrolled.deviceId, noisePub: phoneKey };
+          const sessionRes = yield* proveClient(
+            reg.port,
+            reg.key,
+            client,
+            http("POST", "/api/pen/client/session"),
+          ).pipe(Effect.flatMap(response));
+          expect(sessionRes.status).toBe(200);
+          const issued = JSON.parse(sessionRes.body) as { token: string };
+          const verified = yield* h.sessionStore.verify(
+            issued.token,
+            penClientConnection({
+              meshId: MESH_ID,
+              self: SELF_ID,
+              clientId: enrolled.deviceId,
+              noisePub: phoneKey,
+            }).context,
+          );
+
+          // Revoking the pen-client session in Settings -> Access unenrolls the phone client itself.
+          expect(yield* h.sessionStore.revoke(verified.sessionId)).toBe(true);
+          yield* Queue.take(h.clientsChanges);
+          expect(yield* h.phone.listClients()).toEqual([]);
+          expect(reg.clientSyncs.at(-1)?.clients).toEqual([]);
+
+          const reIssue = yield* proveClient(
+            reg.port,
+            reg.key,
+            client,
+            http("POST", "/api/pen/client/session"),
+          ).pipe(Effect.flatMap(response));
+          expect(reIssue.status).toBe(403);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "revokeAllExcept ('Revoke others') immediately unenrolls other enrolled and standalone QR-paired phone clients",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* phoneHarness();
+          yield* h.pushView(readyView(1));
+          yield* Queue.take(h.stateChanges);
+          const reg = h.registrations[0]!;
+
+          const keepSession = yield* h.auth.issueSession({
+            scopes: [...AuthStandardClientScopes],
+          });
+          const otherSession = yield* h.auth.issueSession({
+            scopes: [...AuthStandardClientScopes],
+          });
+
+          // Phone 1: enrolled via otherSession.
+          const enrolledKey = encodeKey32(NodeCrypto.randomBytes(32));
+          const enrollRes = yield* callMain(
+            h.mainPort,
+            "POST",
+            "/api/pen/clients/enroll",
+            {
+              authorization: `Bearer ${otherSession.token}`,
+              "content-type": "application/json",
+            },
+            JSON.stringify({ noisePub: enrolledKey, label: "Other Enrolled Phone" }),
+          );
+          expect(enrollRes.status).toBe(200);
+          yield* Queue.take(h.clientsChanges);
+          const otherPhone = JSON.parse(enrollRes.body) as { deviceId: string };
+
+          // Phone 2: standalone QR-paired (enrolledBySessionId === null).
+          const invite = yield* h.phone.mintPairInvite();
+          const qrKey = encodeKey32(NodeCrypto.randomBytes(32));
+          const sasBytes = NodeCrypto.randomBytes(32);
+          const sas = encodeKey32(sasBytes);
+          const submitRes = yield* provePairing(
+            reg.port,
+            reg.key,
+            { invite: invite.inviteId, noisePub: qrKey, sas },
+            http(
+              "POST",
+              "/api/pen/pair",
+              { "content-type": "application/json" },
+              JSON.stringify({ name: "QR Phone" }),
+            ),
+          ).pipe(Effect.flatMap(response));
+          expect(submitRes.status).toBe(202);
+          const approved = yield* h.phone.approvePair({
+            inviteId: invite.inviteId,
+            sas: pairingCode(sasBytes),
+            scopes: ["orchestration:read"],
+          });
+          yield* Queue.take(h.clientsChanges);
+          expect(yield* h.phone.listClients()).toHaveLength(2);
+          expect(
+            (yield* h.phone.listClients()).find((c) => c.id === approved.deviceId)
+              ?.enrolledBySessionId,
+          ).toBeNull();
+
+          // Calling revokeAllExcept(keepSession.sessionId) unenrolls both phones.
+          yield* h.sessionStore.revokeAllExcept(keepSession.sessionId);
+          yield* Queue.take(h.clientsChanges);
+          yield* Queue.take(h.clientsChanges);
+          expect(yield* h.phone.listClients()).toEqual([]);
+          expect(reg.clientSyncs.at(-1)?.clients).toEqual([]);
+
+          expect(
+            (yield* proveClient(
+              reg.port,
+              reg.key,
+              { id: otherPhone.deviceId, noisePub: enrolledKey },
+              http("POST", "/api/pen/client/session"),
+            ).pipe(Effect.flatMap(response))).status,
+          ).toBe(403);
+          expect(
+            (yield* proveClient(
+              reg.port,
+              reg.key,
+              { id: approved.deviceId, noisePub: qrKey },
+              http("POST", "/api/pen/client/session"),
+            ).pipe(Effect.flatMap(response))).status,
+          ).toBe(403);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "issueClientSession unenrolls and refuses a phone whose enrolling session has expired",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* phoneHarness();
+          yield* h.pushView(readyView(1));
+          yield* Queue.take(h.stateChanges);
+          const reg = h.registrations[0]!;
+
+          const shortSession = yield* h.sessionStore.issue({
+            subject: "browser",
+            method: "bearer-access-token",
+            scopes: ["orchestration:read"],
+            ttl: Duration.minutes(5),
+          });
+          const phoneKey = encodeKey32(NodeCrypto.randomBytes(32));
+          const enrollRes = yield* callMain(
+            h.mainPort,
+            "POST",
+            "/api/pen/clients/enroll",
+            {
+              authorization: `Bearer ${shortSession.token}`,
+              "content-type": "application/json",
+            },
+            JSON.stringify({ noisePub: phoneKey, label: "Short-lived Phone" }),
+          );
+          expect(enrollRes.status).toBe(200);
+          yield* Queue.take(h.clientsChanges);
+          const enrolled = JSON.parse(enrollRes.body) as { deviceId: string };
+
+          // Expire the enrolling session without revoking it.
+          yield* TestClock.adjust("6 minutes");
+
+          const refused = yield* proveClient(
+            reg.port,
+            reg.key,
+            { id: enrolled.deviceId, noisePub: phoneKey },
+            http("POST", "/api/pen/client/session"),
+          ).pipe(Effect.flatMap(response));
+          expect(refused.status).toBe(403);
+          expect(yield* h.phone.listClients()).toEqual([]);
+          expect(reg.clientSyncs.at(-1)?.clients).toEqual([]);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "does not retry when Pen registration was replaced by another server (exit code 3), and caps non-replacement retries with exponential backoff",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* phoneHarness();
+          yield* h.pushView(readyView(1));
+          yield* Queue.take(h.stateChanges);
+          expect(h.registrations).toHaveLength(1);
+
+          // Replacement (exit code 3): tears down and stays off without flapping.
+          yield* h.registrations[0]!.markReplaced();
+          yield* Queue.take(h.stateChanges);
+          expect(yield* h.phone.endpoint).toBeUndefined();
+          yield* TestClock.adjust("5 minutes");
+          expect(h.registrations).toHaveLength(1);
+          expect(yield* h.phone.endpoint).toBeUndefined();
+
+          // A fresh membership view resets retry state and registers again.
+          yield* h.pushView(readyView(2));
+          yield* Queue.take(h.stateChanges);
+          expect(h.registrations).toHaveLength(2);
+
+          // Non-replacement loss retries with 5s, 10s, 20s backoff and stops after 3 retries.
+          yield* Deferred.succeed(h.registrations[1]!.lost, undefined);
+          yield* Queue.take(h.stateChanges);
+          yield* TestClock.adjust("5 seconds");
+          yield* Queue.take(h.stateChanges);
+          expect(h.registrations).toHaveLength(3);
+
+          yield* Deferred.succeed(h.registrations[2]!.lost, undefined);
+          yield* Queue.take(h.stateChanges);
+          yield* TestClock.adjust("9 seconds");
+          expect(h.registrations).toHaveLength(3);
+          yield* TestClock.adjust("1 second");
+          yield* Queue.take(h.stateChanges);
+          expect(h.registrations).toHaveLength(4);
+
+          yield* Deferred.succeed(h.registrations[3]!.lost, undefined);
+          yield* Queue.take(h.stateChanges);
+          yield* TestClock.adjust("19 seconds");
+          expect(h.registrations).toHaveLength(4);
+          yield* TestClock.adjust("1 second");
+          yield* Queue.take(h.stateChanges);
+          expect(h.registrations).toHaveLength(5);
+
+          // 4th consecutive loss does not schedule another retry until membership changes.
+          yield* Deferred.succeed(h.registrations[4]!.lost, undefined);
+          yield* Queue.take(h.stateChanges);
+          yield* TestClock.adjust("5 minutes");
+          expect(h.registrations).toHaveLength(5);
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "recovers via retry when revocation client sync fails and comes back online without the revoked client",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* phoneHarness();
+          yield* h.pushView(readyView(1));
+          yield* Queue.take(h.stateChanges);
+          const reg = h.registrations[0]!;
+
+          const admin = yield* h.auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+          const phoneKey = encodeKey32(NodeCrypto.randomBytes(32));
+          const enrollRes = yield* callMain(
+            h.mainPort,
+            "POST",
+            "/api/pen/clients/enroll",
+            {
+              authorization: `Bearer ${admin.token}`,
+              "content-type": "application/json",
+            },
+            JSON.stringify({ noisePub: phoneKey, label: "Flaky Sync Phone" }),
+          );
+          expect(enrollRes.status).toBe(200);
+          yield* Queue.take(h.clientsChanges);
+          const enrolled = JSON.parse(enrollRes.body) as { deviceId: string };
+
+          reg.failNextSetClients = true;
+          expect(yield* h.phone.revokeClient(enrolled.deviceId)).toBe(true);
+          yield* Queue.take(h.stateChanges);
+          expect(yield* h.phone.endpoint).toBeUndefined();
+
+          // Scheduled retry brings Pen back online with the revoked client excluded.
+          yield* TestClock.adjust("5 seconds");
+          yield* Queue.take(h.stateChanges);
+          expect(h.registrations).toHaveLength(2);
+          expect(yield* h.phone.endpoint).toBeDefined();
+          expect(h.registrations[1]!.clientSyncs[0]).toEqual({ gen: 1, clients: [] });
+        }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "QR pairing ignores replacesDeviceId in POST /api/pen/pair and never evicts an existing phone",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* phoneHarness();
+          yield* h.pushView(readyView(1));
+          yield* Queue.take(h.stateChanges);
+          const reg = h.registrations[0]!;
+
+          const admin = yield* h.auth.issueSession({ scopes: [...AuthStandardClientScopes] });
+          const existingKey = encodeKey32(NodeCrypto.randomBytes(32));
+          const enrollRes = yield* callMain(
+            h.mainPort,
+            "POST",
+            "/api/pen/clients/enroll",
+            {
+              authorization: `Bearer ${admin.token}`,
+              "content-type": "application/json",
+            },
+            JSON.stringify({ noisePub: existingKey, label: "Existing Phone" }),
+          );
+          expect(enrollRes.status).toBe(200);
+          const existing = JSON.parse(enrollRes.body) as { deviceId: string };
+
+          const invite = yield* h.phone.mintPairInvite();
+          const newKey = encodeKey32(NodeCrypto.randomBytes(32));
+          const sasBytes = NodeCrypto.randomBytes(32);
+          const sas = encodeKey32(sasBytes);
+          const submitRes = yield* provePairing(
+            reg.port,
+            reg.key,
+            { invite: invite.inviteId, noisePub: newKey, sas },
+            http(
+              "POST",
+              "/api/pen/pair",
+              { "content-type": "application/json" },
+              JSON.stringify({ name: "Sneaky Phone", replacesDeviceId: existing.deviceId }),
+            ),
+          ).pipe(Effect.flatMap(response));
+          expect(submitRes.status).toBe(202);
+
+          const approveRes = yield* callMain(
+            h.mainPort,
+            "POST",
+            "/api/pen/pair/approve",
+            {
+              authorization: `Bearer ${admin.token}`,
+              "content-type": "application/json",
+            },
+            JSON.stringify({ inviteId: invite.inviteId, sas: pairingCode(sasBytes) }),
+          );
+          expect(approveRes.status).toBe(200);
+
+          const clients = yield* h.phone.listClients();
+          expect(clients).toHaveLength(2);
+          expect(clients.some((c) => c.id === existing.deviceId)).toBe(true);
         }).pipe(Effect.scoped),
     );
   },

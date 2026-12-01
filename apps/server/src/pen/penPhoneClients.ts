@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 
 import {
   AuthOrchestrationReadScope,
+  AuthSessionId,
   AuthStandardClientScopes,
   type AuthEnvironmentScope,
   type ServerPenClientEndpoint,
@@ -34,6 +35,7 @@ export interface PersistedPhoneClient {
   readonly label: string;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly principalKind: PenPhoneClientPrincipalKind;
+  readonly enrolledBySessionId: AuthSessionId | null;
   readonly createdAt: string;
 }
 
@@ -134,7 +136,7 @@ export const parsePersistedClients = (raw: Uint8Array): Array<PersistedPhoneClie
   const valid: Array<PersistedPhoneClient> = [];
   for (const item of parsed) {
     if (!isPlainObject(item)) continue;
-    const { id, noisePub, label, createdAt, scopes, principalKind } = item;
+    const { id, noisePub, label, createdAt, scopes, principalKind, enrolledBySessionId } = item;
     if (
       typeof id !== "string" ||
       !isNodeId(id) ||
@@ -156,12 +158,17 @@ export const parsePersistedClients = (raw: Uint8Array): Array<PersistedPhoneClie
       principalKind === "person" || principalKind === "proxied_person"
         ? principalKind
         : "proxied_person";
+    const normalizedEnrolledBySessionId =
+      typeof enrolledBySessionId === "string" && enrolledBySessionId.trim().length > 0
+        ? AuthSessionId.make(enrolledBySessionId)
+        : null;
     valid.push({
       id,
       noisePub,
       label: cleanLabel(label),
       scopes: normalizedScopes,
       principalKind: normalizedPrincipalKind,
+      enrolledBySessionId: normalizedEnrolledBySessionId,
       createdAt,
     });
   }

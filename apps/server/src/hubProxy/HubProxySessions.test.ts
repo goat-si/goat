@@ -469,7 +469,35 @@ it.effect(
 );
 
 it.effect(
-  "HubProxyNodes cache expires after 5 s and clears immediately when HubNodes.changes ends or fails",
+  "peek returns SSH session only while activeProxyEndpoint matches cached httpBaseUrl",
+  () =>
+    Effect.gen(function* () {
+      const nodes = yield* makeNodes();
+      const ssh = makeSsh("http://127.0.0.1:41001/");
+      const sessions = yield* makeSessions(nodes.service, ssh.service, makeSecrets().service);
+      yield* nodes.subscribed;
+
+      const opened = yield* sessions.open("node-1", readScopes);
+      expect(opened.httpBaseUrl).toBe("http://127.0.0.1:41001/");
+
+      // Matching live forward returns the cached session.
+      const hit = yield* sessions.peek("node-1", "orchestration:read");
+      expect(Option.getOrNull(hit)?.token).toBe(opened.token);
+
+      // Moving the forward port invalidates peek immediately.
+      ssh.moveForward("http://127.0.0.1:41002/");
+      expect(Option.isNone(yield* sessions.peek("node-1", "orchestration:read"))).toBe(true);
+
+      // Restoring the matching port re-enables peek; closing the tunnel invalidates it again.
+      ssh.moveForward("http://127.0.0.1:41001/");
+      expect(Option.isSome(yield* sessions.peek("node-1", "orchestration:read"))).toBe(true);
+      ssh.closeForward();
+      expect(Option.isNone(yield* sessions.peek("node-1", "orchestration:read"))).toBe(true);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "HubProxyNodes steady-state cache stays hot without expiring and clears immediately on readFailures or changes stream failure",
   () =>
     Effect.gen(function* () {
       const hubEnvironmentId = EnvironmentId.make("hub-env");
@@ -486,9 +514,12 @@ it.effect(
       let liveNode: HubNode | undefined = nodeRecord;
       let getCalls = 0;
       const firstSnapshotDelivered = yield* Deferred.make<void>();
+      const readFailureProcessed = yield* Deferred.make<void>();
       const snapshotQueue = yield* Queue.unbounded<ReadonlyArray<HubNode>>();
+      const readFailureQueue = yield* Queue.unbounded<void>();
       yield* Queue.offer(snapshotQueue, [nodeRecord]);
 
+      let readFailurePulls = 0;
       const mockHubNodes = HubNodes.of({
         snapshot: Effect.succeed({
           hubEnvironmentId,
@@ -499,6 +530,16 @@ it.effect(
           Stream.map((nodes) => ({ hubEnvironmentId, nodes, notices: [] })),
           Stream.tap(() => Deferred.succeed(firstSnapshotDelivered, undefined).pipe(Effect.asVoid)),
         ),
+        readFailures: Stream.fromEffect(
+          Queue.take(readFailureQueue).pipe(
+            Effect.tap(() => {
+              readFailurePulls += 1;
+              return readFailurePulls === 2
+                ? Deferred.succeed(readFailureProcessed, undefined).pipe(Effect.asVoid)
+                : Effect.void;
+            }),
+          ),
+        ).pipe(Stream.forever),
         get: (id) =>
           Effect.sync(() => {
             getCalls += 1;
@@ -519,17 +560,22 @@ it.effect(
       const proxyNodes = Context.get(built, HubProxyNodes.HubProxyNodes);
       yield* Deferred.await(firstSnapshotDelivered);
 
-      // Warm cache hit does not invoke hubNodes.get.
+      // Warm cache stays hot indefinitely while HubNodes.changes is healthy.
+      expect(Option.isSome(yield* proxyNodes.get("node-1"))).toBe(true);
+      yield* TestClock.adjust("10 minutes");
       expect(Option.isSome(yield* proxyNodes.get("node-1"))).toBe(true);
       expect(getCalls).toBe(0);
 
-      // Remove node without pushing a changes snapshot; after 5 s cache expires and falls back to live get.
+      // A silent refresh failure published on readFailures clears the cache immediately.
+      // Offering a second sentinel ensures the consumer finished running clearCache for the first.
       liveNode = undefined;
-      yield* TestClock.adjust("6 seconds");
+      yield* Queue.offer(readFailureQueue, undefined);
+      yield* Queue.offer(readFailureQueue, undefined);
+      yield* Deferred.await(readFailureProcessed);
       expect(Option.isNone(yield* proxyNodes.get("node-1"))).toBe(true);
       expect(getCalls).toBe(1);
 
-      // Ending or failing changes stream clears cache immediately without waiting 5 s.
+      // Ending or failing changes stream clears cache immediately.
       const streamFailed = yield* Deferred.make<void>();
       const failingHubNodes = HubNodes.of({
         ...mockHubNodes,

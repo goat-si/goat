@@ -79,7 +79,7 @@ import { waitForTunnelReady } from "./tunnelForwardReadiness.ts";
 import { ensureSshMaster } from "./master.ts";
 import { makeOwnedSshTunnelCommand, ownedAuthDirectory } from "./tunnelOwner.ts";
 import { cancelForwardInUserMaster, forwardSharingArgs } from "./userMasterForward.ts";
-import { admitLive, makeActiveTunnelEndpoint } from "./tunnelAttachment.ts";
+import { admitLive, makeTunnelAttachmentQueries } from "./tunnelAttachment.ts";
 import {
   SSH_READY_PROBE_TIMEOUT_MS,
   type SshReadinessBudget,
@@ -375,7 +375,12 @@ export interface SshEnvironmentManagerShape
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
   /** Closes every local forward, as the manager's scope finalizer does, and keeps the manager open. */
   readonly closeAllTunnels: Effect.Effect<void>;
-  /** Checks open local forwards and closes dead ones without stopping remote servers (e.g. post-wake). */
+  /**
+   * Checks every open local forward and closes the ones that no longer
+   * answer, so the next ensure opens a fresh forward instead of handing out
+   * a dead one. Remote servers keep running. Used after the machine wakes,
+   * when ssh itself can take up to its keepalive window (45 s) to notice.
+   */
   readonly revalidateTunnels: () => Effect.Effect<void, never, SshEnvironmentEffectContext>;
   /**
    * Issues a short-lived `mcp-client` session on the remote environment so
@@ -2915,7 +2920,13 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ),
     );
 
-  /** Drops an unresponsive local forward without stopping its remote server. */
+  /**
+   * Whether an open local forward still reaches its remote server. One that
+   * does not answer within the check window is closed here; the caller opens
+   * a new one. A failed local forward is not authority to stop its remote
+   * server, so ownership is removed before closing and the scope finalizer
+   * stays local.
+   */
   const keepAnsweringTunnel = Effect.fn("ssh/tunnel.keepAnsweringTunnel")(function* (
     key: string,
     entry: SshTunnelEntry,
@@ -4394,20 +4405,11 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     );
   });
 
-  const attachedServerKind = Effect.fn("ssh/tunnel.attachedServerKind")(function* (
-    target: DesktopSshEnvironmentTarget,
-  ) {
-    const key = targetConnectionKey(resolvedTargets.get(targetConnectionKey(target)) ?? target);
-    const kind = tunnels.get(key)?.remoteServerKind ?? null;
-    if (kind !== null) return kind;
-    // A refused app server is skipped until the refusal ends, so the managed one serves meanwhile.
-    return (appServerRefusals.get(key) ?? 0) > (yield* Clock.currentTimeMillis) ? "managed" : null;
-  });
-
-  const activeEndpoint = makeActiveTunnelEndpoint({
+  const { attachedServerKind, activeEndpoint } = makeTunnelAttachmentQueries({
     isClosed: () => closed,
     resolvedTargets,
     tunnels,
+    appServerRefusals,
   });
 
   const { runRemoteScript, provisionedRuntimeExecutable, nativeId } = makeRemoteScripts({

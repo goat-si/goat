@@ -31,7 +31,7 @@ import { layerPenPhoneRoutes, layerPenRouteGate, layerPenSessionRoute } from "./
 import { PenMembershipWatch } from "./PenMembershipWatch.ts";
 import type { PlatformProbe } from "./penPlatformGate.ts";
 import * as PenPhoneRuntime from "./PenPhoneRuntime.ts";
-import { PenRegistrar, type PenRegistrationClient } from "./PenRegistrar.ts";
+import { PenRegistrar, PenRegistrationError, type PenRegistrationClient } from "./PenRegistrar.ts";
 import { MainHttpServer } from "./PenRuntime.ts";
 import * as PenSessions from "./PenSessions.ts";
 
@@ -164,6 +164,7 @@ export const phoneHarness = (options?: {
     let mainPort = 0;
     const seen: Array<string> = [];
     const stateChanges = yield* Queue.unbounded<void>();
+    const clientsChanges = yield* Queue.unbounded<void>();
     const pairResultArmed = yield* Queue.unbounded<void>();
     const published = yield* PubSub.sliding<PenMembershipView>({ capacity: 1, replay: 1 });
     let currentView: PenMembershipView = { kind: "unavailable", reason: "stale" };
@@ -184,6 +185,9 @@ export const phoneHarness = (options?: {
       readonly port: number;
       readonly key: Uint8Array;
       readonly lost: Deferred.Deferred<void>;
+      replaced: boolean;
+      failNextSetClients: boolean;
+      readonly markReplaced: () => Effect.Effect<void>;
       readonly clientSyncs: Array<{
         readonly gen: number;
         readonly clients: ReadonlyArray<PenRegistrationClient>;
@@ -206,6 +210,12 @@ export const phoneHarness = (options?: {
             port: input.port,
             key: input.key,
             lost,
+            replaced: false,
+            failNextSetClients: false,
+            markReplaced: () =>
+              Effect.sync(() => {
+                record.replaced = true;
+              }).pipe(Effect.andThen(Deferred.succeed(lost, undefined)), Effect.asVoid),
             clientSyncs: [],
             invites: [],
             cancelled: [],
@@ -214,9 +224,17 @@ export const phoneHarness = (options?: {
           return {
             id: "phonereg123",
             lost,
+            wasReplaced: () => record.replaced,
             setClients: (args) =>
-              Effect.sync(() => {
+              Effect.suspend(() => {
+                if (record.failNextSetClients) {
+                  record.failNextSetClients = false;
+                  return Effect.fail(
+                    new PenRegistrationError({ reason: "simulated sync failure" }),
+                  );
+                }
                 record.clientSyncs.push(args);
+                return Effect.void;
               }),
             setInvite: (args) =>
               Effect.sync(() => {
@@ -273,6 +291,7 @@ export const phoneHarness = (options?: {
           stateDir: TEST_STATE_DIR,
           probe: options?.probe ?? safeProbeFor(),
           onStateChanged: Queue.offer(stateChanges, undefined).pipe(Effect.asVoid),
+          onClientsChanged: Queue.offer(clientsChanges, undefined).pipe(Effect.asVoid),
           onPairResultArmed: Queue.offer(pairResultArmed, undefined).pipe(Effect.asVoid),
         });
       }),
@@ -339,6 +358,7 @@ export const phoneHarness = (options?: {
       seen,
       pushView,
       stateChanges,
+      clientsChanges,
       pairResultArmed,
       registrations,
     };

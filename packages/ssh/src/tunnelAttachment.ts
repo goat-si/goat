@@ -1,15 +1,33 @@
 import type { DesktopSshEnvironmentTarget } from "@goat/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { targetConnectionKey } from "./command.ts";
 import type { SshTunnelEntry } from "./tunnel.ts";
 
-/** In-memory active local forward check; never spawns ssh, acquires locks, or probes HTTP. */
-export const makeActiveTunnelEndpoint = (state: {
+/** In-memory active local forward and attachment queries; never spawns ssh or acquires locks. */
+export const makeTunnelAttachmentQueries = (state: {
   readonly isClosed: () => boolean;
   readonly resolvedTargets: ReadonlyMap<string, DesktopSshEnvironmentTarget>;
   readonly tunnels: ReadonlyMap<string, SshTunnelEntry>;
-}) =>
-  Effect.fn("ssh/tunnel.activeEndpoint")(function* (target: DesktopSshEnvironmentTarget) {
+  readonly appServerRefusals: ReadonlyMap<string, number>;
+}) => {
+  const attachedServerKind = Effect.fn("ssh/tunnel.attachedServerKind")(function* (
+    target: DesktopSshEnvironmentTarget,
+  ) {
+    const key = targetConnectionKey(
+      state.resolvedTargets.get(targetConnectionKey(target)) ?? target,
+    );
+    const kind = state.tunnels.get(key)?.remoteServerKind ?? null;
+    if (kind !== null) return kind;
+    // A refused app server is skipped until the refusal ends, so the managed one serves meanwhile.
+    return (state.appServerRefusals.get(key) ?? 0) > (yield* Clock.currentTimeMillis)
+      ? ("managed" as const)
+      : null;
+  });
+
+  const activeEndpoint = Effect.fn("ssh/tunnel.activeEndpoint")(function* (
+    target: DesktopSshEnvironmentTarget,
+  ) {
     if (state.isClosed()) return undefined;
     const key = targetConnectionKey(
       state.resolvedTargets.get(targetConnectionKey(target)) ?? target,
@@ -26,6 +44,9 @@ export const makeActiveTunnelEndpoint = (state: {
     if (!running || state.tunnels.get(key) !== entry) return undefined;
     return { httpBaseUrl: entry.httpBaseUrl, wsBaseUrl: entry.wsBaseUrl };
   });
+
+  return { attachedServerKind, activeEndpoint };
+};
 
 /**
  * How a status read publishes a live runtime. One this app does not own is served only with
