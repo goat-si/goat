@@ -89,9 +89,11 @@ impl AttachRefusal {
 /// false when that connection is gone (nothing queued).
 pub type RelaySink = Arc<dyn Fn(HostFrame, WriteGate) -> bool + Send + Sync>;
 
-/// Asked by the socket writer right before it writes a request frame: true (and from then on
-/// the request may have landed) only while the request is still pending on the same
-/// attachment and its deadline has not passed.
+/// Asked by the socket writer right before it writes a request frame. It admits the frame (and
+/// from then on the request may have landed) only while the request is still pending on the
+/// same attachment, its deadline has not passed and its tab is not known stale or closed; it
+/// then stamps the frame's budgetMs with the time left and returns the deadline, which bounds
+/// the write itself (the writer drops the connection rather than finish a write past it).
 pub struct WriteGate {
     state: Weak<Mutex<State>>,
     seq: u64,
@@ -105,24 +107,55 @@ impl std::fmt::Debug for WriteGate {
 }
 
 impl WriteGate {
-    pub fn admit(self) -> bool {
-        let Some(state) = self.state.upgrade() else {
-            return false;
+    pub fn admit(self, frame: &mut HostFrame) -> Option<Instant> {
+        let state = self.state.upgrade()?;
+        let mut guard = state.lock().unwrap();
+        let state = &mut *guard;
+        let (deadline, tab) = {
+            let pending = state
+                .current
+                .as_ref()
+                .filter(|a| a.seq == self.seq)?
+                .pending
+                .get(&self.id)?;
+            (pending.deadline, pending.tab.clone())
         };
-        let mut state = state.lock().unwrap();
-        let Some(pending) = state
-            .current
-            .as_mut()
-            .filter(|a| a.seq == self.seq)
-            .and_then(|a| a.pending.get_mut(&self.id))
-        else {
-            return false;
-        };
-        if Instant::now() >= pending.deadline {
-            return false;
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let current = state.current.as_mut()?;
+        // A tab that went stale or closed while this request waited in the queue is refused
+        // here, before anything is written.
+        if let Some(reason) = tab.as_ref().and_then(|t| tab_refusal(&state.tabs, t)) {
+            if let Some(pending) = current.pending.remove(&self.id) {
+                let _ = pending
+                    .answer
+                    .send(Answer::Outcome(ScreenTabOutcome::Refused {
+                        reason,
+                        receipt: None,
+                    }));
+            }
+            return None;
+        }
+        let pending = current.pending.get_mut(&self.id)?;
+        if let HostFrame::ScreenTabRequest {
+            budget_ms,
+            deadline_at_ms,
+            ..
+        } = frame
+        {
+            let left = deadline.saturating_duration_since(now);
+            *budget_ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
+            // The same moment on this machine's wall clock: a desktop that reads the frame late
+            // never gets a fresh budget (it refuses at the earlier of the two).
+            *deadline_at_ms = std::time::SystemTime::now()
+                .checked_add(left)
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
         }
         pending.written = true;
-        true
+        Some(deadline)
     }
 }
 
@@ -135,6 +168,11 @@ struct Pending {
     answer: oneshot::Sender<Answer>,
     deadline: Instant,
     written: bool,
+    /// The tab the request names (rechecked at write admission).
+    tab: Option<ScreenTabRef>,
+    /// The request id a receipt in the answer must name: this request's own id, or for a
+    /// receipt lookup the id it asks about.
+    receipt_for: String,
 }
 
 struct Attachment {
@@ -193,22 +231,32 @@ impl State {
         }
     }
 
-    /// A refusal the host can give before sending: an older generation than one already seen,
-    /// or a closed tab.
+    /// A refusal the host can give before sending (see [tab_refusal]).
     fn refusal(&self, tab: &ScreenTabRef) -> Option<ScreenTabRefusalReason> {
-        let (generation, closed) = self.tabs.get(&tab_key(tab))?;
-        if tab.generation < *generation {
-            Some(ScreenTabRefusalReason::StaleGeneration)
-        } else if tab.generation == *generation && *closed {
-            Some(ScreenTabRefusalReason::TabClosed)
-        } else {
-            None
-        }
+        tab_refusal(&self.tabs, tab)
+    }
+}
+
+/// An older generation than one already seen, or a closed tab: refused before sending.
+fn tab_refusal(
+    tabs: &HashMap<TabKey, (u64, bool)>,
+    tab: &ScreenTabRef,
+) -> Option<ScreenTabRefusalReason> {
+    let (generation, closed) = tabs.get(&tab_key(tab))?;
+    if tab.generation < *generation {
+        Some(ScreenTabRefusalReason::StaleGeneration)
+    } else if tab.generation == *generation && *closed {
+        Some(ScreenTabRefusalReason::TabClosed)
+    } else {
+        None
     }
 }
 
 pub struct TabRelay {
     credential: String,
+    /// Random per host start (16 hex, not secret): request ids name it, so a restarted host
+    /// never reuses an id the desktop's receipt ledger still holds (review r1 P1 on df50d014).
+    start: String,
     /// Off until the desktop side enforces each request's deadline (round 2 P1 on 05a7a2cd:
     /// a frame already on the socket can reach the desktop after the cell gave up). On only
     /// with GOAT2_SCREEN_RELAY=1.
@@ -285,10 +333,19 @@ impl TabRelay {
     pub fn with_credential(credential: String) -> Self {
         Self {
             credential,
+            start: {
+                use rand::RngCore;
+                format!("{:016x}", rand::rng().next_u64())
+            },
             enabled: true,
             environment: OnceLock::new(),
             state: Arc::default(),
         }
+    }
+
+    /// Whether this host serves the relay (host_status.screenRelay; the GOAT2_SCREEN_RELAY switch).
+    pub fn serves(&self) -> bool {
+        self.enabled
     }
 
     /// Turns attaching off (the switch, and its tests).
@@ -334,35 +391,28 @@ impl TabRelay {
     /// an older attachment is replaced (see [Attachment]'s drop). Returns this attachment's
     /// number, which the connection passes back with replies, events and its detach.
     pub fn attach(&self, epoch: ScreenRelayEpoch, sink: RelaySink) -> u64 {
-        let old = {
-            let mut state = self.state.lock().unwrap();
-            state.attach_count += 1;
-            let seq = state.attach_count;
-            let old = state.current.replace(Attachment {
-                seq,
-                epoch,
-                next_request: 0,
-                sink,
-                pending: HashMap::new(),
-            });
-            (old, seq)
-        };
-        let (old, seq) = old;
-        drop(old);
+        let mut state = self.state.lock().unwrap();
+        state.attach_count += 1;
+        let seq = state.attach_count;
+        // Settled under the lock (Attachment's drop): a deadline racing this replacement sees
+        // either the request still pending or its NotSent already sent.
+        drop(state.current.replace(Attachment {
+            seq,
+            epoch,
+            next_request: 0,
+            sink,
+            pending: HashMap::new(),
+        }));
         seq
     }
 
     /// The connection with this attachment closed.
     pub fn detach(&self, seq: u64) {
-        let old = {
-            let mut state = self.state.lock().unwrap();
-            if state.current.as_ref().is_some_and(|a| a.seq == seq) {
-                state.current.take()
-            } else {
-                None
-            }
-        };
-        drop(old);
+        let mut state = self.state.lock().unwrap();
+        if state.current.as_ref().is_some_and(|a| a.seq == seq) {
+            // Settled under the lock, like a replacement.
+            drop(state.current.take());
+        }
     }
 
     pub fn is_attached(&self) -> bool {
@@ -384,6 +434,7 @@ impl TabRelay {
         let Some(pending) = current.pending.remove(id.as_str()) else {
             return false;
         };
+
         // A receipt for another request id cannot vouch for this one: treat the answer as
         // unknown (possibly landed).
         let receipt = match &outcome {
@@ -392,7 +443,7 @@ impl TabRelay {
             }
             _ => None,
         };
-        let outcome = if receipt.is_some_and(|r| r.request_id != *id) {
+        let outcome = if receipt.is_some_and(|r| r.request_id.as_str() != pending.receipt_for) {
             ScreenTabOutcome::Unknown {
                 reason: goat2_contracts::screen_relay::ScreenTabUnknownReason::NotInLedger,
             }
@@ -467,8 +518,11 @@ impl TabPort for TabRelay {
         {
             return refused(ScreenTabRefusalReason::NotOwner);
         }
-        let closes = matches!(request, ScreenTabRequest::Close { .. });
-        let (answer, guard) = {
+        let receipt_for = match &request {
+            ScreenTabRequest::Receipt { request_id } => Some(request_id.as_str().to_owned()),
+            _ => None,
+        };
+        let (mut answer, guard) = {
             let mut state = self.state.lock().unwrap();
             // Checked under the lock that admits the send: an event that lands meanwhile is
             // seen either here or not at all before this request is queued.
@@ -486,8 +540,9 @@ impl TabPort for TabRelay {
             }
             current.next_request += 1;
             let Some(id) = ScreenRelayRequestId::new(format!(
-                "{}.host{}:{}",
+                "{}.host{}-{}:{}",
                 current.epoch.as_str(),
+                self.start,
                 current.seq,
                 current.next_request
             )) else {
@@ -500,6 +555,8 @@ impl TabPort for TabRelay {
                     answer: tx,
                     deadline,
                     written: false,
+                    tab: tab.clone(),
+                    receipt_for: receipt_for.unwrap_or_else(|| id.as_str().to_owned()),
                 },
             );
             let gate = WriteGate {
@@ -510,14 +567,16 @@ impl TabPort for TabRelay {
             let frame = HostFrame::ScreenTabRequest {
                 id: id.clone(),
                 thread_key,
+                // Stamped by the gate when the writer admits the frame.
+                budget_ms: 0,
+                deadline_at_ms: 0,
                 request,
             };
             if !(current.sink)(frame, gate) {
                 // The connection is gone before the frame was queued: nothing was sent.
                 current.pending.remove(id.as_str());
-                let gone = state.current.take();
-                drop(state);
-                drop(gone);
+                // Settled under the lock, like a replacement.
+                drop(state.current.take());
                 return TabSend::Unavailable;
             }
             let guard = PendingGuard {
@@ -527,22 +586,23 @@ impl TabPort for TabRelay {
             };
             (rx, guard)
         };
-        let outcome = match tokio::time::timeout_at(deadline, answer).await {
-            Ok(Ok(Answer::Outcome(outcome))) => outcome,
-            Ok(Ok(Answer::NotSent)) => return TabSend::NotSent,
-            // Replaced or closed after it was written.
-            Ok(Err(_)) => return TabSend::NoAnswer,
-            Err(_) => {
-                return match guard.take() {
-                    Some(false) => TabSend::NotSent,
-                    _ => TabSend::NoAnswer,
-                };
-            }
+        let settled: Result<Answer, ()> = match tokio::time::timeout_at(deadline, &mut answer).await
+        {
+            Ok(answered) => answered.map_err(|_| ()),
+            // Deadline: take the request off the attachment. If it was already gone, whoever
+            // removed it (a replacement, the gate, a reply) settled it under the same lock.
+            Err(_) => match guard.take() {
+                Some(false) => return TabSend::NotSent,
+                Some(true) => return TabSend::NoAnswer,
+                None => answer.try_recv().map_err(|_| ()),
+            },
         };
-        if let (Some(tab), true, ScreenTabOutcome::Ok { .. }) = (tab.as_ref(), closes, &outcome) {
-            self.state.lock().unwrap().learn(tab, true);
+        match settled {
+            Ok(Answer::Outcome(outcome)) => TabSend::Answered(outcome),
+            Ok(Answer::NotSent) => TabSend::NotSent,
+            // Replaced or closed after it was written.
+            Err(()) => TabSend::NoAnswer,
         }
-        TabSend::Answered(outcome)
     }
 }
 
@@ -575,14 +635,6 @@ pub(crate) mod fake {
             // The sink runs under the relay's lock, like the real connection's queue: the
             // "socket writer" is a task that passes the gate first, as ws does.
             let sink: RelaySink = Arc::new(move |frame, gate: WriteGate| {
-                let HostFrame::ScreenTabRequest {
-                    id,
-                    thread_key,
-                    request,
-                } = frame
-                else {
-                    return true;
-                };
                 let (log, answer, weak, seq) = (
                     log.clone(),
                     answer.clone(),
@@ -590,9 +642,24 @@ pub(crate) mod fake {
                     seq_for_sink.clone(),
                 );
                 tokio::spawn(async move {
-                    if !gate.admit() {
+                    let mut frame = frame;
+                    if gate.admit(&mut frame).is_none() {
                         return;
                     }
+                    let HostFrame::ScreenTabRequest {
+                        id,
+                        thread_key,
+                        request,
+                        budget_ms,
+                        deadline_at_ms,
+                    } = frame
+                    else {
+                        return;
+                    };
+                    assert!(
+                        budget_ms >= 1 && deadline_at_ms > 0,
+                        "the gate stamps the budget"
+                    );
                     log.lock().unwrap().push((
                         id.as_str().to_owned(),
                         thread_key.as_str().to_owned(),
@@ -681,15 +748,15 @@ mod tests {
         let cases = [
             (json!({"version":1}), Err(AttachRefusal::NotAuthorized)),
             (
-                json!({"version":1,"relayCredential":null}),
+                json!({"version":2,"relayCredential":null}),
                 Err(AttachRefusal::NotAuthorized),
             ),
             (
-                json!({"version":1,"relayCredential":"short"}),
+                json!({"version":2,"relayCredential":"short"}),
                 Err(AttachRefusal::NotAuthorized),
             ),
             (
-                json!({"version":1,"relayCredential":wrong}),
+                json!({"version":2,"relayCredential":wrong}),
                 Err(AttachRefusal::NotAuthorized),
             ),
             (
@@ -697,18 +764,18 @@ mod tests {
                 Err(AttachRefusal::NotAuthorized),
             ),
             (
-                json!({"version":2,"relayCredential":right}),
+                json!({"version":1,"relayCredential":right}),
                 Err(AttachRefusal::VersionUnsupported),
             ),
             (
-                json!({"version":"1","relayCredential":right}),
+                json!({"version":"2","relayCredential":right}),
                 Err(AttachRefusal::VersionUnsupported),
             ),
             (
                 json!({"relayCredential":right}),
                 Err(AttachRefusal::VersionUnsupported),
             ),
-            (json!({"version":1,"relayCredential":right}), Ok(())),
+            (json!({"version":2,"relayCredential":right}), Ok(())),
         ];
         for (frame, expected) in cases {
             assert_eq!(relay.check_attach(&frame), expected, "{frame}");
@@ -749,8 +816,14 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                (format!("{EPOCH}.host{}:1", desktop.seq), "env:t".to_owned()),
-                (format!("{EPOCH}.host{}:2", desktop.seq), "env:t".to_owned()),
+                (
+                    format!("{EPOCH}.host{}-{}:1", relay.start, desktop.seq),
+                    "env:t".to_owned()
+                ),
+                (
+                    format!("{EPOCH}.host{}-{}:2", relay.start, desktop.seq),
+                    "env:t".to_owned()
+                ),
             ]
         );
     }
@@ -778,7 +851,7 @@ mod tests {
             TabSend::Answered(_)
         ));
         assert_eq!(new.requests().len(), 1);
-        assert!(new.requests()[0].0.contains(&format!(".host{}:1", new.seq)));
+        assert!(new.requests()[0].0.contains(&format!("-{}:1", new.seq)));
         relay.detach(old.seq);
         assert!(
             relay.is_attached(),
@@ -857,11 +930,25 @@ mod tests {
             ),
             Some(ScreenTabRefusalReason::TabClosed)
         );
-        // A close the desktop confirmed is remembered the same way.
+        // Review r1 P2 (df50d014): a close receipt only says the renderer was asked; the tab
+        // counts as closed when the desktop's closed event says so, not before.
         let close = ScreenTabRequest::Close {
             tab_ref: tab("env:t", "b", 1),
         };
         assert!(relay.send(&thread, close, soon()).await.is_answered_ok());
+        assert!(
+            relay
+                .send(&thread, observe(tab("env:t", "b", 1)), soon())
+                .await
+                .is_answered_ok()
+        );
+        assert!(relay.event(
+            desktop.seq,
+            &key,
+            &tab("env:t", "b", 1),
+            &ScreenTabEventKind::State,
+            Some(&ScreenTabReset::Closed)
+        ));
         assert_eq!(
             refused(
                 relay
@@ -872,8 +959,8 @@ mod tests {
         );
         assert_eq!(
             desktop.requests().len(),
-            2,
-            "only the two allowed requests left"
+            3,
+            "only the allowed requests left"
         );
     }
 
@@ -906,13 +993,24 @@ mod tests {
     }
 
     /// A sink that queues frames but never writes them: its gates wait for the test.
-    fn holding(relay: &Arc<TabRelay>) -> (u64, Arc<Mutex<Vec<WriteGate>>>) {
-        let gates: Arc<Mutex<Vec<WriteGate>>> = Arc::default();
+    type Held = Arc<Mutex<Vec<(HostFrame, WriteGate)>>>;
+
+    /// What the socket writer does: pass the gate (stamping budgetMs); the deadline if admitted.
+    fn admit((mut frame, gate): (HostFrame, WriteGate)) -> Option<(Instant, u32)> {
+        let deadline = gate.admit(&mut frame)?;
+        let HostFrame::ScreenTabRequest { budget_ms, .. } = frame else {
+            unreachable!()
+        };
+        Some((deadline, budget_ms))
+    }
+
+    fn holding(relay: &Arc<TabRelay>) -> (u64, Held) {
+        let gates: Held = Arc::default();
         let held = gates.clone();
         let seq = relay.attach(
             ScreenRelayEpoch::new(EPOCH).unwrap(),
-            Arc::new(move |_, gate| {
-                held.lock().unwrap().push(gate);
+            Arc::new(move |frame, gate| {
+                held.lock().unwrap().push((frame, gate));
                 true
             }),
         );
@@ -931,7 +1029,7 @@ mod tests {
             TabSend::NotSent
         ));
         let gate = gates.lock().unwrap().pop().unwrap();
-        assert!(!gate.admit());
+        assert!(admit(gate).is_none());
     }
 
     /// A queued request whose attachment is replaced before it is written ends NotSent, and the
@@ -950,11 +1048,11 @@ mod tests {
             tokio::task::yield_now().await;
         }
         let second = gates.lock().unwrap().pop().unwrap();
-        assert!(second.admit());
+        assert!(admit(second).is_some());
         let _new = FakeDesktop::attach(&relay, |_| None);
         assert!(matches!(unwritten.await.unwrap(), TabSend::NotSent));
         assert!(matches!(written.await.unwrap(), TabSend::NoAnswer));
-        assert!(!gates.lock().unwrap().pop().unwrap().admit());
+        assert!(admit(gates.lock().unwrap().pop().unwrap()).is_none());
     }
 
     /// A stopped cell drops its wait: the request is taken off the attachment, so an unwritten
@@ -972,8 +1070,8 @@ mod tests {
         }
         waiting.abort();
         let _ = waiting.await;
-        assert!(!gates.lock().unwrap().pop().unwrap().admit());
-        let id = ScreenRelayRequestId::new(format!("{EPOCH}.host{seq}:1")).unwrap();
+        assert!(admit(gates.lock().unwrap().pop().unwrap()).is_none());
+        let id = ScreenRelayRequestId::new(format!("{EPOCH}.host{}-{seq}:1", relay.start)).unwrap();
         assert!(!relay.reply(seq, &id, ok()));
     }
 
@@ -1016,12 +1114,168 @@ mod tests {
     fn a_switched_off_relay_refuses_every_attach() {
         let relay = TabRelay::with_credential(new_credential()).disabled();
         let right = relay.credential_for_host_json().to_owned();
-        for frame in [json!({"version":1,"relayCredential":right}), json!({})] {
+        for frame in [json!({"version":2,"relayCredential":right}), json!({})] {
             assert_eq!(relay.check_attach(&frame), Err(AttachRefusal::Disabled));
         }
         assert!(!TabPort::enabled(&relay));
         assert_eq!(AttachRefusal::Disabled.reason(), "not_available");
     }
+
+    /// The writer stamps budgetMs with the time the cell has left when it admits the frame.
+    #[tokio::test]
+    async fn the_gate_stamps_the_time_left_into_the_frame() {
+        let relay = relay();
+        let (_, gates) = holding(&relay);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let waiting = {
+            let relay = relay.clone();
+            tokio::spawn(async move { relay.send(&ThreadId::new("t"), open(), deadline).await })
+        };
+        while gates.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let (admitted_until, budget) = admit(gates.lock().unwrap().pop().unwrap()).unwrap();
+        assert_eq!(admitted_until, deadline);
+        assert!((4_000..=5_000).contains(&budget), "{budget}");
+        waiting.abort();
+    }
+
+    /// Review r2 P2 (05a7a2cd): a page replaced while the request waited in the queue is refused
+    /// at write admission; nothing is written.
+    #[tokio::test]
+    async fn a_tab_gone_stale_while_queued_is_refused_before_writing() {
+        let relay = relay();
+        let (seq, gates) = holding(&relay);
+        let waiting = {
+            let relay = relay.clone();
+            tokio::spawn(async move {
+                let observe = ScreenTabRequest::Observe {
+                    tab_ref: tab("env:t", "a", 1),
+                    limits: None,
+                };
+                relay.send(&ThreadId::new("t"), observe, soon()).await
+            })
+        };
+        while gates.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        assert!(relay.event(
+            seq,
+            &key,
+            &tab("env:t", "a", 2),
+            &ScreenTabEventKind::State,
+            Some(&ScreenTabReset::GuestReplaced)
+        ));
+        assert!(admit(gates.lock().unwrap().pop().unwrap()).is_none());
+        assert!(matches!(
+            waiting.await.unwrap(),
+            TabSend::Answered(ScreenTabOutcome::Refused {
+                reason: ScreenTabRefusalReason::StaleGeneration,
+                ..
+            })
+        ));
+    }
+    /// Review r1 P1 (df50d014): two host starts never produce the same request id for one
+    /// desktop epoch, so a restarted host cannot get an earlier start's receipt back.
+    #[tokio::test]
+    async fn each_host_start_names_its_own_request_ids() {
+        let (first, second) = (relay(), relay());
+        let a = FakeDesktop::attach(&first, |_| Some(ok()));
+        let b = FakeDesktop::attach(&second, |_| Some(ok()));
+        first.send(&ThreadId::new("t"), open(), soon()).await;
+        second.send(&ThreadId::new("t"), open(), soon()).await;
+        let (id_a, id_b) = (a.requests()[0].0.clone(), b.requests()[0].0.clone());
+        assert_ne!(id_a, id_b);
+        assert!(
+            id_a.ends_with("-1:1") && id_b.ends_with("-1:1"),
+            "{id_a} {id_b}"
+        );
+        assert_ne!(first.start, second.start);
+    }
+
+    /// Review r1 P2 (df50d014): a receipt lookup's answer names the id it asked about and is
+    /// kept; a receipt naming any other id becomes unknown.
+    #[tokio::test]
+    async fn a_receipt_lookup_keeps_the_receipt_it_asked_for() {
+        use goat2_contracts::screen_relay::{ScreenTabReceipt, ScreenTabReceiptKind};
+        let asked = format!("{EPOCH}.host0123456789abcdef-1:7");
+        let answer = asked.clone();
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, move |_| {
+            Some(ScreenTabOutcome::Ok {
+                tab_ref: None,
+                value: None,
+                truncated: false,
+                receipt: Some(ScreenTabReceipt {
+                    kind: ScreenTabReceiptKind::Dispatched,
+                    request_id: ScreenRelayRequestId::new(answer.clone()).unwrap(),
+                }),
+            })
+        });
+        let lookup = ScreenTabRequest::Receipt {
+            request_id: ScreenRelayRequestId::new(asked).unwrap(),
+        };
+        assert!(
+            relay
+                .send(&ThreadId::new("t"), lookup, soon())
+                .await
+                .is_answered_ok()
+        );
+        // The same receipt on a navigate (whose own id differs) is not this request's.
+        assert!(matches!(
+            relay.send(&ThreadId::new("t"), open(), soon()).await,
+            TabSend::Answered(ScreenTabOutcome::Unknown { .. })
+        ));
+    }
+
+    /// The gate stamps the absolute deadline on this machine's clock beside the budget.
+    #[tokio::test]
+    async fn the_gate_stamps_the_absolute_deadline() {
+        let relay = relay();
+        let (_, gates) = holding(&relay);
+        let waiting = {
+            let relay = relay.clone();
+            tokio::spawn(async move {
+                relay
+                    .send(
+                        &ThreadId::new("t"),
+                        open(),
+                        Instant::now() + Duration::from_secs(5),
+                    )
+                    .await
+            })
+        };
+        while gates.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let (mut frame, gate) = gates.lock().unwrap().pop().unwrap();
+        let wall = |at: std::time::SystemTime| {
+            at.duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+        };
+        let before = wall(std::time::SystemTime::now());
+        gate.admit(&mut frame).unwrap();
+        let HostFrame::ScreenTabRequest {
+            deadline_at_ms,
+            budget_ms,
+            ..
+        } = frame
+        else {
+            unreachable!()
+        };
+        assert!(
+            deadline_at_ms >= before + u64::from(budget_ms) - 5,
+            "{deadline_at_ms} {before} {budget_ms}"
+        );
+        assert!(
+            deadline_at_ms <= before + 5_100,
+            "{deadline_at_ms} {before}"
+        );
+        waiting.abort();
+    }
+
     impl TabSend {
         fn is_answered_ok(&self) -> bool {
             matches!(self, TabSend::Answered(ScreenTabOutcome::Ok { .. }))

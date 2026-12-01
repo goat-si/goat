@@ -1,0 +1,385 @@
+// Tests for the desktop half of the tab relay (ScreenRelay.ts) with a fake socket, a fake automation port and a manual clock.
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import type { AgentTabRef, AutomationEvent, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
+import { createScreenRelay, eventFrame, serveRequest, type RelaySocket } from "./ScreenRelay.ts";
+
+const EPOCH = "0123456789abcdef0123456789abcdef";
+const CREDENTIAL = "C".repeat(43);
+const ID = `${EPOCH}.host0123456789abcdef-1:1`;
+const REF: AgentTabRef = { threadId: "env:t", tabId: "tab-1", generation: 1 };
+
+class FakeSocket implements RelaySocket {
+  sent: Array<Record<string, unknown>> = [];
+  closed = false;
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { readonly data: unknown }) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  readonly url: string;
+  constructor(url: string) {
+    this.url = url;
+  }
+  send(text: string): void {
+    this.sent.push(JSON.parse(text) as Record<string, unknown>);
+  }
+  close(): void {
+    this.closed = true;
+  }
+  receive(frame: Record<string, unknown>): void {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+}
+
+function fakePort(over: Partial<AutomationPort> = {}) {
+  const calls: Array<[string, unknown[]]> = [];
+  const listeners = new Set<(event: AutomationEvent) => void>();
+  let disposed = false;
+  const dispatched = (requestId: string): AutomationReceipt => ({ kind: "dispatched", requestId, ref: REF, at: 1 });
+  const port = {
+    version: 1,
+    threadId: "env:t",
+    epoch: EPOCH,
+    async openAgentTab(input: { requestId: string; url: string }) {
+      calls.push(["open", [input]]);
+      return REF;
+    },
+    async closeAgentTab(requestId: string, ref: AgentTabRef, options?: unknown) {
+      calls.push(["close", [requestId, ref, options]]);
+      return dispatched(requestId);
+    },
+    async navigate(requestId: string, ref: AgentTabRef, url: string, options?: unknown) {
+      calls.push(["navigate", [requestId, ref, url, options]]);
+      return dispatched(requestId);
+    },
+    async history(requestId: string, ref: AgentTabRef, direction: string, options?: unknown) {
+      calls.push(["history", [requestId, ref, direction, options]]);
+      return dispatched(requestId);
+    },
+    async observe(ref: AgentTabRef, options?: unknown) {
+      calls.push(["observe", [ref, options]]);
+      return { version: 1, ref, url: "http://x.test/", title: "X", elements: [], delivery: { private: true } };
+    },
+    async logs(ref: AgentTabRef, since: number) {
+      calls.push(["logs", [ref, since]]);
+      return { version: 1, ref, entries: [], next: since, truncated: false, dropped: 0, omitted: 0, delivery: {} };
+    },
+    receipt(requestId: string) {
+      calls.push(["receipt", [requestId]]);
+      return { kind: "unknown", requestId, reason: "not_in_ledger" } as AutomationReceipt;
+    },
+    subscribe(listener: (event: AutomationEvent) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispose() {
+      disposed = true;
+    },
+    ...over,
+  } as unknown as AutomationPort;
+  return { port, calls, emit: (event: AutomationEvent) => [...listeners].forEach((l) => l(event)), disposed: () => disposed, listeners };
+}
+
+function harness(port = fakePort()) {
+  let clock = 1_000;
+  /** How far this desktop's wall clock is from the host's (negative: behind). */
+  let wallOffset = 0;
+  let portsMade = 0;
+  const sockets: FakeSocket[] = [];
+  const timers: Array<{ run: () => void; ms: number; cancelled: boolean }> = [];
+  const logs: string[] = [];
+  const relay = createScreenRelay({
+    automation: {
+      epoch: EPOCH,
+      portFor: () => {
+        portsMade += 1;
+        return port.port;
+      },
+    },
+    connect: (url) => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+    machine: "mac",
+    log: (line) => logs.push(line),
+    now: () => clock + wallOffset,
+    monotonic: () => clock,
+    setTimer: (run, ms) => {
+      const timer = { run, ms, cancelled: false };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimer: (timer) => {
+      (timer as { cancelled: boolean }).cancelled = true;
+    },
+    retryMs: { min: 100, max: 1_000 },
+  });
+  const attach = () => {
+    relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "ui-token", credential: CREDENTIAL });
+    const socket = sockets.at(-1)!;
+    socket.onopen?.({});
+    socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });
+    const frame = socket.sent.at(-1)!;
+    socket.receive({ type: "command_result", reqId: frame["reqId"], ok: true });
+    return socket;
+  };
+  return { relay, sockets, timers, logs, port, attach, advance: (ms: number) => (clock += ms), now: () => clock, portsMade: () => portsMade, setWallOffset: (ms: number) => (wallOffset = ms) };
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("attaches with the credential, epoch and version over the UI token, and answers pings", () => {
+  const h = harness();
+  h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "ui-token", credential: CREDENTIAL });
+  const socket = h.sockets[0]!;
+  assert.equal(new URL(socket.url).searchParams.get("token"), "ui-token");
+  socket.onopen?.({});
+  assert.deepEqual(socket.sent[0], { type: "subscribe_host_status", subId: "screen-relay-status" }, "the credential waits for the host's capability");
+  socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });
+  const attach = socket.sent[1]!;
+  assert.deepEqual(
+    { ...attach, reqId: undefined },
+    { type: "desktop_screen_attach", reqId: undefined, version: 2, epoch: EPOCH, relayCredential: CREDENTIAL, machine: "mac" },
+  );
+  assert.equal(h.relay.attached, false);
+  socket.receive({ type: "command_result", reqId: attach["reqId"], ok: true });
+  assert.equal(h.relay.attached, true);
+  socket.receive({ type: "ping", at: "x" });
+  assert.equal(socket.sent.at(-1)!["type"], "pong");
+  assert.ok(h.logs.every((line) => !line.includes(CREDENTIAL)));
+});
+
+test("each op reaches the port with the host's request id, and replies map its answer", async () => {
+  const h = harness();
+  const socket = h.attach();
+  const request = (op: Record<string, unknown>, id = ID) =>
+    socket.receive({ type: "screen_tab_request", id, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: op });
+  request({ op: "open", url: "http://localhost:3000" });
+  request({ op: "navigate", tabRef: REF, url: "http://localhost:3000/b" }, `${EPOCH}.host0123456789abcdef-1:2`);
+  request({ op: "history", tabRef: REF, direction: "back" }, `${EPOCH}.host0123456789abcdef-1:3`);
+  request({ op: "observe", tabRef: REF, limits: { elements: 10 } }, `${EPOCH}.host0123456789abcdef-1:4`);
+  request({ op: "logs", tabRef: REF, since: 3 }, `${EPOCH}.host0123456789abcdef-1:5`);
+  request({ op: "close", tabRef: REF }, `${EPOCH}.host0123456789abcdef-1:6`);
+  request({ op: "receipt", requestId: ID }, `${EPOCH}.host0123456789abcdef-1:7`);
+  request({ op: "teleport" }, `${EPOCH}.host0123456789abcdef-1:8`);
+  await settle();
+  const replies = Object.fromEntries(socket.sent.filter((f) => f["type"] === "screen_tab_reply").map((f) => [f["id"], f["outcome"]]));
+  assert.deepEqual(replies[ID], { kind: "ok", tabRef: REF });
+  assert.deepEqual(replies[`${EPOCH}.host0123456789abcdef-1:2`], { kind: "ok", receipt: { kind: "dispatched", requestId: `${EPOCH}.host0123456789abcdef-1:2` } });
+  assert.deepEqual((replies[`${EPOCH}.host0123456789abcdef-1:4`] as { value: Record<string, unknown> }).value["delivery"], undefined, "delivery stays on the desktop");
+  assert.equal((replies[`${EPOCH}.host0123456789abcdef-1:5`] as { value: { next: number } }).value.next, 3);
+  assert.deepEqual(replies[`${EPOCH}.host0123456789abcdef-1:7`], { kind: "unknown", reason: "not_in_ledger" });
+  assert.deepEqual(replies[`${EPOCH}.host0123456789abcdef-1:8`], { kind: "refused", reason: "unsupported_op" });
+  const calls = h.port.calls.map(([name, args]) => [name, name === "open" ? (args[0] as { requestId: string }).requestId : args[0]]);
+  assert.deepEqual(calls.slice(0, 3), [
+    ["open", ID],
+    ["navigate", `${EPOCH}.host0123456789abcdef-1:2`],
+    ["history", `${EPOCH}.host0123456789abcdef-1:3`],
+  ]);
+  assert.deepEqual(h.port.calls.find(([name]) => name === "observe")![1][1], { limits: { maxElements: 10 } });
+});
+
+test("a request past its budget is refused expired and never reaches the port", async () => {
+  const port = fakePort();
+  let clock = 0;
+  const outcome = await serveRequest(port.port, ID, { op: "navigate", tabRef: REF, url: "http://x.test" }, 100, () => (clock += 150));
+  assert.deepEqual(outcome, { kind: "refused", reason: "expired" });
+  const zero = await serveRequest(port.port, ID, { op: "open", url: "http://x.test" }, 0, () => 0);
+  assert.deepEqual(zero, { kind: "refused", reason: "expired" });
+  assert.equal(port.calls.length, 0);
+  // Through the relay: budgetMs 0 is expired too.
+  const h = harness();
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 0, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" });
+  assert.equal(h.port.calls.length, 0);
+});
+
+test("a throw after dispatch is unknown for effects and refused for reads", async () => {
+  const boom = async () => {
+    throw new Error("gone");
+  };
+  const port = fakePort({ navigate: boom, observe: boom } as Partial<AutomationPort>);
+  const effect = await serveRequest(port.port, ID, { op: "navigate", tabRef: REF, url: "http://x.test" }, 10_000, () => 0);
+  assert.deepEqual(effect, { kind: "unknown", reason: "lost_channel" });
+  const read = await serveRequest(port.port, ID, { op: "observe", tabRef: REF }, 10_000, () => 0);
+  assert.deepEqual(read, { kind: "refused", reason: "unavailable" });
+});
+
+test("state and lease_lost events go to the host only while attached; overflow and cdp stay", () => {
+  const h = harness();
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  const state: AutomationEvent = {
+    kind: "state",
+    ref: REF,
+    surfaceGeneration: 2,
+    controller: "agent",
+    nav: { phase: "loaded", canGoBack: true, canGoForward: false },
+    reset: "navigated",
+  };
+  h.port.emit(state);
+  h.port.emit({ kind: "overflow", dropped: 3 });
+  h.port.emit({ kind: "lease_lost", ref: REF, leaseId: "l", reason: "tab_closed" });
+  const events = socket.sent.filter((f) => f["type"] === "screen_tab_event");
+  assert.deepEqual(events, [
+    { type: "screen_tab_event", threadKey: "env:t", tabRef: REF, kind: "state", controller: "agent", reset: "navigated", navPhase: "loaded", canGoBack: true, canGoForward: false, surfaceGeneration: 2 },
+    { type: "screen_tab_event", threadKey: "env:t", tabRef: REF, kind: "lease_lost" },
+  ]);
+  assert.equal(eventFrame("env:t", { kind: "overflow", dropped: 1 }), null);
+});
+
+test("a lost connection disposes its ports and reconnects with backoff", () => {
+  const h = harness();
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  assert.equal(h.port.listeners.size, 1);
+  socket.onclose?.({});
+  assert.equal(h.relay.attached, false);
+  assert.equal(h.port.disposed(), true);
+  assert.equal(h.port.listeners.size, 0);
+  assert.equal(h.timers.at(-1)!.ms, 100);
+  h.timers.at(-1)!.run();
+  assert.equal(h.sockets.length, 2);
+  h.sockets[1]!.onclose?.({});
+  assert.equal(h.timers.at(-1)!.ms, 200, "backoff doubles");
+});
+
+test("a refused attach waits for the next host start: no retry loop, one log line", () => {
+  const h = harness();
+  const target = { wsUrl: "ws://127.0.0.1:3873/ws", token: "t", credential: CREDENTIAL };
+  h.relay.update(target);
+  h.sockets[0]!.onopen?.({});
+  h.sockets[0]!.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });
+  h.sockets[0]!.receive({ type: "command_result", reqId: h.sockets[0]!.sent[1]!["reqId"], ok: false, error: { reason: "not_available" } });
+  assert.equal(h.sockets[0]!.closed, true);
+  assert.equal(h.timers.filter((t) => !t.cancelled).length, 0, "the relay switched off on the host: no retry timer");
+  for (let i = 0; i < 3; i += 1) h.relay.update(target);
+  assert.equal(h.sockets.length, 1, "the same host start is not asked again");
+  assert.deepEqual(h.logs, ["screen relay: the host refused the attach (not_available); waiting for the next host start"]);
+  h.relay.update({ ...target, token: "t2", credential: "D".repeat(43) });
+  assert.equal(h.sockets.length, 2, "a new host start attaches again");
+  h.sockets[1]!.onopen?.({});
+  h.sockets[1]!.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });
+  h.sockets[1]!.receive({ type: "command_result", reqId: h.sockets[1]!.sent[1]!["reqId"], ok: false, error: { reason: "<script>evil" } });
+  assert.equal(h.logs.at(-1), "screen relay: the host refused the attach (refused); waiting for the next host start");
+});
+
+test("a frame read after the host's absolute deadline is expired even with budget left, and the id stays expired", async () => {
+  const h = harness();
+  const socket = h.attach();
+  const late = { type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() - 1, request: { op: "navigate", tabRef: REF, url: "http://x.test" } };
+  socket.receive(late);
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" });
+  socket.receive({ ...late, deadlineAtMs: h.now() + 5_000 });
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" }, "a replay with a fresh budget stays expired");
+  socket.receive({ ...late, deadlineAtMs: undefined });
+  await settle();
+  assert.equal(h.port.calls.length, 0, "nothing reached the port");
+});
+
+test("navigate and history carry the deadline down to the port", async () => {
+  const h = harness();
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 2_000, deadlineAtMs: 3_000, request: { op: "navigate", tabRef: REF, url: "http://x.test" } });
+  socket.receive({ type: "screen_tab_request", id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() + 1_000, request: { op: "history", tabRef: REF, direction: "back" } });
+  await settle();
+  assert.deepEqual(h.port.calls.find(([name]) => name === "navigate")![1][3], { deadlineAt: h.now() + 2_000 }, "arrival + budget when that is earlier");
+  assert.deepEqual(h.port.calls.find(([name]) => name === "history")![1][3], { deadlineAt: h.now() + 1_000 }, "the host's deadline when that is earlier");
+});
+
+test("an overflowed subscription is replaced by a fresh port on the next request", async () => {
+  const h = harness();
+  const socket = h.attach();
+  const observe = (n: number) =>
+    socket.receive({ type: "screen_tab_request", id: `${EPOCH}.host0123456789abcdef-1:${n}`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  observe(1);
+  assert.equal(h.portsMade(), 1);
+  h.port.emit({ kind: "overflow", dropped: 2 });
+  await settle();
+  assert.equal(h.port.disposed(), true);
+  assert.equal(socket.sent.filter((f) => f["type"] === "screen_tab_event").length, 0, "the overflow notice stays on the desktop");
+  observe(2);
+  assert.equal(h.portsMade(), 2, "the next request subscribes afresh");
+});
+
+test("no capability, no credential: a host without host_status.screenRelay never gets the attach", () => {
+  const h = harness();
+  h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "t", credential: CREDENTIAL });
+  const socket = h.sockets[0]!;
+  socket.onopen?.({});
+  socket.receive({ type: "host_status", subId: "screen-relay-status", keepAwakeWhileAgentsWork: true });
+  assert.ok(socket.sent.every((f) => f["type"] !== "desktop_screen_attach"));
+  assert.equal(socket.closed, true);
+  assert.deepEqual(h.logs, ["screen relay: this host does not serve the screen relay; waiting for the next host start"]);
+  h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "t", credential: CREDENTIAL });
+  assert.equal(h.sockets.length, 1, "not asked again until the next host start");
+});
+
+test("a desktop clock behind the host's fails closed; the deadline runs on the monotonic clock from arrival", async () => {
+  const h = harness();
+  const socket = h.attach();
+  const frame = (id: string, at: number) => ({ type: "screen_tab_request", id, threadKey: "env:t", budgetMs: 1_000, deadlineAtMs: at, request: { op: "navigate", tabRef: REF, url: "http://x.test" } });
+  // This wall clock 10 s behind the host's: the host's deadline looks 11 s away with a 1 s budget.
+  h.setWallOffset(-10_000);
+  socket.receive(frame(ID, 1_000 + 1_000));
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" });
+  assert.equal(h.port.calls.length, 0);
+  // Clocks agree: the port gets arrival (monotonic) + the budget, whatever the wall clock does afterwards.
+  h.setWallOffset(0);
+  const second = `${EPOCH}.host0123456789abcdef-1:2`;
+  socket.receive(frame(second, h.now() + 1_000));
+  h.setWallOffset(-60_000);
+  await settle();
+  assert.deepEqual(h.port.calls.find(([name]) => name === "navigate")![1][3], { deadlineAt: h.now() + 1_000 });
+});
+
+test("expired ids stay expired after the remembered set is trimmed (a floor per host start)", async () => {
+  const h = harness();
+  const socket = h.attach();
+  const idOf = (n: number) => `${EPOCH}.host0123456789abcdef-1:${n}`;
+  for (let n = 1; n <= 4_097; n += 1)
+    socket.receive({ type: "screen_tab_request", id: idOf(n), threadKey: "env:t", budgetMs: 0, deadlineAtMs: 0, request: { op: "open", url: "http://x.test" } });
+  await settle();
+  const replay = (id: string) => socket.receive({ type: "screen_tab_request", id, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: h.now() + 5_000, request: { op: "open", url: "http://x.test" } });
+  replay(idOf(1));
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" }, "the trimmed id is below the floor");
+  assert.equal(h.port.calls.length, 0);
+  replay(idOf(5_000));
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "ok", tabRef: REF }, "a new id above the floor is served");
+  replay("not-an-id");
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "expired" }, "an unreadable id fails closed");
+});
+
+test("open and close carry the deadline down to the port", async () => {
+  const h = harness();
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
+  socket.receive({ type: "screen_tab_request", id: `${EPOCH}.host0123456789abcdef-1:2`, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "close", tabRef: REF } });
+  await settle();
+  assert.equal((h.port.calls.find(([name]) => name === "open")![1][0] as { deadlineAt?: number }).deadlineAt, 6_000);
+  assert.deepEqual(h.port.calls.find(([name]) => name === "close")![1][2], { deadlineAt: 6_000 });
+});
+
+test("requests before the attach is confirmed are refused, and stop closes everything", async () => {
+  const h = harness();
+  h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "t", credential: CREDENTIAL });
+  const socket = h.sockets[0]!;
+  socket.onopen?.({});
+  socket.receive({ type: "screen_tab_request", id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "open", url: "http://x.test" } });
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)!["outcome"], { kind: "refused", reason: "not_authorized" });
+  assert.equal(h.port.calls.length, 0);
+  h.relay.stop();
+  assert.equal(socket.closed, true);
+  h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "x", credential: CREDENTIAL });
+  assert.equal(h.sockets.length, 1, "nothing reconnects after stop");
+});

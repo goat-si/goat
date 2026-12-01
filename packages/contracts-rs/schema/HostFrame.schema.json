@@ -7538,9 +7538,9 @@
       "type": "object"
     },
     "ScreenRelayRequestId": {
-      "description": "\"<32 lowercase hex epoch>.host<attachSeq>:<seq>\": the epoch is the desktop automation\nport's (a new desktop process starts a new namespace), the client is this attachment.",
+      "description": "\"<32 lowercase hex epoch>.host<16 hex start>-<attachSeq>:<seq>\": the epoch is the desktop\nautomation port's (a new desktop process starts a new namespace); the client names this\nhost start (random per start, not secret) and attachment, so a restarted host never reuses\nan id the desktop's ledger still holds. seq has at most 15 digits (P3-B's port\nREQUEST_ID_PATTERN).",
       "maxLength": 128,
-      "pattern": "^[0-9a-f]{32}\\.host[0-9]{1,20}:[0-9]{1,20}$",
+      "pattern": "^[0-9a-f]{32}\\.host[0-9a-f]{16}-[0-9]{1,20}:[0-9]{1,15}$",
       "type": "string"
     },
     "ScreenRelayTabId": {
@@ -12179,6 +12179,10 @@
         "pressure": {
           "$ref": "#/$defs/HostPressure"
         },
+        "screenRelay": {
+          "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on and relay protocol 2). The desktop attaches only when this is true. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
         "subId": {
           "type": "string"
         },
@@ -13237,8 +13241,20 @@
       "type": "object"
     },
     {
-      "description": "Ask the attached desktop relay to act on a thread's tabs (P3-S; see\n[crate::screen_relay]). Sent only to the connection that attached with the relay\ncredential. Live only: never logged, never in replay or resync. threadKey comes from the\nscreen cell's run, never from cell input.",
+      "description": "Ask the attached desktop relay to act on a thread's tabs (P3-S; see\n[crate::screen_relay]). Sent only to the connection that attached with the relay\ncredential. Live only: never logged, never in replay or resync. threadKey comes from the\nscreen cell's run, never from cell input. budgetMs is the time the cell had left when the\nhost wrote the frame and deadlineAtMs that moment in Unix ms of the host's clock: the\ndesktop refuses (expired, nothing sent) a request it cannot start before the earlier of\nits arrival plus budgetMs and deadlineAtMs, checked again right before the browser acts,\nso a frame read late never gets a fresh budget and nothing lands after the cell gave up\n(a skewed remote clock can only shorten it).",
       "properties": {
+        "budgetMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deadlineAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "id": {
           "$ref": "#/$defs/ScreenRelayRequestId"
         },
@@ -13257,6 +13273,8 @@
         "type",
         "id",
         "threadKey",
+        "budgetMs",
+        "deadlineAtMs",
         "request"
       ],
       "type": "object"

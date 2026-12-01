@@ -766,7 +766,7 @@ export const client_frame__desktop_screen_attach = {
   "relayCredential": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   "reqId": "r1",
   "type": "desktop_screen_attach",
-  "version": 1
+  "version": 2
 } satisfies ClientFrame;
 
 export const client_frame__edit_queued = {
@@ -1219,12 +1219,12 @@ export const client_frame__screen_tab_event = {
 } satisfies ClientFrame;
 
 export const client_frame__screen_tab_reply = {
-  "id": "0123456789abcdef0123456789abcdef.host1:7",
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "outcome": {
     "kind": "ok",
     "receipt": {
       "kind": "dispatched",
-      "requestId": "0123456789abcdef0123456789abcdef.host1:7"
+      "requestId": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7"
     },
     "tabRef": {
       "generation": 3,
@@ -3354,6 +3354,39 @@ export const host_frame__host_status_keep_awake = {
   "type": "host_status"
 } satisfies HostFrame;
 
+export const host_frame__host_status_screen_relay = {
+  "admission": {
+    "maxRuns": null,
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ]
+  },
+  "disk": {
+    "availableBytes": 100,
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "totalBytes": 200
+  },
+  "pressure": {
+    "eventLoopDelayMs": null,
+    "level": "elevated",
+    "loadPerCore": 1.5,
+    "reasons": [
+      {
+        "level": "elevated",
+        "message": "CPU busy",
+        "signal": "cpu"
+      }
+    ],
+    "since": "2026-11-29T00:00:00Z"
+  },
+  "screenRelay": true,
+  "subId": "status",
+  "type": "host_status"
+} satisfies HostFrame;
+
 export const host_frame__host_status_with_phones = {
   "admission": {
     "maxRuns": null,
@@ -4003,7 +4036,9 @@ export const host_frame__providers_handoff = {
 } satisfies HostFrame;
 
 export const host_frame__screen_tab_request = {
-  "id": "0123456789abcdef0123456789abcdef.host1:7",
+  "budgetMs": 5000,
+  "deadlineAtMs": 1800000000000,
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "request": {
     "limits": {
       "elements": 200

@@ -1118,9 +1118,9 @@
       "type": "string"
     },
     "ScreenRelayRequestId": {
-      "description": "\"<32 lowercase hex epoch>.host<attachSeq>:<seq>\": the epoch is the desktop automation\nport's (a new desktop process starts a new namespace), the client is this attachment.",
+      "description": "\"<32 lowercase hex epoch>.host<16 hex start>-<attachSeq>:<seq>\": the epoch is the desktop\nautomation port's (a new desktop process starts a new namespace); the client names this\nhost start (random per start, not secret) and attachment, so a restarted host never reuses\nan id the desktop's ledger still holds. seq has at most 15 digits (P3-B's port\nREQUEST_ID_PATTERN).",
       "maxLength": 128,
-      "pattern": "^[0-9a-f]{32}\\.host[0-9]{1,20}:[0-9]{1,20}$",
+      "pattern": "^[0-9a-f]{32}\\.host[0-9a-f]{16}-[0-9]{1,20}:[0-9]{1,15}$",
       "type": "string"
     },
     "ScreenRelayTabId": {
@@ -1263,6 +1263,11 @@
     "ScreenTabOutcomeOther": {
       "additionalProperties": true,
       "description": "An unrecognised outcome kind and its uninterpreted fields.",
+      "not": {
+        "required": [
+          "nothingSent"
+        ]
+      },
       "properties": {
         "kind": {
           "maxLength": 64,
@@ -1361,7 +1366,8 @@
             "disconnected",
             "unsupported_op",
             "version_unsupported",
-            "not_authorized"
+            "not_authorized",
+            "expired"
           ],
           "type": "string"
         },
@@ -5996,7 +6002,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Contains secrets: never log or persist this frame, including goat.jsonl and tracing.\nElectron main attaches as this host's desktop screen relay (P3-S; see\n[crate::screen_relay]). Live only. relayCredential is the separate credential the host\nminted and wrote only to host.json. The host answers with a command_result for reqId:\nok, or an error whose reason is not_authorized (no or wrong credential, including a\nconnection that only holds the UI token) or version_unsupported (version other than 1;\nany number is read so the host can say so; a client writes exactly 1). The frame is\nnever echoed and never kept in the idempotency cache. One attachment per host: a newer\none replaces the older, whose in-flight requests end unknown lost_channel.",
+      "description": "Contains secrets: never log or persist this frame, including goat.jsonl and tracing.\nElectron main attaches as this host's desktop screen relay (P3-S; see\n[crate::screen_relay]). Live only. relayCredential is the separate credential the host\nminted and wrote only to host.json. The host answers with a command_result for reqId:\nok, or an error whose reason is not_authorized (no or wrong credential, including a\nconnection that only holds the UI token) or version_unsupported (version other than 2;\nany number is read so the host can say so; a client writes exactly 2). The frame is\nnever echoed and never kept in the idempotency cache. One attachment per host: a newer\none replaces the older, whose in-flight requests end unknown lost_channel.",
       "properties": {
         "epoch": {
           "$ref": "#/$defs/ScreenRelayEpoch"

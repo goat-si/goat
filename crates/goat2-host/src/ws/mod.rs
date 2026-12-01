@@ -263,9 +263,13 @@ enum Body {
         tail: String,
     },
     /// A desktop relay request (P3-S): written only if its gate admits it right before the
-    /// write (still pending on this attachment, deadline not passed); otherwise dropped unsent.
+    /// write (still pending on this attachment, deadline not passed, tab not known stale), which
+    /// stamps its budgetMs; the write itself is bounded by the request's deadline. Otherwise
+    /// dropped unsent.
     Relay {
-        text: String,
+        frame: Box<HostFrame>,
+        /// Its serialized size when queued (queue accounting).
+        len: usize,
         gate: crate::screen::relay::WriteGate,
     },
 }
@@ -281,7 +285,7 @@ impl Outgoing {
         match &self.body {
             Body::Text(text) => text.len(),
             Body::Inbox { head, items, tail } => head.len() + items.len() + tail.len(),
-            Body::Relay { text, .. } => text.len(),
+            Body::Relay { len, .. } => *len,
         }
     }
     fn is(&self, marker: &str) -> bool {
@@ -295,7 +299,7 @@ impl Outgoing {
     fn into_text(self) -> String {
         match self.body {
             Body::Text(text) => text,
-            Body::Relay { text, .. } => text,
+            Body::Relay { frame, .. } => serde_json::to_string(&frame).unwrap_or_default(),
             Body::Inbox { head, items, tail } => {
                 let mut text = String::with_capacity(head.len() + items.len() + tail.len());
                 text.push_str(&head);
@@ -836,10 +840,25 @@ async fn connection(socket: WebSocket, app: App) {
                 // An ended subscription's frame is not written; the client never asked for it.
                 if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } let text = match out.body {
                     // A relay request whose gate refuses is dropped unsent (its cell already ended it).
-                    Body::Relay { text, gate } => { if !gate.admit() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } text }
-                    body => Outgoing { body, live: None }.into_text(),
+                    Body::Relay { mut frame, gate, .. } => {
+                        let admitted = gate.admit(&mut frame).and_then(|deadline| serde_json::to_string(&frame).ok().map(|text| (text, deadline)));
+                        match admitted { Some((text, deadline)) => (text, Some(deadline)), None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } }
+                    }
+                    body => (Outgoing { body, live: None }.into_text(), None),
                 };
-                let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
+                let (text, relay_deadline) = text;
+                // A relay request's write ends by its deadline: one still unwritten then drops the
+                // connection rather than reach the desktop after the cell gave up.
+                let sent = match relay_deadline {
+                    // Expiry wins every poll (biased): a write that becomes ready after the
+                    // deadline is abandoned with the connection, never completed late.
+                    Some(deadline) => tokio::select! { biased;
+                        _ = tokio::time::sleep_until(deadline) => Err(()),
+                        sent = sink.send(Message::Text(text.into())) => sent.map_err(|_| ()),
+                    },
+                    None => sink.send(Message::Text(text.into())).await.map_err(|_| ()),
+                };
+                tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
             Some((value, live)) = terminal_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
@@ -912,7 +931,7 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
             ),
             crate::screen::relay::AttachRefusal::VersionUnsupported => (
                 goat2_contracts::AgentSurfaceErrorCode::FailedPrecondition,
-                "this host speaks screen relay version 1 only",
+                "this host speaks screen relay version 2 only",
             ),
         };
         refuse(code, refusal.reason(), message);
@@ -945,7 +964,12 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
         enqueue(
             &sink_tx,
             Outgoing {
-                body: Body::Relay { text, gate },
+                // budgetMs is stamped at write time (up to 10 digits).
+                body: Body::Relay {
+                    frame: Box::new(frame),
+                    len: text.len() + 10,
+                    gate,
+                },
                 live: None,
             },
         );
@@ -954,8 +978,10 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
     if let Some(old) = relay_seq.take() {
         relay.detach(old);
     }
-    *relay_seq = Some(relay.attach(epoch, sink));
+    // The answer is queued before the attachment is published, so the desktop always reads it
+    // before any request (review r1 P2 on df50d014).
     send(tx, HostFrame::command_ok(req_id, Default::default()));
+    *relay_seq = Some(relay.attach(epoch, sink));
 }
 
 /// subscribe_settings: the whole settings at once and after every change (structure/71 I-2).
@@ -1574,6 +1600,8 @@ async fn host_status(
                     ),
                     // C5-38: where the host answers computer_use_permissions (crate::cua::status).
                     computer_use_permissions: host.serves_computer_use_permissions(),
+                    // P3-S: the desktop attaches only when this host serves the relay (the switch).
+                    screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
                 },
             );
             last = Some(value);
@@ -10017,11 +10045,11 @@ mod tests {
         }
         let mut ws = connect(&url).await;
         for (req, version, sent, reason) in [
-            ("a1", json!(1), None, "not_authorized"),
+            ("a1", json!(2), None, "not_authorized"),
             ("a2", json!(7), Some(wrong.as_str()), "not_authorized"),
             (
                 "a3",
-                json!(2),
+                json!(1),
                 Some(credential.as_str()),
                 "version_unsupported",
             ),
@@ -10035,7 +10063,7 @@ mod tests {
             );
         }
         assert!(!host.screen_relay.is_attached());
-        let result = answer(&mut ws, attach("a4", json!(1), Some(&credential))).await;
+        let result = answer(&mut ws, attach("a4", json!(2), Some(&credential))).await;
         assert_eq!(result["ok"], true, "{result}");
         assert!(!result.to_string().contains(&credential));
 
@@ -10065,7 +10093,7 @@ mod tests {
         let pending =
             tokio::spawn(async move { relay.send(&ThreadId::from("t"), open(), deadline()).await });
         read_until(&mut ws, |f| f["type"] == "screen_tab_request").await;
-        let result = answer(&mut other, attach("b1", json!(1), Some(&credential))).await;
+        let result = answer(&mut other, attach("b1", json!(2), Some(&credential))).await;
         assert_eq!(result["ok"], true, "{result}");
         assert!(matches!(pending.await.unwrap(), TabSend::NoAnswer));
         drop(ws);
@@ -10083,5 +10111,60 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// Review r2 P1 (05a7a2cd): a relay request whose write is still stuck at its deadline (the
+    /// desktop stopped reading) never completes late: the host drops the connection, and every
+    /// request ends without an answer or unsent (none answered).
+    #[tokio::test]
+    async fn a_relay_write_stuck_past_its_deadline_drops_the_connection() {
+        use crate::screen::relay::{TabPort, TabSend};
+        use goat2_contracts::screen_relay::{ScreenRelayUrl, ScreenTabRequest};
+        let (_dir, host, url) = setup().await;
+        host.screen_relay.set_environment("env".into());
+        let credential = host.screen_relay.credential_for_host_json().to_owned();
+        let mut ws = connect_slow_reader(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"desktop_screen_attach","reqId":"a","version":2,
+            "epoch":"0123456789abcdef0123456789abcdef","relayCredential":credential}),
+        )
+        .await;
+        let attached = read_until(&mut ws, |f| f["type"] == "command_result").await;
+        assert_eq!(attached["ok"], true, "{attached}");
+        // From here the desktop reads nothing: ~16 MB of requests fill every buffer on the way.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+        let long = format!("http://x.test/{}", "a".repeat(7_900));
+        let sends: Vec<_> = (0..2_000)
+            .map(|_| {
+                let relay = host.screen_relay.clone();
+                let url = ScreenRelayUrl::new(long.clone()).unwrap();
+                tokio::spawn(async move {
+                    relay
+                        .send(
+                            &ThreadId::from("t"),
+                            ScreenTabRequest::Open { url },
+                            deadline,
+                        )
+                        .await
+                })
+            })
+            .collect();
+        for send in sends {
+            let ended = send.await.unwrap();
+            assert!(
+                matches!(ended, TabSend::NoAnswer | TabSend::NotSent),
+                "{ended:?}"
+            );
+        }
+        let gone_by = tokio::time::Instant::now() + Duration::from_secs(5);
+        while host.screen_relay.is_attached() {
+            assert!(
+                tokio::time::Instant::now() < gone_by,
+                "the host drops a connection whose relay write outlived its deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(ws);
     }
 }

@@ -2531,8 +2531,8 @@ pub enum ClientFrame {
     /// [crate::screen_relay]). Live only. relayCredential is the separate credential the host
     /// minted and wrote only to host.json. The host answers with a command_result for reqId:
     /// ok, or an error whose reason is not_authorized (no or wrong credential, including a
-    /// connection that only holds the UI token) or version_unsupported (version other than 1;
-    /// any number is read so the host can say so; a client writes exactly 1). The frame is
+    /// connection that only holds the UI token) or version_unsupported (version other than 2;
+    /// any number is read so the host can say so; a client writes exactly 2). The frame is
     /// never echoed and never kept in the idempotency cache. One attachment per host: a newer
     /// one replaces the older, whose in-flight requests end unknown lost_channel.
     #[serde(deserialize_with = "closed_desktop_screen_attach")]
@@ -3231,6 +3231,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         computer_use_permissions: bool,
+        /// True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on and relay protocol 2). The desktop attaches only when this is true. Omitted when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        screen_relay: bool,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.
@@ -3891,10 +3895,20 @@ pub enum HostFrame {
     /// Ask the attached desktop relay to act on a thread's tabs (P3-S; see
     /// [crate::screen_relay]). Sent only to the connection that attached with the relay
     /// credential. Live only: never logged, never in replay or resync. threadKey comes from the
-    /// screen cell's run, never from cell input.
+    /// screen cell's run, never from cell input. budgetMs is the time the cell had left when the
+    /// host wrote the frame and deadlineAtMs that moment in Unix ms of the host's clock: the
+    /// desktop refuses (expired, nothing sent) a request it cannot start before the earlier of
+    /// its arrival plus budgetMs and deadlineAtMs, checked again right before the browser acts,
+    /// so a frame read late never gets a fresh budget and nothing lands after the cell gave up
+    /// (a skewed remote clock can only shorten it).
     ScreenTabRequest {
         id: crate::screen_relay::ScreenRelayRequestId,
         thread_key: crate::screen_relay::ScreenRelayThreadKey,
+        budget_ms: u32,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64", range(max = 9007199254740991u64))]
+        deadline_at_ms: u64,
         request: crate::screen_relay::ScreenTabRequest,
     },
 }

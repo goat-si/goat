@@ -15,8 +15,11 @@ export const makeNavigationProbe = (debuggee: Pick<Electron.Debugger, "sendComma
       if (method === "Page.javascriptDialogOpening") dialog = true;
       if (method === "Page.javascriptDialogClosed") dialog = false;
     },
-    /** v1 PreviewManager.leaveBusyPage: a page that does not answer within 1 s has its script terminated. */
-    async beforeNavigation(isCurrent: () => boolean): Promise<void> {
+    /**
+     * v1 PreviewManager.leaveBusyPage: a page that does not answer within 1 s has its script terminated. mayAct
+     * (P3-S): false once the caller's deadline has passed, and then the page is left alone.
+     */
+    async beforeNavigation(isCurrent: () => boolean, mayAct: () => boolean = () => true): Promise<void> {
       if (!attached || dialog || !isCurrent()) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const answered = await Promise.race([
@@ -33,7 +36,7 @@ export const makeNavigationProbe = (debuggee: Pick<Electron.Debugger, "sendComma
         }),
       ]);
       if (timer !== undefined) clearTimeout(timer);
-      if (!answered && attached && !dialog && isCurrent()) {
+      if (!answered && attached && !dialog && isCurrent() && mayAct()) {
         const terminate = async () => debuggee.sendCommand("Runtime.terminateExecution");
         void terminate().catch(() => undefined);
       }

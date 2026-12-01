@@ -36,6 +36,7 @@ import type {
   PreviewAutomationLoadError,
 } from "./previewContracts.ts";
 import * as PreviewNavigation from "./previewNavigation.ts";
+import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { normalizePreviewUrl } from "./previewUrl.ts";
 import { DEFAULT_ZOOM_FACTOR, normalizeZoomFactor, nextZoomLevel, ZOOM_EPSILON } from "./previewZoom.ts";
@@ -662,8 +663,11 @@ export const createTabLife = (deps: {
     }
   };
 
-  const navigate = async (tabId: string, rawUrl: string): Promise<void> => {
+  /** A caller's deadline (P3-S relay) that has passed: nothing is sent to the page. */
+  const expired = (deadlineAt: number | undefined): boolean => deadlineAt !== undefined && deadlineClock() >= deadlineAt;
+  const navigate = async (tabId: string, rawUrl: string, deadlineAt?: number): Promise<void> => {
     const url = attempt({ operation: "navigate.normalizeUrl", tabId }, () => normalizePreviewUrl(rawUrl));
+    if (expired(deadlineAt)) throw new DispatchExpiredError();
     const current = store.get().get(tabId);
     const pending: PreviewTabState = {
       tabId,
@@ -695,7 +699,16 @@ export const createTabLife = (deps: {
       await detachDestroyedWebContents(tabId, webContentsId);
       return;
     }
-    await control.leaveBusyPage(wc);
+    await control.leaveBusyPage(wc, deadlineAt);
+    // Waiting for a busy page can outlast the caller's deadline: then the page is left alone and the pending
+    // Loading state goes back to what it was.
+    if (expired(deadlineAt)) {
+      if (current && store.get().get(tabId) === pending) {
+        store.set(tabId, current);
+        store.emitIfCurrent(tabId, current);
+      }
+      throw new DispatchExpiredError();
+    }
     if (wc.getURL() === url) {
       attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () => wc.reload());
       return;
@@ -709,9 +722,12 @@ export const createTabLife = (deps: {
     operation: string,
     tabId: string,
     use: (wc: Electron.WebContents) => void,
+    deadlineAt?: number,
   ): Promise<void> => {
     const wc = requireWebContents(tabId);
-    if (PreviewNavigation.needsNavigationProbe(operation)) await control.leaveBusyPage(wc);
+    if (expired(deadlineAt)) throw new DispatchExpiredError();
+    if (PreviewNavigation.needsNavigationProbe(operation)) await control.leaveBusyPage(wc, deadlineAt);
+    if (expired(deadlineAt)) throw new DispatchExpiredError();
     attempt({ operation, tabId, webContentsId: wc.id }, () => use(wc));
   };
 
@@ -754,14 +770,24 @@ export const createTabLife = (deps: {
     navigate,
     requireWebContents,
     isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
-    goBack: (tabId: string) =>
-      withWebContents("goBack", tabId, (wc) => {
-        if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
-      }),
-    goForward: (tabId: string) =>
-      withWebContents("goForward", tabId, (wc) => {
-        if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
-      }),
+    goBack: (tabId: string, deadlineAt?: number) =>
+      withWebContents(
+        "goBack",
+        tabId,
+        (wc) => {
+          if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+        },
+        deadlineAt,
+      ),
+    goForward: (tabId: string, deadlineAt?: number) =>
+      withWebContents(
+        "goForward",
+        tabId,
+        (wc) => {
+          if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+        },
+        deadlineAt,
+      ),
     refresh: (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload()),
     stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, stopLoad),
     hardReload: (tabId: string) => withWebContents("hardReload", tabId, (wc) => wc.reloadIgnoringCache()),

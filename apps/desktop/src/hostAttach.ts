@@ -35,6 +35,8 @@ export interface HostRecord {
   readonly startedAtMs: number | null;
   /** The data dir it serves, as it recorded it. */
   readonly dataDir: string | null;
+  /** The desktop tab relay credential of this server start (P3-S), when it wrote one. Secret, like token. */
+  readonly screenRelayCredential: string | null;
 }
 
 export function parseHostRecord(text: string): HostRecord | null {
@@ -68,6 +70,8 @@ export function parseHostRecord(text: string): HostRecord | null {
     ownerId: typeof value.ownerId === "string" && value.ownerId !== "" ? value.ownerId : null,
     startedAtMs: int(value.startedAtMs),
     dataDir: typeof value.dataDir === "string" && value.dataDir !== "" ? value.dataDir : null,
+    screenRelayCredential:
+      typeof value.screenRelayCredential === "string" && /^[A-Za-z0-9_-]{43}$/u.test(value.screenRelayCredential) ? value.screenRelayCredential : null,
   };
 }
 

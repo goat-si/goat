@@ -51,6 +51,8 @@ import {
   type CdpLease,
   createBoundedQueue,
   createReceiptLedger,
+  deadlineClock,
+  DispatchExpiredError,
   newAutomationEpoch,
   refusal,
   toAutomationNavState,
@@ -65,8 +67,9 @@ import {
 
 /** Main -> renderer: open or close a thread's agent Browser tab (preview:agent-tab). */
 export interface AgentTabRenderer {
-  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string }): void;
-  close(request: { readonly threadKey: string; readonly tabId: string }): void;
+  /** deadlineAt (deadlineClock, P3-S): the renderer must not act past it (Manager.ts stamps it for the renderer). */
+  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly deadlineAt?: number }): void;
+  close(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): void;
 }
 
 /** A tab's debugger session (the shared ControlSession), as the lease sees it. */
@@ -94,9 +97,10 @@ export interface AutomationTabSource {
   cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
   state(runtimeTabId: string): DesktopPreviewTabState | null;
   subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
-  navigate(runtimeTabId: string, url: string): Promise<void>;
-  goBack(runtimeTabId: string): Promise<void>;
-  goForward(runtimeTabId: string): Promise<void>;
+  /** deadlineAt: throw DispatchExpiredError instead of acting once it has passed (checked right before acting). */
+  navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
+  goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
+  goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
@@ -377,13 +381,23 @@ export function createAutomationPorts(deps: {
       return { tab, state };
     };
     /** Reserve, run, settle: a throw after dispatch began answers unknown (it may have reached the page). */
-    const effect = async (requestId: string, fingerprint: string, ref: AgentTabRef, run: () => Promise<void>): Promise<AutomationReceipt> => {
+    const effect = async (
+      requestId: string,
+      fingerprint: string,
+      ref: AgentTabRef,
+      run: () => Promise<void>,
+      deadlineAt?: number,
+    ): Promise<AutomationReceipt> => {
       const reservation = threadLedger().reserve(requestId, fingerprint);
       if (reservation.kind !== "new") return reservation.receipt;
+      // Expired before anything ran: settled as refused, so a repeat of the id answers the same (P3-S relay).
+      const expired = () => threadLedger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
+      if (deadlineAt !== undefined && deadlineClock() >= deadlineAt) return expired();
       try {
         await run();
         return threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
-      } catch {
+      } catch (error) {
+        if (error instanceof DispatchExpiredError) return expired();
         return threadLedger().settle(requestId, { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" });
       }
     };
@@ -402,8 +416,9 @@ export function createAutomationPorts(deps: {
       version: AUTOMATION_PORT_VERSION,
       threadId: threadKey,
       epoch,
-      async openAgentTab({ requestId, url }) {
+      async openAgentTab({ requestId, url, deadlineAt }) {
         if (disposed || destroyed) return refusal("disconnected", "This automation port was disposed.");
+        if (deadlineAt !== undefined && deadlineClock() >= deadlineAt) return refusal("expired", "The deadline passed before the browser acted.");
         const badUrl = checkUrl(url);
         if (badUrl) return badUrl;
         const reservation = threadLedger().reserveOpen(requestId, url);
@@ -432,7 +447,7 @@ export function createAutomationPorts(deps: {
           threadLedger().settleOpen(requestId, ref, !settled.closed);
           return settled;
         });
-        deps.renderer.open({ threadKey, tabId, url });
+        deps.renderer.open({ threadKey, tabId, url, ...(deadlineAt === undefined ? {} : { deadlineAt }) });
         let timer: ReturnType<typeof setTimeout> | undefined;
         const waited = await Promise.race([
           opened,
@@ -455,25 +470,38 @@ export function createAutomationPorts(deps: {
         const ref = refOf(runtimeTabId, waited);
         return waited.closed ? { kind: "unknown", requestId, ref, at: now(), reason: "not_in_ledger" } : ref;
       },
-      async closeAgentTab(requestId, ref) {
+      async closeAgentTab(requestId, ref, options) {
         const checked = live(ref);
         if ("kind" in checked) return checked;
-        return effect(requestId, `close|${ref.tabId}`, ref, async () => deps.renderer.close({ threadKey, tabId: checked.tab.tabId }));
+        const deadlineAt = options?.deadlineAt;
+        return effect(
+          requestId,
+          `close|${ref.tabId}`,
+          ref,
+          async () => deps.renderer.close({ threadKey, tabId: checked.tab.tabId, ...(deadlineAt === undefined ? {} : { deadlineAt }) }),
+          deadlineAt,
+        );
       },
-      async navigate(requestId, ref, url) {
+      async navigate(requestId, ref, url, options) {
         const checked = live(ref);
         if ("kind" in checked) return checked;
         const badUrl = checkUrl(url);
         if (badUrl) return badUrl;
-        return effect(requestId, `navigate|${ref.tabId}|${url}`, ref, () => deps.tabs.navigate(ref.tabId, url));
+        const deadlineAt = options?.deadlineAt;
+        return effect(requestId, `navigate|${ref.tabId}|${url}`, ref, () => deps.tabs.navigate(ref.tabId, url, deadlineAt), deadlineAt);
       },
-      async history(requestId, ref, direction) {
+      async history(requestId, ref, direction, options) {
         const checked = live(ref);
         if ("kind" in checked) return checked;
         const can = direction === "back" ? checked.state.canGoBack : checked.state.canGoForward;
         if (!can) return refusal("no_history_entry", `Tab ${ref.tabId} has no ${direction} entry.`);
-        return effect(requestId, `history|${ref.tabId}|${direction}`, ref, () =>
-          direction === "back" ? deps.tabs.goBack(ref.tabId) : deps.tabs.goForward(ref.tabId),
+        const deadlineAt = options?.deadlineAt;
+        return effect(
+          requestId,
+          `history|${ref.tabId}|${direction}`,
+          ref,
+          () => (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt)),
+          deadlineAt,
         );
       },
       async cdp(ref) {

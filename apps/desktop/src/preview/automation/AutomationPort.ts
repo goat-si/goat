@@ -95,7 +95,9 @@ export type AutomationRefusalReason =
   | "params_not_allowed"
   | "tab_limit"
   | "unavailable"
-  | "disconnected";
+  | "disconnected"
+  /** The caller's deadline (a screen cell's budget, P3-S) passed before the page was touched. */
+  | "expired";
 
 export interface AutomationRefusal {
   readonly kind: "refused";
@@ -186,11 +188,17 @@ export interface AutomationPort {
   openAgentTab(input: {
     readonly requestId: string;
     readonly url: string;
+    /** On deadlineClock (P3-S): past it nothing is opened (refused expired); carried to the renderer. */
+    readonly deadlineAt?: number;
   }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>>;
-  closeAgentTab(requestId: string, ref: AgentTabRef): Promise<AutomationReceipt>;
-  navigate(requestId: string, ref: AgentTabRef, url: string): Promise<AutomationReceipt>;
+  closeAgentTab(requestId: string, ref: AgentTabRef, options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
+  /**
+   * deadlineAt (ms on deadlineClock, P3-S's relay): checked again right before the browser acts; once
+   * past, the answer is refused "expired" and nothing reaches the page.
+   */
+  navigate(requestId: string, ref: AgentTabRef, url: string, options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
   /** Back / forward in the tab's own history; refused no_history_entry when there is none (nothing sent). */
-  history(requestId: string, ref: AgentTabRef, direction: "back" | "forward"): Promise<AutomationReceipt>;
+  history(requestId: string, ref: AgentTabRef, direction: "back" | "forward", options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
   /**
    * The page content the agent may read (Observation.ts rules): versioned, capped, sensitive / cross-origin /
@@ -788,3 +796,21 @@ export function createReceiptLedger(epoch: string, limitPerThread = 1024) {
     },
   };
 }
+
+/**
+ * Thrown by a tab source when the caller's deadline passed after waiting (leaveBusyPage) but before the browser
+ * was told anything: the port answers refused "expired" (nothing sent).
+ */
+export class DispatchExpiredError extends Error {
+  constructor() {
+    super("The deadline passed before the browser acted.");
+    this.name = "DispatchExpiredError";
+  }
+}
+
+/**
+ * The one clock every relay deadline on the desktop is measured on (P3-S): monotonic, so a wall-clock step cannot
+ * extend a deadline. The relay adapter, the port, TabLife and the busy-page probe all read it; a deadlineAt is on this
+ * clock in this process only (the renderer gets a separate stamp, see Manager.ts).
+ */
+export const deadlineClock = (): number => performance.now();

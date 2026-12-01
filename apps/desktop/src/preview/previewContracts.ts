@@ -78,9 +78,19 @@ export interface DesktopPreviewOpenLinkEvent {
 }
 
 /** GOAT 2 (automation port): open (with url) or close a thread's agent Browser tab; tabId is the registry tab id. */
+/**
+ * P3-S: a relayed request's deadline for the renderer. Main and renderer do not share a monotonic clock, so main
+ * stamps the time left (expiresInMs) and that moment on the wall clock (deadlineAtMs); the preload drops the request
+ * when the wall clock is past deadlineAtMs or disagrees with expiresInMs (a clock step), before the renderer acts.
+ */
+export interface DesktopPreviewAgentTabDeadline {
+  expiresInMs?: number;
+  deadlineAtMs?: number;
+}
+
 export type DesktopPreviewAgentTabRequest =
-  | { action: "open"; threadKey: string; tabId: string; url: string }
-  | { action: "close"; threadKey: string; tabId: string };
+  | ({ action: "open"; threadKey: string; tabId: string; url: string } & DesktopPreviewAgentTabDeadline)
+  | ({ action: "close"; threadKey: string; tabId: string } & DesktopPreviewAgentTabDeadline);
 
 export interface DesktopPreviewWebviewConfig {
   partition: string;

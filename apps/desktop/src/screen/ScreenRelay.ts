@@ -1,0 +1,449 @@
+// The desktop half of the host <-> desktop tab relay (lane P3-S slice 2a stage 3). Host half:
+// crates/goat2-host/src/screen/relay.rs; frames: crates/goat2-contracts/src/screen_relay.rs (desktop_screen_attach,
+// screen_tab_request / screen_tab_reply / screen_tab_event, all live only).
+//
+// Electron main opens its own WebSocket to the host it is paired with (UI token), attaches with the relay credential
+// the host wrote to host.json, and serves each tab request through P3-B's automation port: portFor(threadKey) for the
+// thread the host names, one port per thread per connection (disposed when the connection ends). Request ids are the
+// host's "<epoch>.host<attachSeq>:<seq>"; the port's ledger makes a repeated id answer its receipt, never act twice.
+//
+// Deadlines (review round 2 P1 on 05a7a2cd, round 1 P1 on df50d014): a request carries budgetMs, the time its screen
+// cell had left when the host wrote it, and deadlineAtMs, that moment on the host's wall clock. The deadline runs on
+// this process's monotonic clock (deadlineClock) from arrival: arrival + the smaller of budgetMs and the wall-clock
+// time left to deadlineAtMs, so a frame read late by a busy main loop never gets a fresh budget and a wall-clock step
+// after arrival changes nothing. A wall clock that disagrees with the host by more than the budget (time left greater
+// than budgetMs) fails closed. The deadline is checked before dispatch and carried down: navigation re-checks it right
+// before the browser acts, and open / close carry it to the renderer (Manager.ts stamps, preload.cts checks). Past it
+// the answer is refused "expired" (nothing sent), and an expired id stays expired, also after the remembered set is
+// trimmed (a floor per host start).
+//
+// Only a refusal says nothing was sent. A port call that throws after dispatch began answers unknown (possibly landed);
+// a read that throws or does not fit answers refused (a read changes nothing).
+//
+// Adapted from GOAT v1 @ 916b5ccc1b2: the cell-budget rule of apps/server/src/screenCode/PreviewTargetHost.ts:763-773
+// (input operations carry the cell's remaining budget to the browser broker). No Electron imports: runs under
+// node --test.
+import { deadlineClock, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
+
+/** The relay protocol version this desktop speaks (SCREEN_RELAY_VERSION). */
+export const SCREEN_RELAY_VERSION = 2;
+/** Refusal reasons the host gives an attach (only these are logged). */
+const ATTACH_REFUSALS = new Set(["not_available", "not_authorized", "version_unsupported"]);
+/** The subscription id of the relay connection's host_status (the screenRelay capability). */
+const STATUS_SUB = "screen-relay-status";
+/** Expired request ids remembered (a repeat stays expired). */
+const EXPIRED_IDS_KEPT = 4096;
+/** Largest reply value the host takes (SCREEN_RELAY_VALUE_MAX_BYTES: 8 MiB client frames less 64 KiB). */
+export const SCREEN_RELAY_VALUE_MAX_BYTES = 8 * 1024 * 1024 - 64 * 1024;
+
+/** The subset of a WHATWG WebSocket the relay uses (Electron main's global WebSocket). */
+export interface RelaySocket {
+  send(text: string): void;
+  close(): void;
+  onopen: ((event: unknown) => void) | null;
+  onmessage: ((event: { readonly data: unknown }) => void) | null;
+  onclose: ((event: unknown) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+}
+
+/** Where to attach: the host's WebSocket URL and UI token, and the relay credential from its host.json. */
+export interface ScreenRelayTarget {
+  readonly wsUrl: string;
+  readonly token: string;
+  readonly credential: string;
+}
+
+export interface ScreenRelayDeps {
+  readonly automation: { readonly epoch: string; portFor(threadKey: string): AutomationPort };
+  readonly connect: (url: string) => RelaySocket;
+  /** A display label for this machine (attach.machine). */
+  readonly machine: string;
+  /** Status lines only: never a frame, a URL, page content or the credential. */
+  readonly log: (message: string) => void;
+  /** Wall clock (Unix ms), only to compare with the host's deadlineAtMs. */
+  readonly now?: () => number;
+  /** The monotonic deadline clock (deadlineClock). */
+  readonly monotonic?: () => number;
+  readonly setTimer?: (run: () => void, ms: number) => unknown;
+  readonly clearTimer?: (timer: unknown) => void;
+  /** Reconnect backoff after a lost connection (doubles up to max). */
+  readonly retryMs?: { readonly min: number; readonly max: number };
+}
+
+type Outcome =
+  | { readonly kind: "ok"; readonly tabRef?: AgentTabRef; readonly value?: unknown; readonly receipt?: { readonly kind: "dispatched"; readonly requestId: string } }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "unknown"; readonly reason: string };
+
+const refused = (reason: string): Outcome => ({ kind: "refused", reason });
+
+/** A port receipt as a relay outcome: dispatched is ok with its receipt, refused is nothing sent, unknown may have landed. */
+export function receiptOutcome(receipt: AutomationReceipt): Outcome {
+  if (receipt.kind === "dispatched") return { kind: "ok", receipt: { kind: "dispatched", requestId: receipt.requestId } };
+  if (receipt.kind === "refused") return refused(receipt.reason);
+  return { kind: "unknown", reason: receipt.reason };
+}
+
+const isRefusal = (value: unknown): value is AutomationRefusal =>
+  typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "refused";
+
+const isTabRef = (value: unknown): value is AgentTabRef =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as AgentTabRef).threadId === "string" &&
+  typeof (value as AgentTabRef).tabId === "string" &&
+  Number.isSafeInteger((value as AgentTabRef).generation);
+
+/** A read's value without the port's delivery bookkeeping, or null when it does not fit a reply. */
+function readValue(result: Record<string, unknown>): Record<string, unknown> | null {
+  const { delivery: _delivery, ...value } = result;
+  return Buffer.byteLength(JSON.stringify(value), "utf8") <= SCREEN_RELAY_VALUE_MAX_BYTES ? value : null;
+}
+
+/** The tab event the host follows (state and lease_lost); cdp and overflow stay on the desktop. */
+export function eventFrame(threadKey: string, event: AutomationEvent): Record<string, unknown> | null {
+  if (event.kind === "state") {
+    return {
+      type: "screen_tab_event",
+      threadKey,
+      tabRef: event.ref,
+      kind: "state",
+      controller: event.controller,
+      ...(event.reset ? { reset: event.reset } : {}),
+      navPhase: event.nav.phase,
+      canGoBack: event.nav.canGoBack,
+      canGoForward: event.nav.canGoForward,
+      surfaceGeneration: event.surfaceGeneration,
+    };
+  }
+  if (event.kind === "lease_lost") return { type: "screen_tab_event", threadKey, tabRef: event.ref, kind: "lease_lost" };
+  return null;
+}
+
+/**
+ * Serves one screen_tab_request through the thread's port. Exported for tests; the relay calls it per frame.
+ * deadline is the frame's arrival time plus its budgetMs.
+ */
+export async function serveRequest(port: AutomationPort, id: string, request: Record<string, unknown>, deadline: number, now: () => number): Promise<Outcome> {
+  const op = request["op"];
+  const tabRef = request["tabRef"];
+  const url = request["url"];
+  const known = ["open", "close", "navigate", "history", "observe", "logs", "receipt"];
+  if (typeof op !== "string" || !known.includes(op)) return refused("unsupported_op");
+  // The last check before anything is dispatched: past the cell's budget nothing is sent.
+  if (now() >= deadline) return refused("expired");
+  const effecting = op === "open" || op === "close" || op === "navigate" || op === "history";
+  try {
+    switch (op) {
+      case "open": {
+        if (typeof url !== "string") return refused("params_not_allowed");
+        const opened = await port.openAgentTab({ requestId: id, url, deadlineAt: deadline });
+        if (isRefusal(opened)) return refused(opened.reason);
+        if (isTabRef(opened)) return { kind: "ok", tabRef: { threadId: opened.threadId, tabId: opened.tabId, generation: opened.generation } };
+        return receiptOutcome(opened);
+      }
+      case "receipt": {
+        const requestId = request["requestId"];
+        if (typeof requestId !== "string") return refused("params_not_allowed");
+        return receiptOutcome(port.receipt(requestId));
+      }
+    }
+    if (!isTabRef(tabRef)) return refused("params_not_allowed");
+    switch (op) {
+      case "close":
+        return receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline }));
+      case "navigate":
+        if (typeof url !== "string") return refused("params_not_allowed");
+        return receiptOutcome(await port.navigate(id, tabRef, url, { deadlineAt: deadline }));
+      case "history": {
+        const direction = request["direction"];
+        if (direction !== "back" && direction !== "forward") return refused("params_not_allowed");
+        return receiptOutcome(await port.history(id, tabRef, direction, { deadlineAt: deadline }));
+      }
+      case "observe": {
+        const limits = (request["limits"] ?? {}) as { elements?: unknown; totalChars?: unknown };
+        const lowered = {
+          ...(Number.isSafeInteger(limits.elements) ? { maxElements: limits.elements as number } : {}),
+          ...(Number.isSafeInteger(limits.totalChars) ? { maxTextChars: limits.totalChars as number } : {}),
+        };
+        const observed = await port.observe(tabRef, Object.keys(lowered).length ? { limits: lowered } : undefined);
+        if (isRefusal(observed)) return refused(observed.reason);
+        const value = readValue(observed as unknown as Record<string, unknown>);
+        return value === null ? refused("unavailable") : { kind: "ok", value };
+      }
+      default: {
+        const since = request["since"];
+        const logs = await port.logs(tabRef, Number.isSafeInteger(since) ? (since as number) : 0);
+        if (isRefusal(logs)) return refused(logs.reason);
+        const value = readValue(logs as unknown as Record<string, unknown>);
+        return value === null ? refused("unavailable") : { kind: "ok", value };
+      }
+    }
+  } catch {
+    // Dispatch may have begun: an effect may have landed; a read changed nothing.
+    return effecting ? { kind: "unknown", reason: "lost_channel" } : refused("unavailable");
+  }
+}
+
+export type ScreenRelay = ReturnType<typeof createScreenRelay>;
+
+export function createScreenRelay(deps: ScreenRelayDeps) {
+  const now = deps.now ?? Date.now;
+  const monotonic = deps.monotonic ?? deadlineClock;
+  const setTimer = deps.setTimer ?? ((run: () => void, ms: number) => setTimeout(run, ms));
+  const clearTimer = deps.clearTimer ?? ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>));
+  const retry = deps.retryMs ?? { min: 1_000, max: 30_000 };
+  let target: ScreenRelayTarget | null = null;
+  let socket: RelaySocket | null = null;
+  /** Sends the attach on the current connection (set per connection in open()). */
+  let attachTo: ((own: RelaySocket) => void) | null = null;
+  let timer: unknown = null;
+  let backoff = retry.min;
+  let attaches = 0;
+  let attachReqId: string | null = null;
+  let attached = false;
+  let stopped = false;
+  /** The host refused this attach (switched off, credential or version): wait for a new host start (a changed target). */
+  let refusedTarget = false;
+  /** Request ids answered expired (a repeat with a fresh budget stays expired). */
+  const expiredIds = new Set<string>();
+  /** Per host start and attachment (the id's client part): ids at or below the highest trimmed seq stay expired. */
+  const expiredFloor = new Map<string, number>();
+  const idParts = (id: string): { client: string; seq: number } | null => {
+    const match = /^[0-9a-f]{32}\.([^:\s]{1,95}):(\d{1,15})$/.exec(id);
+    return match ? { client: match[1]!, seq: Number(match[2]) } : null;
+  };
+  const rememberExpired = (id: string) => {
+    expiredIds.add(id);
+    if (expiredIds.size <= EXPIRED_IDS_KEPT) return;
+    const oldest = expiredIds.values().next().value as string;
+    expiredIds.delete(oldest);
+    const parts = idParts(oldest);
+    if (parts) expiredFloor.set(parts.client, Math.max(expiredFloor.get(parts.client) ?? 0, parts.seq));
+  };
+  const knownExpired = (id: string): boolean => {
+    if (expiredIds.has(id)) return true;
+    const parts = idParts(id);
+    // An id the adapter cannot read is never served (fail closed).
+    return parts === null || parts.seq <= (expiredFloor.get(parts.client) ?? 0);
+  };
+  /** This connection's ports, one per thread, with their event subscriptions. */
+  const ports = new Map<string, { readonly port: AutomationPort; readonly off: () => void }>();
+
+  const closePorts = () => {
+    for (const { port, off } of ports.values()) {
+      off();
+      port.dispose();
+    }
+    ports.clear();
+  };
+  const cancelTimer = () => {
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+  };
+  const schedule = (ms: number) => {
+    cancelTimer();
+    timer = setTimer(() => {
+      timer = null;
+      open();
+    }, ms);
+  };
+  const drop = () => {
+    const old = socket;
+    socket = null;
+    attached = false;
+    attachReqId = null;
+    closePorts();
+    if (old) {
+      old.onopen = old.onmessage = old.onclose = old.onerror = null;
+      try {
+        old.close();
+      } catch {
+        // Already closed.
+      }
+    }
+  };
+  const send = (own: RelaySocket, frame: Record<string, unknown>) => {
+    if (socket !== own) return;
+    try {
+      own.send(JSON.stringify(frame));
+    } catch {
+      // The close handler reconnects.
+    }
+  };
+  const portFor = (own: RelaySocket, threadKey: string): AutomationPort => {
+    const existing = ports.get(threadKey);
+    if (existing) return existing.port;
+    const port = deps.automation.portFor(threadKey);
+    const off = port.subscribe((event) => {
+      // The port ends a subscription that overflowed: drop this port so the next request subscribes afresh.
+      if (event.kind === "overflow") {
+        const entry = ports.get(threadKey);
+        if (entry?.port === port) {
+          ports.delete(threadKey);
+          queueMicrotask(() => {
+            entry.off();
+            entry.port.dispose();
+          });
+        }
+        return;
+      }
+      const frame = eventFrame(threadKey, event);
+      if (frame && attached) send(own, frame);
+    });
+    ports.set(threadKey, { port, off });
+    return port;
+  };
+  const onRequest = (own: RelaySocket, frame: Record<string, unknown>) => {
+    const arrived = monotonic();
+    const id = frame["id"];
+    const threadKey = frame["threadKey"];
+    const budget = frame["budgetMs"];
+    const request = frame["request"];
+    if (typeof id !== "string" || typeof threadKey !== "string") return;
+    const reply = (outcome: Outcome) => send(own, { type: "screen_tab_reply", id, outcome });
+    if (!attached || typeof request !== "object" || request === null) {
+      reply(refused(attached ? "params_not_allowed" : "not_authorized"));
+      return;
+    }
+    const at = frame["deadlineAtMs"];
+    const budgetMs = Number.isSafeInteger(budget) && (budget as number) > 0 ? (budget as number) : 0;
+    const wallLeft = Number.isSafeInteger(at) ? (at as number) - now() : 0;
+    // Monotonic from arrival; the host's wall clock can only shorten it, and a disagreement larger than the budget
+    // (this clock behind the host's, or a step) fails closed.
+    const left = wallLeft > budgetMs + 50 ? 0 : Math.min(budgetMs, wallLeft);
+    const deadline = arrived + Math.max(0, left);
+    if (knownExpired(id)) {
+      reply(refused("expired"));
+      return;
+    }
+    void serveRequest(portFor(own, threadKey), id, request as Record<string, unknown>, deadline, monotonic).then((outcome) => {
+      if (outcome.kind === "refused" && outcome.reason === "expired") rememberExpired(id);
+      reply(outcome);
+    });
+  };
+  const onMessage = (own: RelaySocket, data: unknown) => {
+    if (socket !== own || typeof data !== "string") return;
+    let frame: Record<string, unknown>;
+    try {
+      frame = JSON.parse(data) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (frame === null || typeof frame !== "object") return;
+    switch (frame["type"]) {
+      case "host_status": {
+        if (frame["subId"] !== STATUS_SUB || attached || attachReqId !== null) return;
+        if (frame["screenRelay"] === true) {
+          attachTo?.(own);
+          return;
+        }
+        deps.log("screen relay: this host does not serve the screen relay; waiting for the next host start");
+        drop();
+        refusedTarget = true;
+        return;
+      }
+      case "ping":
+        send(own, { type: "pong", at: new Date(now()).toISOString() });
+        return;
+      case "command_result": {
+        if (frame["reqId"] !== attachReqId) return;
+        attachReqId = null;
+        if (frame["ok"] === true) {
+          attached = true;
+          backoff = retry.min;
+          deps.log("screen relay: attached to the host");
+          return;
+        }
+        const given = (frame["error"] as { reason?: unknown } | undefined)?.reason;
+        const reason = typeof given === "string" && ATTACH_REFUSALS.has(given) ? given : "refused";
+        // Logged once per host start, from a fixed list. not_available (the relay is switched off on this host),
+        // not_authorized and version_unsupported all wait for the next host start: no retry loop.
+        deps.log(`screen relay: the host refused the attach (${reason}); waiting for the next host start`);
+        drop();
+        refusedTarget = true;
+        return;
+      }
+      case "screen_tab_request":
+        onRequest(own, frame);
+        return;
+    }
+  };
+  function open(): void {
+    cancelTimer();
+    if (stopped || target === null || socket !== null) return;
+    const current = target;
+    let url: URL;
+    try {
+      url = new URL(current.wsUrl);
+      url.searchParams.set("token", current.token);
+    } catch {
+      deps.log("screen relay: the host address is not a URL");
+      return;
+    }
+    let own: RelaySocket;
+    try {
+      own = deps.connect(url.toString());
+    } catch {
+      schedule(backoff);
+      backoff = Math.min(backoff * 2, retry.max);
+      return;
+    }
+    socket = own;
+    own.onopen = () => {
+      if (socket !== own) return;
+      // Attach only after the host says it serves the relay (host_status.screenRelay): a host with the relay off,
+      // or one from before the flag, never gets the credential.
+      send(own, { type: "subscribe_host_status", subId: STATUS_SUB });
+    };
+    attachTo = (own2: RelaySocket) => {
+      attaches += 1;
+      attachReqId = `screen-relay-attach-${attaches}`;
+      send(own2, {
+        type: "desktop_screen_attach",
+        reqId: attachReqId,
+        version: SCREEN_RELAY_VERSION,
+        epoch: deps.automation.epoch,
+        relayCredential: current.credential,
+        machine: deps.machine.slice(0, 256) || "GOAT desktop",
+      });
+    };
+    own.onmessage = (event) => onMessage(own, event.data);
+    own.onerror = () => undefined;
+    own.onclose = () => {
+      if (socket !== own) return;
+      const wasAttached = attached;
+      drop();
+      if (wasAttached) deps.log("screen relay: connection to the host lost; reconnecting");
+      schedule(backoff);
+      backoff = Math.min(backoff * 2, retry.max);
+    };
+  }
+
+  return {
+    /** The host to serve (null: none ready). A changed host, token or credential reconnects. */
+    update(next: ScreenRelayTarget | null): void {
+      const same =
+        next !== null && target !== null && next.wsUrl === target.wsUrl && next.token === target.token && next.credential === target.credential;
+      if (same) {
+        if (socket === null && timer === null && !refusedTarget) open();
+        return;
+      }
+      target = next;
+      refusedTarget = false;
+      drop();
+      cancelTimer();
+      backoff = retry.min;
+      if (next !== null) open();
+    },
+    get attached(): boolean {
+      return attached;
+    },
+    /** App quit: close the connection and every port; nothing reconnects. */
+    stop(): void {
+      stopped = true;
+      cancelTimer();
+      drop();
+    },
+  };
+}

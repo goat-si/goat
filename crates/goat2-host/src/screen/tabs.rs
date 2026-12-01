@@ -731,7 +731,7 @@ mod tests {
         let receipt = ScreenTabReceipt {
             kind: ScreenTabReceiptKind::Dispatched,
             request_id: goat2_contracts::screen_relay::ScreenRelayRequestId::new(format!(
-                "{}.host1:2",
+                "{}.host0123456789abcdef-1:2",
                 crate::screen::relay::fake::EPOCH
             ))
             .unwrap(),

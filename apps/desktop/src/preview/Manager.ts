@@ -6,6 +6,7 @@
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { createControlSessions } from "./ControlSession.ts";
 import { createGuestInput } from "./Input.ts";
+import { deadlineClock } from "./automation/AutomationPort.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
 import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
 import { PreviewAutomationDevToolsOpenError } from "./ManagerErrors.ts";
@@ -64,6 +65,12 @@ export const createPreviewManager = (
       return error instanceof PreviewAutomationDevToolsOpenError || wc.isDevToolsOpened() ? ("devtools_open" as const) : ("unavailable" as const);
     }
   };
+  /** A relayed deadline as the renderer reads it (P3-S): {} without one, null once it has passed (nothing is sent). */
+  const rendererDeadline = (deadlineAt: number | undefined): { expiresInMs: number; deadlineAtMs: number } | Record<string, never> | null => {
+    if (deadlineAt === undefined) return {};
+    const left = Math.floor(deadlineAt - deadlineClock());
+    return left > 0 ? { expiresInMs: left, deadlineAtMs: Date.now() + left } : null;
+  };
   const emitAgentTab = (request: DesktopPreviewAgentTabRequest): void => {
     for (const listener of [...agentTabListeners]) listener(request);
   };
@@ -71,9 +78,9 @@ export const createPreviewManager = (
     tabs: {
       state: (tabId) => store.get().get(tabId) ?? null,
       subscribe: (listener) => store.subscribe(listener),
-      navigate: (tabId, url) => tabs.navigate(tabId, url),
-      goBack: async (tabId) => void (await tabs.goBack(tabId)),
-      goForward: async (tabId) => void (await tabs.goForward(tabId)),
+      navigate: (tabId, url, deadlineAt) => tabs.navigate(tabId, url, deadlineAt),
+      goBack: async (tabId, deadlineAt) => void (await tabs.goBack(tabId, deadlineAt)),
+      goForward: async (tabId, deadlineAt) => void (await tabs.goForward(tabId, deadlineAt)),
       // The lease and observe() ride the tab's shared ControlSession (one debugger per guest); DevTools is a refusal.
       cdp: async (tabId) => {
         const found = await sessionFor(tabId);
@@ -138,8 +145,14 @@ export const createPreviewManager = (
       },
     },
     renderer: {
-      open: (request) => emitAgentTab({ action: "open", ...request }),
-      close: (request) => emitAgentTab({ action: "close", ...request }),
+      open: ({ deadlineAt, ...request }) => {
+        const deadline = rendererDeadline(deadlineAt);
+        if (deadline !== null) emitAgentTab({ action: "open", ...request, ...deadline });
+      },
+      close: ({ deadlineAt, ...request }) => {
+        const deadline = rendererDeadline(deadlineAt);
+        if (deadline !== null) emitAgentTab({ action: "close", ...request, ...deadline });
+      },
     },
   });
   recording = createRecording({

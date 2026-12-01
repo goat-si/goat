@@ -8,6 +8,7 @@
 // v1's SynchronizedRef over the session map is one AsyncLock here: ensure, detach and recover queue behind each
 // other exactly as they did on the ref's semaphore. Screencast.ts (slice 2) builds on this module.
 import { AsyncLock } from "./asyncLock.ts";
+import { deadlineClock } from "./automation/AutomationPort.ts";
 import {
   attempt,
   attemptPromise,
@@ -210,12 +211,17 @@ export const createControlSessions = (deps: { readonly port: PreviewPort; readon
     }
   };
 
-  /** v1 leaveBusyPage: before a navigation, end a script that holds the page (1 s probe). */
-  const leaveBusyPage = (wc: Electron.WebContents): Promise<void> =>
+  /**
+   * v1 leaveBusyPage: before a navigation, end a script that holds the page (1 s probe). deadlineAt (P3-S): a
+   * script is never ended once the caller's deadline has passed.
+   */
+  const leaveBusyPage = (wc: Electron.WebContents, deadlineAt?: number): Promise<void> =>
     sessions
       .get(wc.id)
-      ?.navigation.beforeNavigation(() => !wc.isDestroyed() && port.fromId(wc.id) === wc) ??
-    Promise.resolve();
+      ?.navigation.beforeNavigation(
+        () => !wc.isDestroyed() && port.fromId(wc.id) === wc,
+        () => deadlineAt === undefined || deadlineClock() < deadlineAt,
+      ) ?? Promise.resolve();
 
   /** v1 openDevTools: DevTools needs the debugger, so the session steps aside until DevTools closes. */
   const openDevTools = async (tabId: string, wc: Electron.WebContents): Promise<void> => {

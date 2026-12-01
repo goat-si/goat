@@ -5,13 +5,13 @@ use serde_json::json;
 #[test]
 fn relay_attach_redacts_and_validates() {
     let credential = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    let value = json!({"type":"desktop_screen_attach","reqId":"r1","version":1,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":credential});
+    let value = json!({"type":"desktop_screen_attach","reqId":"r1","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":credential});
     let frame: ClientFrame = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(&frame).unwrap(), value);
     assert!(!format!("{frame:?}").contains(credential));
-    // Any version is read, so the host can answer version_unsupported; only 1 is written.
+    // Any version is read, so the host can answer version_unsupported; only 2 is written.
     let mut newer = value.clone();
-    newer["version"] = json!(2);
+    newer["version"] = json!(1);
     let parsed: ClientFrame = serde_json::from_value(newer).unwrap();
     assert!(serde_json::to_value(&parsed).is_err());
     let mut invalid = value;
@@ -21,7 +21,7 @@ fn relay_attach_redacts_and_validates() {
 
 #[test]
 fn unknown_op_is_preserved_and_bad_id_rejected() {
-    let value = json!({"type":"screen_tab_request","id":"0123456789abcdef0123456789abcdef.host1:1","threadKey":"env:thread","request":{"op":"future","extra":true}});
+    let value = json!({"type":"screen_tab_request","id":"0123456789abcdef0123456789abcdef.host0123456789abcdef-1:1","threadKey":"env:thread","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"future","extra":true}});
     let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(frame).unwrap(), value);
     let mut invalid = value;
@@ -29,7 +29,7 @@ fn unknown_op_is_preserved_and_bad_id_rejected() {
     assert!(serde_json::from_value::<HostFrame>(invalid).is_err());
 }
 
-const ID: &str = "0123456789abcdef0123456789abcdef.host1:7";
+const ID: &str = "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7";
 
 fn tab() -> serde_json::Value {
     json!({"threadId":"thread-1","tabId":"tab-9","generation":3})
@@ -46,7 +46,7 @@ fn typed_requests_round_trip_and_known_ops_stay_closed() {
         json!({"op":"logs","tabRef":tab(),"since":12}),
         json!({"op":"receipt","requestId":ID}),
     ] {
-        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":"env-1:thread-1","request":request});
+        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":"env-1:thread-1","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
         let frame: HostFrame = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&frame).unwrap(), value);
     }
@@ -57,19 +57,19 @@ fn typed_requests_round_trip_and_known_ops_stay_closed() {
         json!({"op":"open","url":"x".repeat(8193)}),
         json!({"op":"close","tabRef":{"threadId":"t","tabId":"a","generation":9007199254740992u64}}),
     ] {
-        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":"env-1:thread-1","request":request});
+        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":"env-1:thread-1","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
         assert!(serde_json::from_value::<HostFrame>(value).is_err());
     }
     for key in ["nocolon", ":thread", "env:", "env:thr ead"] {
-        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":key,"request":{"op":"open","url":"u"}});
+        let value = json!({"type":"screen_tab_request","id":ID,"threadKey":key,"budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"u"}});
         assert!(serde_json::from_value::<HostFrame>(value).is_err(), "{key}");
     }
     for id in [
-        "0123456789ABCDEF0123456789abcdef.host1:1",
+        "0123456789ABCDEF0123456789abcdef.host0123456789abcdef-1:1",
         "0123456789abcdef0123456789abcdef.client1:1",
-        "0123456789abcdef0123456789abcdef.host1:",
+        "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:",
     ] {
-        let value = json!({"type":"screen_tab_request","id":id,"threadKey":"e:t","request":{"op":"open","url":"u"}});
+        let value = json!({"type":"screen_tab_request","id":id,"threadKey":"e:t","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"u"}});
         assert!(serde_json::from_value::<HostFrame>(value).is_err(), "{id}");
     }
 }
@@ -123,7 +123,7 @@ fn tab_events_round_trip_and_stay_closed() {
 
 #[test]
 fn attach_refuses_bad_epoch_credential_and_extra_fields() {
-    let good = json!({"type":"desktop_screen_attach","reqId":"r1","version":1,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":"A".repeat(43),"machine":"mac-studio"});
+    let good = json!({"type":"desktop_screen_attach","reqId":"r1","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":"A".repeat(43),"machine":"mac-studio"});
     assert!(serde_json::from_value::<ClientFrame>(good.clone()).is_ok());
     for (field, bad) in [
         ("epoch", json!("0123")),
@@ -150,8 +150,8 @@ fn serde_and_schema_agree_on_every_expressible_bound() {
             .unwrap();
     let host =
         jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<HostFrame>()).unwrap();
-    let attach = json!({"type":"desktop_screen_attach","reqId":"r1","version":1,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":"A".repeat(43)});
-    let request = |request: serde_json::Value, id: &str, key: &str| json!({"type":"screen_tab_request","id":id,"threadKey":key,"request":request});
+    let attach = json!({"type":"desktop_screen_attach","reqId":"r1","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":"A".repeat(43)});
+    let request = |request: serde_json::Value, id: &str, key: &str| json!({"type":"screen_tab_request","id":id,"threadKey":key,"budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":request});
     let open = json!({"op":"open","url":"https://example.com/"});
     let valid_client = [
         attach.clone(),
@@ -263,7 +263,7 @@ fn optional_fields_are_absent_only() {
             "{outcome}"
         );
     }
-    let request = |r: serde_json::Value| json!({"type":"screen_tab_request","id":ID,"threadKey":"e:t","request":r});
+    let request = |r: serde_json::Value| json!({"type":"screen_tab_request","id":ID,"threadKey":"e:t","budgetMs":5000,"deadlineAtMs":1800000000000u64,"request":r});
     for r in [
         json!({"op":"observe","tabRef":tab(),"limits":null}),
         json!({"op":"observe","tabRef":tab(),"limits":{"elements":null}}),
@@ -274,11 +274,76 @@ fn optional_fields_are_absent_only() {
             "{r}"
         );
     }
-    let mut no_req = json!({"type":"desktop_screen_attach","version":1,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":"A".repeat(43)});
+    let mut no_req = json!({"type":"desktop_screen_attach","version":2,"epoch":"0123456789abcdef0123456789abcdef","relayCredential":"A".repeat(43)});
     assert!(
         serde_json::from_value::<ClientFrame>(no_req.clone()).is_err(),
         "reqId is required"
     );
     no_req["reqId"] = json!("r");
     assert!(serde_json::from_value::<ClientFrame>(no_req).is_ok());
+}
+
+/// Stage 3 (budgetMs, seq bound, reserved nothingSent): a request carries the cell's remaining
+/// budget; a request id's sequence has at most 15 digits (the desktop port's pattern); an outcome
+/// of a newer kind can never claim nothing was sent.
+#[test]
+fn requests_carry_a_budget_ids_fit_the_port_and_newer_outcomes_never_say_nothing_sent() {
+    let epoch = "0123456789abcdef0123456789abcdef";
+    let frame = |id: String, budget: serde_json::Value| json!({"type":"screen_tab_request","id":id,"threadKey":"e:t","budgetMs":budget,"deadlineAtMs":1800000000000u64,"request":{"op":"open","url":"http://x.test"}});
+    let id15 = format!("{epoch}.host0123456789abcdef-1:{}", "9".repeat(15));
+    let id16 = format!("{epoch}.host0123456789abcdef-1:{}", "9".repeat(16));
+    let parsed: HostFrame = serde_json::from_value(frame(id15.clone(), json!(250))).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap()["budgetMs"], 250);
+    assert!(serde_json::from_value::<HostFrame>(frame(id16, json!(250))).is_err());
+    let mut missing = frame(id15, json!(1));
+    missing.as_object_mut().unwrap().remove("budgetMs");
+    assert!(serde_json::from_value::<HostFrame>(missing).is_err());
+    // Round 1 P1 (df50d014): ids name the host start, so the pre-stage-3 form is refused, and
+    // the absolute deadline is required beside the budget.
+    let old_form = format!("{epoch}.host1:1");
+    assert!(serde_json::from_value::<HostFrame>(frame(old_form, json!(250))).is_err());
+    let mut no_deadline = frame(format!("{epoch}.host0123456789abcdef-1:1"), json!(250));
+    no_deadline.as_object_mut().unwrap().remove("deadlineAtMs");
+    assert!(serde_json::from_value::<HostFrame>(no_deadline).is_err());
+    let reply = |outcome: serde_json::Value| json!({"type":"screen_tab_reply","id":format!("{epoch}.host0123456789abcdef-1:1"),"outcome":outcome});
+    assert!(
+        serde_json::from_value::<ClientFrame>(reply(json!({"kind":"future","detail":1}))).is_ok()
+    );
+    // Lane C P2 (df50d014): one invalid frame both serde and the generated schema refuse.
+    let reserved = reply(json!({"kind":"future","nothingSent":true}));
+    assert!(serde_json::from_value::<ClientFrame>(reserved.clone()).is_err());
+    let client =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<ClientFrame>())
+            .unwrap();
+    assert!(!client.is_valid(&reserved));
+    assert!(client.is_valid(&reply(json!({"kind":"future","detail":1}))));
+    let expired: ClientFrame =
+        serde_json::from_value(reply(json!({"kind":"refused","reason":"expired"}))).unwrap();
+    assert_eq!(
+        serde_json::to_value(&expired).unwrap()["outcome"]["reason"],
+        "expired"
+    );
+}
+
+/// Lane C (round 2): host_status says whether the host serves the relay; without it the frame
+/// keeps today's bytes and reads back false, so a desktop never attaches to an older host.
+#[test]
+fn host_status_screen_relay_is_absent_only() {
+    let without: HostFrame =
+        serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
+    let text = serde_json::to_string(&without).unwrap();
+    assert!(!text.contains("screenRelay"));
+    let original: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
+    assert_eq!(serde_json::to_value(&without).unwrap(), original);
+    let with_text = include_str!("fixtures/host_frame/host_status_screen_relay.json");
+    let with: HostFrame = serde_json::from_str(with_text).unwrap();
+    let HostFrame::HostStatus { screen_relay, .. } = &with else {
+        panic!("host_status")
+    };
+    assert!(*screen_relay);
+    assert_eq!(
+        serde_json::to_value(&with).unwrap(),
+        serde_json::from_str::<serde_json::Value>(with_text).unwrap()
+    );
 }

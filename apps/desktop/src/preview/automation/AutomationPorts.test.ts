@@ -2,7 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
-import type { AgentTabRef, AutomationEvent, CdpLease } from "./AutomationPort.ts";
+import { deadlineClock, DispatchExpiredError, type AgentTabRef, type AutomationEvent, type CdpLease } from "./AutomationPort.ts";
 import { createAutomationPorts, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor } from "./AutomationPorts.ts";
 
 const THREAD = "env1:thread1";
@@ -38,6 +38,8 @@ function harness(openWaitMs = 1000) {
   let sendResult: unknown = {};
   let sendFails = false;
   let sources: unknown = null;
+  /** The tab source's navigate waits past the caller's deadline (a busy page) and does not act. */
+  let navigateExpires = false;
   let next = 0;
   const ports = createAutomationPorts({
     epoch: "0".repeat(32),
@@ -69,7 +71,10 @@ function harness(openWaitMs = 1000) {
             : null,
       state: (id) => tabs.get(id) ?? null,
       subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
-      navigate: async (id, url) => void calls.push(`navigate ${id} ${url}`),
+      navigate: async (id, url) => {
+        if (navigateExpires) throw new DispatchExpiredError();
+        calls.push(`navigate ${id} ${url}`);
+      },
       goBack: async (id) => void calls.push(`back ${id}`),
       goForward: async (id) => void calls.push(`forward ${id}`),
     },
@@ -103,6 +108,7 @@ function harness(openWaitMs = 1000) {
     setSendResult: (value: unknown) => (sendResult = value),
     setSendFails: (value: boolean) => (sendFails = value),
     setSources: (value: unknown) => (sources = value),
+    setNavigateExpires: (value: boolean) => (navigateExpires = value),
   };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -537,4 +543,38 @@ test("I3b: a guest replaced during a pending start attaches nothing to the old g
   h.detach();
   h.setDevtools(true);
   assert.equal(((await port.logs({ ...ref, generation: 2 }, 0)) as { reason?: string }).reason, "devtools_open");
+});
+
+test("a caller's deadline: past before or during dispatch, the answer is refused expired and the id stays expired (P3-S)", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  h.attach();
+  const ref = (await opening) as AgentTabRef;
+  const past = await port.navigate(id(2), ref, "https://example.com/a", { deadlineAt: 0 });
+  assert.deepEqual([past.kind, (past as { reason?: string }).reason], ["refused", "expired"]);
+  const again = await port.navigate(id(2), ref, "https://example.com/a", { deadlineAt: deadlineClock() + 60_000 });
+  assert.equal((again as { reason?: string }).reason, "expired", "a replay of the id with a fresh deadline stays expired");
+  h.setNavigateExpires(true);
+  const during = await port.navigate(id(3), ref, "https://example.com/b", { deadlineAt: deadlineClock() + 60_000 });
+  assert.deepEqual([during.kind, (during as { reason?: string }).reason], ["refused", "expired"]);
+  assert.equal(port.receipt(id(3)).kind, "refused");
+  assert.deepEqual(h.calls, [], "the page was never told anything");
+});
+
+test("every desktop deadline shares deadlineClock; open and close carry it to the renderer (P3-S)", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  // A deadline on deadlineClock a second ahead: not expired. (A port reading Date.now would see it long past.)
+  const soon = deadlineClock() + 1_000;
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/", deadlineAt: soon });
+  await flush();
+  assert.equal((h.opens.at(-1) as { deadlineAt?: number }).deadlineAt, soon, "the renderer request carries it");
+  h.attach();
+  const ref = (await opening) as AgentTabRef;
+  assert.equal((await port.navigate(id(2), ref, "https://example.com/a", { deadlineAt: soon })).kind, "dispatched");
+  assert.equal((await port.closeAgentTab(id(3), ref, { deadlineAt: soon })).kind, "dispatched");
+  const late = await port.openAgentTab({ requestId: id(4), url: "https://example.com/", deadlineAt: deadlineClock() - 1 });
+  assert.equal((late as { reason?: string }).reason, "expired");
 });

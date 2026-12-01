@@ -108,7 +108,11 @@ test("host.json without an instance is a legacy record; pgid 0 (Windows) is no g
     ownerId: null,
     startedAtMs: null,
     dataDir: null,
+    screenRelayCredential: null,
   });
+  const credential = "A".repeat(42) + "_";
+  assert.equal(parseHostRecord(JSON.stringify({ pid: 10, port: 1, generation: 1, instance: "i", screenRelayCredential: credential }))!.screenRelayCredential, credential);
+  assert.equal(parseHostRecord(JSON.stringify({ pid: 10, port: 1, generation: 1, instance: "i", screenRelayCredential: "short" }))!.screenRelayCredential, null);
 });
 
 test("probe: no record, a dead pid, and a live host answering as itself", async () => {

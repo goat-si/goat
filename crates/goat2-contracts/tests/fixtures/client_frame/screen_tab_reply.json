@@ -1,6 +1,6 @@
 {
   "type": "screen_tab_reply",
-  "id": "0123456789abcdef0123456789abcdef.host1:7",
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "outcome": {
     "kind": "ok",
     "tabRef": {
@@ -11,7 +11,7 @@
     "truncated": false,
     "receipt": {
       "kind": "dispatched",
-      "requestId": "0123456789abcdef0123456789abcdef.host1:7"
+      "requestId": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7"
     }
   }
 }

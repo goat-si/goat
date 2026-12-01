@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -36,6 +36,7 @@ import {
   webContents,
 } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+import { readHostRecord } from "./hostAttach.ts";
 import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 import { installDesktopTray } from "./tray/DesktopTray.ts";
 import { createTrayPicks } from "./tray/trayPicks.ts";
@@ -90,6 +91,7 @@ import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { denyUntilDockAsks, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
 import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
 import { createPreviewManager } from "./preview/Manager.ts";
+import { createScreenRelay, type RelaySocket, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
 import { GOAT2_BROWSER_PARTITION } from "./preview/previewContracts.ts";
 import { installGuestContextMenu } from "./window/guestContextMenu.ts";
 import {
@@ -238,6 +240,35 @@ const previewManager = createPreviewManager(
     },
   },
 );
+// Lane P3-S: the desktop half of the host's tab relay (screen/ScreenRelay.ts). Main attaches to the host with the relay
+// credential from host.json and serves screen cells' tab requests through the automation port above.
+const screenRelay = createScreenRelay({
+  automation: previewManager.automation,
+  connect: (url) => new WebSocket(url) as unknown as RelaySocket,
+  machine: hostname(),
+  log,
+});
+/** The relay credential read for one server start (host.json is read once per start, not per state change). */
+let relayCredential: { readonly start: string; readonly credential: string | null } | null = null;
+/**
+ * The ready host's address and token with the relay credential of the same server start (host.json's token, pid and
+ * generation all match what the supervisor knows; a reused GOAT2_HOST_TOKEN alone does not), else null.
+ */
+function screenRelayTarget(state: HostState): ScreenRelayTarget | null {
+  const wsUrl = state.announce?.wsUrl;
+  if (!hostReady(state) || !wsUrl || !state.token) return null;
+  const start = JSON.stringify([state.pid, state.announce?.generation ?? null, state.token]);
+  if (relayCredential?.start !== start) {
+    const record = readHostRecord(DATA_DIR);
+    const same =
+      record !== null &&
+      record.token === state.token &&
+      record.pid === state.pid &&
+      (state.announce?.generation == null || String(record.generation) === String(state.announce.generation));
+    relayCredential = { start, credential: same ? record.screenRelayCredential : null };
+  }
+  return relayCredential.credential ? { wsUrl, token: state.token, credential: relayCredential.credential } : null;
+}
 /**
  * The app's own windows. Guest pages can open native popup windows (sign-in flows, preview/PopupLifecycle.ts),
  * which are BrowserWindows too but must never load the app, get its title or count as its main window.
@@ -323,6 +354,7 @@ const supervisor = new HostSupervisor({
     updateTitles(state);
     if (hostReady(state) || hostGaveUp(state)) loadWindows();
     if (hostReady(state)) reloadStaleWindows(hostKey(state));
+    screenRelay.update(screenRelayTarget(state));
   },
 });
 
@@ -1215,6 +1247,8 @@ app.on("will-quit", (event) => {
     const timedOut = new Promise<"timeout">((resolveTimeout) => {
       timer = setTimeout(() => resolveTimeout("timeout"), PREVIEW_CLOSE_ON_QUIT_MS);
     });
+    // The tab relay first, so no host request reaches a tab while the browser closes.
+    screenRelay.stop();
     const outcome = await Promise.race([
       previewManager.destroy().then(
         () => "closed" as const,

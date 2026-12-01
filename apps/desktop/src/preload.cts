@@ -128,8 +128,15 @@ const preview: DesktopPreviewBridge = Object.freeze({
   onAgentTab: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, request: unknown) => {
       if (typeof request !== "object" || request === null) return;
-      const { action, threadKey, tabId, url } = request as Record<string, unknown>;
+      const { action, threadKey, tabId, url, expiresInMs, deadlineAtMs } = request as Record<string, unknown>;
       if (typeof threadKey !== "string" || typeof tabId !== "string") return;
+      // P3-S: a relayed request is acted on only before its deadline. The wall clock must be before deadlineAtMs and
+      // agree with expiresInMs (a backward step would leave more time than main gave): otherwise nothing happens.
+      if (expiresInMs !== undefined || deadlineAtMs !== undefined) {
+        if (typeof expiresInMs !== "number" || typeof deadlineAtMs !== "number") return;
+        const left = deadlineAtMs - Date.now();
+        if (!(left > 0) || left > expiresInMs + 50) return;
+      }
       if (action === "open" && typeof url === "string") listener({ action, threadKey, tabId, url });
       else if (action === "close") listener({ action, threadKey, tabId });
     };

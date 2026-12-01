@@ -22,8 +22,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// The only relay protocol version.
-pub const SCREEN_RELAY_VERSION: u8 = 1;
+/// The only relay protocol version. 2 since stage 3: requests carry budgetMs and deadlineAtMs
+/// and ids name the host start; a version-1 peer is refused version_unsupported, never served.
+pub const SCREEN_RELAY_VERSION: u8 = 2;
 /// Longest request id ("<epoch>.host<attachSeq>:<seq>").
 pub const SCREEN_RELAY_ID_MAX: usize = 128;
 /// Longest url in a request.
@@ -52,8 +53,12 @@ fn is_hex_epoch(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn is_digits(text: &str) -> bool {
-    (1..=20).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_digits(text: &str, max: usize) -> bool {
+    (1..=max).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn no_controls(text: &str) -> bool {
@@ -91,18 +96,25 @@ macro_rules! relay_text {
 }
 
 relay_text!(
-    /// "<32 lowercase hex epoch>.host<attachSeq>:<seq>": the epoch is the desktop automation
-    /// port's (a new desktop process starts a new namespace), the client is this attachment.
+    /// "<32 lowercase hex epoch>.host<16 hex start>-<attachSeq>:<seq>": the epoch is the desktop
+    /// automation port's (a new desktop process starts a new namespace); the client names this
+    /// host start (random per start, not secret) and attachment, so a restarted host never reuses
+    /// an id the desktop's ledger still holds. seq has at most 15 digits (P3-B's port
+    /// REQUEST_ID_PATTERN).
     #[derive(Debug)]
     ScreenRelayRequestId,
     |t| t.len() <= SCREEN_RELAY_ID_MAX
         && t.split_once('.').is_some_and(|(epoch, rest)| {
             is_hex_epoch(epoch)
                 && rest.strip_prefix("host").and_then(|r| r.split_once(':')).is_some_and(
-                    |(attach, seq)| is_digits(attach) && is_digits(seq),
+                    |(client, seq)| {
+                        client.split_once('-').is_some_and(|(start, attach)| {
+                            is_hex(start, 16) && is_digits(attach, 20)
+                        }) && is_digits(seq, 15)
+                    },
                 )
         }),
-    length(max = 128), regex(pattern = r"^[0-9a-f]{32}\.host[0-9]{1,20}:[0-9]{1,20}$")
+    length(max = 128), regex(pattern = r"^[0-9a-f]{32}\.host[0-9a-f]{16}-[0-9]{1,20}:[0-9]{1,15}$")
 );
 
 relay_text!(
@@ -370,6 +382,7 @@ crate::open_enum! {
         UnsupportedOp => "unsupported_op",
         VersionUnsupported => "version_unsupported",
         NotAuthorized => "not_authorized",
+        Expired => "expired",
     }
 }
 
@@ -520,12 +533,23 @@ fn unknown_outcome_schema(schema: &mut schemars::Schema) {
             serde_json::json!({"type":"string", "minLength":1, "maxLength":64, "not":{"enum": KNOWN_OUTCOMES}}),
         );
     }
+    // A newer outcome may have landed: it never carries nothingSent (serde rejects it too).
+    if let Some(object) = schema.as_object_mut() {
+        object.insert(
+            "not".into(),
+            serde_json::json!({"required": ["nothingSent"]}),
+        );
+    }
 }
 
 impl<'de> Deserialize<'de> for ScreenTabOutcomeOther {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut value = serde_json::Map::<String, serde_json::Value>::deserialize(d)
             .map_err(|_| serde::de::Error::custom(FAIL))?;
+        // A newer outcome may have landed: it can never say nothing was sent.
+        if value.contains_key("nothingSent") {
+            return Err(serde::de::Error::custom(FAIL));
+        }
         let kind = value
             .remove("kind")
             .and_then(|v| v.as_str().map(str::to_owned))
@@ -606,7 +630,7 @@ mod tests {
             json!({"op":"history","tabRef":tab(),"direction":"forward"}),
             json!({"op":"observe","tabRef":tab()}),
             json!({"op":"logs","tabRef":tab()}),
-            json!({"op":"receipt","requestId":"0123456789abcdef0123456789abcdef.host1:1"}),
+            json!({"op":"receipt","requestId":"0123456789abcdef0123456789abcdef.host0123456789abcdef-1:1"}),
         ];
         assert_eq!(ops.len(), KNOWN_OPS.len());
         for op in ops {
