@@ -110,6 +110,7 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
   const activity = new WeakMap<object, Activity>();
   const socketKind = new WeakMap<object, SocketRouteKind>();
   const perMember = new Map<string, number>();
+  const clientSockets = new Map<string, Set<NodeNet.Socket>>();
   const sockets = new Set<NodeNet.Socket>();
   let handshaking = 0;
   let total = 0;
@@ -207,6 +208,18 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
       return socket.destroy();
     perMember.set(bucketKey, member + 1);
     total += 1;
+    const clientId =
+      delivery.kind === "phone" && delivery.proof.kind === "client"
+        ? delivery.proof.client.clientId
+        : undefined;
+    if (clientId !== undefined) {
+      let openForClient = clientSockets.get(clientId);
+      if (openForClient === undefined) {
+        openForClient = new Set();
+        clientSockets.set(clientId, openForClient);
+      }
+      openForClient.add(socket);
+    }
     const closed = yield* Deferred.make<void>();
     let open = true;
     socket.once("close", () => {
@@ -215,6 +228,13 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
       const left = (perMember.get(bucketKey) ?? 1) - 1;
       if (left === 0) perMember.delete(bucketKey);
       else perMember.set(bucketKey, left);
+      if (clientId !== undefined) {
+        const openForClient = clientSockets.get(clientId);
+        openForClient?.delete(socket);
+        if (openForClient !== undefined && openForClient.size === 0) {
+          clientSockets.delete(clientId);
+        }
+      }
       Deferred.doneUnsafe(closed, Effect.void);
     });
     const connectionId = NodeCrypto.randomUUID();
@@ -339,6 +359,13 @@ export const make = Effect.fn("PenListener.make")(function* (options: PenListene
     closeAll: Effect.sync(() => {
       for (const socket of sockets) socket.destroy();
     }),
+    /** Ends every live pen-client socket belonging to `clientId`. */
+    closeClient: (clientId: string) =>
+      Effect.sync(() => {
+        const openForClient = clientSockets.get(clientId);
+        if (openForClient === undefined) return;
+        for (const socket of openForClient) socket.destroy();
+      }),
   };
 });
 

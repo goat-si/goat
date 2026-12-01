@@ -3,6 +3,7 @@ package si.goat.pensocket
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -26,6 +27,24 @@ class GoatPenSocketModule : Module() {
     .followRedirects(false)
     .followSslRedirects(false)
     .pingInterval(0, TimeUnit.MILLISECONDS)
+    // OkHttp's RealWebSocket rejects Sec-WebSocket-Extensions on the caller's Request,
+    // then appends Sec-WebSocket-Extensions: permessage-deflate before executing the call.
+    // Stripping it in an application interceptor prevents negotiating compression on the wire.
+    .addInterceptor(
+      Interceptor { chain ->
+        val original = chain.request()
+        val request =
+          if (
+            original.header("Upgrade").equals("websocket", ignoreCase = true) ||
+            original.header("Sec-WebSocket-Extensions") != null
+          ) {
+            original.newBuilder().removeHeader("Sec-WebSocket-Extensions").build()
+          } else {
+            original
+          }
+        chain.proceed(request)
+      },
+    )
     .build()
 
   private val sockets = ConcurrentHashMap<Int, SocketSlot>()
@@ -54,15 +73,22 @@ class GoatPenSocketModule : Module() {
 
       val request = Request.Builder()
         .url(url)
-        // Explicitly setting Sec-WebSocket-Extensions prevents OkHttp from adding permessage-deflate.
-        .header("Sec-WebSocket-Extensions", "")
         .build()
 
       val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
           if (slot.closed.get() || sockets[id] !== slot) return
-          val extensions = response.header("Sec-WebSocket-Extensions") ?: ""
-          sendEvent("open", mapOf("id" to id, "extensions" to extensions))
+          val negotiated = response.header("Sec-WebSocket-Extensions")
+          if (!negotiated.isNullOrBlank()) {
+            if (!slot.closed.compareAndSet(false, true)) return
+            sockets.remove(id, slot)
+            val reason = "unexpected websocket extension"
+            webSocket.close(1002, reason)
+            sendEvent("error", mapOf("id" to id, "message" to "$reason: $negotiated"))
+            sendEvent("close", mapOf("id" to id, "code" to 1002, "reason" to reason))
+            return
+          }
+          sendEvent("open", mapOf("id" to id, "extensions" to ""))
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {

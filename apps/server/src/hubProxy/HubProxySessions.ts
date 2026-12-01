@@ -124,6 +124,10 @@ const TokenExchangeResult = Schema.Struct({
   scope: Schema.String,
 });
 const NodeDescriptor = Schema.Struct({ environmentId: Schema.String });
+const SnapshotShellEnvelope = Schema.Struct({ snapshotSequence: Schema.Number });
+const decodeSnapshotEnvelope = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(SnapshotShellEnvelope),
+);
 
 /** Descriptors and token answers are small; a node cannot make the hub buffer more. */
 const SMALL_JSON_MAX_BYTES = 64 * 1024;
@@ -523,10 +527,17 @@ export const make = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const key = scopeKey(scopes);
       if (route.kind === "ssh") {
+        if (ssh.activeProxyEndpoint === undefined) return Option.none();
         const cached = state.sessions.get(key);
-        return cached !== undefined &&
-          cached.generation === state.generation &&
-          cached.expiresAtMs - SESSION_REFRESH_MARGIN_MS > now
+        if (
+          cached === undefined ||
+          cached.generation !== state.generation ||
+          cached.expiresAtMs - SESSION_REFRESH_MARGIN_MS <= now
+        ) {
+          return Option.none();
+        }
+        const active = yield* ssh.activeProxyEndpoint(route.target).pipe(expectingPen(route.pen));
+        return active !== undefined && active.httpBaseUrl === cached.httpBaseUrl
           ? Option.some(cached)
           : Option.none();
       }
@@ -710,13 +721,10 @@ export const make = Effect.gen(function* () {
       if (new TextEncoder().encode(body).byteLength > SNAPSHOT_MAX_BYTES) return;
       const nowMs = yield* Clock.currentTimeMillis;
       const capturedAt = DateTime.formatIso(yield* DateTime.now);
-      let validJson = false;
-      try {
-        JSON.parse(body);
-        validJson = true;
-      } catch {
-        validJson = false;
-      }
+      const validJson = yield* decodeSnapshotEnvelope(body).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
       // No asynchronous boundary between checking authority and publishing the copy.
       const state = states.get(nodeId);
       if (state?.generation === generation)

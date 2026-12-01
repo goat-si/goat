@@ -3224,6 +3224,7 @@ export const layerWsRpc = (
                   automationHold.changes,
                   Fiber.join(directResult),
                   analytics.telemetryOverrideResolved,
+                  PenPhoneRuntime.optionalClientEndpointChanges,
                 ),
               );
               return input.providerStatusChanges === true

@@ -410,12 +410,24 @@ export const make = Effect.gen(function* () {
         detail: `Stored Pen key for ${target.connectionId} is invalid.`,
       });
     }
-    yield* penTransport.value.registerPeer({
-      nodeId: profile.nodeId,
-      serverNoisePub: profile.serverNoisePub,
-      relays: profile.relays,
-      clientSecretKey,
-    });
+    yield* penTransport.value
+      .registerPeer({
+        nodeId: profile.nodeId,
+        serverNoisePub: profile.serverNoisePub,
+        relays: profile.relays,
+        clientSecretKey,
+      })
+      .pipe(
+        Effect.catchTags({
+          PenTransportConfigError: (error) =>
+            Effect.fail(
+              new ConnectionBlockedError({
+                reason: "configuration",
+                detail: error.message,
+              }),
+            ),
+        }),
+      );
     const { httpBaseUrl, wsBaseUrl } = penOriginForNode(profile.nodeId);
     const sessionUrl = `${httpBaseUrl}/api/pen/client/session`;
     const handleSessionResponse = Effect.fn("ConnectionResolver.pen.sessionResponse")(function* (

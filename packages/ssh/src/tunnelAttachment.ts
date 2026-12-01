@@ -1,4 +1,31 @@
+import type { DesktopSshEnvironmentTarget } from "@goat/contracts";
+import * as Effect from "effect/Effect";
+import { targetConnectionKey } from "./command.ts";
 import type { SshTunnelEntry } from "./tunnel.ts";
+
+/** In-memory active local forward check; never spawns ssh, acquires locks, or probes HTTP. */
+export const makeActiveTunnelEndpoint = (state: {
+  readonly isClosed: () => boolean;
+  readonly resolvedTargets: ReadonlyMap<string, DesktopSshEnvironmentTarget>;
+  readonly tunnels: ReadonlyMap<string, SshTunnelEntry>;
+}) =>
+  Effect.fn("ssh/tunnel.activeEndpoint")(function* (target: DesktopSshEnvironmentTarget) {
+    if (state.isClosed()) return undefined;
+    const key = targetConnectionKey(
+      state.resolvedTargets.get(targetConnectionKey(target)) ?? target,
+    );
+    const entry = state.tunnels.get(key);
+    if (
+      entry === undefined ||
+      entry.attachmentInvalidated === true ||
+      entry.uncertainDrain === true
+    ) {
+      return undefined;
+    }
+    const running = yield* entry.process.isRunning.pipe(Effect.orElseSucceed(() => false));
+    if (!running || state.tunnels.get(key) !== entry) return undefined;
+    return { httpBaseUrl: entry.httpBaseUrl, wsBaseUrl: entry.wsBaseUrl };
+  });
 
 /**
  * How a status read publishes a live runtime. One this app does not own is served only with

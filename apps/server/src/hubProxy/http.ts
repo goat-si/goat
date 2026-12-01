@@ -45,6 +45,7 @@ import {
 } from "../auth/http.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { HTML_CONTENT_SECURITY_POLICY, SVG_CONTENT_SECURITY_POLICY } from "../http.ts";
+import { PEN_ENROLL_PROXIED_HEADER, PEN_ENROLL_SCOPES_HEADER } from "../pen/PenHttp.ts";
 import { type RelaySink, relay, relaySink, webSocketOfTransport } from "./relay.ts";
 import { HubProxyNodes } from "./HubProxyNodes.ts";
 import { makeSnapshotBuffer } from "./snapshotBuffer.ts";
@@ -138,6 +139,7 @@ const upstreamSearch = (url: URL, allowed?: ReadonlySet<string>) => {
 
 const encodeSessionState = Schema.encodeEffect(AuthSessionState);
 const encodeWebSocketTicket = Schema.encodeEffect(AuthWebSocketTicketResult);
+const encodeJsonString = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const decodeSnapshotShell = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 const unavailableResponse = (message: string) =>
@@ -416,6 +418,8 @@ const proxyPenEnroll = Effect.fn("HubProxyHttp.proxyPenEnroll")(function* (
                 HttpClientRequest.setHeaders({
                   authorization: `Bearer ${upstream.token}`,
                   accept: "application/json",
+                  [PEN_ENROLL_SCOPES_HEADER]: upstream.scopes.join(" "),
+                  [PEN_ENROLL_PROXIED_HEADER]: "1",
                 }),
                 HttpClientRequest.bodyUint8Array(body.value, "application/json"),
               ),
@@ -656,8 +660,20 @@ const handler = Effect.gen(function* () {
     return HttpServerResponse.jsonUnsafe(yield* encodeWebSocketTicket(ticket).pipe(Effect.orDie));
   }
   if (path === PEN_ENROLL_PATH && request.method === "POST") {
-    if (!reads) return yield* failEnvironmentScopeRequired(AuthOrchestrationReadScope);
-    return yield* proxyPenEnroll(request, target.nodeId, path, scopes).pipe(
+    if (session.principalKind !== "person") {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          code: "forbidden",
+          message: "Only a person session can enroll a phone client through the hub.",
+        },
+        { status: 403, headers: { "cache-control": "no-store" } },
+      );
+    }
+    const limitedScopes = yield* sessions.limit(target.nodeId, scopes);
+    if (!limitedScopes.includes(AuthOrchestrationReadScope)) {
+      return yield* failEnvironmentScopeRequired(AuthOrchestrationReadScope);
+    }
+    return yield* proxyPenEnroll(request, target.nodeId, path, limitedScopes).pipe(
       Effect.catchTags({ HubProxyError: (error) => Effect.succeed(errorResponse(error)) }),
     );
   }
@@ -671,7 +687,7 @@ const handler = Effect.gen(function* () {
       return HttpServerResponse.text("Not Found", { status: 404 });
     if (cached.value.validJson === true) {
       return HttpServerResponse.text(
-        `{"nodeId":${JSON.stringify(target.nodeId)},"capturedAt":${JSON.stringify(cached.value.capturedAt)},"shell":${cached.value.body}}`,
+        `{"nodeId":${encodeJsonString(target.nodeId)},"capturedAt":${encodeJsonString(cached.value.capturedAt)},"shell":${cached.value.body}}`,
         { contentType: "application/json", headers: { "cache-control": "no-store" } },
       );
     }

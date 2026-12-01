@@ -151,7 +151,7 @@ export const makeSsh = (
   /** The Pen binding each SSH call ran under, in call order. */
   const pens: Array<PenRouteBinding | undefined> = [];
   const issues: Array<ReadonlyArray<AuthEnvironmentScope>> = [];
-  let forward = baseUrl;
+  let forward: string | undefined = baseUrl;
   const unused = () => Effect.die("Unexpected SSH operation");
   const service = SshRemoteDispatch.of({
     runtimeStatus: unused,
@@ -178,8 +178,15 @@ export const makeSsh = (
       Effect.gen(function* () {
         pens.push(yield* ExpectedPenRoute);
         endpoints.push(target);
-        return { httpBaseUrl: forward, wsBaseUrl: forward.replace(/^http/u, "ws") };
+        const current = forward ?? baseUrl;
+        return { httpBaseUrl: current, wsBaseUrl: current.replace(/^http/u, "ws") };
       }),
+    activeProxyEndpoint: () =>
+      Effect.sync(() =>
+        forward === undefined
+          ? undefined
+          : { httpBaseUrl: forward, wsBaseUrl: forward.replace(/^http/u, "ws") },
+      ),
     issueProxySession: (_target, scopes) =>
       Effect.gen(function* () {
         pens.push(yield* ExpectedPenRoute);
@@ -199,6 +206,10 @@ export const makeSsh = (
     /** A relaunched node's forward listens on a new local port. */
     moveForward: (url: string) => {
       forward = url;
+    },
+    /** Simulates a closed SSH forward tunnel so activeProxyEndpoint returns undefined. */
+    closeForward: () => {
+      forward = undefined;
     },
   };
 };

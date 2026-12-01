@@ -4,6 +4,7 @@ import type {
   HubNode,
   HubNodeRouteTarget,
 } from "@goat/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -81,6 +82,8 @@ const toProxyNode = (node: HubNode): HubProxyNode => ({
   routes: node.routes.map((route) => proxyRoute(route.target, route.pen)),
 });
 
+const CACHE_MAX_AGE_MS = 5_000;
+
 export const layerFromHubNodes = Layer.effect(
   HubProxyNodes,
   Effect.gen(function* () {
@@ -90,10 +93,11 @@ export const layerFromHubNodes = Layer.effect(
       | {
           readonly byId: ReadonlyMap<string, HubProxyNode>;
           readonly byRouteId: ReadonlyMap<string, HubProxyNode>;
+          readonly cachedAtMs: number;
         }
       | undefined;
 
-    const indexSnapshot = (nodes: ReadonlyArray<HubNode>) => {
+    const indexSnapshot = (nodes: ReadonlyArray<HubNode>, cachedAtMs: number) => {
       const byId = new Map<string, HubProxyNode>();
       const byRouteId = new Map<string, HubProxyNode>();
       for (const node of nodes) {
@@ -101,30 +105,44 @@ export const layerFromHubNodes = Layer.effect(
         byId.set(node.nodeId, mapped);
         for (const route of node.routes) byRouteId.set(route.routeId, mapped);
       }
-      return { byId, byRouteId };
+      return { byId, byRouteId, cachedAtMs };
     };
+
+    const clearCache = Effect.sync(() => {
+      cache = undefined;
+    });
 
     // One shared watcher keeps the in-memory lookup table current with HubNodes without running
     // multiple SQLite + linked + cloud snapshot queries on every proxied request.
     yield* hubNodes.changes.pipe(
       Stream.tap((snapshot) =>
-        Effect.sync(() => {
-          cache = indexSnapshot(snapshot.nodes);
-        }).pipe(Effect.andThen(PubSub.publish(changeSignals, undefined)), Effect.asVoid),
+        Clock.currentTimeMillis.pipe(
+          Effect.tap((cachedAtMs) =>
+            Effect.sync(() => {
+              cache = indexSnapshot(snapshot.nodes, cachedAtMs);
+            }),
+          ),
+          Effect.andThen(PubSub.publish(changeSignals, undefined)),
+          Effect.asVoid,
+        ),
       ),
-      Stream.onError(() =>
-        Effect.sync(() => {
-          cache = undefined;
-        }),
-      ),
+      Stream.onError(() => clearCache),
+      Stream.ensuring(clearCache),
       Stream.runDrain,
       Effect.retry(Schedule.spaced("5 seconds")),
       Effect.ignore,
       Effect.forkScoped({ startImmediately: true }),
     );
 
-    const lookupCached = (nodeId: string): Option.Option<HubProxyNode> | undefined => {
+    const lookupCached = (
+      nodeId: string,
+      nowMs: number,
+    ): Option.Option<HubProxyNode> | undefined => {
       if (cache === undefined) return undefined;
+      if (nowMs - cache.cachedAtMs > CACHE_MAX_AGE_MS) {
+        cache = undefined;
+        return undefined;
+      }
       const found =
         cache.byId.get(nodeId) ??
         (nodeId.startsWith("route:") ? cache.byRouteId.get(nodeId.slice(6)) : undefined);
@@ -133,15 +151,15 @@ export const layerFromHubNodes = Layer.effect(
 
     return HubProxyNodes.of({
       // An unreadable node list serves nothing rather than a stale destination.
-      get: (nodeId) =>
-        Effect.suspend(() => {
-          const cached = lookupCached(nodeId);
-          if (cached !== undefined) return Effect.succeed(cached);
-          return hubNodes.get(nodeId).pipe(
-            Effect.map(Option.map(toProxyNode)),
-            Effect.orElseSucceed(() => Option.none()),
-          );
-        }),
+      get: Effect.fn("HubProxyNodes.get")(function* (nodeId: string) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        const cached = lookupCached(nodeId, nowMs);
+        if (cached !== undefined) return cached;
+        return yield* hubNodes.get(nodeId).pipe(
+          Effect.map(Option.map(toProxyNode)),
+          Effect.orElseSucceed(() => Option.none()),
+        );
+      }),
       // Retried forever: losing this stream would leave removed nodes' sockets open.
       changes: Stream.unwrap(
         PubSub.subscribe(changeSignals).pipe(
@@ -151,9 +169,13 @@ export const layerFromHubNodes = Layer.effect(
       refreshIdentity: (nodeId) =>
         hubNodes.check({ nodeId }).pipe(
           Effect.tap((snapshot) =>
-            Effect.sync(() => {
-              cache = indexSnapshot(snapshot.nodes);
-            }),
+            Clock.currentTimeMillis.pipe(
+              Effect.tap((cachedAtMs) =>
+                Effect.sync(() => {
+                  cache = indexSnapshot(snapshot.nodes, cachedAtMs);
+                }),
+              ),
+            ),
           ),
           Effect.ignore,
         ),

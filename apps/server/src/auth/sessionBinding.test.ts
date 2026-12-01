@@ -323,8 +323,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             penBinding: clientBinding,
             ttl: Duration.days(7),
           });
+          const proxiedPhone = yield* sessions.issue({
+            subject: PEN_CLIENT_SUBJECT,
+            method: "bearer-access-token",
+            scopes: ["orchestration:read"],
+            principalKind: "proxied_person",
+            penBinding: clientBinding,
+            ttl: Duration.days(7),
+          });
           const now = yield* Clock.currentTimeMillis;
           expect(phone.expiresAt.epochMilliseconds).toBe(
+            now + Duration.toMillis(Duration.hours(12)),
+          );
+          expect(proxiedPhone.expiresAt.epochMilliseconds).toBe(
             now + Duration.toMillis(Duration.hours(12)),
           );
           const memberProxy = yield* sessions.issue({
@@ -352,6 +363,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
 
           expect(yield* passes(sessions.verify(phone.token, ownClient))).toBe(true);
           expect(yield* passes(sessions.verify(phone.token, reconnectClient))).toBe(true);
+          const verifiedProxied = yield* sessions.verify(proxiedPhone.token, ownClient);
+          expect(verifiedProxied.principalKind).toBe("proxied_person");
+          expect(yield* passes(sessions.verify(proxiedPhone.token, MAIN_LISTENER))).toBe(false);
+          expect(
+            yield* passes(sessions.verify(proxiedPhone.token, penConnection(peerA).context)),
+          ).toBe(false);
           for (const bad of [
             closedClient.context,
             penClientConnection({ ...clientA, clientId: "client-id-b" }).context,

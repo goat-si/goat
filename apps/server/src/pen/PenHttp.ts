@@ -1,4 +1,8 @@
-import { AuthOrchestrationReadScope } from "@goat/contracts";
+import {
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+  AuthStandardClientScopes,
+} from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -46,10 +50,15 @@ const grantAdmits = (grant: PenRouteGrant, session: SessionStore.VerifiedSession
     : grant.credential === "proxy" && session.principalKind === "proxied_person";
 };
 
+/** Optional narrowing headers sent by HubProxy when forwarding phone enrollment. Can only narrow, never widen. */
+export const PEN_ENROLL_SCOPES_HEADER = "x-goat-pen-enroll-scopes";
+export const PEN_ENROLL_PROXIED_HEADER = "x-goat-pen-enroll-proxied";
+
 const clientGrantAdmits = (grant: PenClientRouteGrant, session: SessionStore.VerifiedSession) => {
   if (session.penBinding === undefined) return false;
   if (session.subject !== PEN_CLIENT_SUBJECT) return false;
-  if (session.principalKind !== "person") return false;
+  if (session.principalKind !== "person" && session.principalKind !== "proxied_person")
+    return false;
   if (grant.scope !== undefined && !session.scopes.includes(grant.scope)) return false;
   return grant.credential === "client";
 };
@@ -186,6 +195,7 @@ const phoneErrorResponse = (error: PenPhoneError) => {
     case "not_found":
       return noStoreJson({ code: error.code, message: error.message }, 404);
     case "conflict":
+    case "clients_full":
       return noStoreJson({ code: error.code, message: error.message }, 409);
     case "unavailable":
       return noStoreJson({ code: error.code, message: error.message }, 503);
@@ -306,12 +316,54 @@ export const layerPenPhoneRoutes = Layer.unwrap(
         if (connectionOf(request)?.kind !== "main") return empty(404);
         const authed = yield* authenticateMainRequest(auth, request);
         if (!authed.ok) return authed.response;
+        if (
+          authed.session.principalKind !== "person" &&
+          authed.session.principalKind !== "proxied_person"
+        ) {
+          return noStoreJson(
+            {
+              code: "forbidden",
+              message: "Only a person or proxied_person session can enroll a phone client.",
+            },
+            403,
+          );
+        }
         if (!authed.session.scopes.includes(AuthOrchestrationReadScope)) {
           return noStoreJson(
             { code: "insufficient_scope", requiredScope: AuthOrchestrationReadScope },
             403,
           );
         }
+        const standardScopes = authed.session.scopes.filter((scope) =>
+          (AuthStandardClientScopes as ReadonlyArray<string>).includes(scope),
+        );
+        const narrowHeader = request.headers[PEN_ENROLL_SCOPES_HEADER];
+        const narrowed =
+          typeof narrowHeader === "string"
+            ? new Set(
+                narrowHeader
+                  .split(/\s+/u)
+                  .map((scope) => scope.trim())
+                  .filter((scope) => scope.length > 0),
+              )
+            : undefined;
+        const grantedScopes =
+          narrowed === undefined
+            ? standardScopes
+            : standardScopes.filter((scope) => narrowed.has(scope));
+        if (grantedScopes.length === 0 || !grantedScopes.includes(AuthOrchestrationReadScope)) {
+          return noStoreJson(
+            { code: "insufficient_scope", requiredScope: AuthOrchestrationReadScope },
+            403,
+          );
+        }
+        const isProxied =
+          authed.session.principalKind === "proxied_person" ||
+          authed.session.subject === "hub-proxy" ||
+          request.headers[PEN_ENROLL_PROXIED_HEADER] === "1";
+        const principalKind = isProxied ? ("proxied_person" as const) : ("person" as const);
+        const canReplace =
+          principalKind === "person" && authed.session.scopes.includes(AuthSettingsWriteScope);
         const raw = yield* readBoundedBody(request);
         if (Option.isNone(raw)) return empty(413);
         const parsed = yield* decodeEnrollBody(raw.value).pipe(Effect.option);
@@ -321,8 +373,82 @@ export const layerPenPhoneRoutes = Layer.unwrap(
             400,
           );
         }
-        return yield* phone.enrollClient(parsed.value).pipe(
-          Effect.map((result) => noStoreJson(result)),
+        if (parsed.value.replacesDeviceId !== undefined && !canReplace) {
+          return noStoreJson(
+            {
+              code: "forbidden",
+              message:
+                "Replacing an enrolled phone client requires a person session with settings:write.",
+            },
+            403,
+          );
+        }
+        return yield* phone
+          .enrollClient({
+            ...parsed.value,
+            scopes: grantedScopes,
+            principalKind,
+            canReplace,
+          })
+          .pipe(
+            Effect.map((result) => noStoreJson(result)),
+            Effect.catchTags({
+              PenPhoneError: (error) => Effect.succeed(phoneErrorResponse(error)),
+            }),
+          );
+      }),
+    );
+
+    const listClientsRoute = HttpRouter.add(
+      "GET",
+      "/api/pen/clients",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (connectionOf(request)?.kind !== "main") return empty(404);
+        const authed = yield* authenticateMainRequest(auth, request);
+        if (!authed.ok) return authed.response;
+        if (!canResolveHumanStep(sessionResolver(authed.session), "person_only")) {
+          return noStoreJson(
+            { code: "forbidden", message: "Only a person session can list phone clients." },
+            403,
+          );
+        }
+        const clients = yield* phone.listClients();
+        return noStoreJson({ clients });
+      }),
+    );
+
+    const revokeClientRoute = HttpRouter.add(
+      "DELETE",
+      "/api/pen/clients/:deviceId",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (connectionOf(request)?.kind !== "main") return empty(404);
+        const authed = yield* authenticateMainRequest(auth, request);
+        if (!authed.ok) return authed.response;
+        if (!canResolveHumanStep(sessionResolver(authed.session), "person_only")) {
+          return noStoreJson(
+            { code: "forbidden", message: "Only a person session can revoke phone clients." },
+            403,
+          );
+        }
+        if (!authed.session.scopes.includes(AuthSettingsWriteScope)) {
+          return noStoreJson(
+            { code: "insufficient_scope", requiredScope: AuthSettingsWriteScope },
+            403,
+          );
+        }
+        const params = yield* HttpRouter.params;
+        const deviceId = params.deviceId?.trim() ?? "";
+        if (deviceId.length === 0) {
+          return noStoreJson({ code: "not_found", message: "Phone client not found." }, 404);
+        }
+        return yield* phone.revokeClient(deviceId).pipe(
+          Effect.map((revoked) =>
+            revoked
+              ? noStoreJson({ revoked: true }, 200)
+              : noStoreJson({ code: "not_found", message: "Phone client not found." }, 404),
+          ),
           Effect.catchTags({ PenPhoneError: (error) => Effect.succeed(phoneErrorResponse(error)) }),
         );
       }),
@@ -372,10 +498,21 @@ export const layerPenPhoneRoutes = Layer.unwrap(
             400,
           );
         }
-        return yield* phone.approvePair(parsed.value).pipe(
-          Effect.map((result) => noStoreJson(result)),
-          Effect.catchTags({ PenPhoneError: (error) => Effect.succeed(phoneErrorResponse(error)) }),
+        const grantedScopes = authed.session.scopes.filter((scope) =>
+          (AuthStandardClientScopes as ReadonlyArray<string>).includes(scope),
         );
+        return yield* phone
+          .approvePair({
+            ...parsed.value,
+            scopes: grantedScopes,
+            canReplace: authed.session.scopes.includes(AuthSettingsWriteScope),
+          })
+          .pipe(
+            Effect.map((result) => noStoreJson(result)),
+            Effect.catchTags({
+              PenPhoneError: (error) => Effect.succeed(phoneErrorResponse(error)),
+            }),
+          );
       }),
     );
 
@@ -481,6 +618,8 @@ export const layerPenPhoneRoutes = Layer.unwrap(
 
     return Layer.mergeAll(
       enrollRoute,
+      listClientsRoute,
+      revokeClientRoute,
       pairInviteRoute,
       pairApproveRoute,
       pairDeclineRoute,

@@ -101,15 +101,8 @@ import { goatCallText } from "@goat/contracts/agentSurface/callText";
 import * as PlacedLaunch from "./placedLaunch.ts";
 
 /**
- * Lets an agent in this environment reach another machine over SSH: list the
- * hosts this machine's SSH config knows, browse folders on one, and start a
- * thread in that machine's own GOAT environment. The remote keeps owning its
- * projects, worktrees and threads; this process only launches or reuses the
- * remote server through the shared SSH manager and then calls the remote's
- * own `/mcp` tools as an outside agent with a short-lived session.
- *
- * A linked host (`LinkedHosts`) is reached the same way without SSH: its
- * name resolves to an HTTPS origin and the session saved when it was linked.
+ * Reaches another machine's GOAT server over SSH (via the shared SSH manager) or a linked HTTPS
+ * origin so agents can browse, launch threads, and invoke remote `/mcp` tools as an outside agent.
  */
 
 export { MEMORY_CEILING_UNSUPPORTED, SshRemoteDispatchError } from "./dispatchFailure.ts";
@@ -345,17 +338,14 @@ export class SshRemoteDispatch extends Context.Service<
     ) => Effect.Effect<EnvironmentId | null, SshRemoteDispatchError | E, R>;
     /** Hosts this process holds an SSH tunnel to, and every linked host, sorted. */
     readonly connectedHosts: Effect.Effect<ReadonlyArray<string>>;
-    /**
-     * Forwards a node's GOAT server to a local port for the hub proxy, starting the runtime when
-     * needed. Takes the full target so a node's own user, host name and port win over the alias.
-     * Never wakes a stopped cloud machine.
-     */
+    /** Forwards a node's GOAT server for the hub proxy without waking a stopped cloud machine. */
     readonly proxyEndpoint: (
       target: DesktopSshEnvironmentTarget,
     ) => Effect.Effect<
       { readonly httpBaseUrl: string; readonly wsBaseUrl: string },
       SshRemoteDispatchError
     >;
+    readonly activeProxyEndpoint?: SshTunnel.SshEnvironmentManagerShape["activeEndpoint"];
     /** Issues a node client session holding exactly `scopes`, for the hub proxy's own use. */
     readonly issueProxySession: (
       target: DesktopSshEnvironmentTarget,
@@ -1638,6 +1628,10 @@ const make = Effect.gen(function* () {
       return { httpBaseUrl: bootstrap.httpBaseUrl, wsBaseUrl: bootstrap.wsBaseUrl };
     });
 
+  const activeProxyEndpoint: NonNullable<SshRemoteDispatch["Service"]["activeProxyEndpoint"]> = (
+    target,
+  ) => (manager.activeEndpoint ? manager.activeEndpoint(target) : Effect.sync(() => undefined));
+
   const issueProxySession: SshRemoteDispatch["Service"]["issueProxySession"] = (target, scopes) =>
     Effect.gen(function* () {
       yield* readyCloudTarget(target, false);
@@ -2026,6 +2020,7 @@ const make = Effect.gen(function* () {
     preflightTarget,
     identifyTarget,
     proxyEndpoint,
+    activeProxyEndpoint,
     issueProxySession,
   });
 });

@@ -22,6 +22,7 @@ import type { RelaySocketFactory } from "@goat/pen-protocol/client/relay-client"
 import type { Clock, Random } from "@goat/pen-protocol/client/runtime";
 import { openStream, type PenStream } from "@goat/pen-protocol/client/stream";
 import * as Context from "effect/Context";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient, type HttpClient } from "effect/http";
@@ -39,6 +40,10 @@ export interface PenResponseSink {
   write(bytes: Uint8Array): void | Promise<void>;
 }
 
+export class PenTransportConfigError extends Data.TaggedError("PenTransportConfigError")<{
+  readonly message: string;
+}> {}
+
 export interface PenPeerRegistration {
   readonly nodeId: string;
   readonly serverNoisePub: string;
@@ -47,7 +52,9 @@ export interface PenPeerRegistration {
 }
 
 export interface PenTransportRegistryService {
-  readonly registerPeer: (peer: PenPeerRegistration) => Effect.Effect<void>;
+  readonly registerPeer: (
+    peer: PenPeerRegistration,
+  ) => Effect.Effect<void, PenTransportConfigError>;
   readonly unregisterPeer: (nodeId: string) => Effect.Effect<void>;
   readonly setPeerBearerToken: (nodeId: string, token: string | null) => void;
   readonly getPeerBearerToken: (nodeId: string) => string | undefined;
@@ -205,7 +212,9 @@ function samePeerRegistration(left: PenPeerRegistration, right: PenPeerRegistrat
   );
 }
 
-function requestUrl(input: RequestInfo | URL): string {
+type FetchInput = Parameters<typeof globalThis.fetch>[0];
+
+function requestUrl(input: FetchInput): string {
   if (typeof input === "string") return input;
   if (input instanceof URL) return input.toString();
   return input.url;
@@ -222,61 +231,73 @@ export function makePenTransportRegistry(
   const peers = new Map<string, RegisteredPenPeer>();
   const bearerTokens = new Map<string, string>();
 
-  const registerPeer = (peer: PenPeerRegistration): Effect.Effect<void> =>
-    Effect.sync(() => {
-      const normalizedNodeId = peer.nodeId.toLowerCase();
-      const normalizedPeer: PenPeerRegistration = {
-        nodeId: normalizedNodeId,
-        serverNoisePub: peer.serverNoisePub,
-        relays: [...peer.relays],
-        clientSecretKey: peer.clientSecretKey.slice(),
-      };
-      const existing = peers.get(normalizedNodeId);
-      if (existing !== undefined && samePeerRegistration(existing.peer, normalizedPeer)) {
-        return;
-      }
-      const serverNoisePubBytes = fromBase64Url(normalizedPeer.serverNoisePub);
-      if (serverNoisePubBytes === null || serverNoisePubBytes.length !== 32) {
-        throw new TypeError(`Invalid Pen server Noise public key for ${normalizedNodeId}`);
-      }
-      if (normalizedPeer.clientSecretKey.length !== 32) {
-        throw new TypeError(`Invalid Pen client secret key for ${normalizedNodeId}`);
-      }
-      const localStatic = {
-        privateKey: normalizedPeer.clientSecretKey,
-        publicKey: x25519PublicKey(normalizedPeer.clientSecretKey),
-      };
-      const origin = penOriginForNode(normalizedNodeId).httpBaseUrl;
-      const customOpenPeerStream = options.openPeerStream;
-      const openPeerStream =
-        customOpenPeerStream !== undefined
-          ? () => customOpenPeerStream(normalizedPeer)
-          : async () => {
-              const opened = await openSession({
-                relays: normalizedPeer.relays,
-                nodeId: normalizedNodeId,
-                serverNoisePub: serverNoisePubBytes,
-                kind: Kind.Session,
-                payload: servicePayload(GOAT_SERVICE),
-                localStatic,
-                factory: options.relaySocketFactory,
-                clock,
-                random,
-              });
-              return openStream(opened.session);
-            };
-      peers.set(normalizedNodeId, {
-        peer: normalizedPeer,
-        openPeerStream,
-        penFetch: makePenFetch({ origin, openStream: openPeerStream, clock }),
-        penFetchToSink: makePenFetchToSink({ origin, openStream: openPeerStream, clock }),
-        penWebSocket: makePenWebSocketConstructor({
-          origin,
-          openStream: openPeerStream,
-          clock,
-          random,
-        }),
-      });
+  const registerPeer = (peer: PenPeerRegistration): Effect.Effect<void, PenTransportConfigError> =>
+    Effect.try({
+      try: () => {
+        const normalizedNodeId = peer.nodeId.toLowerCase();
+        const normalizedPeer: PenPeerRegistration = {
+          nodeId: normalizedNodeId,
+          serverNoisePub: peer.serverNoisePub,
+          relays: [...peer.relays],
+          clientSecretKey: peer.clientSecretKey.slice(),
+        };
+        const existing = peers.get(normalizedNodeId);
+        if (existing !== undefined && samePeerRegistration(existing.peer, normalizedPeer)) {
+          return;
+        }
+        const serverNoisePubBytes = fromBase64Url(normalizedPeer.serverNoisePub);
+        if (serverNoisePubBytes === null || serverNoisePubBytes.length !== 32) {
+          throw new PenTransportConfigError({
+            message: `Invalid Pen server Noise public key for ${normalizedNodeId}`,
+          });
+        }
+        if (normalizedPeer.clientSecretKey.length !== 32) {
+          throw new PenTransportConfigError({
+            message: `Invalid Pen client secret key for ${normalizedNodeId}`,
+          });
+        }
+        const localStatic = {
+          privateKey: normalizedPeer.clientSecretKey,
+          publicKey: x25519PublicKey(normalizedPeer.clientSecretKey),
+        };
+        const origin = penOriginForNode(normalizedNodeId).httpBaseUrl;
+        const customOpenPeerStream = options.openPeerStream;
+        const openPeerStream =
+          customOpenPeerStream !== undefined
+            ? () => customOpenPeerStream(normalizedPeer)
+            : async () => {
+                const opened = await openSession({
+                  relays: normalizedPeer.relays,
+                  nodeId: normalizedNodeId,
+                  serverNoisePub: serverNoisePubBytes,
+                  kind: Kind.Session,
+                  payload: servicePayload(GOAT_SERVICE),
+                  localStatic,
+                  factory: options.relaySocketFactory,
+                  clock,
+                  random,
+                });
+                return openStream(opened.session);
+              };
+        peers.set(normalizedNodeId, {
+          peer: normalizedPeer,
+          openPeerStream,
+          penFetch: makePenFetch({ origin, openStream: openPeerStream, clock }),
+          penFetchToSink: makePenFetchToSink({ origin, openStream: openPeerStream, clock }),
+          penWebSocket: makePenWebSocketConstructor({
+            origin,
+            openStream: openPeerStream,
+            clock,
+            random,
+          }),
+        });
+      },
+      catch: (cause) =>
+        cause instanceof PenTransportConfigError
+          ? cause
+          : new PenTransportConfigError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
     });
 
   const unregisterPeer = (nodeId: string): Effect.Effect<void> =>
@@ -295,10 +316,7 @@ export function makePenTransportRegistry(
   const getPeerBearerToken = (nodeId: string): string | undefined =>
     bearerTokens.get(nodeId.toLowerCase());
 
-  const penFetchDispatcher: typeof globalThis.fetch = ((
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
+  const penFetchDispatcher: typeof globalThis.fetch = ((input: FetchInput, init?: RequestInit) => {
     const url = requestUrl(input);
     const nodeId = penNodeIdFromUrl(url);
     if (nodeId === null) {

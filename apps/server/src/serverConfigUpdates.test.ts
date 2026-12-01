@@ -200,3 +200,43 @@ it.effect("does not send a duplicate snapshot when the telemetry override is unc
     assert.equal(events.length, 0);
   }),
 );
+
+it.effect("emits a fresh snapshot when penClientEndpoint changes and suppresses duplicates", () =>
+  Effect.gen(function* () {
+    const initial = {
+      availableEditors: [],
+      directEndpoints: [],
+      providers: [],
+      observability: {},
+    } as unknown as ServerConfig;
+    const ep1 = {
+      nodeId: "a".repeat(26),
+      serverNoisePub: "b".repeat(43),
+      relays: ["wss://relay-1.example.com"],
+    };
+    const ep2 = {
+      nodeId: "a".repeat(26),
+      serverNoisePub: "b".repeat(43),
+      relays: ["wss://relay-2.example.com"],
+    };
+    const events = yield* withLateEditorConfig(
+      initial,
+      Stream.empty,
+      {
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.sync(() => undefined),
+      },
+      Stream.empty,
+      Stream.empty,
+      Effect.succeed([]),
+      undefined,
+      Stream.make(undefined, ep1, ep1, ep2, undefined),
+    ).pipe(Stream.runCollect);
+
+    assert.equal(events.length, 3);
+    assert.deepEqual(
+      events.map((event) => (event.type === "snapshot" ? event.config.penClientEndpoint : "other")),
+      [ep1, ep2, undefined],
+    );
+  }),
+);

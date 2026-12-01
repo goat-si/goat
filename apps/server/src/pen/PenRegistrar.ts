@@ -9,6 +9,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
@@ -70,6 +71,7 @@ export interface PenRegisterInput {
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+const encodeControlPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 /**
  * Holds this GOAT's registration as Pen's "goat" service for as long as the scope lives
@@ -225,7 +227,7 @@ export const register = Effect.fn("PenRegistrar.register")(function* (input: Pen
         if (closed || child.stdin === null || child.stdin.destroyed || !child.stdin.writable) {
           return yield* new PenRegistrationError({ reason: "pen registration is closed" });
         }
-        const line = `${JSON.stringify(payload)}\n`;
+        const line = `${encodeControlPayload(payload)}\n`;
         if (Buffer.byteLength(line, "utf8") > OP_LINE_CAP) {
           return yield* new PenRegistrationError({
             reason: "pen control op exceeds the 4096-byte line cap",
@@ -263,8 +265,15 @@ export const register = Effect.fn("PenRegistrar.register")(function* (input: Pen
           Effect.timeoutOrElse({
             duration: PEN_CONTROL_OP_DEADLINE,
             orElse: () =>
-              Effect.fail(
-                new PenRegistrationError({ reason: "pen did not answer control op in time" }),
+              Effect.sync(() => {
+                if (pendingOp === waiter) pendingOp = undefined;
+                fail("pen control op timed out");
+                child.stdin?.end();
+                if (child.exitCode === null && child.signalCode === null) child.kill();
+              }).pipe(
+                Effect.andThen(
+                  Effect.fail(new PenRegistrationError({ reason: "pen control op timed out" })),
+                ),
               ),
           }),
           Effect.ensuring(

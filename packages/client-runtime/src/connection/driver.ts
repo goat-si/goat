@@ -82,9 +82,9 @@ export type RouteCheck = "answered" | "silent" | "unchecked";
 export type RoutePreflight = "ready" | "refused" | "unprepared" | "silent" | "unchecked";
 
 const ROUTE_CHECK_TIMEOUT_MS = 2_500;
-// Preferred direct routes share a short 300 ms head start (matching Pen's direct-first race),
-// so Pen / HubProxy fallback connects promptly once the device leaves the LAN.
-const ROUTE_CHECK_HEAD_START_MS = 300;
+// Preferred direct routes share a short 350 ms head start (giving Tailscale direct connects
+// headroom while still letting Pen / HubProxy fallback connect promptly off-LAN).
+const ROUTE_CHECK_HEAD_START_MS = 350;
 
 export class ConnectionDriver extends Context.Service<
   ConnectionDriver,
@@ -311,12 +311,18 @@ export const make = Effect.gen(function* () {
           if (Option.isSome(saved) && saved.value._tag === "PenConnectionCredential") {
             const secretKey = fromBase64Url(saved.value.clientSecretKey);
             if (secretKey !== null && secretKey.length === 32) {
-              yield* penTransport.value.registerPeer({
-                nodeId: profile.nodeId,
-                serverNoisePub: profile.serverNoisePub,
-                relays: profile.relays,
-                clientSecretKey: secretKey,
-              });
+              const registered = yield* penTransport.value
+                .registerPeer({
+                  nodeId: profile.nodeId,
+                  serverNoisePub: profile.serverNoisePub,
+                  relays: profile.relays,
+                  clientSecretKey: secretKey,
+                })
+                .pipe(
+                  Effect.as(true),
+                  Effect.catchTags({ PenTransportConfigError: () => Effect.succeed(false) }),
+                );
+              if (!registered) return "silent" as const;
             }
           }
         }

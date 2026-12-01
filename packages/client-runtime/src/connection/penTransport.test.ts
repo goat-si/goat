@@ -23,6 +23,7 @@ import {
 import * as ConnectionDriver from "./driver.ts";
 import { PenConnectionTarget, penClientConnectionId } from "./model.ts";
 import {
+  PenTransportConfigError,
   PenTransportRegistry,
   isPenUrl,
   layerPenTransportRegistry,
@@ -427,6 +428,94 @@ describe("PenTransportRegistry", () => {
         expect(decoded.targets).toEqual([target]);
         expect(decoded.profiles).toEqual([profile]);
         expect(decoded.credentials).toEqual([{ connectionId: CONNECTION_ID, credential }]);
+      }),
+  );
+
+  it.effect(
+    "fails with typed PenTransportConfigError on malformed serverNoisePub and maps cleanly in ConnectionResolver and ConnectionDriver",
+    () =>
+      Effect.gen(function* () {
+        const clientKeys = generateX25519(deterministicRandom(13));
+        const registry = makePenTransportRegistry({
+          relaySocketFactory: () => {
+            throw new Error("unused");
+          },
+        });
+
+        const directError = yield* registry
+          .registerPeer({
+            nodeId: NODE_ID,
+            serverNoisePub: "not-valid-base64url!!!",
+            relays: ["wss://pen-relay.pos090001.workers.dev"],
+            clientSecretKey: clientKeys.privateKey,
+          })
+          .pipe(Effect.flip);
+        expect(directError).toBeInstanceOf(PenTransportConfigError);
+        expect(directError._tag).toBe("PenTransportConfigError");
+        expect(directError.message).toContain(NODE_ID);
+
+        const target = new PenConnectionTarget({
+          environmentId: ENVIRONMENT_ID,
+          label: "Corrupted Pen Desk",
+          connectionId: CONNECTION_ID,
+        });
+        const corruptedProfile = new PenConnectionProfile({
+          connectionId: CONNECTION_ID,
+          environmentId: ENVIRONMENT_ID,
+          label: "Corrupted Pen Desk",
+          nodeId: NODE_ID,
+          serverNoisePub: "short",
+          relays: ["wss://pen-relay.pos090001.workers.dev"],
+          deviceId: "device-pen-corrupted",
+        });
+        const credential = new PenConnectionCredential({
+          clientSecretKey: toBase64Url(clientKeys.privateKey),
+          clientPublicKey: toBase64Url(clientKeys.publicKey),
+          deviceId: "device-pen-corrupted",
+        });
+
+        const penLayer = layerPenTransportRegistry({
+          relaySocketFactory: () => {
+            throw new Error("unused");
+          },
+        });
+        const baseDeps = yield* makeDependencies({
+          profiles: [corruptedProfile],
+          credentials: [[CONNECTION_ID, credential]],
+        });
+        const fullLayer = Layer.mergeAll(
+          ConnectionResolver.layer,
+          ConnectionDriver.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                ConnectionResolver.layer,
+                Layer.succeed(RpcSession.RpcSessionFactory, {
+                  connect: () => Effect.die("unused"),
+                  openProbe: () => Effect.die("unused"),
+                }),
+              ),
+            ),
+          ),
+        ).pipe(Layer.provide(Layer.mergeAll(baseDeps, penLayer)), Layer.provideMerge(penLayer));
+
+        const entry = catalogEntry(target, Option.some(corruptedProfile));
+        const { prepareError, routeCheck } = yield* Effect.gen(function* () {
+          const resolver = yield* ConnectionResolver.ConnectionResolver;
+          const driver = yield* ConnectionDriver.ConnectionDriver;
+          const prepareError = yield* resolver.prepare(entry).pipe(Effect.flip);
+          const routeCheck = yield* driver.checkRoute(entry, {
+            target: entry.target,
+            profile: entry.profile,
+          });
+          return { prepareError, routeCheck };
+        }).pipe(Effect.provide(fullLayer));
+
+        expect(prepareError).toMatchObject({
+          _tag: "ConnectionBlockedError",
+          reason: "configuration",
+        });
+        expect(prepareError.detail).toContain(NODE_ID);
+        expect(routeCheck).toBe("silent");
       }),
   );
 });

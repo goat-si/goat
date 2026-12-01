@@ -79,7 +79,7 @@ import { waitForTunnelReady } from "./tunnelForwardReadiness.ts";
 import { ensureSshMaster } from "./master.ts";
 import { makeOwnedSshTunnelCommand, ownedAuthDirectory } from "./tunnelOwner.ts";
 import { cancelForwardInUserMaster, forwardSharingArgs } from "./userMasterForward.ts";
-import { admitLive } from "./tunnelAttachment.ts";
+import { admitLive, makeActiveTunnelEndpoint } from "./tunnelAttachment.ts";
 import {
   SSH_READY_PROBE_TIMEOUT_MS,
   type SshReadinessBudget,
@@ -375,12 +375,7 @@ export interface SshEnvironmentManagerShape
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
   /** Closes every local forward, as the manager's scope finalizer does, and keeps the manager open. */
   readonly closeAllTunnels: Effect.Effect<void>;
-  /**
-   * Checks every open local forward and closes the ones that no longer
-   * answer, so the next ensure opens a fresh forward instead of handing out
-   * a dead one. Remote servers keep running. Used after the machine wakes,
-   * when ssh itself can take up to its keepalive window (45 s) to notice.
-   */
+  /** Checks open local forwards and closes dead ones without stopping remote servers (e.g. post-wake). */
   readonly revalidateTunnels: () => Effect.Effect<void, never, SshEnvironmentEffectContext>;
   /**
    * Issues a short-lived `mcp-client` session on the remote environment so
@@ -402,6 +397,9 @@ export interface SshEnvironmentManagerShape
   readonly attachedServerKind?: (
     target: DesktopSshEnvironmentTarget,
   ) => Effect.Effect<"app" | "external" | "managed" | null>;
+  readonly activeEndpoint?: (
+    target: DesktopSshEnvironmentTarget,
+  ) => Effect.Effect<{ readonly httpBaseUrl: string; readonly wsBaseUrl: string } | undefined>;
   /** Runs a POSIX `sh` script on the remote host with this manager's SSH auth. */
   readonly runRemoteScript: (
     target: DesktopSshEnvironmentTarget,
@@ -2917,13 +2915,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ),
     );
 
-  /**
-   * Whether an open local forward still reaches its remote server. One that
-   * does not answer within the check window is closed here; the caller opens
-   * a new one. A failed local forward is not authority to stop its remote
-   * server, so ownership is removed before closing and the scope finalizer
-   * stays local.
-   */
+  /** Drops an unresponsive local forward without stopping its remote server. */
   const keepAnsweringTunnel = Effect.fn("ssh/tunnel.keepAnsweringTunnel")(function* (
     key: string,
     entry: SshTunnelEntry,
@@ -4412,6 +4404,12 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     return (appServerRefusals.get(key) ?? 0) > (yield* Clock.currentTimeMillis) ? "managed" : null;
   });
 
+  const activeEndpoint = makeActiveTunnelEndpoint({
+    isClosed: () => closed,
+    resolvedTargets,
+    tunnels,
+  });
+
   const { runRemoteScript, provisionedRuntimeExecutable, nativeId } = makeRemoteScripts({
     tunnels,
     generations,
@@ -4647,6 +4645,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     issueMcpClientSession: withSharing(issueMcpClientSession),
     issueClientSession: withSharing(issueClientSession),
     attachedServerKind,
+    activeEndpoint,
     runRemoteScript: withSharing(runRemoteScript),
     provisionedRuntimeExecutable: withSharing(provisionedRuntimeExecutable),
     nativeEnvironmentId: withSharing(nativeId),

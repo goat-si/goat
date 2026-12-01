@@ -8,7 +8,9 @@ import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
 
 import { type PenRegistrationEvent, register } from "./PenRegistrar.ts";
 
@@ -177,5 +179,33 @@ it.live(
         "service.clients",
         "service.clients",
       ]);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "tears down and kills the registration child when a control op times out so late answers cannot misalign ops",
+  () =>
+    Effect.gen(function* () {
+      const script = [
+        "IFS= read -r key",
+        "echo 'pen-service v1 registered goat abcdefghijklmnopqrstuvwxyz'",
+        "cat > /dev/null",
+      ].join("\n");
+      const { dir, executablePath } = yield* scratch(script);
+      const registration = yield* register({
+        executablePath,
+        stateDir: dir,
+        port: 4321,
+        key: NodeCrypto.randomBytes(32),
+      });
+      const opFiber = yield* registration
+        .setClients({ gen: 1, clients: [] })
+        .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("5 seconds");
+      const timedOut = yield* Fiber.join(opFiber);
+      expect(timedOut.reason).toBe("pen control op timed out");
+      yield* Deferred.await(registration.lost);
+      const next = yield* registration.setClients({ gen: 2, clients: [] }).pipe(Effect.flip);
+      expect(next.reason).toBe("pen registration is closed");
     }).pipe(Effect.scoped),
 );

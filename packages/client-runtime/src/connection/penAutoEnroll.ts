@@ -3,6 +3,7 @@ import { toBase64Url } from "@goat/pen-protocol/client/bytes";
 import { generateX25519 } from "@goat/pen-protocol/client/crypto";
 import { normalizeRelayOrigin } from "@goat/pen-protocol/client/pairing";
 import type { Random } from "@goat/pen-protocol/client/runtime";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -166,14 +167,20 @@ export const enrollEnvironmentOverPen = Effect.fn("PenAutoEnroll.enrollEnvironme
       }),
     });
 
-    return yield* registry.register(registration);
+    // `registry.register` closes the active supervisor scope before updating `entries`, which
+    // triggers `watchPenAutoEnroll`'s `switchMap` to cancel the active config stream. Keep the
+    // registration commit uninterruptible so it cannot cancel itself mid-commit.
+    return yield* Effect.uninterruptible(registry.register(registration));
   },
 );
+
+const PEN_AUTO_ENROLL_RETRY_COOLDOWN_MS = 60_000;
 
 export const watchPenAutoEnroll = Effect.gen(function* () {
   const registry = yield* EnvironmentRegistry;
   const watchers = new Map<EnvironmentId, Fiber.Fiber<void>>();
-  const attemptedKeys = new Set<string>();
+  const succeeded = new Set<string>();
+  const failedUntilMs = new Map<string, number>();
 
   const handleConfig = Effect.fn("PenAutoEnroll.handleConfig")(function* (
     environmentId: EnvironmentId,
@@ -187,9 +194,11 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
     if (entry === undefined || !entry.enabled) return;
     if (penEndpointMatchesEntry(entry, endpoint)) return;
     const key = penAutoEnrollAttemptKey(environmentId, endpoint);
-    if (attemptedKeys.has(key)) return;
-    attemptedKeys.add(key);
-    yield* enrollEnvironmentOverPen({
+    if (succeeded.has(key)) return;
+    const now = yield* Clock.currentTimeMillis;
+    const retryAfter = failedUntilMs.get(key);
+    if (retryAfter !== undefined && now < retryAfter) return;
+    const enrolled = yield* enrollEnvironmentOverPen({
       environmentId,
       entry,
       prepared,
@@ -200,9 +209,15 @@ export const watchPenAutoEnroll = Effect.gen(function* () {
           environmentId,
           nodeId: endpoint.nodeId,
           error,
-        }),
+        }).pipe(Effect.as(false)),
       ),
     );
+    if (enrolled) {
+      succeeded.add(key);
+      failedUntilMs.delete(key);
+    } else {
+      failedUntilMs.set(key, (yield* Clock.currentTimeMillis) + PEN_AUTO_ENROLL_RETRY_COOLDOWN_MS);
+    }
   });
 
   const watchEnvironment = (environmentId: EnvironmentId) =>

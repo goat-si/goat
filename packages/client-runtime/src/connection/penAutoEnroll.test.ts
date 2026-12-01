@@ -8,6 +8,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import { layerRemoteHttpClient } from "../rpc/http.ts";
@@ -314,5 +316,130 @@ describe("Pen auto-enrollment", () => {
         expect(enrollCalls).toBe(1);
       }).pipe(Effect.provide(envLayer));
     }),
+  );
+
+  it.effect(
+    "retries Pen auto-enrollment after the 60s cooldown following a transient failure and succeeds",
+    () =>
+      Effect.gen(function* () {
+        let primaryEndpointCalls = 0;
+        const cooldownVerified = yield* Deferred.make<void>();
+        const allowRetrySnapshot = yield* Deferred.make<void>();
+        const retryCompleted = yield* Deferred.make<void>();
+
+        const configWithEndpoint = (endpoint: ServerPenClientEndpoint) =>
+          ({
+            environment: {
+              environmentId: ENVIRONMENT_ID,
+              label: "Work Mac",
+              platform: { os: "darwin", arch: "arm64" },
+              capabilities: {},
+            },
+            penClientEndpoint: endpoint,
+          }) as unknown as ServerConfig;
+
+        const probeEndpoint: ServerPenClientEndpoint = {
+          ...ENDPOINT,
+          relays: ["wss://158-180-76-7.sslip.io"],
+        };
+        const configEvents = Stream.concat(
+          Stream.make(
+            {
+              version: 1 as const,
+              type: "snapshot" as const,
+              config: configWithEndpoint(ENDPOINT),
+            },
+            // Immediate duplicate during the 60s cooldown must be skipped.
+            {
+              version: 1 as const,
+              type: "snapshot" as const,
+              config: configWithEndpoint(ENDPOINT),
+            },
+            // Distinct endpoint processed in strict FIFO order proves the duplicate above finished.
+            {
+              version: 1 as const,
+              type: "snapshot" as const,
+              config: configWithEndpoint(probeEndpoint),
+            },
+          ),
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(allowRetrySnapshot)).pipe(
+              Stream.map(() => ({
+                version: 1 as const,
+                type: "snapshot" as const,
+                config: configWithEndpoint(ENDPOINT),
+              })),
+            ),
+            Stream.never,
+          ),
+        );
+
+        const harness = yield* makeHarness(
+          [BEARER_ENTRY.target],
+          [Option.getOrThrow(BEARER_ENTRY.profile)],
+          [],
+          {
+            directEndpoints: [],
+            configEvents,
+          },
+        );
+
+        let sawProbeAttempt = false;
+        const httpLayer = layerRemoteHttpClient((async () => {
+          if (primaryEndpointCalls === 0) {
+            primaryEndpointCalls += 1;
+            return new Response("Service Unavailable", { status: 503 });
+          }
+          if (!sawProbeAttempt) {
+            sawProbeAttempt = true;
+            Deferred.doneUnsafe(cooldownVerified, Exit.void);
+            return new Response("Not Found", { status: 404 });
+          }
+          primaryEndpointCalls += 1;
+          Deferred.doneUnsafe(retryCompleted, Exit.void);
+          return new Response(JSON.stringify({ deviceId: "pen-dev-recovered" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }) as typeof fetch);
+
+        const envLayer = Layer.mergeAll(
+          harness.layer,
+          httpLayer,
+          Layer.succeed(ConnectionCredentialStore, {
+            get: () => Effect.succeedNone,
+            put: () => Effect.void,
+            remove: () => Effect.void,
+          }),
+          Layer.succeed(ClientCapabilities.ClientPresentation, { metadata: { surface: "mobile" } }),
+        );
+
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry;
+          yield* registry.start;
+          const watcher = yield* watchPenAutoEnroll.pipe(Effect.forkScoped);
+
+          yield* Deferred.await(cooldownVerified);
+          expect(primaryEndpointCalls).toBe(1);
+
+          yield* TestClock.adjust("60 seconds");
+          yield* Deferred.succeed(allowRetrySnapshot, undefined);
+          yield* Deferred.await(retryCompleted);
+
+          // Wait until the successful enrollment commits into registry.entries.
+          const enrolledEntry = yield* SubscriptionRef.changes(registry.entries).pipe(
+            Stream.map((entries) => entries.get(ENVIRONMENT_ID)),
+            Stream.filter(
+              (entry): entry is ConnectionCatalogEntry =>
+                entry !== undefined && penEndpointMatchesEntry(entry, ENDPOINT),
+            ),
+            Stream.runHead,
+          );
+          expect(Option.isSome(enrolledEntry)).toBe(true);
+          expect(primaryEndpointCalls).toBe(2);
+
+          yield* Fiber.interrupt(watcher);
+        }).pipe(Effect.provide(envLayer));
+      }),
   );
 });

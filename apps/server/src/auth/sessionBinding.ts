@@ -25,16 +25,17 @@ const issueShapeRefusal = (
   kind: SessionPrincipalKind,
   binding: AuthSessionPenBinding | undefined,
 ): string | undefined => {
-  if ((subject === PEN_PROXY_SUBJECT) !== (kind === "proxied_person"))
-    return "Only pen-proxy sessions are proxied_person.";
-  if (kind === "proxied_person" && binding === undefined)
-    return "A proxied_person session needs a Pen binding.";
   if (subject === PEN_CLIENT_SUBJECT) {
-    if (kind !== "person") return "A pen-client session is a person session.";
+    if (kind !== "person" && kind !== "proxied_person")
+      return "A pen-client session is a person or proxied_person session.";
     if (binding === undefined || !binding.signPub.startsWith(PEN_CLIENT_SIGN_PUB_PREFIX))
       return "A pen-client session needs a Pen client binding.";
     return undefined;
   }
+  if ((subject === PEN_PROXY_SUBJECT) !== (kind === "proxied_person"))
+    return "Only pen-proxy sessions are proxied_person.";
+  if (kind === "proxied_person" && binding === undefined)
+    return "A proxied_person session needs a Pen binding.";
   if (binding !== undefined && binding.signPub.startsWith(PEN_CLIENT_SIGN_PUB_PREFIX))
     return "Only pen-client sessions hold a Pen client binding.";
   if (binding !== undefined && kind === "person") return "A person session has no Pen binding.";

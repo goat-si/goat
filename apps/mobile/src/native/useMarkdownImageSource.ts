@@ -18,6 +18,13 @@ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 const PEN_IMAGE_CACHE_DIRECTORY = "goat-pen-images";
 const MAX_PEN_IMAGE_BYTES = 32 * 1024 * 1024;
 const inFlightPenImages = new Map<string, Promise<string>>();
+let nextPartNonce = 0;
+
+function makePartNonce(): string {
+  nextPartNonce += 1;
+  const suffix = Math.random().toString(36).slice(2, 10);
+  return `${nextPartNonce.toString(36)}-${suffix}`;
+}
 
 function penImageCacheFileName(url: string): string {
   // FNV-1a 64-bit hex digest keeps filenames short, safe, and deterministic across renders.
@@ -30,7 +37,7 @@ function penImageCacheFileName(url: string): string {
   return `pen-img-${hash.toString(16).padStart(16, "0")}`;
 }
 
-async function fetchPenImageToCacheFile(
+export async function fetchPenImageToCacheFile(
   url: string,
   bearerToken: string | undefined,
 ): Promise<string> {
@@ -46,15 +53,24 @@ async function fetchPenImageToCacheFile(
     const { Directory, File, Paths } = await import("expo-file-system");
     const cacheDir = new Directory(Paths.cache, PEN_IMAGE_CACHE_DIRECTORY);
     cacheDir.create({ idempotent: true, intermediates: true });
-    const file = new File(cacheDir, penImageCacheFileName(url));
-    if (file.exists && file.size > 0) {
-      return file.uri;
+    const targetName = penImageCacheFileName(url);
+    const targetFile = new File(cacheDir, targetName);
+    if (targetFile.exists && targetFile.size > 0) {
+      return targetFile.uri;
     }
     const nodeId = penNodeIdFromUrl(url);
     const token =
       bearerToken ?? (nodeId === null ? undefined : penTransport.getPeerBearerToken(nodeId));
-    file.create({ overwrite: true });
-    const handle = file.open();
+    const partFile = new File(cacheDir, `${targetName}.${makePartNonce()}.part`);
+    partFile.create({ overwrite: true });
+    const handle = partFile.open();
+    let handleClosed = false;
+    const closeHandle = () => {
+      if (handleClosed) return;
+      handleClosed = true;
+      handle.close();
+    };
+    let promoted = false;
     try {
       const head = await penTransport.fetchToSink(
         url,
@@ -64,17 +80,20 @@ async function fetchPenImageToCacheFile(
           write: (chunk) => handle.writeBytes(chunk),
         },
       );
-      if (head.status < 200 || head.status >= 300) {
+      if (head.status !== 200) {
         throw new Error(`Could not fetch Markdown image over Pen (${head.status}).`);
       }
-      return file.uri;
-    } catch (error) {
-      try {
-        if (file.exists) file.delete();
-      } catch {}
-      throw error;
+      closeHandle();
+      await partFile.move(targetFile, { overwrite: true });
+      promoted = true;
+      return targetFile.uri;
     } finally {
-      handle.close();
+      closeHandle();
+      if (!promoted) {
+        try {
+          if (partFile.exists) partFile.delete();
+        } catch {}
+      }
     }
   })().finally(() => {
     inFlightPenImages.delete(url);
