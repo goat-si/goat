@@ -613,6 +613,25 @@ async fn dispatch(
             host.thread_send(caller, decode!(args, e, api::ThreadSendArgs))
                 .await
         }
+        "thread.send_attachments" => {
+            host.thread_send_attachments(caller, decode!(args, e, api::ThreadSendAttachmentsArgs))
+                .await
+        }
+        "attachment.prepare_upload" => {
+            host.attachment_prepare_upload(
+                caller,
+                decode!(args, e, api::AttachmentPrepareUploadArgs),
+            )
+            .await
+        }
+        "attachment.pending_list" => {
+            host.attachment_pending_list(caller, decode!(args, e, api::AttachmentPendingListArgs))
+                .await
+        }
+        "attachment.discard" => {
+            host.attachment_discard(caller, decode!(args, e, api::AttachmentDiscardArgs))
+                .await
+        }
         "workspace.list" => {
             host.workspace_list(caller, decode!(args, e, api::WorkspaceListArgs))
                 .await
@@ -870,6 +889,18 @@ impl Service {
             "thread.send" => {
                 serde_json::from_value::<api::ThreadSendArgs>(args.clone()).map(|_| ())
             }
+            "thread.send_attachments" => {
+                serde_json::from_value::<api::ThreadSendAttachmentsArgs>(args.clone()).map(|_| ())
+            }
+            "attachment.prepare_upload" => {
+                serde_json::from_value::<api::AttachmentPrepareUploadArgs>(args.clone()).map(|_| ())
+            }
+            "attachment.pending_list" => {
+                serde_json::from_value::<api::AttachmentPendingListArgs>(args.clone()).map(|_| ())
+            }
+            "attachment.discard" => {
+                serde_json::from_value::<api::AttachmentDiscardArgs>(args.clone()).map(|_| ())
+            }
             "workspace.list" => {
                 serde_json::from_value::<api::WorkspaceListArgs>(args.clone()).map(|_| ())
             }
@@ -1047,6 +1078,41 @@ impl Service {
                 .is_none_or(str::is_empty)
         {
             return invalid(e, "clientRequestId is required".into());
+        }
+        // v1 TrimmedNonEmptyString ids (assets.ts:139,149; chatAttachment.ts ChatAttachmentId) and
+        // v1's send limits (tools.ts:80-86: message at most 120000, 1..=8 attachments), before any
+        // key is reserved or the caller is resolved.
+        if matches!(
+            path,
+            "attachment.prepare_upload" | "attachment.discard" | "thread.send_attachments"
+        ) {
+            let valid_id = |v: &Value| {
+                v.as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 256)
+            };
+            if path != "attachment.discard" && !args.get("clientRequestId").is_some_and(valid_id) {
+                return invalid(e, "clientRequestId is required".into());
+            }
+            if path == "attachment.discard" && !args.get("attachmentId").is_some_and(valid_id) {
+                return invalid(e, "attachmentId must be 1 to 256 characters".into());
+            }
+            if path == "thread.send_attachments" {
+                let a: api::ThreadSendAttachmentsArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                let text =
+                    |s: &str, max: usize| !s.trim().is_empty() && s.encode_utf16().count() <= max;
+                if a.thread_id.as_ref().is_some_and(|t| !text(t.as_str(), 256))
+                    || a.message
+                        .as_ref()
+                        .is_some_and(|m| m.encode_utf16().count() > 120_000)
+                    || !(1..=8).contains(&a.attachments.len())
+                    || a.attachments.iter().any(|x| {
+                        !text(&x.id, 256) || !text(&x.name, 255) || !text(&x.mime_type, 100)
+                    })
+                {
+                    return invalid(e, "invalid attachment send arguments".into());
+                }
+            }
         }
         if matches!(path, "thread.fork" | "thread.merge_back") {
             let valid_id = |name: &str| {
@@ -1285,6 +1351,41 @@ impl Service {
         if path == "project.update" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_project_update(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "attachment.prepare_upload" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self
+                .host
+                .authorize_attachment_prepare_upload(&caller, &decoded)
+                .await
+            {
+                return error.into();
+            }
+        }
+        if path == "thread.send_attachments" {
+            let decoded: api::ThreadSendAttachmentsArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            // Only the caller's own thread (lane E: two thread locks are never taken), refused
+            // here before the host is asked or a key is reserved.
+            if decoded
+                .thread_id
+                .as_ref()
+                .is_some_and(|t| t != &caller.thread_id)
+            {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "Attachments can be sent only to the calling thread; other threads are not available yet",
+                    false,
+                );
+            }
+            if let Err(error) = self
+                .host
+                .authorize_thread_send_attachments(&caller, &decoded)
+                .await
+            {
                 return error.into();
             }
         }

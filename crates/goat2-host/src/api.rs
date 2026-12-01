@@ -847,6 +847,70 @@ impl<'de> serde::Deserialize<'de> for ProjectUpdateArgs {
     }
 }
 
+/// `attachment.prepare_upload` (v1 tools.ts:41-46 @916b5ccc1b2: `{upload, clientRequestId}`). The
+/// upload is always the calling thread's: v1 has no target and neither does GOAT 2.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentPrepareUploadArgs {
+    pub upload: goat2_contracts::AttachmentUploadRequest,
+    pub client_request_id: String,
+}
+
+/// `attachment.pending_list` (v1 `Tool.EmptyParams`, tools.ts:47-50).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentPendingListArgs {}
+
+/// `attachment.discard` (v1 `AttachmentDeleteInput`, assets.ts:148-150).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentDiscardArgs {
+    pub attachment_id: String,
+}
+
+/// One attachment of `thread.send_attachments` (v1 `McpAttachmentInput`, toolkits/attachment/
+/// input.ts: a chat image or file attachment without screenshot provenance). `blob` may be left
+/// out, as in send_input; the host sends its own record of the upload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpAttachmentInput {
+    #[serde(rename = "type")]
+    pub kind: goat2_contracts::ChatAttachmentTypeKnown,
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<goat2_contracts::BlobRef>,
+}
+
+impl From<McpAttachmentInput> for goat2_contracts::ChatAttachment {
+    fn from(v: McpAttachmentInput) -> Self {
+        Self {
+            kind: v.kind.into(),
+            id: v.id,
+            name: v.name,
+            mime_type: v.mime_type,
+            size_bytes: v.size_bytes,
+            blob: v.blob,
+        }
+    }
+}
+
+/// `thread.send_attachments` (v1 tools.ts:73-93). `threadId` absent or the caller's own thread;
+/// any other thread answers not_available (lane E: moving an upload between threads would take two
+/// thread locks).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadSendAttachmentsArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub message: Option<String>,
+    pub attachments: Vec<McpAttachmentInput>,
+    pub client_request_id: String,
+}
+
 /// What the MCP module needs from the host. The MCP module owns the registry, `goat_describe`,
 /// argument decoding, `clientRequestId` reservation and the HTTP/auth layer; the host owns the
 /// effects. Every method returns the v1 three-shape envelope.
@@ -1094,4 +1158,44 @@ pub trait McpHost: Send + Sync + 'static {
         args: &QueuedRunStartArgs,
     ) -> Result<(), SurfaceError>;
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult;
+    /// Read-only: the upload is the calling thread's (its card exists). Refuses as the execution
+    /// would; no key is used and nothing is written.
+    async fn authorize_attachment_prepare_upload(
+        &self,
+        caller: &Caller,
+        args: &AttachmentPrepareUploadArgs,
+    ) -> Result<(), SurfaceError>;
+    /// `attachment.prepare_upload`: an upload URL in the calling thread's upload record, made by
+    /// this caller; the record keeps the key, so the same key and arguments answer the same claim.
+    async fn attachment_prepare_upload(
+        &self,
+        caller: &Caller,
+        args: AttachmentPrepareUploadArgs,
+    ) -> SurfaceResult;
+    /// `attachment.pending_list`: the caller's unsent uploads, without URLs.
+    async fn attachment_pending_list(
+        &self,
+        caller: &Caller,
+        args: AttachmentPendingListArgs,
+    ) -> SurfaceResult;
+    /// `attachment.discard`: remove one of the caller's unsent uploads.
+    async fn attachment_discard(
+        &self,
+        caller: &Caller,
+        args: AttachmentDiscardArgs,
+    ) -> SurfaceResult;
+    /// Read-only: the target is the calling thread (absent or equal); anything else answers
+    /// not_available.
+    async fn authorize_thread_send_attachments(
+        &self,
+        caller: &Caller,
+        args: &ThreadSendAttachmentsArgs,
+    ) -> Result<(), SurfaceError>;
+    /// `thread.send_attachments`: the person's send_input path with the caller's run checked by
+    /// the thread's actor at admission.
+    async fn thread_send_attachments(
+        &self,
+        caller: &Caller,
+        args: ThreadSendAttachmentsArgs,
+    ) -> SurfaceResult;
 }

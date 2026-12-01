@@ -124,6 +124,33 @@ fn outcome_json(o: &ChildOutcome) -> serde_json::Value {
     })
 }
 
+/// The thread an attachment call acts on: always the caller's own (an absent `threadId` or the
+/// caller's). Any other thread, a child included, is not_available: moving an upload between
+/// threads would take two thread locks, which the upload lock order forbids (lane E).
+fn attachment_target(
+    host: &Host,
+    caller: &Caller,
+    thread: Option<&ThreadId>,
+) -> Result<ThreadId, Box<SurfaceError>> {
+    if thread.is_some_and(|t| t != &caller.thread_id) {
+        return Err(Box::new(SurfaceError::new(
+            ErrorCode::Unavailable,
+            "not_available",
+            "Attachments can be sent only to the calling thread; other threads are not available yet",
+            false,
+        )));
+    }
+    if host.inner.store.card(&caller.thread_id).is_none() {
+        return Err(Box::new(SurfaceError::new(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "calling thread not found",
+            false,
+        )));
+    }
+    Ok(caller.thread_id.clone())
+}
+
 /// A child as its parent reads it. `fenced` (C5-3, only when set): the host stopped writing the
 /// thread after a failed log write; its run and requests are gone until the host restarts, whatever
 /// the last written status says. Pass the card through [Host::with_fence].
@@ -3326,6 +3353,221 @@ impl McpHost for Host {
             Err(e) => return *e,
         };
         crate::bot::mcp::notes_change(self, caller, args).await
+    }
+
+    async fn authorize_attachment_prepare_upload(
+        &self,
+        caller: &Caller,
+        _: &crate::api::AttachmentPrepareUploadArgs,
+    ) -> Result<(), SurfaceError> {
+        attachment_target(self, caller, None)
+            .map(|_| ())
+            .map_err(|e| *e)
+    }
+
+    /// v1 `goat_attachment_prepare_upload` (toolkits/attachment/handlers.ts:131-143): the upload is
+    /// the calling thread's, made by it. Its record keeps the caller-namespaced key, so the same
+    /// key and arguments answer the same claim (after a restart too; a discarded one with
+    /// `expiresAt` 0), other arguments are a conflict.
+    async fn attachment_prepare_upload(
+        &self,
+        caller: &Caller,
+        args: crate::api::AttachmentPrepareUploadArgs,
+    ) -> SurfaceResult {
+        use crate::assets::uploads::CreateError;
+        if let Err(error) = attachment_target(self, caller, None) {
+            return (*error).into();
+        }
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let thread = match attachment_target(self, caller, None) {
+            Ok(thread) => thread,
+            Err(error) => return (*error).into(),
+        };
+        let key = mcp_command_key(caller, "attachment.prepare_upload", &args.client_request_id);
+        let uploads = self.inner.uploads.clone();
+        let made = tokio::task::spawn_blocking(move || {
+            uploads.create_for_caller(&thread, &thread, &key, args.upload)
+        })
+        .await;
+        match made {
+            Ok(Ok(url)) => match serde_json::to_value(url) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(e) => internal(e),
+            },
+            Ok(Err(CreateError::ThreadNotFound)) => err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+            ),
+            Ok(Err(CreateError::Conflict)) => err(
+                ErrorCode::Conflict,
+                "idempotency_mismatch",
+                "Key already used with different arguments",
+            ),
+            // Nothing was kept: a retry with the same key runs again.
+            Ok(Err(CreateError::Storage)) | Err(_) => SurfaceResult::err(
+                ErrorCode::Internal,
+                "internal",
+                "the upload could not be prepared",
+                true,
+            ),
+        }
+    }
+
+    /// v1 `goat_attachment_pending_list` (handlers.ts:144-158): the caller's unsent uploads in its
+    /// own thread, whether their bytes arrived, and no URL or token.
+    async fn attachment_pending_list(
+        &self,
+        caller: &Caller,
+        _: crate::api::AttachmentPendingListArgs,
+    ) -> SurfaceResult {
+        let uploads = self.inner.uploads.clone();
+        let thread = caller.thread_id.clone();
+        let pending =
+            match tokio::task::spawn_blocking(move || uploads.pending(&thread, &thread)).await {
+                Ok(pending) => pending,
+                Err(e) => return internal(e),
+            };
+        let mut entries = Vec::with_capacity(pending.len());
+        for upload in pending {
+            let mut entry = match serde_json::to_value(&upload.metadata) {
+                Ok(value) => value,
+                Err(e) => return internal(e),
+            };
+            entry["attachmentId"] = json!(upload.attachment_id);
+            entry["expiresAt"] = json!(upload.expires_at);
+            entry["uploaded"] = json!(upload.uploaded);
+            entries.push(entry);
+        }
+        SurfaceResult::ok(json!({ "uploads": entries }))
+    }
+
+    /// v1 `goat_attachment_discard` (handlers.ts:159-188): only the caller that prepared it; a
+    /// failed removal leaves the record, so discarding again works.
+    async fn attachment_discard(
+        &self,
+        caller: &Caller,
+        args: crate::api::AttachmentDiscardArgs,
+    ) -> SurfaceResult {
+        use crate::assets::uploads::DiscardError;
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let thread = match attachment_target(self, caller, None) {
+            Ok(thread) => thread,
+            Err(error) => return (*error).into(),
+        };
+        let uploads = self.inner.uploads.clone();
+        let id = args.attachment_id;
+        let discarded =
+            tokio::task::spawn_blocking(move || uploads.discard(&thread, &thread, &id)).await;
+        let failed = |code, reason: &str, message: &str| err(code, reason, message);
+        match discarded {
+            Ok(Ok(())) => SurfaceResult::ok(json!({})),
+            Ok(Err(DiscardError::NotFound)) => failed(
+                ErrorCode::NotFound,
+                "attachment_not_found",
+                "This caller has no pending upload with that attachmentId.",
+            ),
+            // v1 handlers.ts:166-170.
+            Ok(Err(DiscardError::NotOwner)) => failed(
+                ErrorCode::PermissionDenied,
+                "not_owner",
+                "Only the caller that prepared a pending upload can discard it.",
+            ),
+            Ok(Err(DiscardError::Sent)) => failed(
+                ErrorCode::FailedPrecondition,
+                "already_sent",
+                "The upload was sent to the thread; delivered attachments are never deleted.",
+            ),
+            Ok(Err(DiscardError::Swept)) => failed(
+                ErrorCode::FailedPrecondition,
+                "swept",
+                "The upload was removed after a day unsent.",
+            ),
+            Ok(Err(DiscardError::Discarded)) => failed(
+                ErrorCode::FailedPrecondition,
+                "discarded",
+                "The upload was already discarded.",
+            ),
+            // v1 handlers.ts:173-180.
+            Ok(Err(DiscardError::Storage)) | Err(_) => SurfaceResult::err(
+                ErrorCode::Internal,
+                "attachment_remove_failed",
+                "The pending upload could not be removed. Discard it again.",
+                true,
+            ),
+        }
+    }
+
+    async fn authorize_thread_send_attachments(
+        &self,
+        caller: &Caller,
+        args: &crate::api::ThreadSendAttachmentsArgs,
+    ) -> Result<(), SurfaceError> {
+        attachment_target(self, caller, args.thread_id.as_ref())
+            .map(|_| ())
+            .map_err(|e| *e)
+    }
+
+    /// v1 `goat_thread_send_attachments` (handlers.ts:189-245) through the person's send_input path
+    /// (validation, binding and the command's dedupe are that path's), to the caller's own thread.
+    async fn thread_send_attachments(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadSendAttachmentsArgs,
+    ) -> SurfaceResult {
+        if let Err(error) = attachment_target(self, caller, args.thread_id.as_ref()) {
+            return (*error).into();
+        }
+        let fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let thread = match attachment_target(self, caller, args.thread_id.as_ref()) {
+            Ok(thread) => thread,
+            Err(error) => return (*error).into(),
+        };
+        // The send goes to the caller's own actor, which takes this fence to end its run: waiting
+        // on that actor while holding it could deadlock with a run that is ending. The actor checks
+        // the calling run when it admits the input instead (CallerRun, as merge_back does).
+        drop(fenced);
+        let command = crate::api::Command::SendInput {
+            req_id: "mcp".into(),
+            client_request_id: mcp_command_key(
+                caller,
+                "thread.send_attachments",
+                &args.client_request_id,
+            ),
+            thread_id: thread.clone(),
+            text: args.message.unwrap_or_default(),
+            // v1 steer_when_ready (handlers.ts:215): into the running turn, or the next one.
+            mode: goat2_contracts::InputMode::Steer,
+            attachments: Some(args.attachments.into_iter().map(Into::into).collect()),
+            workspace_strategy: None,
+        };
+        let reply = super::commands::handle_merge_back_for(
+            self,
+            command,
+            Some(super::commands::CallerRun {
+                thread_id: caller.thread_id.clone(),
+                run_id: caller.run_id.clone(),
+                process_generation: caller.process_generation,
+            }),
+        )
+        .await;
+        match reply {
+            Ok(value) => SurfaceResult::ok(json!({
+                "threadId": value.thread_id.unwrap_or(thread),
+                "inputId": value.input_id,
+                "runId": value.run_id,
+            })),
+            Err(error) => command_surface(Err(error)),
+        }
     }
 
     async fn authorize_queued_run_start(

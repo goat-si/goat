@@ -587,6 +587,62 @@ impl McpHost for Fake {
             json!({"accepted":true,"threadId":a.thread_id,"queuedRunId":a.queued_run_id,"runId":format!("run-{n}")}),
         )
     }
+    async fn authorize_attachment_prepare_upload(
+        &self,
+        _: &api::Caller,
+        _: &api::AttachmentPrepareUploadArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn attachment_prepare_upload(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentPrepareUploadArgs,
+    ) -> SurfaceResult {
+        self.routes
+            .lock()
+            .unwrap()
+            .push("attachment.prepare_upload");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn attachment_pending_list(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentPendingListArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("attachment.pending_list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn attachment_discard(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentDiscardArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("attachment.discard");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_thread_send_attachments(
+        &self,
+        caller: &api::Caller,
+        args: &api::ThreadSendAttachmentsArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if args
+            .thread_id
+            .as_ref()
+            .is_some_and(|t| t != &caller.thread_id)
+        {
+            panic!("the router refuses another thread before asking the host");
+        }
+        Ok(())
+    }
+    async fn thread_send_attachments(
+        &self,
+        _: &api::Caller,
+        _: api::ThreadSendAttachmentsArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.send_attachments");
+        SurfaceResult::ok(json!({}))
+    }
 }
 
 #[tokio::test]
@@ -1180,6 +1236,18 @@ fn registry_examples_decode() {
                 }
                 "thread.start" => serde_json::from_value::<api::ThreadStartMcpInput>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
+                "thread.send_attachments" => {
+                    serde_json::from_value::<api::ThreadSendAttachmentsArgs>(a).map(|_| ())
+                }
+                "attachment.prepare_upload" => {
+                    serde_json::from_value::<api::AttachmentPrepareUploadArgs>(a).map(|_| ())
+                }
+                "attachment.pending_list" => {
+                    serde_json::from_value::<api::AttachmentPendingListArgs>(a).map(|_| ())
+                }
+                "attachment.discard" => {
+                    serde_json::from_value::<api::AttachmentDiscardArgs>(a).map(|_| ())
+                }
                 "worktree.inventory" => {
                     serde_json::from_value::<api::WorktreeInventoryArgs>(a).map(|_| ())
                 }
@@ -1370,6 +1438,10 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::ThreadStartMcpInput>(&full);
             }
             "thread.send" => fields::<api::ThreadSendArgs>(e),
+            "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
+            "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
+            "attachment.pending_list" => fields::<api::AttachmentPendingListArgs>(e),
+            "attachment.discard" => fields::<api::AttachmentDiscardArgs>(e),
             "worktree.inventory" => fields::<api::WorktreeInventoryArgs>(e),
             "worktree.cleanup" => fields::<api::WorktreeCleanupArgs>(e),
             "worktree.remove" => fields::<api::WorktreeRemoveArgs>(e),
@@ -1541,6 +1613,10 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "project.create"
                 | "project.update"
                 | "thread.send"
+                | "thread.send_attachments"
+                | "attachment.prepare_upload"
+                | "attachment.pending_list"
+                | "attachment.discard"
                 | "thread.read"
                 | "thread.list"
                 | "thread.wait"
@@ -2708,4 +2784,77 @@ async fn worktree_remove_validates_authorizes_and_replays() {
     assert_eq!(used, unused);
     assert_eq!(used["error"]["reason"], "not_allowed");
     assert_eq!(host.routes.lock().unwrap().as_slice(), &["worktree.remove"]);
+}
+
+/// C5-36 attachments over MCP: keys and targets are checked before the caller is resolved or the
+/// host is asked; the keyed send replays its first outcome and refuses other arguments.
+#[tokio::test]
+async fn attachment_calls_check_keys_and_targets_before_the_host() {
+    let (url, host) = serve().await;
+    let image = json!({"type":"image","name":"shot.png","mimeType":"image/png","sizeBytes":4});
+    let sent = json!([{"type":"image","id":"att_1","name":"shot.png","mimeType":"image/png","sizeBytes":4}]);
+    for (path, args) in [
+        ("attachment.prepare_upload", json!({"upload":image})),
+        (
+            "attachment.prepare_upload",
+            json!({"upload":image,"clientRequestId":""}),
+        ),
+        (
+            "attachment.prepare_upload",
+            json!({"upload":image,"clientRequestId":"  "}),
+        ),
+        (
+            "attachment.prepare_upload",
+            json!({"upload":image,"clientRequestId":"k","host":"x"}),
+        ),
+        ("thread.send_attachments", json!({"attachments":sent})),
+        (
+            "thread.send_attachments",
+            json!({"attachments":sent,"clientRequestId":""}),
+        ),
+        (
+            "thread.send_attachments",
+            json!({"attachments":[],"clientRequestId":"k"}),
+        ),
+        (
+            "thread.send_attachments",
+            json!({"attachments":sent,"clientRequestId":"k","message":"x".repeat(120_001)}),
+        ),
+        ("attachment.discard", json!({})),
+        ("attachment.discard", json!({"attachmentId":" "})),
+        ("attachment.pending_list", json!({"unknown":true})),
+    ] {
+        let result = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path":path,"args":args}),
+        )
+        .await;
+        assert_eq!(
+            result["error"]["reason"], "invalid_params",
+            "{path}: {result}"
+        );
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    assert!(host.routes.lock().unwrap().is_empty());
+    // Another thread, a child included, is refused before the host and before any key is held.
+    let other = json!({"path":"thread.send_attachments","args":{"threadId":"child","attachments":sent,"clientRequestId":"k"}});
+    let refused = call(&url, "parent", "goat_call", other).await;
+    assert_eq!(refused["error"]["reason"], "not_available", "{refused}");
+    assert!(host.routes.lock().unwrap().is_empty());
+    let own = json!({"path":"thread.send_attachments","args":{"threadId":"parent","attachments":sent,"clientRequestId":"k"}});
+    let first = call(&url, "parent", "goat_call", own.clone()).await;
+    assert_eq!(first["status"], "ok", "{first}");
+    assert_eq!(first, call(&url, "parent", "goat_call", own).await);
+    let changed = json!({"path":"thread.send_attachments","args":{"threadId":"parent","message":"other","attachments":sent,"clientRequestId":"k"}});
+    let conflict = call(&url, "parent", "goat_call", changed).await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_mismatch",
+        "{conflict}"
+    );
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["thread.send_attachments"]
+    );
 }

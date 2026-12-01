@@ -1,0 +1,314 @@
+[
+  {
+    "path": "attachment.prepare_upload",
+    "name": "goat_attachment_prepare_upload",
+    "summary": "Create the app's signed upload URL.",
+    "description": "Create a signed attachment upload URL and record its caller ownership. Uploading bytes and sending the attachment to a thread are separate steps; provider support depends on its adapter. Retry with the same clientRequestId to get the first upload back.",
+    "guide": "POST the exact file bytes to relativeUrl on this MCP server's HTTP origin. Then pass the attachment metadata and returned attachmentId to goat_thread_send_attachments. Preparing the URL does not send a thread message. The provider adapter decides attachment support.\n\nA retry with the same clientRequestId returns the same attachmentId and URL; once expiresAt passes, prepare again with a new key. If the result was lost, goat_attachment_pending_list shows the uploads this caller prepared; discard one you cannot use, then prepare again with a new key. A retry for a discarded upload returns it with expiresAt 0.",
+    "idempotency": "domain",
+    "keyRequired": true,
+    "reconcile": "attachment.pending_list",
+    "idempotencyReason": "The calling thread's upload record keeps each upload's caller-namespaced clientRequestId and answer, so the same key and arguments return the same attachmentId and URL after a restart too (a discarded or swept upload keeps its key); other arguments under it are a conflict.",
+    "effect": "destructive",
+    "capability": "none",
+    "capabilityReason": "Stages the caller's own upload; delivering it to a thread needs thread.send_attachments.",
+    "hostRoutable": false,
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "upload": {
+          "description": "What to upload: an image of a type providers take, or any file, with its exact byte count.",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "image"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "\\S"
+                },
+                "mimeType": {
+                  "enum": [
+                    "image/gif",
+                    "image/jpeg",
+                    "image/png",
+                    "image/webp"
+                  ]
+                },
+                "sizeBytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10485760
+                }
+              },
+              "required": [
+                "type",
+                "name",
+                "mimeType",
+                "sizeBytes"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "file"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255,
+                  "pattern": "\\S"
+                },
+                "mimeType": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "\\S"
+                },
+                "sizeBytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 52428800
+                }
+              },
+              "required": [
+                "type",
+                "name",
+                "mimeType",
+                "sizeBytes"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "upload",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Prepare a PNG upload",
+        "args": {
+          "upload": {
+            "type": "image",
+            "name": "shot.png",
+            "mimeType": "image/png",
+            "sizeBytes": 2048
+          },
+          "clientRequestId": "upload-shot-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "attachment.pending_list",
+    "name": "goat_attachment_pending_list",
+    "summary": "List this caller's prepared uploads.",
+    "description": "List the uploads this caller prepared that are not yet sent or discarded, and whether their bytes arrived. Returns no upload URLs.",
+    "guide": "Each entry has the attachmentId, metadata, expiresAt of its upload URL and uploaded. Send an uploaded entry with goat_thread_send_attachments or remove it with goat_attachment_discard. Entries leave the list once sent or discarded, or after a day.",
+    "effect": "read",
+    "hostRoutable": false,
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "examples": [
+      {
+        "title": "List prepared uploads",
+        "args": {}
+      }
+    ]
+  },
+  {
+    "path": "attachment.discard",
+    "name": "goat_attachment_discard",
+    "summary": "Discard a pending upload.",
+    "description": "Delete a pending attachment upload's bytes. If the file cannot be removed, the call fails and the caller keeps ownership, so it can discard again. Already-delivered thread attachments are never deleted.",
+    "guide": "Only the caller that prepared the upload can discard it. Discard removes the pending file; its record stays without bytes, so a prepare retry with the same clientRequestId returns it with expiresAt 0. A sent upload is never discarded (already_sent).",
+    "idempotencyReason": "Discard removes only the prepared caller-owned pending upload. Ownership is retained when removal fails so the caller can discard again; a repeat after success changes nothing and answers failed_precondition discarded.",
+    "effect": "destructive",
+    "capability": "none",
+    "capabilityReason": "Discards the caller's own pending upload.",
+    "hostRoutable": false,
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "attachmentId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Discard a pending upload",
+        "args": {
+          "attachmentId": "att_example"
+        }
+      }
+    ]
+  },
+  {
+    "path": "thread.send_attachments",
+    "name": "goat_thread_send_attachments",
+    "summary": "Send uploaded attachments to this thread.",
+    "description": "Send uploaded attachments in a new message to this thread. Retry with the same clientRequestId to avoid a second message. Acceptance does not confirm provider support or turn completion. Uncertain dispatch retains claimed files.",
+    "guide": "Omit threadId to send to this thread; another thread, a child included, answers not_available. Each attachment is an upload this thread prepared, named as goat_attachment_prepare_upload answered it (type, attachmentId as id, name, mimeType, sizeBytes) after its bytes arrived. Retry with the same clientRequestId and arguments to reuse the first message; use a new key for a new message. Acceptance confirms message intake, not provider support for the attachment or turn completion. If dispatch outcome is uncertain, retain the claimed files.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "effect": "destructive",
+    "capability": "threads.launch",
+    "hostRoutable": false,
+    "requires": "either",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "attachments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": [
+                  "image",
+                  "file"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "pattern": "\\S"
+              },
+              "mimeType": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "pattern": "\\S"
+              },
+              "sizeBytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "blob": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "sizeBytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "path",
+                  "sizeBytes"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "name",
+              "mimeType",
+              "sizeBytes"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "attachments",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Send an uploaded screenshot to this thread",
+        "args": {
+          "threadId": "parent",
+          "message": "See the screenshot.",
+          "attachments": [
+            {
+              "type": "image",
+              "id": "att_example",
+              "name": "shot.png",
+              "mimeType": "image/png",
+              "sizeBytes": 2048
+            }
+          ],
+          "clientRequestId": "send-shot-1"
+        }
+      }
+    ]
+  }
+]

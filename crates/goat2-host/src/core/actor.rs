@@ -1864,21 +1864,16 @@ impl Actor {
                 .append_recovery_decided(&self.id, boundary, &mut |card| {
                     // Store slot -> runtime mutex; runtime_update closures do not take store locks.
                     // For another thread its run can end after this snapshot and before the append.
-                    let caller_live = input.caller_run.as_ref().is_none_or(|caller| {
-                        let runtime = self.host.runtime_of(&caller.thread_id);
-                        if caller.thread_id == self.id {
-                            !self.is_fenced()
-                                && matches!(&self.phase, Phase::Running(run) if run.run_id == caller.run_id && !run.stopping)
-                                && runtime.is_some_and(|rt| rt.process_generation == caller.process_generation && rt.fenced.is_none())
-                        } else {
-                            runtime.is_some_and(|rt| rt.active_run.as_ref() == Some(&caller.run_id)
-                                && rt.process_generation == caller.process_generation && !rt.stopping && rt.fenced.is_none())
-                        }
-                    });
+                    let caller_live = input
+                        .caller_run
+                        .as_ref()
+                        .is_none_or(|caller| self.caller_live(caller));
                     if !caller_live {
                         caller_ended = true;
                         Vec::new()
-                    } else if accepted.kind == Some(InputKind::MergeBack) && card.archived_at.is_some() {
+                    } else if accepted.kind == Some(InputKind::MergeBack)
+                        && card.archived_at.is_some()
+                    {
                         archived = true;
                         Vec::new()
                     } else {
@@ -1895,7 +1890,10 @@ impl Actor {
                 })?
                 .ok_or_else(|| {
                     if caller_ended {
-                        return Refusal::passing(Reason::NoActiveRun, "the calling run is no longer active, so nothing was written");
+                        return Refusal::passing(
+                            Reason::NoActiveRun,
+                            "the calling run is no longer active, so nothing was written",
+                        );
                     }
                     if archived {
                         return Refusal::new(Reason::NotAllowed, "merge target is archived");
@@ -1932,6 +1930,18 @@ impl Actor {
                 && !automatic
                 && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
                 && crate::thread_actions::title::never_used(&card);
+            // An agent run's send to its own thread (MCP thread.send_attachments): this actor ends
+            // that run, so checking it here, before the write, is exact.
+            if input
+                .caller_run
+                .as_ref()
+                .is_some_and(|caller| !self.caller_live(caller))
+            {
+                return Err(Refusal::passing(
+                    Reason::NoActiveRun,
+                    "the calling run is no longer active, so nothing was written",
+                ));
+            }
             self.write_accepted(&pre, &accepted, automatic, title_candidate)?;
         }
         if releases_hold {
@@ -2110,6 +2120,27 @@ impl Actor {
 
     fn is_fenced(&self) -> bool {
         self.fenced.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether the MCP caller's run may still write: for this thread, its running run, not
+    /// stopping, same process generation, not fenced; for another thread, the published active
+    /// run (which can end right after this read).
+    fn caller_live(&self, caller: &super::commands::CallerRun) -> bool {
+        let runtime = self.host.runtime_of(&caller.thread_id);
+        if caller.thread_id == self.id {
+            !self.is_fenced()
+                && matches!(&self.phase, Phase::Running(run) if run.run_id == caller.run_id && !run.stopping)
+                && runtime.is_some_and(|rt| {
+                    rt.process_generation == caller.process_generation && rt.fenced.is_none()
+                })
+        } else {
+            runtime.is_some_and(|rt| {
+                rt.active_run.as_ref() == Some(&caller.run_id)
+                    && rt.process_generation == caller.process_generation
+                    && !rt.stopping
+                    && rt.fenced.is_none()
+            })
+        }
     }
 
     /// Re-probe this thread's provider instance in a task, at most once per

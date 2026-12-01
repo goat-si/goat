@@ -91,6 +91,10 @@ pub fn system_clock() -> Clock {
 #[serde(rename_all = "camelCase")]
 struct Upload {
     client_request_id: String,
+    #[serde(rename = "madeBy", default, skip_serializing_if = "Option::is_none")]
+    made_by: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discarded_at: Option<u64>,
     /// What the client asked for (trimmed by the contract), to tell a replay from a conflict.
     request: AttachmentUploadRequest,
     /// The attachment as it will be sent (v1's svg name rule, lower-case MIME type).
@@ -170,7 +174,11 @@ impl Upload {
                 thread_id.as_str(),
                 self.token
             ),
-            expires_at: self.expires_at,
+            expires_at: if self.discarded_at.is_some() {
+                0
+            } else {
+                self.expires_at
+            },
         }
     }
 
@@ -183,6 +191,9 @@ impl Upload {
     }
 
     fn attachment(&self, attachment_id: &str) -> Option<ChatAttachment> {
+        if self.swept_at.is_some() || self.discarded_at.is_some() {
+            return None;
+        }
         Some(ChatAttachment {
             kind: self.kind(),
             id: attachment_id.to_string(),
@@ -213,6 +224,31 @@ pub enum CreateError {
     #[error("clientRequestId was already used with different arguments")]
     Conflict,
     #[error("the upload could not be prepared")]
+    Storage,
+}
+
+/// A caller's unsent upload, without its upload secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingUpload {
+    pub attachment_id: String,
+    pub metadata: AttachmentUploadRequest,
+    pub expires_at: u64,
+    pub uploaded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DiscardError {
+    #[error("upload not found")]
+    NotFound,
+    #[error("upload belongs to another caller")]
+    NotOwner,
+    #[error("upload was sent")]
+    Sent,
+    #[error("upload was swept")]
+    Swept,
+    #[error("upload was discarded")]
+    Discarded,
+    #[error("upload could not be discarded")]
     Storage,
 }
 
@@ -304,6 +340,8 @@ pub struct AttachmentUploads {
     /// One lock per thread for its record (never held while bytes stream).
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(test)]
+    publish_hold: Mutex<Option<SettleHold>>,
     /// Part files being written now: the sweep never removes one, however long it pauses (v1
     /// AttachmentFileLeases).
     active_parts: Arc<Mutex<HashSet<PathBuf>>>,
@@ -506,6 +544,8 @@ impl AttachmentUploads {
             clock,
             locks: Mutex::new(HashMap::new()),
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS)),
+            #[cfg(test)]
+            publish_hold: Mutex::new(None),
             active_parts: Arc::default(),
             publish_locks: Mutex::new(HashMap::new()),
             force_copy: std::sync::atomic::AtomicBool::new(false),
@@ -650,6 +690,26 @@ impl AttachmentUploads {
         client_request_id: &str,
         request: AttachmentUploadRequest,
     ) -> Result<AttachmentUploadUrl, CreateError> {
+        self.create_inner(thread_id, None, client_request_id, request)
+    }
+
+    pub fn create_for_caller(
+        &self,
+        thread_id: &ThreadId,
+        caller: &ThreadId,
+        client_request_id: &str,
+        request: AttachmentUploadRequest,
+    ) -> Result<AttachmentUploadUrl, CreateError> {
+        self.create_inner(Some(thread_id), Some(caller), client_request_id, request)
+    }
+
+    fn create_inner(
+        &self,
+        thread_id: Option<&ThreadId>,
+        caller: Option<&ThreadId>,
+        client_request_id: &str,
+        request: AttachmentUploadRequest,
+    ) -> Result<AttachmentUploadUrl, CreateError> {
         let draft = draft_id();
         let thread_id = match thread_id {
             Some(id) => id,
@@ -675,7 +735,7 @@ impl AttachmentUploads {
             .iter()
             .find(|(_, u)| u.client_request_id == client_request_id)
         {
-            return if upload.request == request {
+            return if upload.request == request && upload.made_by.as_ref() == caller {
                 Ok(upload.answer(thread_id, id))
             } else {
                 Err(CreateError::Conflict)
@@ -706,6 +766,8 @@ impl AttachmentUploads {
         let attachment_id = crate::util::new_id("att");
         let upload = Upload {
             client_request_id: client_request_id.to_string(),
+            made_by: caller.cloned(),
+            discarded_at: None,
             request: request.clone(),
             kind: kind.to_string(),
             name,
@@ -731,6 +793,100 @@ impl AttachmentUploads {
         Ok(answer)
     }
 
+    /// List this caller's live, unsent claims.
+    pub fn pending(&self, thread_id: &ThreadId, caller: &ThreadId) -> Vec<PendingUpload> {
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock.lock().expect("upload record");
+        let Some(record) = self
+            .thread_dir(thread_id)
+            .and_then(|dir| Self::read_record(&dir).ok())
+        else {
+            return Vec::new();
+        };
+        record
+            .uploads
+            .into_iter()
+            .filter_map(|(id, u)| {
+                (u.made_by.as_ref() == Some(caller)
+                    && u.sent_at.is_none()
+                    && u.swept_at.is_none()
+                    && u.discarded_at.is_none())
+                .then_some(PendingUpload {
+                    attachment_id: id,
+                    metadata: u.request,
+                    expires_at: u.expires_at,
+                    uploaded: u.blob.is_some(),
+                })
+            })
+            .collect()
+    }
+
+    /// Remove a caller's unsent upload while retaining its idempotency key.
+    pub fn discard(
+        &self,
+        thread_id: &ThreadId,
+        caller: &ThreadId,
+        attachment_id: &str,
+    ) -> Result<(), DiscardError> {
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock.lock().expect("upload record");
+        let dir = self.thread_dir(thread_id).ok_or(DiscardError::NotFound)?;
+        let mut record = Self::read_record(&dir).map_err(|_| DiscardError::Storage)?;
+        let u = record
+            .uploads
+            .get_mut(attachment_id)
+            .ok_or(DiscardError::NotFound)?;
+        if u.made_by.as_ref() != Some(caller) {
+            return Err(DiscardError::NotOwner);
+        }
+        if u.sent_at.is_some() {
+            return Err(DiscardError::Sent);
+        }
+        if u.swept_at.is_some() {
+            return Err(DiscardError::Swept);
+        }
+        if u.discarded_at.is_some() {
+            return Err(DiscardError::Discarded);
+        }
+        let name = Self::blob_name(attachment_id, u);
+        if !valid_blob_file(&name) {
+            return Err(DiscardError::Storage);
+        }
+        let blob = BlobRef {
+            path: format!("{BLOB_DIR}/{name}"),
+            size_bytes: u.size_bytes,
+        };
+        let blobs = dir.join(BLOB_DIR);
+        match std::fs::symlink_metadata(&blobs) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(DiscardError::Storage),
+        }
+        match std::fs::remove_file(dir.join(&blob.path)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(DiscardError::Storage),
+        }
+        let path = self
+            .assets
+            .index_path(thread_id)
+            .map_err(|_| DiscardError::Storage)?;
+        let _index_guard = self.assets.index_lock.lock().expect("asset index");
+        let mut index = AssetService::read_index(&path).map_err(|_| DiscardError::Storage)?;
+        if index
+            .attachments
+            .get(attachment_id)
+            .is_some_and(|entry| entry.blob == blob)
+        {
+            index.attachments.remove(attachment_id);
+            AssetService::write_index(&path, &index).map_err(|_| DiscardError::Storage)?;
+        }
+        u.discarded_at = Some(self.now());
+        u.blob = None;
+        u.sha256 = None;
+        Self::write_record(&dir, &record).map_err(|_| DiscardError::Storage)
+    }
+
     /// The upload a token names, when the token is this upload's and has not expired.
     fn claim(&self, token: &str) -> Result<(ThreadId, String, Upload), UploadError> {
         let (thread_id, attachment_id, secret) = parse_token(token).ok_or(UploadError::NotFound)?;
@@ -744,6 +900,7 @@ impl AttachmentUploads {
             .filter(|u| {
                 same_secret(&u.token, &secret)
                     && u.swept_at.is_none()
+                    && u.discarded_at.is_none()
                     && u.bound_to.is_none()
                     && u.binding.is_none()
             })
@@ -950,6 +1107,10 @@ impl AttachmentUploads {
                     })
                 })?;
         }
+        #[cfg(test)]
+        if let Some(hold) = self.publish_hold.lock().expect("hold").clone() {
+            hold.wait();
+        }
         let lock = self.thread_lock(thread_id);
         let _guard = lock.lock().expect("upload record");
         let forget = |e: UploadError| {
@@ -961,14 +1122,44 @@ impl AttachmentUploads {
         };
         let mut record =
             Self::read_record(&thread_dir).map_err(|_| forget(UploadError::Storage))?;
-        // Swept while the bytes streamed: nothing to publish into.
+        // Swept, discarded, bound or binding while the bytes streamed: nothing to publish into.
+        // Remove only what this PUT itself created (`created`): a file an earlier PUT of this
+        // claim published belongs to that claim, which may be binding right now and whose only
+        // copy it can be (lane E P1 on 29494311995). A tombstone needs nothing more: discard
+        // already removed the earlier file and entry under the thread lock. The index entry goes
+        // first (a file with no entry is never served), then the file. Both are best effort; a
+        // failure is logged (attachment id and error kind only) and the sweep's tombstone repair
+        // (its `swept_at || discarded_at` branch) retries both within one sweep interval.
         let Some(kept) = record.uploads.get_mut(attachment_id).filter(|u| {
             u.token == upload.token
                 && u.swept_at.is_none()
+                && u.discarded_at.is_none()
                 && u.bound_to.is_none()
                 && u.binding.is_none()
         }) else {
-            return Err(forget(UploadError::NotFound));
+            if created {
+                if indexed
+                    && let Err(kind) =
+                        self.assets
+                            .try_forget_thread_blob(thread_id, attachment_id, &blob)
+                {
+                    tracing::warn!(
+                        attachment_id,
+                        error = kind,
+                        "late upload cleanup could not drop the index entry; the sweep retries"
+                    );
+                }
+                match std::fs::remove_file(&final_path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => tracing::warn!(
+                        attachment_id,
+                        error = ?e.kind(),
+                        "late upload cleanup could not remove the file; the sweep retries"
+                    ),
+                }
+            }
+            return Err(UploadError::NotFound);
         };
         match &kept.sha256 {
             Some(kept_digest) if kept_digest != digest => Err(UploadError::Conflict),
@@ -1616,7 +1807,7 @@ impl AttachmentUploads {
                 }
                 // A tombstone whose cleanup a crash or a failed removal cut short: again (review
                 // r2 P2 on 063401871b). Both steps are no-ops once done.
-                if upload.swept_at.is_some() {
+                if upload.swept_at.is_some() || upload.discarded_at.is_some() {
                     let name = Self::blob_name(id, upload);
                     self.assets.forget_thread_blob(
                         thread_id,
@@ -1746,6 +1937,239 @@ fn copy_exclusive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture() -> (
+        tempfile::TempDir,
+        Arc<AttachmentUploads>,
+        ThreadId,
+        ThreadId,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let threads = dir.path().join("threads");
+        let thread = ThreadId::from("thread");
+        std::fs::create_dir_all(threads.join(thread.as_str())).unwrap();
+        let assets = Arc::new(AssetService::new(threads.clone(), Arc::new(store), None));
+        let uploads = Arc::new(AttachmentUploads::new(threads, assets, Arc::new(|| 1000)));
+        (dir, uploads, thread, ThreadId::from("caller"))
+    }
+
+    fn request() -> AttachmentUploadRequest {
+        AttachmentUploadRequest::File {
+            name: "x.txt".into(),
+            mime_type: "text/plain".into(),
+            size_bytes: 3,
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_discard_replay_and_send_claim() {
+        let (_dir, service, thread, caller) = fixture();
+        let other = ThreadId::from("other");
+        let ui = service.create(Some(&thread), "ui", request()).unwrap();
+        let url = service
+            .create_for_caller(&thread, &caller, "key", request())
+            .unwrap();
+        assert_eq!(service.pending(&thread, &caller).len(), 1);
+        assert!(!service.pending(&thread, &caller)[0].uploaded);
+        assert!(service.pending(&thread, &other).is_empty());
+        assert_eq!(
+            service.discard(&thread, &caller, "missing"),
+            Err(DiscardError::NotFound)
+        );
+        assert_eq!(
+            service.discard(&thread, &caller, &ui.attachment_id),
+            Err(DiscardError::NotOwner)
+        );
+        let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+        let attachment = service
+            .clone()
+            .put(token, Some(3), axum::body::Body::from("abc"))
+            .await
+            .unwrap();
+        assert!(service.pending(&thread, &caller)[0].uploaded);
+        let blob = attachment.blob.as_ref().unwrap();
+        let path = service.thread_dir(&thread).unwrap().join(&blob.path);
+        assert!(path.is_file());
+        service
+            .discard(&thread, &caller, &url.attachment_id)
+            .unwrap();
+        assert!(!path.exists());
+        assert!(
+            service
+                .assets
+                .read_thread_blob(&thread, &url.attachment_id)
+                .is_err()
+        );
+        assert!(service.pending(&thread, &caller).is_empty());
+        assert_eq!(
+            service.discard(&thread, &caller, &url.attachment_id),
+            Err(DiscardError::Discarded)
+        );
+        assert!(matches!(
+            service.resolve_for_send(Some(&thread), &[attachment], true, Some("send")),
+            Err(ResolveError::NotUploaded)
+        ));
+        let replay = service
+            .create_for_caller(&thread, &caller, "key", request())
+            .unwrap();
+        assert_eq!(replay.attachment_id, url.attachment_id);
+        assert_eq!(replay.expires_at, 0);
+        assert_eq!(
+            service.create_for_caller(
+                &thread,
+                &caller,
+                "key",
+                AttachmentUploadRequest::File {
+                    name: "other".into(),
+                    mime_type: "text/plain".into(),
+                    size_bytes: 3
+                }
+            ),
+            Err(CreateError::Conflict)
+        );
+        service.sweep();
+        assert_eq!(
+            service
+                .create_for_caller(&thread, &caller, "key", request())
+                .unwrap()
+                .attachment_id,
+            url.attachment_id
+        );
+    }
+
+    #[tokio::test]
+    async fn discarded_during_publish_removes_published_bytes() {
+        let (_dir, service, thread, caller) = fixture();
+        let url = service
+            .create_for_caller(&thread, &caller, "race", request())
+            .unwrap();
+        let hold = SettleHold::default();
+        *service.publish_hold.lock().unwrap() = Some(hold.clone());
+        let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+        let worker = tokio::spawn(service.clone().put(
+            token,
+            Some(3),
+            axum::body::Body::from("abc"),
+        ));
+        let start = std::time::Instant::now();
+        while hold.waiting() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        service
+            .discard(&thread, &caller, &url.attachment_id)
+            .unwrap();
+        hold.release();
+        assert!(matches!(worker.await.unwrap(), Err(UploadError::NotFound)));
+        assert!(
+            !service
+                .thread_dir(&thread)
+                .unwrap()
+                .join("blobs")
+                .join(format!("{}.txt", url.attachment_id))
+                .exists()
+        );
+        assert!(
+            service
+                .assets
+                .read_thread_blob(&thread, &url.attachment_id)
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_put_meeting_a_binding_keeps_the_first_puts_file() {
+        let (_dir, service, thread, _caller) = fixture();
+        let url = service.create(None, "draft", request()).unwrap();
+        let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+        let attachment = service
+            .clone()
+            .put(token.clone(), Some(3), axum::body::Body::from("abc"))
+            .await
+            .unwrap();
+        let draft_file = service
+            .thread_dir(&draft_id())
+            .unwrap()
+            .join(&attachment.blob.as_ref().unwrap().path);
+        assert!(draft_file.is_file());
+        // PUT2 with the same token streams the same bytes and waits before the record step.
+        let hold = SettleHold::default();
+        *service.publish_hold.lock().unwrap() = Some(hold.clone());
+        let worker = tokio::spawn(service.clone().put(
+            token,
+            Some(3),
+            axum::body::Body::from("abc"),
+        ));
+        let start = std::time::Instant::now();
+        while hold.waiting() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // A send marks the draft binding, then stops before copying the bytes (a crash there).
+        *service.bind_failpoint.lock().unwrap() = Some((BindStep::AfterMark, true));
+        let _ = service.resolve_for_send(
+            Some(&thread),
+            std::slice::from_ref(&attachment),
+            true,
+            Some("send"),
+        );
+        *service.bind_failpoint.lock().unwrap() = None;
+        hold.release();
+        assert!(matches!(worker.await.unwrap(), Err(UploadError::NotFound)));
+        // The draft's only copy stays, so the binding can still finish.
+        assert!(draft_file.is_file());
+        assert!(
+            service
+                .resolve_for_send(Some(&thread), &[attachment], true, Some("send"))
+                .is_ok()
+        );
+    }
+    #[test]
+    fn discard_refusals_preserve_records() {
+        let (_dir, service, thread, caller) = fixture();
+        let sent = service
+            .create_for_caller(&thread, &caller, "sent", request())
+            .unwrap();
+        let swept = service
+            .create_for_caller(&thread, &caller, "swept", request())
+            .unwrap();
+        let broken = service
+            .create_for_caller(&thread, &caller, "broken", request())
+            .unwrap();
+        let dir = service.thread_dir(&thread).unwrap();
+        let mut record = AttachmentUploads::read_record(&dir).unwrap();
+        record.uploads.get_mut(&sent.attachment_id).unwrap().sent_at = Some(1);
+        record
+            .uploads
+            .get_mut(&swept.attachment_id)
+            .unwrap()
+            .swept_at = Some(1);
+        AttachmentUploads::write_record(&dir, &record).unwrap();
+        assert_eq!(
+            service.discard(&thread, &caller, &sent.attachment_id),
+            Err(DiscardError::Sent)
+        );
+        assert_eq!(
+            service.discard(&thread, &caller, &swept.attachment_id),
+            Err(DiscardError::Swept)
+        );
+        assert_eq!(service.pending(&thread, &caller).len(), 1);
+        let path = dir
+            .join("blobs")
+            .join(format!("{}.txt", broken.attachment_id));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("child"), b"x").unwrap();
+        let before = std::fs::read(dir.join("uploads/uploads.json")).unwrap();
+        assert_eq!(
+            service.discard(&thread, &caller, &broken.attachment_id),
+            Err(DiscardError::Storage)
+        );
+        assert_eq!(
+            std::fs::read(dir.join("uploads/uploads.json")).unwrap(),
+            before
+        );
+    }
 
     #[test]
     fn file_extensions_follow_v1() {

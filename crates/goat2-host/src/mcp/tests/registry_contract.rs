@@ -239,6 +239,8 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     "handoff.create" => Some("card"),
                     "operation.cancel" => Some("operation_cancel"),
                     "project.delete" | "worktree.remove" | "thread.delete" => Some("approval"),
+                    // C5-36: the calling thread's uploads.json keeps each key and its answer.
+                    "attachment.prepare_upload" => Some("upload record"),
                     _ => None,
                 };
                 let reason = e
@@ -282,6 +284,9 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
             "handoff.create" if mode == Some("domain") && e.get("keyRequired").is_none() => {}
             "handoff.withdraw" | "decision.answer" | "decision.escalate" if mode.is_none() => {}
+            // v1 declares discard idempotent by state (entries/attachment.ts:42-43 @916b5ccc1b2):
+            // a repeat finds the upload discarded and changes nothing.
+            "attachment.discard" if mode.is_none() => {}
             // A screen cell may contain input: it is never replayed from a key (P3-S, v1 parity).
             "screen.run" if mode.is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),

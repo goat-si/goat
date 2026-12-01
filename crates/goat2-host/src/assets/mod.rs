@@ -477,21 +477,29 @@ impl AssetService {
         attachment_id: &str,
         blob: &BlobRef,
     ) {
-        let Ok(path) = self.index_path(thread_id) else {
-            return;
-        };
+        let _ = self.try_forget_thread_blob(thread_id, attachment_id, blob);
+    }
+
+    /// [`Self::forget_thread_blob`], reporting which step failed (a fixed kind, never a path)
+    /// so a caller that must not leave a served blob behind can log it.
+    pub(crate) fn try_forget_thread_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        blob: &BlobRef,
+    ) -> Result<(), &'static str> {
+        let path = self.index_path(thread_id).map_err(|_| "index_path")?;
         let _guard = self.index_lock.lock().expect("asset index");
-        let Ok(mut index) = Self::read_index(&path) else {
-            return;
-        };
+        let mut index = Self::read_index(&path).map_err(|_| "read_index")?;
         if index
             .attachments
             .get(attachment_id)
             .is_some_and(|entry| entry.blob == *blob)
         {
             index.attachments.remove(attachment_id);
-            let _ = Self::write_index(&path, &index);
+            Self::write_index(&path, &index).map_err(|_| "write_index")?;
         }
+        Ok(())
     }
 
     /// The kept file and its type.

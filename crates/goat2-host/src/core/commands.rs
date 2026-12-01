@@ -1265,7 +1265,14 @@ async fn handle_merge_back_inner(
         frame,
         Command::GetTurnItem { .. } | Command::CreateAssetUrl { .. } | Command::StopAgents { .. }
     );
-    let executed = execute(host, frame, arrived).await;
+    // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
+    // thread's actor when it admits the input (see [send_with_attachments]).
+    let executed = match caller_run {
+        Some(caller) if matches!(frame, Command::SendInput { .. }) => {
+            Box::pin(execute_send_for(host, frame, caller)).await
+        }
+        _ => execute(host, frame, arrived).await,
+    };
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
@@ -1577,6 +1584,112 @@ async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Execu
         run_id,
         ..Default::default()
     })
+}
+
+/// send_input's attachments and input, shared by a person's send_input and MCP
+/// `thread.send_attachments`. C5-36: every attachment is a finished upload of this thread, sent as
+/// the host recorded it, and is recorded as sent before the input line is written, so the upload
+/// sweep never removes a blob a log line names. With `caller_run` (an agent run sending to its own
+/// thread) the input is the system's, and the thread's actor admits it only while that run is
+/// still its running run: the MCP caller cannot hold its run fence across this send, because that
+/// actor takes the fence to end the run (MB-FENCE).
+async fn send_with_attachments(
+    host: &Host,
+    thread_id: ThreadId,
+    text: String,
+    mode: goat2_contracts::InputMode,
+    attachments: Vec<ChatAttachment>,
+    client_request_id: String,
+    caller_run: Option<CallerRun>,
+) -> Executed {
+    // Before anything is marked sent: a run that already ended writes nothing (the actor's check
+    // below is the one that holds; this one only keeps an ended run from marking uploads sent).
+    if let Some(caller) = &caller_run
+        && host
+            .runtime_of(&caller.thread_id)
+            .and_then(|rt| rt.active_run)
+            .as_ref()
+            != Some(&caller.run_id)
+    {
+        return Err(Refused::passing(
+            Reason::NoActiveRun,
+            "the calling run is no longer active, so nothing was written",
+        ));
+    }
+    let mut attachments = attachments;
+    let mut bound = (Vec::new(), 0);
+    if let Some(refused) = resolve_attachments_in_place(
+        host,
+        &thread_id,
+        &mut attachments,
+        &mut bound,
+        &client_request_id,
+    ) {
+        return Err(*refused);
+    }
+    let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
+    let from = if caller_run.is_some() {
+        InputSource::System
+    } else {
+        InputSource::User
+    };
+    let reply = send_input(
+        host,
+        &thread_id,
+        NewInput {
+            caller_run,
+            from,
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            text,
+            attachments,
+            mode: Some(mode),
+            client_request_id,
+        },
+    )
+    .await;
+    // Drafts this input bound are settled with it (C5-36 review r1 P1 on f4a969b03e).
+    if let Some(key) = key {
+        settle_binding(host, &thread_id, &bound, &key, reply.is_ok());
+    }
+    reply
+}
+
+/// A send_input frame from an agent run to its own thread ([send_with_attachments]). Its own frame,
+/// boxed by the caller, as the execute parts are.
+#[inline(never)]
+async fn execute_send_for(host: &Host, frame: Command, caller_run: CallerRun) -> Executed {
+    let Command::SendInput {
+        client_request_id,
+        thread_id,
+        text,
+        mode,
+        attachments,
+        workspace_strategy,
+        ..
+    } = frame
+    else {
+        unreachable!("only send_input reaches here")
+    };
+    if workspace_strategy.is_some() || thread_id != caller_run.thread_id {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "an agent sends attachments only to its own thread",
+        )
+        .into());
+    }
+    send_with_attachments(
+        host,
+        thread_id,
+        text,
+        mode,
+        attachments.unwrap_or_default(),
+        client_request_id,
+        Some(caller_run),
+    )
+    .await
 }
 
 fn merge_rejection(code: crate::mcp::key_domains::merge_back::Rejection) -> CommandError {
@@ -2679,44 +2792,18 @@ async fn execute_3(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                         .map_err(store_error)?;
                 }
             }
-            // C5-36: every attachment is a finished upload of this thread, sent as the host
-            // recorded it, and is recorded as sent before the input line is written, so the
-            // upload sweep never removes a blob a log line names. (A refusal here after the
-            // workspace was recorded is the case the same-strategy retry above covers.)
-            let mut attachments = attachments.unwrap_or_default();
-            let mut bound = (Vec::new(), 0);
-            if let Some(refused) = resolve_attachments_in_place(
+            // (A refusal in here after the workspace was recorded is the case the same-strategy
+            // retry above covers.)
+            send_with_attachments(
                 host,
-                &thread_id,
-                &mut attachments,
-                &mut bound,
-                &client_request_id,
-            ) {
-                return Err(*refused);
-            }
-            let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
-            let reply = send_input(
-                host,
-                &thread_id,
-                NewInput {
-                    caller_run: None,
-                    from: InputSource::User,
-                    kind: None,
-                    source: None,
-                    request_hash: None,
-                    target_boundary: None,
-                    text,
-                    attachments,
-                    mode: Some(mode),
-                    client_request_id,
-                },
+                thread_id,
+                text,
+                mode,
+                attachments.unwrap_or_default(),
+                client_request_id,
+                None,
             )
-            .await;
-            // Drafts this input bound are settled with it (C5-36 review r1 P1 on f4a969b03e).
-            if let Some(key) = key {
-                settle_binding(host, &thread_id, &bound, &key, reply.is_ok());
-            }
-            reply
+            .await
         }
         Command::StopThread { thread_id, .. } => {
             let run_id = ask(host, &thread_id, |tx| Msg::Stop {
