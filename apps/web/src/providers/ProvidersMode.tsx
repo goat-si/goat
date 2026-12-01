@@ -85,7 +85,7 @@ function ProvidersSidebar({ entries, checkedAt, now, selected, catalogOpen, onSe
         <button type="button" aria-label="Check all providers again" title={act.error ?? "Check all providers again"} disabled={act.busy !== null}
           onClick={() => void act.run("refresh", () => call("server.refreshProviders", {}))}
           style={{ all: "unset", alignItems: "center", display: "flex", gap: 6, cursor: "pointer" }}>
-          <span style={text(11, act.error ? "#D83A3A" : FAINT)}>{act.busy ? "Checking\u2026" : act.error ? "Check failed" : checkedAt ? `Checked ${ago(checkedAt, now)}` : ""}</span>
+          <span style={text(11, act.error ? "var(--goat2-danger, #D83A3A)" : FAINT)}>{act.busy ? "Checking\u2026" : act.error ? "Check failed" : checkedAt ? `Checked ${ago(checkedAt, now)}` : ""}</span>
           <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={FAINT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
       </div>

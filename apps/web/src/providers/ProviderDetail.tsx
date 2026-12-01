@@ -132,7 +132,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
 function MenuItem({ children, onClick, destructive, disabled }: { children: string; onClick: () => void; destructive?: boolean; disabled?: boolean }) {
   return (
     <button type="button" role="menuitem" disabled={disabled} onClick={onClick}
-      style={{ all: "unset", boxSizing: "border-box", padding: "6px 10px", borderRadius: 6, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.5 : 1, ...text(13, destructive ? "#D83A3A" : INK) }}>{children}</button>
+      style={{ all: "unset", boxSizing: "border-box", padding: "6px 10px", borderRadius: 6, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.5 : 1, ...text(13, destructive ? "var(--goat2-danger, #D83A3A)" : INK) }}>{children}</button>
   );
 }
 
@@ -460,7 +460,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
               >
                 <div
                   style={{
-                    backgroundColor: dimmed ? "#B4B4B4" : leftPercent < 20 ? "#D83A3A" : INK,
+                    backgroundColor: dimmed ? "var(--goat2-status-idle, #B4B4B4)" : leftPercent < 20 ? "var(--goat2-danger, #D83A3A)" : INK,
                     borderRadius: 99,
                     height: 4,
                     width: `${leftPercent}%`,

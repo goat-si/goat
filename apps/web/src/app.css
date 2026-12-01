@@ -51,6 +51,11 @@
   --goat2-banner-info-bg: #F4F7FE;
   --goat2-danger: #D83A3A;
   --goat2-danger-border: #F2C9C9;
+  --goat2-status-ready: #1F9D55;
+  --goat2-status-info: #2F6FED;
+  --goat2-status-warn: #C27A0E;
+  --goat2-status-idle: #B4B4B4;
+  --goat2-focus-ring: #2F6FED;
   --goat2-ring-track: #DCDCE0;
   --goat2-shadow-popover: #0000001A 0px 12px 32px;
   --goat2-shadow-dialog: #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px;

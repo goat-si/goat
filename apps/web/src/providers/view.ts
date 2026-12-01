@@ -7,7 +7,13 @@ import { deriveAvailableInstanceId, deriveInstanceId } from "../v1/packages/clie
 
 /** Board colours: green ready, blue needs you, red broken, amber update; grey for off or unknown. */
 export type Dot = "green" | "blue" | "red" | "amber" | "grey";
-export const DOT_COLOR: Record<Dot, string> = { green: "#1F9D55", blue: "#2F6FED", red: "#D83A3A", amber: "#C27A0E", grey: "#B4B4B4" };
+export const DOT_COLOR: Record<Dot, string> = {
+  green: "var(--goat2-status-ready, #1F9D55)",
+  blue: "var(--goat2-status-info, #2F6FED)",
+  red: "var(--goat2-danger, #D83A3A)",
+  amber: "var(--goat2-status-warn, #C27A0E)",
+  grey: "var(--goat2-status-idle, #B4B4B4)",
+};
 
 export type Need = "none" | "sign-in" | "install" | "repair" | "unknown";
 export interface ProviderState { dot: Dot; word: string; need: Need; busy: "installing" | "signing-in" | null }

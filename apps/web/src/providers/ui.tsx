@@ -94,6 +94,6 @@ export function LinkButton({ children, onClick, disabled, title, expanded }: { c
 }
 
 export function ErrorLine({ error }: { error: string | null }) {
-  return error ? <div role="alert" style={{ ...text(12, "#D83A3A") }}>{error}</div> : null;
+  return error ? <div role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)") }}>{error}</div> : null;
 }
 

@@ -1,0 +1,213 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { demoProviderEntries } from "../host/fakeProviders.ts";
+import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
+import { DEFAULT_UI } from "../ui-state/uiState.ts";
+import { ProvidersProvider } from "./context.tsx";
+import type { HostProviderPort } from "./hostProviderPort.ts";
+import { ProviderDetail, UsageSection } from "./ProviderDetail.tsx";
+import { ProvidersMode } from "./ProvidersMode.tsx";
+import { DotMark, ErrorLine } from "./ui.tsx";
+import { DOT_COLOR, type Dot } from "./view.ts";
+import type { ServerProviderEntry } from "./wire.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = Date.parse("2026-11-30T12:00:00.000Z");
+const AT = "2026-11-30T11:55:00.000Z";
+
+let activeRoot: Root | null = null;
+let activeHost: HTMLDivElement | null = null;
+
+afterEach(() => {
+  if (activeRoot) {
+    const root = activeRoot;
+    act(() => root.unmount());
+    activeRoot = null;
+  }
+  if (activeHost) {
+    activeHost.remove();
+    activeHost = null;
+  }
+});
+
+function mount(node: React.ReactNode): HTMLDivElement {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  activeHost = container;
+  activeRoot = root;
+  act(() => {
+    root.render(node);
+  });
+  return container;
+}
+
+function makePort(
+  entries: ServerProviderEntry[],
+  callImpl: (method: string, payload: unknown) => Promise<unknown> = async () => ({}),
+): HostProviderPort {
+  return {
+    subscribe: (listener: (list: ServerProviderEntry[]) => void) => {
+      listener(entries);
+      return () => {};
+    },
+    onRefused: () => () => {},
+    watchState: () => () => {},
+    call: callImpl as HostProviderPort["call"],
+  } as unknown as HostProviderPort;
+}
+
+describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => {
+  it("defines exact same-hex :root tokens in app.css with no html.dark overrides", () => {
+    const appCss = readFileSync(path.resolve(import.meta.dirname, "../app.css"), "utf8");
+    const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+
+    const expectedTokens: ReadonlyArray<readonly [string, string]> = [
+      ["--goat2-danger", "#D83A3A"],
+      ["--goat2-status-ready", "#1F9D55"],
+      ["--goat2-status-info", "#2F6FED"],
+      ["--goat2-status-warn", "#C27A0E"],
+      ["--goat2-status-idle", "#B4B4B4"],
+      ["--goat2-focus-ring", "#2F6FED"],
+    ];
+
+    for (const [token, hex] of expectedTokens) {
+      expect(rootBlock).toContain(`${token}: ${hex};`);
+      expect(darkBlock).not.toContain(`${token}:`);
+    }
+
+    // Canonical placement: --goat2-danger sits right above --goat2-danger-border.
+    const dangerIdx = rootBlock.indexOf("--goat2-danger: #D83A3A;");
+    const dangerBorderIdx = rootBlock.indexOf("--goat2-danger-border: #F2C9C9;");
+    expect(dangerIdx).toBeGreaterThan(-1);
+    expect(dangerBorderIdx).toBeGreaterThan(dangerIdx);
+  });
+
+  it("leaves zero raw non-fallback UI hex literals in the 5 providers files", () => {
+    const targetFiles = [
+      "view.ts",
+      "ProviderDetail.tsx",
+      "ProvidersMode.tsx",
+      "ui.tsx",
+      "focus.css",
+    ];
+
+    for (const file of targetFiles) {
+      const src = readFileSync(path.resolve(import.meta.dirname, file), "utf8");
+      const withoutComments = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+      const withoutVarFallbacks = withoutComments.replace(/var\(--goat2-[a-z0-9-]+,\s*[^)]+\)/g, "VAR_TOKEN");
+      const rawHexes = withoutVarFallbacks.match(/#[0-9A-Fa-f]{3,8}\b/g);
+      expect(rawHexes, `${file} still contains raw non-fallback hexes: ${rawHexes?.join(", ")}`).toBeNull();
+    }
+
+    const focusCss = readFileSync(path.resolve(import.meta.dirname, "focus.css"), "utf8");
+    expect(focusCss).toContain("outline: 2px solid var(--goat2-focus-ring, #2F6FED) !important;");
+  });
+
+  it("maps every DOT_COLOR variant and DotMark/ErrorLine to same-hex CSS variables", () => {
+    expect(DOT_COLOR).toEqual({
+      green: "var(--goat2-status-ready, #1F9D55)",
+      blue: "var(--goat2-status-info, #2F6FED)",
+      red: "var(--goat2-danger, #D83A3A)",
+      amber: "var(--goat2-status-warn, #C27A0E)",
+      grey: "var(--goat2-status-idle, #B4B4B4)",
+    });
+
+    const dots: Dot[] = ["green", "blue", "red", "amber", "grey"];
+    for (const dot of dots) {
+      const html = renderToStaticMarkup(<DotMark dot={dot} />);
+      expect(html).toContain(`background-color:${DOT_COLOR[dot]}`);
+    }
+
+    const errHtml = renderToStaticMarkup(<ErrorLine error="Check failed" />);
+    expect(errHtml).toContain("color:var(--goat2-danger, #D83A3A)");
+  });
+
+  it("renders UsageSection danger/dimmed bars and destructive MenuItem with CSS tokens", () => {
+    const entries = demoProviderEntries(AT);
+    const base = entries.find((entry) => entry.instanceId === "codex-2");
+    expect(base).toBeDefined();
+    if (!base) return;
+
+    const usageHtml = renderToStaticMarkup(
+      <UsageSection
+        e={{
+          ...base,
+          usage: {
+            providerInstanceId: base.instanceId,
+            checkedAt: AT,
+            windows: [
+              { id: "low", kind: "session", label: "Session", usedPercent: 90, resetsAt: "2026-11-30T15:00:00.000Z" },
+              { id: "passed", kind: "weekly", label: "Weekly", usedPercent: 40, resetsAt: "2026-11-30T11:00:00.000Z" },
+            ],
+          },
+        }}
+        now={NOW}
+      />,
+    );
+    expect(usageHtml).toContain("background-color:var(--goat2-danger, #D83A3A)");
+    expect(usageHtml).toContain("background-color:var(--goat2-status-idle, #B4B4B4)");
+
+    const container = mount(
+      <ProvidersProvider port={makePort(entries)}>
+        <ProviderDetail
+          entry={base}
+          now={NOW}
+          onKeptOff={() => {}}
+          onRemoved={() => {}}
+          onSelect={() => {}}
+        />
+      </ProvidersProvider>,
+    );
+
+    const moreButton = container.querySelector<HTMLButtonElement>('button[aria-label="More"]');
+    expect(moreButton).not.toBeNull();
+    act(() => {
+      moreButton?.click();
+    });
+
+    const deleteItem = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      (btn) => btn.textContent === "Delete account",
+    );
+    expect(deleteItem).not.toBeNull();
+    expect(deleteItem?.style.color).toBe("var(--goat2-danger, #D83A3A)");
+  });
+
+  it("renders ProvidersMode refresh error state using --goat2-danger", async () => {
+    const entries = demoProviderEntries(AT);
+    const failingCall = vi.fn().mockRejectedValue(new Error("Host refresh failed"));
+    const hostValue = { now: () => new Date(NOW) } as unknown as HostContextValue;
+
+    const container = mount(
+      <HostProvider value={hostValue}>
+        <ProvidersProvider port={makePort(entries, failingCall)}>
+          <ProvidersMode
+            ui={DEFAULT_UI}
+            setUi={() => {}}
+            top={null}
+            rail={null}
+            nav={null}
+          />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    const refreshBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Check all providers again"]');
+    expect(refreshBtn).not.toBeNull();
+    await act(async () => {
+      refreshBtn?.click();
+      await Promise.resolve();
+    });
+
+    const statusSpan = refreshBtn?.querySelector<HTMLSpanElement>("span") ?? null;
+    expect(statusSpan?.textContent).toBe("Check failed");
+    expect(statusSpan?.style.color).toBe("var(--goat2-danger, #D83A3A)");
+  });
+});
