@@ -195,9 +195,11 @@ fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
         memory_limit_bytes: 1_000,
         memory_sample: Duration::from_secs(3600),
         max_wait: Duration::from_secs(5),
-        // These tests pin the old fixed cap (the GOAT2_MAX_RUNS override); dynamic admission is
-        // tests/admission.rs.
+        // These tests pin the old fixed caps (the GOAT2_MAX_RUNS override and the Part 1 child
+        // cap); dynamic admission is tests/admission.rs and the default 32-child cap is
+        // tests/subagent_ux_contract.rs.
         max_runs: Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS),
+        max_children: goat2_contracts::limits::MAX_CHILDREN_PER_BOT,
         pressure_sampler: Some(Arc::new(QuietMachine)),
         ..HostOptions::new(
             dir.to_path_buf(),

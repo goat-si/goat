@@ -27,6 +27,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Default concurrent busy-child cap per parent thread (GOAT 1 owner profile `maxLanes: 32`,
+/// `packages/contracts/src/permissionProfiles.ts:67 @ 916b5ccc1b2`).
+pub const DEFAULT_MAX_CHILDREN_PER_PARENT: usize = 32;
+
 /// How long the host waits for all engine sessions together at shutdown before it kills the
 /// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
 pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
@@ -47,7 +51,7 @@ struct StartInFlight {
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
     ENGINE_IDLE_STOP_SECS, ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT,
-    MAX_CHILDREN_PER_BOT, MAX_CONCURRENT_STARTS,
+    MAX_CONCURRENT_STARTS,
 };
 use goat2_contracts::{
     BotId, BotProfile, ChildResultStatus, ContentStreamKind, ItemId, LogEvent, NotifyKind,
@@ -233,7 +237,7 @@ impl HostOptions {
             default_cwd,
             max_runs: None,
             max_starts: MAX_CONCURRENT_STARTS,
-            max_children: MAX_CHILDREN_PER_BOT,
+            max_children: DEFAULT_MAX_CHILDREN_PER_PARENT,
             idle_stop: Duration::from_secs(ENGINE_IDLE_STOP_SECS),
             title_deadline: crate::thread_actions::title::TITLE_DEADLINE,
             collect_window: Duration::from_millis(COLLECT_WINDOW_MS),
@@ -273,6 +277,13 @@ impl HostOptions {
             terminal_config: None,
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
         }
+    }
+
+    pub(crate) fn child_budget_message(&self) -> String {
+        format!(
+            "this thread already runs {} children; wait for one to finish",
+            self.max_children
+        )
     }
 }
 
@@ -2559,6 +2570,11 @@ impl Host {
                 waiters.remove(child);
             }
         }
+    }
+
+    /// Refusal message when a parent hits its configured concurrent-child budget.
+    pub(crate) fn child_budget_message(&self) -> String {
+        self.inner.opts.child_budget_message()
     }
 
     /// Reserve one child slot under the parent's cap, atomically with the busy count. The slot

@@ -655,7 +655,7 @@ pub(super) fn admit_child(
     let reservation = host.reserve_child(&parent).ok_or_else(|| {
         Box::new(Refused::passing(
             Reason::ChildBudget,
-            "the parent already runs 4 children",
+            host.child_budget_message(),
         ))
     })?;
     Ok((
@@ -6245,7 +6245,13 @@ mod dedupe_tests {
             Err(Refusal::passing(Reason::NotAllowed, TUI_HOLDS).into()),
             Err(Refused::passing(
                 Reason::ChildBudget,
-                "the parent already runs 4 children",
+                crate::core::HostOptions::new(
+                    std::path::PathBuf::new(),
+                    1,
+                    String::new(),
+                    String::new(),
+                )
+                .child_budget_message(),
             )),
             Err(registry_refusal(RegistryRefusal::Failed(
                 RegistryError::new(Why::RegistryUnavailable, "the index could not be fetched"),
