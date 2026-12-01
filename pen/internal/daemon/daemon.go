@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	randv2 "math/rand/v2"
 	"net"
 	"os"
 	"slices"
@@ -31,8 +32,11 @@ type Options struct {
 	HostKeyGlob string
 	// KnownHosts is the known_hosts file written from the view; "none" disables it.
 	KnownHosts string
-	// SyncEvery is the periodic push interval (10 minutes).
+	// SyncEvery is an optional periodic push interval (0 disables periodic sync; pushes run on demand
+	// and on mesh/uplink events). When > 0, each interval is jittered by +/- 25%.
 	SyncEvery time.Duration
+	// PushConcurrency caps concurrent member pushes (DefaultPushConcurrency when <= 0).
+	PushConcurrency int
 	// PushTimeout bounds one push to a member (30 s); a push that runs out of it marks the member
 	// offline.
 	PushTimeout time.Duration
@@ -171,7 +175,9 @@ type Daemon struct {
 	inviteWait map[string]chan joinOutcome
 	// boundCreated, when set, runs after a bound invite is made and before its waiter is registered (tests).
 	boundCreated func(id string)
-	lastView     *mesh.View
+	// pushFunc, when set, replaces d.push inside pushWithin (tests).
+	pushFunc func(context.Context, mesh.Member, time.Duration) string
+	lastView *mesh.View
 	// saveErr is the last mesh save's error (nil once a save succeeds), shown by goat2-pen ls.
 	saveErr error
 	// hostKeysErr names the sshd key files the last host key check could not read, shown by goat2-pen ls.
@@ -260,9 +266,6 @@ func New(opt Options) (*Daemon, error) {
 	}
 	if opt.HostKeyGlob == "" {
 		opt.HostKeyGlob = defaultHostKeyGlob()
-	}
-	if opt.SyncEvery == 0 {
-		opt.SyncEvery = 10 * time.Minute
 	}
 	if opt.HostKeysEvery == 0 {
 		opt.HostKeysEvery = time.Hour
@@ -416,7 +419,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.acceptLoop(ctx) })
 	d.startDirect(ctx)
 	d.spawn(func() { d.addrsLoop(ctx) })
-	d.spawn(func() { d.every(ctx, d.opt.SyncEvery, func() { d.pushAll(ctx) }) })
+	if d.opt.SyncEvery > 0 {
+		d.spawn(func() { d.everyJittered(ctx, d.opt.SyncEvery, func() { d.pushAll(ctx) }) })
+	}
 	d.spawn(func() {
 		d.every(ctx, logCapEvery, func() {
 			d.capLog()
@@ -644,6 +649,30 @@ func (d *Daemon) every(ctx context.Context, period time.Duration, f func()) {
 			return
 		case <-t.C:
 			f()
+		}
+	}
+}
+
+// jitterDuration returns a duration drawn uniformly from [period-period/4, period+period/4].
+func jitterDuration(period time.Duration) time.Duration {
+	quarter := period / 4
+	if quarter <= 0 {
+		return period
+	}
+	offset := time.Duration(randv2.Int64N(int64(2*quarter) + 1))
+	return period - quarter + offset
+}
+
+func (d *Daemon) everyJittered(ctx context.Context, period time.Duration, f func()) {
+	t := time.NewTimer(jitterDuration(period))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			f()
+			t.Reset(jitterDuration(period))
 		}
 	}
 }

@@ -25,7 +25,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
-// MaxFleet is the largest fleet a mesh of the shared epoch holds (ADR-0026 shares): the founder's 64 admits plus
+// MaxFleet is the largest fleet a mesh of the shared epoch holds (ADR-0026 shares): the founder's 256 admits plus
 // 16 admits under each of the 15 lineages they start, less the node under test.
 const MaxFleet = 1 + mesh.FounderAdmits + (mesh.MaxLineages-1)*mesh.ShareAdmits - 1
 

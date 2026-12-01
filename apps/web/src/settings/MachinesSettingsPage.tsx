@@ -9,6 +9,7 @@ import { Planned, plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip, type PlannedId } from "../planned/registry.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { forgetKey, IdentityAlertCard, identityAlerts, SECURITY_RED, useMachineActions, type MachineActions } from "../fleet/machineActions.tsx";
+import { useMachineInterest } from "../host/HostProvider.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
 
 export const SETTINGS_MACHINES_PATH = "/settings/machines";
@@ -298,6 +299,8 @@ export function MachinesSettingsMain({ machineId, onSelect }: { readonly machine
   // A refused node is picked by its Pen node id (Fleet's alert opens it); a machine by its device id; else this Mac.
   const pickedAlert = machines.some((m) => m.status.machine.nodeId === machineId) ? null : alerts.find((a) => a.machine.nodeId === machineId) ?? null;
   const picked = machines.find((m) => m.status.machine.nodeId === machineId) ?? machines[0] ?? null;
+  const pickedRemoteMachine = pickedAlert === null && picked !== null && picked !== machines[0] ? picked.status.machine : null;
+  useMachineInterest(pickedRemoteMachine, "focus", { open: true });
   return (
     <div data-settings-page="machines" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}>
       <MachineList snapshot={feed.snapshot} live={live} alerts={alerts} selected={pickedAlert?.machine.nodeId ?? picked?.status.machine.nodeId ?? null} onSelect={onSelect} />

@@ -17,7 +17,11 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
-const pushTimeout = 30 * time.Second
+const (
+	pushTimeout = 30 * time.Second
+	// DefaultPushConcurrency caps how many member pushes run concurrently in pushWithin.
+	DefaultPushConcurrency = 8
+)
 
 // PushResult is one member's answer to a push.
 type PushResult struct {
@@ -27,7 +31,7 @@ type PushResult struct {
 	Result string `json:"result"`
 }
 
-// pushAll syncs with every other member concurrently.
+// pushAll syncs with every other member with bounded concurrency.
 func (d *Daemon) pushAll(ctx context.Context) []PushResult {
 	return d.pushTo(ctx, d.view().SortedMembers())
 }
@@ -41,23 +45,49 @@ func (d *Daemon) pushTo(ctx context.Context, members []mesh.Member) []PushResult
 	return d.pushWithin(ctx, members, limit)
 }
 
-// pushWithin pushes to members, each within limit; a push that runs out of limit marks its member
-// offline, while one that ctx ends leaves it as it was.
+// pushWithin pushes to members with bounded concurrency, each within limit; a push that runs out of
+// limit marks its member offline, while one that ctx ends leaves it as it was.
 func (d *Daemon) pushWithin(ctx context.Context, members []mesh.Member, limit time.Duration) []PushResult {
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var out []PushResult
+	targets := make([]mesh.Member, 0, len(members))
 	for _, m := range members {
 		if m.NodeID == d.nodeID {
 			continue
 		}
+		targets = append(targets, m)
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	workers := DefaultPushConcurrency
+	if d.opt.PushConcurrency > 0 {
+		workers = d.opt.PushConcurrency
+	}
+	workers = min(workers, len(targets))
+	jobs := make(chan int, len(targets))
+	for i := range targets {
+		jobs <- i
+	}
+	close(jobs)
+	out := make([]PushResult, len(targets))
+	pushOne := d.push
+	if d.pushFunc != nil {
+		pushOne = d.pushFunc
+	}
+	var wg sync.WaitGroup
+	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			res := d.push(ctx, m, limit)
-			mu.Lock()
-			out = append(out, PushResult{NodeID: m.NodeID, Name: m.Name, Result: res})
-			mu.Unlock()
+			for i := range jobs {
+				m := targets[i]
+				var res string
+				if err := ctx.Err(); err != nil {
+					res = "error: " + err.Error()
+				} else {
+					res = pushOne(ctx, m, limit)
+				}
+				out[i] = PushResult{NodeID: m.NodeID, Name: m.Name, Result: res}
+			}
 		}()
 	}
 	wg.Wait()
@@ -87,7 +117,7 @@ func (d *Daemon) push(ctx context.Context, m mesh.Member, limit time.Duration) s
 			return "refused"
 		case wire.CodeCaps:
 			// The relay's own limits (pending, admission): busy, not the member's mesh.
-			return "not taken: the relay is busy (4429); it syncs again within 10 minutes"
+			return "not taken: the relay is busy (4429); run goat2-pen push to retry"
 		case wire.CodeMeshFull:
 			return "not taken: its mesh is full (4508)"
 		case wire.CodeEpoch:

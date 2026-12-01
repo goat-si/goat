@@ -6,6 +6,7 @@ import { V1Boundary, V1FleetScreen, V1FleetSidebar } from "@v1/surfaces";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
 import { IdentityAlertList, identityAlerts, useMachineActions } from "./machineActions.tsx";
+import { useMachineInterest } from "../host/HostProvider.tsx";
 import { useMemo, useState } from "react";
 
 import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
@@ -15,6 +16,12 @@ export function FleetMode(props: { readonly ui: UiState; readonly setUi: UiStore
   const effectiveSidebarOpen = props.sidebarOpen ?? ui.sidebarOpen;
   const feed = useFleetFeed();
   const [selected, setSelected] = useState<string | null>(null);
+  const machines = feed.snapshot?.machines ?? [];
+  const selectedRemoteMachine =
+    selected === null
+      ? null
+      : (machines.slice(1).find((m) => m.status.machine.nodeId === selected)?.status.machine ?? null);
+  useMachineInterest(selectedRemoteMachine, "focus", { open: true });
   const actions = useMachineActions();
   const alerts = identityAlerts(feed.snapshot);
   // Kept while the alerts and the action state are unchanged, so a snapshot tick does not redraw the alert area.

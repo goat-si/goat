@@ -154,7 +154,7 @@ When a client socket arrives:
 
 While a session is pending, the client may send exactly one message of at most 4096 bytes (the handshake's message 1). A second message, or a longer one, ends the session with 4408. A session that stays pending for 10 s ends with 4408.
 
-Per node, at most 8 sessions may be pending. When a ninth arrives, the relay ends one pending session with 4429: the oldest of the source address holding the most pending sessions (the new client's own address on a tie). At most 32 sessions may be active per node; when the node answers a pending session while 32 are active, the relay ends that session with 4429.
+Per node, at most 8 sessions may be pending. When a ninth arrives, the relay ends one pending session with 4429: the oldest of the source address holding the most pending sessions (the new client's own address on a tie). At most 256 sessions may be active per node; when the node answers a pending session while 256 are active, the relay ends that session with 4429.
 
 When the relay itself ends a session (a timeout, a window, a cap), it closes the client with that code and sends CLOSE with the same code to the node. When the node's uplink goes away, every client session of the node closes with 4404.
 
@@ -165,7 +165,7 @@ Every receiver acknowledges the binary bytes it received on a socket: after each
 The relay keeps, per socket, the bytes sent and the bytes acknowledged:
 
 - **Toward a client**: when unacknowledged bytes plus a new message would pass 4 MiB (the socket window), the relay ends that session with 4408.
-- **Toward an uplink**: the same 4 MiB window applies to the uplink as a whole, shared fairly. A session whose own unacknowledged frames are at most 16 KiB (a "light" session) may use the whole window; a heavier one may use at most `4 MiB - 16 KiB × max(1, sessions - 1)`. Data that does not fit ends only its own session, with 4408. OPEN and CLOSE frames have 64 KiB of headroom past the window, and every admitted session reserves room for its CLOSE so a CLOSE always fits.
+- **Toward an uplink**: the same 4 MiB window applies to the uplink as a whole, shared fairly. A session whose own unacknowledged frames are at most 16 KiB (a "light" session) may use the whole window; a heavier one may use at most `max(16 KiB, 4 MiB - 16 KiB × max(1, sessions - 1))`. Data that does not fit ends only its own session, with 4408. OPEN and CLOSE frames have 64 KiB of headroom past the window, and every admitted session reserves room for its CLOSE so a CLOSE always fits.
 
 The node and clients send `ping` every 30 s. The relay ends a socket that sent no `ping` for 90 s with 4408 (on the relay only a ping resets this timer, not data).
 
@@ -181,13 +181,13 @@ The node and clients send `ping` every 30 s. The relay ends a socket that sent n
 | Idle socket (no ping) | 90 s | 4408 |
 | One write or a closing handshake | 10 s | the socket is dropped |
 | Pending sessions per node | 8 | one ends 4429 |
-| Active sessions per node | 32 | the answered one ends 4429 |
+| Active sessions per node | 256 | the answered one ends 4429 |
 | Socket window | 4 MiB unacknowledged | 4408 |
 | Light session share | 16 KiB | fair share above |
 | Uplink headroom for OPEN/CLOSE | 64 KiB | new client 4429 |
 | OPEN/CLOSE frames queued per uplink | 256 KiB | new client 4429 |
 | Sockets in all | 4096 | HTTP 429, or the TCP connection is closed at accept |
-| Sockets per source (IPv4 address, or IPv6 /64) | 64 | same |
+| Sockets per source (IPv4 address, or IPv6 /64) | 512 | same |
 | Unauthenticated uplinks per nodeId | 4 | the oldest ends 4429 |
 | Memory of queued messages, all sockets | 192 MiB | the session that would hold it ends 4408 |
 | Memory of queued messages, one source | 16 MiB | same |
@@ -463,21 +463,21 @@ A mesh whose `found` record has `v: 2` is of the **shared epoch**: every record 
 | Constant | Value |
 |---|---|
 | Lineages | 16 (lineage 0 is the founder alone) |
-| Founder's admits kept | 64 |
+| Founder's admits kept | 256 |
 | Admits kept per lineage (signed by keys other than the founder) | 16 |
 | Lock records kept per lineage | 16 |
-| Other records kept per lineage | 160 |
+| Other records kept per lineage | 144 |
 | Revoke places per lineage | 56 |
 
-**Introductions.** The founder (the `found` record's signer) has lineage 0, depth 0. The founder's admits are ordered by `n`, then by raw hash, and the first 64 are kept; each introduces its card key at depth 1, in lineage `1 + (u16 big-endian of SHA-256(cardNonce)[0..2]) mod 15`, where the card nonce is hashed as its b64 text. Then, depth by depth (2, 3, …), the admits signed by keys introduced at the previous depth are taken in raw hash order and kept while their signer's lineage has used fewer than 16 admit places; a kept admit introduces its card key (if not yet introduced) at that depth, in its signer's lineage. A key's introduction is its admit at the shallowest depth, the smallest hash first. Introductions read no record's past.
+**Introductions.** The founder (the `found` record's signer) has lineage 0, depth 0. The founder's admits are ordered by `n`, then by raw hash, and the first 256 are kept; each introduces its card key at depth 1, in lineage `1 + (u16 big-endian of SHA-256(cardNonce)[0..2]) mod 15`, where the card nonce is hashed as its b64 text. Then, depth by depth (2, 3, …), the admits signed by keys introduced at the previous depth are taken in raw hash order and kept while their signer's lineage has used fewer than 16 admit places; a kept admit introduces its card key (if not yet introduced) at that depth, in its signer's lineage. A key's introduction is its admit at the shallowest depth, the smallest hash first. Introductions read no record's past.
 
 **Kept set.** Of the records whose signer is introduced:
 
-- **Owner singleton compaction**: at most one `owner` record (the winning effective, non-compromised one under `(lamport, updatedAt, signerNodeId)`) is kept across the mesh, preserving its exact signed `body` and `sig` bytes for signature verifiability. It occupies 1 slot of its signer lineage's 160-record ordinary share (`ShareOrdinary`), so that lineage keeps at most 159 other ordinary records plus the winning `owner` record (160 total), and all other lineages keep up to 160 ordinary records. Superseded `owner` records are compacted out and any `prev` references to them become bare hashes.
-- per lineage, the 16 smallest-hash `lock` records and the remaining slots of its 160-record ordinary share (159 for the winning `owner` record's lineage, 160 for all other lineages) filled by the smallest-hash records of every other type except `owner` (opaque admits included);
+- **Owner singleton compaction**: at most one `owner` record (the winning effective, non-compromised one under `(lamport, updatedAt, signerNodeId)`) is kept across the mesh, preserving its exact signed `body` and `sig` bytes for signature verifiability. It occupies 1 slot of its signer lineage's 144-record ordinary share (`ShareOrdinary`), so that lineage keeps at most 143 other ordinary records plus the winning `owner` record (144 total), and all other lineages keep up to 144 ordinary records. Superseded `owner` records are compacted out and any `prev` references to them become bare hashes.
+- per lineage, the 16 smallest-hash `lock` records and the remaining slots of its 144-record ordinary share (143 for the winning `owner` record's lineage, 144 for all other lineages) filled by the smallest-hash records of every other type except `owner` (opaque admits included);
 - for revokes, per (subject, signer's lineage, compromised flag) the smallest-hash revoke, then per lineage the 56 smallest of those.
 
-The found record and the kept admits are kept too. The kept set depends only on the mesh id and the candidate records, so nodes that exchanged their records keep the same set whatever the arrival order. Records of signers not yet introduced wait in the pool; records left out of a share are dropped. Hashes that kept records name in `prev` without holding their record are **bare**: they count as present for canonical order but hold no record and no past. The full shared set stays under 4096 records (16 × 248 + 64 + 1).
+The found record and the kept admits are kept too. The kept set depends only on the mesh id and the candidate records, so nodes that exchanged their records keep the same set whatever the arrival order. Records of signers not yet introduced wait in the pool; records left out of a share are dropped. Hashes that kept records name in `prev` without holding their record are **bare**: they count as present for canonical order but hold no record and no past. The full shared set stays under 4096 records (16 × 232 + 256 + 1).
 
 **Signing in a shared mesh.** `prev` holds at most 8 heads, always names the signer's own previous record directly (even if a share dropped it), and also names the signer's admission record (the `found` or `admit` that made it a member).
 
@@ -510,7 +510,7 @@ A second `hello`, a `done` before a `hello` (responder), or a `done` before this
 
 **Versions announced.** A node announces `"1.1"`; a node whose set is of the shared epoch announces `"2.0"`; a node with an empty set (it is joining) announces `"2.0"` too, so a shared-epoch member serves it. A node of version 1.0 sends no `pen` member. Each node keeps what every member last announced (by `noisePub`), which gates account and lock records (section "Accounts").
 
-**When nodes sync.** A node pushes (initiates a sync) to every other member every 10 minutes, whenever one of its uplinks authenticates, after it signs a record, and when it admits a member. Each push to a member is bounded by 30 s; a member that cannot be reached is shown offline. A dashboard that is being polled refreshes presence at most every 30 s with pushes bounded by 15 s.
+**When nodes sync.** A node pushes (initiates a sync) to every other member with bounded concurrency (default 8 in flight) on demand, whenever one of its uplinks authenticates, after it signs a record, and when it admits a member; periodic background sync (`SyncEvery`) is disabled by default and jittered by +/- 25% when explicitly configured. Each push to a member is bounded by 30 s; a member that cannot be reached is shown offline. A dashboard that is being polled refreshes presence at most every 30 s with pushes bounded by 15 s.
 
 ### Invite tokens
 
@@ -721,7 +721,7 @@ A program on a node can serve a named stream to the mesh. Other members reach it
 
 **Member calls.** When a member's service session is confirmed: no registration for the name closes it with 4404; a failed delivery (below) closes it with 4404; otherwise the stream is spliced between the session and the program's TCP connection with the framing of section "Streams". As for `tcp`, the program's connection is reset when the caller's stream ended short of its FIN.
 
-**Control services.** The service names `goat2` and `goat2.raft` are carried as control sessions (section "Relay metering"); other names are metered.
+**Control services.** The service names `goat2` and `goat2-raft` are carried as control sessions (section "Relay metering"); other names are metered.
 
 ### Registration
 
@@ -821,7 +821,7 @@ Every kind `0x01` handshake admitted through a client list and every service-pai
 | Slots per node | 12 |
 | Slots per initiator key | 4 |
 
-A handshake that finds no free slot is refused with 4401. With 8 per relay, phones and pairings take at most 8 of a relay's 32 active sessions for the node.
+A handshake that finds no free slot is refused with 4401. With 8 per relay, phones and pairings take at most 8 of a relay's 256 active sessions for the node.
 
 ### Exact dial and the ready line
 
@@ -869,7 +869,7 @@ Text `ping` is answered `pong`; acknowledgements are accepted and ignored (TCP p
 
 A relay may meter traffic per account. Until accounts exist at the relay, each node id is its own account.
 
-**Channel.** A client declares a session as control by dialing `/v1/client/<nodeId>?channel=control`. Clients declare control for `mesh`, `join`, `account` and `service-pair` sessions and for `service` sessions to `goat2` and `goat2.raft`; `tcp` sessions and every other service (terminals, files) are metered. The uplink never declares a channel.
+**Channel.** A client declares a session as control by dialing `/v1/client/<nodeId>?channel=control`. Clients declare control for `mesh`, `join`, `account` and `service-pair` sessions and for `service` sessions to `goat2` and `goat2-raft`; `tcp` sessions and every other service (terminals, files) are metered. The uplink never declares a channel.
 
 **Allowance.** With a monthly cap set (`--metered-cap-mib`), each account may move that many metered payload bytes per UTC calendar month, both directions together. Control sessions are never refused or ended for the cap; they draw on a free control allowance: a bucket of 32 MiB that refills at 8 KiB per second (`--control-burst-mib`, `--control-rate-kib`). Control bytes past the bucket count as metered, and the relay logs each such session once (`control-over` line, for listed nodes).
 

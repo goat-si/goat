@@ -136,4 +136,81 @@ describe("100-machine v1 seam renderer perf defenses", () => {
     client.close();
     vi.useRealTimers();
   });
+
+  it("InboxBridge ignores remote needs_you cards and only calls subscribe_thread for local waiting cards", () => {
+    vi.useFakeTimers();
+    const card = (id: string, cardSeq: number, patch: Partial<ThreadCard> = {}): ThreadCard => ({
+      ...blankCard(id, "thread", id, `2026-12-01T00:00:${String(cardSeq % 60).padStart(2, "0")}Z`, {
+        botId: null,
+        parent: null,
+        model: "m",
+        cwd: "/tmp",
+      }),
+      cardSeq,
+      ...patch,
+    });
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const sub = transport.sent.find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
+    transport.emit({ type: "card_changed", subId: sub.subId, card: card("local-wait", 1, { status: "needs_you", openAsks: 1 }) });
+    for (let i = 1; i <= 50; i++) {
+      transport.emit({
+        type: "card_changed",
+        subId: sub.subId,
+        card: card(`remote-wait-${i}`, i + 1, {
+          status: "needs_you",
+          openAsks: 1,
+          machine: { nodeId: `remote-${i}`, name: `Worker ${i}` },
+        }),
+      });
+    }
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e", cardSeq: 51 } });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(InboxBridge),
+        }),
+      );
+    });
+
+    const subscribedIds = transport.sent
+      .filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")
+      .map((f) => f.threadId);
+    expect(subscribedIds).toEqual(["local-wait"]);
+    const before = currentGoat2InboxSource();
+    expect(before.waiting).toEqual(["local-wait"]);
+
+    act(() => {
+      for (let i = 51; i <= 60; i++) {
+        transport.emit({
+          type: "card_changed",
+          subId: sub.subId,
+          card: card(`remote-wait-${i}`, i + 1, {
+            status: "needs_you",
+            openAsks: 2,
+            machine: { nodeId: `remote-${i}`, name: `Worker ${i}` },
+          }),
+        });
+      }
+      vi.advanceTimersByTime(50);
+    });
+    expect(currentGoat2InboxSource()).toBe(before);
+    expect(
+      transport.sent
+        .filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")
+        .map((f) => f.threadId),
+    ).toEqual(["local-wait"]);
+
+    act(() => { root.unmount(); });
+    container.remove();
+    setGoat2InboxSource(null);
+    client.close();
+    vi.useRealTimers();
+  });
 });

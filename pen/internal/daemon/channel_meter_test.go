@@ -61,7 +61,8 @@ func TestTheNodeDeclaresControlOnlyForControlStreams(t *testing.T) {
 	}{
 		{session.Payload{V: 1, Stream: "mesh"}, control},
 		{session.Payload{V: 1, Stream: "service", Name: "goat2"}, control},
-		{session.Payload{V: 1, Stream: "service", Name: "goat2.raft"}, control},
+		{session.Payload{V: 1, Stream: "service", Name: "goat2-raft"}, control},
+		{session.Payload{V: 1, Stream: "service", Name: "goat2.raft"}, ""},
 		{session.Payload{V: 1, Stream: "service", Name: "goat2.data"}, ""},
 		{session.Payload{V: 1, Stream: "tcp", Port: 22}, ""},
 	}

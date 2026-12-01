@@ -1,9 +1,14 @@
 package mesh
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 	"math/rand"
 	"slices"
 	"testing"
+
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 )
 
 // ADR-0026: a key a member admits joins that member's lineage, so admitting keys never opens new room;
@@ -146,5 +151,201 @@ func TestLineagesAnchorOnTheMeshsOwnFoundRecordWhateverTheOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func detIDN(n uint32) *ident.Identity {
+	var buf [8]byte
+	binary.LittleEndian.PutUint32(buf[:4], n)
+	signSeed := sha256.Sum256(buf[:4])
+	binary.LittleEndian.PutUint32(buf[4:], ^n)
+	noiseSeed := sha256.Sum256(buf[:])
+	id, err := ident.FromSeeds(signSeed[:], noiseSeed[:])
+	if err != nil {
+		panic(err)
+	}
+	return id
+}
+
+func detNonce(n uint32) string {
+	var b [16]byte
+	binary.LittleEndian.PutUint32(b[:4], n)
+	return ident.B64.EncodeToString(b[:])
+}
+
+// Founder can admit FounderAdmits (256) nodes directly in a shared-epoch mesh and all 256 are kept.
+func TestFounderCanAdmit256NodesDirectlyInSharedEpoch(t *testing.T) {
+	founder := detIDN(1)
+	s, err := FoundV(EpochShared, nil, founder, "founder", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Shared() {
+		t.Fatal("shared-epoch store is not using lineage shares")
+	}
+	admits := make([]*Record, 0, FounderAdmits)
+	subjects := make([]*ident.Identity, 0, FounderAdmits)
+	for i := 0; i < FounderAdmits; i++ {
+		sub := detIDN(uint32(100 + i))
+		card, err := MakeCard(sub, s.MeshID, founder.NodeID(), detNonce(uint32(1+i)), fmt.Sprintf("node-%03d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Append(founder, TypeAdmit, int64(10+i), Fields{Card: card})
+		if err != nil {
+			t.Fatalf("admit %d: %v", i+1, err)
+		}
+		admits = append(admits, r)
+		subjects = append(subjects, sub)
+	}
+	for i, r := range admits {
+		if !s.Has(r.Hash) {
+			t.Fatalf("founder admit %d (counter %d) was not kept", i+1, r.B.N)
+		}
+	}
+	v := s.View()
+	if got, want := len(v.Members), FounderAdmits+1; got != want {
+		t.Fatalf("mesh has %d members, want %d", got, want)
+	}
+	for i, sub := range subjects {
+		if !isMember(v, sub) {
+			t.Fatalf("subject %d is not a member", i+1)
+		}
+	}
+	joined, err := FromJoin(nil, s.MeshID, s.Records())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(joined.View().Members), FounderAdmits+1; got != want {
+		t.Fatalf("joiner sees %d members, want %d", got, want)
+	}
+}
+
+// A 257th founder admit is cleanly capped at FounderAdmits (256) by counter order without displacing
+// earlier founder admits, while non-founder lineage isolation (ShareAdmits, ShareOrdinary) remains enforced.
+func TestFounderAdmit257thIsCappedWhileNonFounderLineageIsolationHolds(t *testing.T) {
+	founder := detIDN(1)
+	s, err := FoundV(EpochShared, nil, founder, "founder", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admits := make([]*Record, 0, FounderAdmits)
+	var m1, m2 *ident.Identity
+	var a1, a2 *Record
+	var l1, l2 int
+	for i := 0; i < FounderAdmits; i++ {
+		sub := detIDN(uint32(1000 + i))
+		nonce := detNonce(uint32(1000 + i))
+		card, err := MakeCard(sub, s.MeshID, founder.NodeID(), nonce, fmt.Sprintf("m-%03d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Append(founder, TypeAdmit, int64(10+i), Fields{Card: card})
+		if err != nil {
+			t.Fatalf("founder admit %d: %v", i+1, err)
+		}
+		admits = append(admits, r)
+		l := nonceLineage(nonce)
+		if m1 == nil {
+			m1, a1, l1 = sub, r, l
+		} else if m2 == nil && l != l1 {
+			m2, a2, l2 = sub, r, l
+		}
+	}
+	if m1 == nil || m2 == nil {
+		t.Fatal("setup: could not pick two founder-admitted members in distinct lineages")
+	}
+
+	// Sign a 257th founder admit (counter = FounderAdmits + 2, after found=1 and 256 admits=2..257).
+	extra := detIDN(9999)
+	extraCard, err := MakeCard(extra, s.MeshID, founder.NodeID(), detNonce(9999), "extra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastFounder := admits[len(admits)-1]
+	extraAdmit, err := SignV(EpochShared, founder, s.MeshID, TypeAdmit, lastFounder.B.N+1, []string{lastFounder.Hash}, 5000, Fields{Card: extraCard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Merge([]*Record{extraAdmit}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Has(extraAdmit.Hash) {
+		t.Fatal("257th founder admit was kept, want capped at FounderAdmits")
+	}
+	for i, r := range admits {
+		if !s.Has(r.Hash) {
+			t.Fatalf("earlier founder admit %d (counter %d) was displaced by 257th", i+1, r.B.N)
+		}
+	}
+	if isMember(s.View(), extra) {
+		t.Fatal("257th founder-admitted node became a member")
+	}
+
+	// Non-founder lineage isolation: m1 tries to flood both admits and ordinary records in lineage l1.
+	// Note that m1 may share lineage l1 with other founder-admitted members, none of whom signed records yet.
+	var prev1 string = a1.Hash
+	var n1 uint64
+	var nonFounderRecs []*Record
+	for i := 0; i < ShareAdmits+8; i++ {
+		n1++
+		sub := detIDN(uint32(20000 + i))
+		card, err := MakeCard(sub, s.MeshID, m1.NodeID(), detNonce(uint32(20000+i)), fmt.Sprintf("sub-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		prevs := []string{prev1}
+		if prev1 != a1.Hash {
+			prevs = append(prevs, a1.Hash)
+			slices.Sort(prevs)
+		}
+		r, err := SignV(EpochShared, m1, s.MeshID, TypeAdmit, n1, prevs, int64(6000+i), Fields{Card: card})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev1 = r.Hash
+		nonFounderRecs = append(nonFounderRecs, r)
+	}
+	for i := 0; i < ShareOrdinary+30; i++ {
+		n1++
+		prevs := []string{prev1, a1.Hash}
+		slices.Sort(prevs)
+		r, err := SignV(EpochShared, m1, s.MeshID, TypeName, n1, prevs, int64(7000+i), Fields{Subject: pub(m1), Name: fmt.Sprintf("m1-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev1 = r.Hash
+		nonFounderRecs = append(nonFounderRecs, r)
+	}
+	// m2 in distinct lineage l2 signs an admit and an ordinary name record; both must survive m1's flood.
+	m2Sub := detIDN(30001)
+	m2Card, err := MakeCard(m2Sub, s.MeshID, m2.NodeID(), detNonce(30001), "m2sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2Admit, err := SignV(EpochShared, m2, s.MeshID, TypeAdmit, 1, []string{a2.Hash}, 8000, Fields{Card: m2Card})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2Name, err := SignV(EpochShared, m2, s.MeshID, TypeName, 2, []string{m2Admit.Hash, a2.Hash}, 8001, Fields{Subject: pub(m2), Name: "m2-ok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonFounderRecs = append(nonFounderRecs, m2Admit, m2Name)
+	if _, err := s.Merge(nonFounderRecs); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := keptOf(s, l1, TypeAdmit); got != ShareAdmits {
+		t.Fatalf("lineage %d kept %d non-founder admits, want %d", l1, got, ShareAdmits)
+	}
+	if got := keptOf(s, l1, TypeName); got != ShareOrdinary {
+		t.Fatalf("lineage %d kept %d ordinary records, want %d", l1, got, ShareOrdinary)
+	}
+	if !s.Has(m2Admit.Hash) || !s.Has(m2Name.Hash) {
+		t.Fatalf("lineage %d records were displaced by lineage %d flood", l2, l1)
+	}
+	if !isMember(s.View(), m2Sub) {
+		t.Fatal("m2's admitted member in another lineage did not become a member")
 	}
 }

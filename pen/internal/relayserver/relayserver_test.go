@@ -364,7 +364,22 @@ func TestNinthPendingSessionClosesTheOldestPending4429(t *testing.T) {
 	}
 }
 
-func TestFirstNodeDataThatWouldMakeA33rdActiveSessionCloses4429(t *testing.T) {
+func Test120PlusSimultaneousActiveSessionsFromSameIPSucceed(t *testing.T) {
+	rs := defaults(t)
+	n := ready(t, rs, nodeOpts{})
+	const count = 128
+	sessions := make([]session, 0, count)
+	for range count {
+		sessions = append(sessions, active(t, rs, n, true))
+	}
+	last := sessions[len(sessions)-1]
+	last.c.send([]byte("ping-128"))
+	if f := n.expect(t, wire.FrameData, last.sid); string(f.Payload) != "ping-128" {
+		t.Fatalf("session %d payload = %q, want ping-128", count, f.Payload)
+	}
+}
+
+func TestFirstNodeDataPastActiveMaxCloses4429(t *testing.T) {
 	rs := defaults(t)
 	n := ready(t, rs, nodeOpts{})
 	for range relayserver.ActiveMax {

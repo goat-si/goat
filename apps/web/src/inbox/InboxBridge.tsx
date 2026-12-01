@@ -17,6 +17,12 @@ export const INBOX_WATCH_LIMIT = 200;
 
 export const waitsOnPerson = (card: ThreadCard): boolean => cardNeedsYouCount(card) > 0;
 
+/** Remote relayed cards carry `card.machine`; local host cards omit it. */
+export const isRemoteCard = (card: ThreadCard): boolean => card.machine !== undefined;
+
+/** Local waiting cards only: remote relayed cards cannot be watched via local `subscribe_thread`. */
+export const waitsOnLocalPerson = (card: ThreadCard): boolean => waitsOnPerson(card) && !isRemoteCard(card);
+
 type Derived = ReturnType<typeof deriveThreadCached>;
 type InboxThread = { readonly open: Derived["openRequests"]; readonly items: Derived["requestItems"]; readonly caughtUp: boolean };
 // One entry per thread view, so an unchanged thread keeps its object (the seam caches v1's request lists by it).
@@ -35,12 +41,12 @@ function shallowRecordEqual<T>(a: Readonly<Record<string, T>>, b: Readonly<Recor
   return true;
 }
 
-/** Extracts only the waiting cards and their launcher parent chain, so unrelated card churn from 100 background
- * machines never invalidates InboxBridge or triggers root Workspace re-renders. */
+/** Extracts only the local waiting cards and their launcher parent chain, so unrelated card churn and remote
+ * `needs_you` cards from 100 background machines never invalidate InboxBridge or fire local `subscribe_thread`. */
 function selectInboxCards(allCards: Readonly<Record<string, ThreadCard>>): Readonly<Record<string, ThreadCard>> {
   let out: Record<string, ThreadCard> | null = null;
   for (const card of Object.values(allCards)) {
-    if (!waitsOnPerson(card)) continue;
+    if (!waitsOnLocalPerson(card)) continue;
     for (let at: ThreadCard | undefined = card; at; at = at.parent ? allCards[at.parent.threadId] : undefined) {
       if (out === null) out = {};
       if (out[at.id] !== undefined) break;
@@ -55,7 +61,7 @@ export function InboxBridge(): null {
   const cards = useHostSelector((s) => selectInboxCards(s.state.cards), shallowRecordEqual);
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
   const waitingKey = useMemo(
-    () => Object.values(cards).filter(waitsOnPerson).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id)).slice(0, INBOX_WATCH_LIMIT).map((c) => c.id).join("\n"),
+    () => Object.values(cards).filter(waitsOnLocalPerson).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id)).slice(0, INBOX_WATCH_LIMIT).map((c) => c.id).join("\n"),
     [cards],
   );
   const waiting = useMemo(() => (waitingKey ? waitingKey.split("\n") : []), [waitingKey]);

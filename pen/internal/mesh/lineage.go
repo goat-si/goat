@@ -12,14 +12,14 @@ import (
 // lineage. Each lineage keeps ShareOrdinary records of other types, ShareLocks lock records,
 // ShareAdmits admits signed by keys other than the founder and ShareRevokes revoke places (one per
 // subject and compromised flag, shares.go); the founder's own admits share FounderAdmits places.
-// 16 x 248 + 64 + the found record stay within MaxRecords, so a set fits a have line.
+// 16 x 232 + 256 + the found record stay within MaxRecords, so a set fits a have line.
 const (
 	MaxLineages   = 16
-	ShareOrdinary = 160
+	ShareOrdinary = 144
 	ShareLocks    = 16
 	ShareAdmits   = 16
 	ShareRevokes  = 56
-	FounderAdmits = 64
+	FounderAdmits = 256
 )
 
 // A full shared set (every share, the founder's admits and the found record) fits MaxRecords: the

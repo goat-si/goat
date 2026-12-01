@@ -96,3 +96,53 @@ func stalled(t *testing.T) *stalledWS {
 
 // timerNever is an idle timer that does not fire during a test.
 func timerNever() *time.Timer { return time.NewTimer(time.Hour) }
+
+// heavyFairShare never underflows or drops below LightSession even when a room holds more than
+// SocketWindow/LightSession (256) simultaneous client sessions.
+func TestHeavyFairShareClampsAtLightSessionWithoutUnderflow(t *testing.T) {
+	cases := []struct {
+		others int
+		want   int
+	}{
+		{0, SocketWindow - LightSession},
+		{1, SocketWindow - LightSession},
+		{254, 2 * LightSession},
+		{255, LightSession},
+		{256, LightSession},
+		{300, LightSession},
+	}
+	for _, tc := range cases {
+		got := heavyFairShare(tc.others)
+		if got != tc.want {
+			t.Errorf("heavyFairShare(%d) = %d, want %d", tc.others, got, tc.want)
+		}
+		if got < LightSession || uint64(got) > uint64(SocketWindow) {
+			t.Errorf("heavyFairShare(%d) = %d out of [%d, %d]", tc.others, got, LightSession, SocketWindow)
+		}
+	}
+
+	// End-to-end check on onClientData with 260 clients (others = 259 > SocketWindow/LightSession):
+	// a heavy session exceeding LightSession must be closed instead of bypassing the window via uint64 underflow.
+	s := New(DefaultLimits())
+	rm := &room{srv: s, clients: map[uint32]*sock{}}
+	up := testSock(s, rm, roleNode, 0, "192.0.2.1", stalled(t))
+	var heavy, light *sock
+	for sid := uint32(1); sid <= 260; sid++ {
+		c := testSock(s, rm, roleClient, sid, "192.0.2.2", stalled(t))
+		if sid == 1 {
+			heavy = c
+		} else if sid == 2 {
+			light = c
+		}
+	}
+	rm.mu.Lock()
+	rm.onClientData(heavy, make([]byte, LightSession+1))
+	rm.onClientData(light, make([]byte, 1024))
+	rm.mu.Unlock()
+	if !heavy.closed {
+		t.Fatal("heavy session with 259 other sessions stayed open past clamped LightSession share")
+	}
+	if light.closed || up.closed {
+		t.Fatalf("light session (%v) or uplink (%v) closed unexpectedly", light.closed, up.closed)
+	}
+}

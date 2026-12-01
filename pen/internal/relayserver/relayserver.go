@@ -34,7 +34,7 @@ const (
 	FirstMessageMax = 4096
 	RelayHeadroom   = 64 << 10
 	PendingMax      = 8
-	ActiveMax       = 32
+	ActiveMax       = 256
 	challengeLen    = 32
 	answerLen       = 96
 	// queueSlack is what a socket's outbound queue may hold past the contract windows (pongs).
@@ -163,7 +163,7 @@ type Server struct {
 // Default caps.
 const (
 	DefaultMaxSockets         = 4096
-	DefaultMaxPerIP           = 64
+	DefaultMaxPerIP           = 512
 	DefaultMaxUnauthPerNode   = 4
 	DefaultMaxQueued          = 192 << 20
 	DefaultMaxQueuedPerSource = 16 << 20
@@ -943,6 +943,18 @@ func (rm *room) toClient(c *sock, payload []byte) {
 	rm.forwarded(c, len(payload), false)
 }
 
+// heavyFairShare returns the uplink window or queue fair-share limit for a session whose own
+// unacknowledged or queued bytes exceed LightSession, given the count of other sessions in the room.
+// When LightSession*others >= SocketWindow-LightSession it clamps to LightSession so the limit never
+// drops below LightSession or underflows uint64.
+func heavyFairShare(others int) int {
+	others = max(1, others)
+	if others >= (SocketWindow-LightSession)/LightSession {
+		return LightSession
+	}
+	return SocketWindow - LightSession*others
+}
+
 func (rm *room) onClientData(c *sock, payload []byte) {
 	up := rm.uplink
 	if up == nil {
@@ -957,7 +969,7 @@ func (rm *room) onClientData(c *sock, payload []byte) {
 	others := max(1, len(rm.clients)-1)
 	limit := uint64(SocketWindow)
 	if mine > LightSession {
-		limit = uint64(SocketWindow - LightSession*others)
+		limit = uint64(heavyFairShare(others))
 	}
 	// The same fair share applies to what the uplink's queue holds, where each frame also costs
 	// itemOverhead: a flood of empty frames ends its own session before the queue overflows.
@@ -965,7 +977,7 @@ func (rm *room) onClientData(c *sock, payload []byte) {
 	qMine, qTotal := up.out.queued(c.sid)
 	qLimit := SocketWindow
 	if qMine+cost > LightSession {
-		qLimit = SocketWindow - LightSession*others
+		qLimit = heavyFairShare(others)
 	}
 	// Until the node answers, a client may send one message of at most 4096 bytes, its first
 	// (contract "Sessions"): the eight pending sessions a node may have hold little of its share.

@@ -287,7 +287,7 @@ func NodeRefused(err error) bool {
 // ControlServices are the service streams a relay carries as control (contract "Relay metering"):
 // GOAT 2's commands, events and approvals, and its control record. Terminal and file bytes go on
 // other service names, which are metered.
-var ControlServices = map[string]bool{"goat2": true, "goat2.raft": true}
+var ControlServices = map[string]bool{"goat2": true, "goat2-raft": true}
 
 // ControlStream reports whether a session with payload is control: mesh sync, a join, an account
 // session, a pairing or a control service. tcp and every other service are metered.

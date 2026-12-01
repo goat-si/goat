@@ -947,7 +947,7 @@ func TestOwnerLineageSaturationProtectsWinningOwner(t *testing.T) {
 	admitA, linA := bl.admitDistinctLineage(f, a, "alice", used, found)
 	admitB, linB := bl.admitDistinctLineage(f, bID, "bob", used, admitA)
 
-	// Fill alice's lineage with ShareOrdinary + 40 (200) ordinary records (mix of name & addrs),
+	// Fill alice's lineage with ShareOrdinary + 40 ordinary records (mix of name & addrs),
 	// with the winning owner record placed mid-chain so its predecessor can be evicted to bare.
 	const totalOrdinary = ShareOrdinary + 40
 	prevA := admitA
@@ -968,7 +968,7 @@ func TestOwnerLineageSaturationProtectsWinningOwner(t *testing.T) {
 		}
 	}
 
-	// Fill bob's lineage with ShareOrdinary + 40 (200) ordinary records.
+	// Fill bob's lineage with ShareOrdinary + 40 ordinary records.
 	prevB := admitB
 	for i := range totalOrdinary {
 		if i%2 == 0 {

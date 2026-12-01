@@ -3,6 +3,7 @@ import { withManyThreads } from "./demoManyThreads.ts";
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
@@ -72,7 +73,38 @@ export function HostProvider({ value, children }: { value: HostContextValue; chi
     if (!bridge?.onSystemWake || !value.transport) return;
     return desktopWakeups({ onSystemWake: bridge.onSystemWake.bind(bridge), window, document, nowMs: Date.now }, (reason) => value.transport!.wake(reason));
   }, [value.transport]);
+  // oxlint-disable-next-line goat/react-effect-budget -- syncs document visibility to HostClient machine-interest coordinator
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const syncVisibility = () => {
+      value.client.setDocumentHidden(document.visibilityState === "hidden");
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, [value.client]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+/**
+ * Hold elevated interest (`"focus"` or `"visible"`) in a remote machine while mounted.
+ * Safe outside `HostProvider` (no-op in isolated component tests); `"summary"` or `null` holds nothing.
+ */
+export function useMachineInterest(
+  machine: MachineRef | null,
+  level: "focus" | "visible" | "summary",
+  options?: { readonly open?: boolean },
+): void {
+  const client = useOptionalHostClient();
+  const nodeId = machine?.nodeId ?? null;
+  const name = machine?.name ?? null;
+  const open = options?.open;
+  // oxlint-disable-next-line goat/react-effect-budget -- holds and releases per-machine Pen 2 interest on HostClient
+  useEffect(() => {
+    if (!client || nodeId === null || name === null) return;
+    if (level !== "focus" && level !== "visible") return;
+    return client.holdMachineInterest({ nodeId, name }, level, open === undefined ? undefined : { open });
+  }, [client, nodeId, name, level, open]);
 }
 
 /** The host client when a HostProvider is mounted, else null (v1 surfaces rendered alone, as in their browser tests). */
@@ -145,6 +177,11 @@ export function deriveThreadCached(view: ThreadView | undefined): DerivedThread 
 export function useThread(threadId: string | null): DerivedThread & { caughtUp: boolean; hasOlder: boolean } {
   const { client } = useHostContext();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
+  const remoteMachine = useHostSelector(
+    (s) => (threadId ? s.state.cards[threadId]?.machine ?? null : null),
+    (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name,
+  );
+  useMachineInterest(remoteMachine, "focus", { open: true });
   const view = useThreadView(threadId);
   // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
   const fencedAt = useHostSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);

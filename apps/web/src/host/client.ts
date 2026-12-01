@@ -9,7 +9,8 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -248,6 +249,18 @@ export class HostClient {
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
   private readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`);
+  /** Per-machine Pen 2 interest holds (machineInterest.ts): keeps unselected remote machines at summary. */
+  private readonly machineInterest = new MachineInterestCoordinator(
+    {
+      openMachine: (machine) => {
+        void this.openMachine(machine);
+      },
+      setMachineInterest: (machine, level) => {
+        void this.setMachineInterest(machine, level);
+      },
+    },
+    { initialHidden: typeof document !== "undefined" && document.visibilityState === "hidden" },
+  );
   // C5-37 storage cleanup feed (P5-W serves it): ready once the host answers subscribe_storage_cleanup with a report
   // frame; a host without it refuses the subscription (not_available), and the cleanup UI stays absent.
   private cleanupWatchers = new Set<(feed: StorageCleanupFeed) => void>();
@@ -530,6 +543,7 @@ export class HostClient {
       this.memoryFeed.onOpen();
       this.hostCapability.onOpen();
       this.hostStatusFeed.onOpen();
+      this.machineInterest.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       if (this.cleanupWatchers.size > 0) this.subscribeStorageCleanup();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
@@ -542,6 +556,7 @@ export class HostClient {
       this.memoryFeed.onClosed();
       this.hostCapability.onClosed();
       this.hostStatusFeed.onClosed();
+      this.machineInterest.onClosed();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
       if (this.providerSubscribers() > 0) {
         this.providersSubId = null;
@@ -1373,6 +1388,30 @@ export class HostClient {
   private publishFleet(feed: FleetFeed) {
     this.lastFleet = feed;
     for (const cb of this.fleetWatchers) cb(feed);
+  }
+
+  /** Connect or reuse a remote machine's Pen 2 link and fetch its status. */
+  openMachine(machine: MachineRef, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "open_machine", machine }, clientRequestId);
+  }
+
+  /** Elevate (`focus`/`visible`) or demote (`summary`) this UI connection's interest in a remote machine. */
+  setMachineInterest(machine: MachineRef, level: MachineInterest, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "set_machine_interest", machine, level }, clientRequestId);
+  }
+
+  /** Hold elevated interest in a remote machine until the returned release callback runs. */
+  holdMachineInterest(
+    machine: MachineRef,
+    level: ElevatedMachineInterest,
+    options?: MachineInterestHoldOptions,
+  ): () => void {
+    return this.machineInterest.hold(machine, level, options);
+  }
+
+  /** Inform the machine-interest coordinator whether the document is hidden. */
+  setDocumentHidden(hidden: boolean): void {
+    this.machineInterest.setDocumentHidden(hidden);
   }
 
   /** The pending computer-use permission capability, watched only while its page is open. */

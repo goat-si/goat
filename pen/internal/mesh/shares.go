@@ -119,7 +119,7 @@ func selectShares(meshID string, cands []*Record) (map[string]*Record, map[strin
 		return kept, keys
 	}
 	// Singleton compaction for TypeOwner: keep only the winning effective owner record,
-	// charging its single slot against its signer's ShareOrdinary budget (1 + <=159 <= 160).
+	// charging its single slot against its signer's ShareOrdinary budget (1 + <=143 <= 144).
 	excluded := map[string]bool{}
 	for {
 		evalMap := make(map[string]*Record, len(kept)+len(owners))
