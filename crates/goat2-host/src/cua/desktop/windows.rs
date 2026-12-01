@@ -1,8 +1,7 @@
 //! Port of the window-listing half of v1 apps/server/src/screenCode/DesktopWindows.ts @ 916b5ccc1b2:
 //! a pid's windows as list_windows reports them (with sheet and panel hints), a sheet's parent,
 //! a hidden window's status, the app's other windows, and the check that a read describes the
-//! bound window. The per-input window diffs, the cell window tracker, bind matching and app
-//! holders come with the input and bind slices.
+//! bound window, input window diffs, cell tracking and bind matching. Holder marking lives in host.rs.
 
 use serde_json::{Map, Value, json};
 
@@ -283,4 +282,537 @@ pub fn check_window_reply_state(
         );
     }
     Ok(())
+}
+
+/// v1 DesktopWindows.ts:211: whether the listing establishes absence.
+pub fn listing_proves_absent(value: Option<&Value>, window_id: u64) -> bool {
+    if value.and_then(|v| v.get("enumeration_complete")) == Some(&Value::Bool(false)) {
+        return false;
+    }
+    !value
+        .and_then(|v| v.get("authoritative_window_ids"))
+        .and_then(Value::as_array)
+        .is_some_and(|ids| ids.contains(&json!(window_id)))
+}
+
+/// v1 DesktopWindows.ts:183: difference between the lists around an input.
+pub fn diff_input_windows(
+    before: Option<&[WindowEntry]>,
+    after: Option<&[WindowEntry]>,
+    bound_window_id: u64,
+    closure: Option<&str>,
+) -> (Value, Vec<String>) {
+    let (Some(before), Some(after)) = (before, after) else {
+        return (
+            json!({"opened": [], "notListed": [], "bound": "unverified"}),
+            vec!["observed:window_list_unverified".into()],
+        );
+    };
+    let before_id = |id| before.iter().find(|w| w.window_id == id);
+    let after_id = |id| after.iter().find(|w| w.window_id == id);
+    let opened: Vec<_> = after
+        .iter()
+        .filter(|w| before_id(w.window_id).is_none())
+        .collect();
+    let missing: Vec<_> = before
+        .iter()
+        .filter(|w| after_id(w.window_id).is_none())
+        .collect();
+    let bound_before = before_id(bound_window_id);
+    let bound_after = after_id(bound_window_id);
+    let mut evidence = Vec::new();
+    let bound = if bound_after.is_none() && bound_before.is_some() && closure == Some("closed") {
+        evidence.push("observed:window_closed".into());
+        "closed"
+    } else if bound_after.is_none() {
+        if before
+            .iter()
+            .any(|w| w.window_id != bound_window_id && after_id(w.window_id).is_some())
+        {
+            evidence.push("observed:window_not_listed".into());
+            "not_listed"
+        } else {
+            evidence.push("observed:window_list_unverified".into());
+            "unverified"
+        }
+    } else if bound_after.is_some_and(|w| !w.is_on_screen) {
+        let space = bound_after
+            .and_then(|w| w.on_current_space.flatten())
+            .map(|b| format!(":on_current_space={b}"))
+            .unwrap_or_default();
+        evidence.push(format!("observed:window_offscreen{space}"));
+        "offscreen"
+    } else {
+        "present"
+    };
+    if let (Some(a), Some(b)) = (bound_before, bound_after)
+        && a.title != b.title
+    {
+        evidence.push(format!(
+            "observed:window_title:{}→{}",
+            json!(utf16_prefix(&a.title, 40)),
+            json!(utf16_prefix(&b.title, 40))
+        ));
+    }
+    for w in opened.iter().take(4) {
+        evidence.push(format!("observed:window_opened:{}", w.window_id));
+    }
+    let onscreen: Vec<_> = opened.iter().filter(|w| w.is_on_screen).collect();
+    for w in onscreen.iter().take(2) {
+        let hint = if w.goto_sheet {
+            Some(format!(
+                "observed:sheet_window:{} (GoToWindow sheet; bind window_id {} for its PathTextField)",
+                w.window_id, w.window_id
+            ))
+        } else if w.sheet {
+            Some(format!(
+                "observed:sheet_window:{} (sheet; bind window_id {} to read it)",
+                w.window_id, w.window_id
+            ))
+        } else if w.panel_candidate
+            && (!w.title.is_empty()
+                || (onscreen.len() == 1 && bound_after.is_some_and(|b| b.is_on_screen)))
+        {
+            Some(format!(
+                "observed:sheet_candidate:{} (dialog or panel; bind window_id {} to read it)",
+                w.window_id, w.window_id
+            ))
+        } else {
+            None
+        };
+        if let Some(hint) = hint {
+            evidence.push(hint);
+        }
+    }
+    let mut report = json!({"opened": opened.iter().take(8).map(|w| to_summary(w)).collect::<Vec<_>>(), "notListed": missing.iter().take(8).map(|w| to_summary(w)).collect::<Vec<_>>(), "bound": bound});
+    if opened.len() > 8 || missing.len() > 8 {
+        report["truncated"] = json!(true);
+    }
+    (report, evidence)
+}
+
+/// v1 DesktopWindows.ts CellWindowsOutcome, serialized with v1 field names.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellWindowsOutcome {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows_opened: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows_opened_truncated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows_opened_unverified: Option<bool>,
+}
+
+/// A sheet trigger shared between the bound window and the cell's tracker (v1 kept one object in
+/// both); Arc + Mutex so the engine's futures stay Send.
+pub type SharedSheetTrigger = std::sync::Arc<std::sync::Mutex<SheetTrigger>>;
+
+/// v1 DesktopWindows.ts SheetTrigger.
+#[derive(Debug, Clone, Default)]
+pub struct SheetTrigger {
+    pub target_id: String,
+    pub diff: Option<(Vec<WindowEntry>, Vec<WindowEntry>)>,
+    pub void: bool,
+}
+
+/// v1 DesktopWindows.ts: the largest input result that fits both host and guest budgets.
+pub fn fit_input_windows(
+    driver_val: Option<&Value>,
+    report: Option<&Value>,
+    return_bytes: usize,
+    observed: Option<&[String]>,
+    timing: Option<&Value>,
+) -> Option<Value> {
+    let base = driver_val
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let no_result = driver_val.is_none() && report.is_none();
+    let mut candidates = Vec::new();
+    if let Some(report) = report {
+        let mut windows = base.clone();
+        windows.insert("windows".into(), report.clone());
+        let mut flag = base.clone();
+        flag.insert("windowsTruncated".into(), json!(true));
+        candidates.extend([
+            (windows.clone(), observed),
+            (windows, None),
+            (flag.clone(), observed),
+            (flag, None),
+        ]);
+    }
+    candidates.push((base, observed));
+    for t in [timing, None]
+        .into_iter()
+        .take(if timing.is_some() { 2 } else { 1 })
+    {
+        for (candidate, rows) in &candidates {
+            let rows = rows.filter(|r| !r.is_empty());
+            if no_result && t.is_none() && rows.is_none() {
+                return None;
+            }
+            let mut payload = candidate.clone();
+            if let Some(r) = rows {
+                payload.insert("_observed".into(), json!(r));
+            }
+            if let Some(t) = t {
+                payload.insert("_timing".into(), t.clone());
+            }
+            if no_result {
+                payload.insert("_noResult".into(), json!(true));
+            }
+            let mut done = Map::new();
+            done.insert("verdict".into(), json!("unverifiable"));
+            if let Some(t) = t.and_then(Value::as_object) {
+                done.extend(t.clone());
+            }
+            if let Some(r) = rows {
+                done.insert("observed".into(), json!(r));
+            }
+            for key in ["point", "hit"] {
+                if let Some(v) = candidate.get(key) {
+                    done.insert(key.into(), v.clone());
+                }
+            }
+            if !no_result {
+                done.insert("result".into(), Value::Object(candidate.clone()));
+            }
+            if serde_json::to_vec(&payload).is_ok_and(|v| v.len() <= return_bytes)
+                && serde_json::to_vec(&done).is_ok_and(|v| v.len() <= return_bytes)
+            {
+                return Some(Value::Object(payload));
+            }
+        }
+    }
+    driver_val.cloned()
+}
+
+/// v1 DesktopWindows.ts CellWindowTracker. Maps preserve insertion order where results depend on it.
+#[derive(Default)]
+pub struct CellWindowTracker {
+    starts: Vec<(u64, Option<Vec<WindowEntry>>)>,
+    latest: std::collections::HashMap<u64, Vec<WindowEntry>>,
+    hints: std::collections::HashMap<u64, Vec<WindowEntry>>,
+    seen: std::collections::HashMap<u64, Vec<(u64, Value)>>,
+    targets: std::collections::HashMap<u64, std::collections::HashSet<String>>,
+    armed: std::collections::HashMap<u64, SharedSheetTrigger>,
+}
+impl CellWindowTracker {
+    pub fn note_input(&mut self, pid: u64, target_id: &str) {
+        self.targets
+            .entry(pid)
+            .or_default()
+            .insert(target_id.into());
+    }
+    pub fn arm_sheet_trigger(&mut self, pid: u64, trigger: SharedSheetTrigger) {
+        self.armed.insert(pid, trigger);
+    }
+    pub fn has_pid(&self, pid: u64) -> bool {
+        self.starts.iter().any(|(p, _)| *p == pid)
+    }
+    pub fn pids(&self) -> Vec<u64> {
+        self.starts.iter().map(|(p, _)| *p).collect()
+    }
+    pub fn latest(&self, pid: u64) -> Option<&[WindowEntry]> {
+        self.latest.get(&pid).map(Vec::as_slice)
+    }
+    pub fn record_hints(&mut self, pid: u64, windows: Option<&[WindowEntry]>) {
+        if let Some(w) = windows {
+            self.hints.insert(pid, w.to_vec());
+        }
+    }
+    pub fn hints(&self, pid: u64) -> Option<&[WindowEntry]> {
+        self.hints
+            .get(&pid)
+            .map(Vec::as_slice)
+            .or_else(|| self.latest(pid))
+    }
+    pub fn record_before(&mut self, pid: u64, list: Option<&[WindowEntry]>) {
+        if !self.has_pid(pid) {
+            self.starts.push((
+                pid,
+                list.filter(|w| !w.is_empty()).map(<[WindowEntry]>::to_vec),
+            ));
+        }
+    }
+    pub fn record_after(
+        &mut self,
+        pid: u64,
+        before: Option<&[WindowEntry]>,
+        after: Option<&[WindowEntry]>,
+    ) {
+        if let Some(after) = after.filter(|w| !w.is_empty()) {
+            self.latest.insert(pid, after.to_vec());
+        }
+        let trigger = self.armed.remove(&pid);
+        let (Some(before), Some(after)) = (before, after) else {
+            if let Some(t) = trigger {
+                t.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .void = true;
+            }
+            return;
+        };
+        if let Some(t) = trigger {
+            let mut t = t.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let alone = self
+                .targets
+                .get(&pid)
+                .is_some_and(|targets| targets.len() == 1 && targets.contains(&t.target_id));
+            if alone
+                && before
+                    .iter()
+                    .any(|w| after.iter().any(|a| a.window_id == w.window_id))
+            {
+                t.diff = Some((before.to_vec(), after.to_vec()));
+            } else {
+                t.void = true;
+            }
+        }
+        let seen = self.seen.entry(pid).or_default();
+        for w in after
+            .iter()
+            .filter(|w| !before.iter().any(|b| b.window_id == w.window_id))
+        {
+            if let Some(entry) = seen.iter_mut().find(|(id, _)| *id == w.window_id) {
+                entry.1 = to_summary(w);
+            } else {
+                seen.push((w.window_id, to_summary(w)));
+            }
+        }
+        seen.retain(|(id, _)| after.iter().any(|w| w.window_id == *id));
+    }
+    pub fn finish(
+        &self,
+        ends: Option<&std::collections::HashMap<u64, Option<Vec<WindowEntry>>>>,
+    ) -> CellWindowsOutcome {
+        let mut out = CellWindowsOutcome::default();
+        if self.starts.is_empty() {
+            return out;
+        }
+        let mut opened: Vec<(u64, Value)> = Vec::new();
+        let mut unverified = false;
+        for (pid, start) in &self.starts {
+            let end = ends.and_then(|e| e.get(pid)).and_then(Option::as_ref);
+            let witness = start.as_ref().zip(end).is_some_and(|(s, e)| {
+                s.iter()
+                    .any(|w| e.iter().any(|v| v.window_id == w.window_id))
+            });
+            if !witness {
+                unverified = true;
+            }
+            if let (Some(start), Some(end)) = (start, end) {
+                for w in end
+                    .iter()
+                    .filter(|w| !start.iter().any(|s| s.window_id == w.window_id))
+                {
+                    if !opened.iter().any(|(id, _)| *id == w.window_id) {
+                        opened.push((w.window_id, to_summary(w)));
+                    }
+                }
+            }
+            if !witness {
+                for (id, value) in self.seen.get(pid).into_iter().flatten() {
+                    if !opened.iter().any(|(wid, _)| wid == id) {
+                        opened.push((*id, value.clone()));
+                    }
+                }
+            }
+        }
+        if opened.len() > 16 {
+            out.windows_opened_truncated = Some(true);
+        }
+        if !opened.is_empty() {
+            out.windows_opened = Some(opened.into_iter().take(16).map(|(_, v)| v).collect());
+        }
+        if unverified {
+            out.windows_opened_unverified = Some(true);
+        }
+        out
+    }
+}
+
+/// v1 withInputTiming: preserve non-object values and enforce both return budgets.
+pub fn with_input_timing(
+    value: Option<&Value>,
+    timing: &Value,
+    return_bytes: usize,
+) -> Option<Value> {
+    if value.is_some_and(|v| !v.is_object()) {
+        return value.cloned();
+    }
+    fit_input_windows(value, None, return_bytes, None, Some(timing))
+}
+
+/// Match a requested window against the driver's app and window lists.
+pub fn match_bind_window(
+    listed_apps: Option<&Value>,
+    listed_windows: Option<&Value>,
+    bundle_id: Option<&str>,
+    name: Option<&str>,
+    requested_window: u64,
+    bundle_filtered: bool,
+) -> Result<(u64, Option<Value>, Value), Box<ScreenRunError>> {
+    let windows = listed_windows
+        .and_then(Value::as_array)
+        .ok_or_else(|| Box::new(fail("downstream_failure", OBSERVE_AND_RETRY)))?;
+    let rows = listed_apps
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_object).collect::<Vec<_>>());
+    let asked = |a: &&Map<String, Value>| {
+        if let Some(b) = bundle_id {
+            a.get("bundle_id").and_then(Value::as_str) == Some(b)
+        } else {
+            a.get("name").and_then(Value::as_str) == name
+        }
+    };
+    let found: Vec<_> = windows
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|w| w.get("window_id") == Some(&json!(requested_window)))
+        .collect();
+    if found.is_empty() {
+        let mut e = fail(
+            "target_missing",
+            "That window is closed; pick one from screen.discover().",
+        );
+        e.detail = Some("window_gone".into());
+        return Err(Box::new(e));
+    }
+    let describe = |w: &Map<String, Value>| {
+        format!(
+            "{}(pid {})",
+            w.get("app_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("{s} "))
+                .unwrap_or_default(),
+            w.get("pid")
+                .map(|v| if let Some(s) = v.as_str() {
+                    s.to_owned()
+                } else {
+                    v.to_string()
+                })
+                .unwrap_or_else(|| "unknown".into())
+        )
+    };
+    if found.len() > 1 {
+        return Err(Box::new(fail(
+            "target_ambiguous",
+            format!(
+                "The driver lists window {} {} times ({}); call screen.discover() and bind again.",
+                requested_window,
+                found.len(),
+                found
+                    .iter()
+                    .map(|w| describe(w))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )));
+    }
+    let first = found[0];
+    let pid = natural(first.get("pid"));
+    let of_pid: Vec<_> = rows
+        .as_ref()
+        .map(|r| {
+            r.iter()
+                .copied()
+                .filter(|a| pid.is_some() && natural(a.get("pid")) == pid)
+                .collect()
+        })
+        .unwrap_or_default();
+    let holds = |a: &&Map<String, Value>| {
+        a.get("windows")
+            .and_then(Value::as_array)
+            .is_some_and(|ws| {
+                ws.iter()
+                    .any(|w| w.get("window_id") == Some(&json!(requested_window)))
+            })
+    };
+    let owner = !of_pid.iter().any(|a| asked(a) && holds(a))
+        && of_pid.iter().any(|a| !asked(a) && holds(a));
+    let app_name = first.get("app_name").and_then(Value::as_str);
+    let agrees = if bundle_id.is_none() && name.is_none() {
+        true
+    } else if rows.is_some() {
+        (pid.is_some_and(|p| p > 0) && of_pid.iter().any(asked) && !owner)
+            || (bundle_id.is_none() && app_name == name)
+    } else if let Some(b) = bundle_id {
+        first.get("bundle_id").and_then(Value::as_str) == Some(b)
+            || app_name.is_some_and(|n| n.to_lowercase() == b.to_lowercase())
+            || (bundle_filtered
+                && !app_name
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&b.to_lowercase()))
+    } else {
+        app_name == name
+    };
+    if !agrees {
+        return Err(Box::new(fail(
+            "target_missing",
+            format!(
+                "Window {} belongs to {}, not {}{}. Pass window_id alone, or with the name screen.discover() lists for it.",
+                requested_window,
+                describe(first),
+                bundle_id.or(name).unwrap_or("undefined"),
+                if rows.is_none() {
+                    " as far as the window itself says; the app list came back incomplete"
+                } else {
+                    ""
+                }
+            ),
+        )));
+    }
+    let pid = pid.filter(|p| *p > 0).ok_or_else(|| Box::new(fail("target_missing", format!("Window {requested_window} has no process the driver can name, so it cannot be bound."))))?;
+    let app = of_pid
+        .iter()
+        .find(|a| (bundle_id.is_some() || name.is_some()) && asked(a) && holds(a))
+        .or_else(|| {
+            of_pid
+                .iter()
+                .find(|a| (bundle_id.is_some() || name.is_some()) && asked(a))
+        })
+        .or_else(|| of_pid.iter().find(|a| holds(a)))
+        .or_else(|| of_pid.first())
+        .map(|a| Value::Object((*a).clone()));
+    Ok((pid, app, Value::Object(first.clone())))
+}
+
+#[cfg(test)]
+mod input_window_tests {
+    use super::*;
+    fn list(ids: &[u64]) -> Vec<WindowEntry> {
+        parse_window_list(Some(&json!({"windows": ids.iter().map(|id| json!({"pid":42,"window_id":id,"title":if *id == 7 {"Doc"} else {"Other"}})).collect::<Vec<_>>() })), 42, None).unwrap()
+    }
+    // v1 DesktopWindowClosure.test.ts:104
+    #[test]
+    fn complete_ids_prove_closed() {
+        let (report, evidence) =
+            diff_input_windows(Some(&list(&[7, 9])), Some(&list(&[9])), 7, Some("closed"));
+        assert_eq!(report["bound"], "closed");
+        assert!(evidence.contains(&"observed:window_closed".to_owned()));
+        assert!(!evidence.contains(&"observed:window_not_listed".to_owned()));
+    }
+    // v1 DesktopWindowClosure.test.ts:111
+    #[test]
+    fn no_closure_proof_keeps_listing_answer() {
+        assert_eq!(
+            diff_input_windows(Some(&list(&[7, 9])), Some(&list(&[9])), 7, None).0["bound"],
+            "not_listed"
+        );
+        assert_eq!(
+            diff_input_windows(Some(&list(&[7, 9])), Some(&list(&[9])), 7, Some("unproven")).0["bound"],
+            "not_listed"
+        );
+        assert_eq!(
+            diff_input_windows(Some(&list(&[7, 9])), Some(&list(&[])), 7, Some("closed")).0["bound"],
+            "closed"
+        );
+        assert_eq!(
+            diff_input_windows(Some(&list(&[9])), Some(&list(&[9])), 7, Some("closed")).0["bound"],
+            "not_listed"
+        );
+    }
 }

@@ -6,12 +6,16 @@
 
 pub mod bound;
 pub mod driver_replies;
+pub mod evidence;
 pub mod frames;
 #[cfg(test)]
 mod golden_tests;
+pub mod gone_hint;
 pub mod guards;
 pub mod hops;
 pub mod host;
+pub mod input_plan;
+pub mod launch;
 pub mod observation_budget;
 pub mod observations;
 pub mod observe;
@@ -19,10 +23,14 @@ pub mod observe_depth;
 pub mod observe_read;
 #[cfg(test)]
 mod observe_tests;
+pub mod selection_extras;
 pub mod sheets;
+pub mod stale_targets;
 pub mod target_points;
+pub mod tree_effect;
 pub mod tree_state;
 pub mod tree_text;
+pub mod wait;
 pub mod window_closure;
 pub mod window_intent;
 pub mod windows;

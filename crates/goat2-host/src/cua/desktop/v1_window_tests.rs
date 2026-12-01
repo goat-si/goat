@@ -150,3 +150,36 @@ fn missing_or_malformed_listing_proves_nothing() {
         WindowClosure::Unproven
     );
 }
+
+// DesktopEvidence.test.ts: an answer keeps its timing while host and guest fit.
+#[test]
+fn input_timing_respects_both_budgets() {
+    use super::windows::with_input_timing;
+    let timing = json!({"ms":0,"phases":{"driverMs":0}});
+    let host = serde_json::to_vec(&json!({"_timing":timing,"_noResult":true}))
+        .unwrap()
+        .len();
+    let guest =
+        serde_json::to_vec(&json!({"verdict":"unverifiable","ms":0,"phases":{"driverMs":0}}))
+            .unwrap()
+            .len();
+    let limit = host.max(guest);
+    assert_eq!(
+        with_input_timing(None, &timing, limit),
+        Some(json!({"_timing":timing,"_noResult":true}))
+    );
+    assert_eq!(with_input_timing(None, &timing, limit - 1), None);
+    let empty = serde_json::to_vec(
+        &json!({"verdict":"unverifiable","ms":0,"phases":{"driverMs":0},"result":{}}),
+    )
+    .unwrap()
+    .len();
+    assert_eq!(
+        with_input_timing(Some(&json!({})), &timing, empty),
+        Some(json!({"_timing":timing}))
+    );
+    assert_eq!(
+        with_input_timing(Some(&json!({})), &timing, empty - 1),
+        Some(json!({}))
+    );
+}
