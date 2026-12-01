@@ -125,6 +125,10 @@ if (stdinMustContain && !stdinContent.includes(stdinMustContain)) {
   fail("stdin missing expected content", 4);
 }
 
+if (process.env.CLAUDE_CODE_IGNORE_PERSISTED_TRUST !== "1") {
+  fail("text generation trusted the project folder", 13);
+}
+
 const configDirMustBe = process.env.GOAT_FAKE_CLAUDE_CONFIG_DIR_MUST_BE;
 if (configDirMustBe && process.env.CLAUDE_CONFIG_DIR !== configDirMustBe) {
   fail("CLAUDE_CONFIG_DIR was " + (process.env.CLAUDE_CONFIG_DIR ?? ""), 5);

@@ -304,6 +304,9 @@ describe("CursorTextGeneration", () => {
 
       expect(generated.subject).toBe("Add generated commit message");
       expect(cursorSdkMock.create).toHaveBeenCalledTimes(2);
+      for (const [options] of cursorSdkMock.create.mock.calls) {
+        expect(options).toMatchObject({ mode: "agent", tools: [] });
+      }
       expect(cursorSdkMock.create.mock.calls[0]?.[0]).toMatchObject({
         local: { sandboxOptions: { enabled: true } },
       });
@@ -342,7 +345,8 @@ describe("CursorTextGeneration", () => {
       expect(cursorSdkMock.create).toHaveBeenCalledTimes(2);
       expect(cursorSdkMock.create).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          mode: "plan",
+          mode: "agent",
+          tools: [],
           local: expect.objectContaining({
             cwd: "/isolated-text-generation",
             sandboxOptions: { enabled: false },
@@ -690,7 +694,7 @@ describe("CursorTextGeneration", () => {
       expect(cursorSdkMock.create).toHaveBeenCalledOnce();
       expect(cursorSdkMock.create).toHaveBeenCalledWith({
         apiKey: "synthetic-key",
-        mode: "plan",
+        mode: "agent",
         model: {
           id: "default",
           params: [

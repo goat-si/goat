@@ -228,7 +228,15 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   const resolveClaudeEnvironment = (
     Effect.isEffect(environment) ? environment : Effect.succeed(environment)
   ).pipe(
-    Effect.flatMap((base) => makeClaudeEnvironment(claudeSettings, base)),
+    Effect.flatMap((base) =>
+      makeClaudeEnvironment(claudeSettings, base).pipe(
+        Effect.map((env) => ({
+          ...env,
+          // Headless Claude would trust the project and run its settings' helper commands unasked.
+          CLAUDE_CODE_IGNORE_PERSISTED_TRUST: "1",
+        })),
+      ),
+    ),
     Effect.provideService(Path.Path, path),
   );
   const requireClaudeMemory = Effect.fn("ClaudeTextGeneration.requireMemory")(function* (

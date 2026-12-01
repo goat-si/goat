@@ -96,3 +96,18 @@ export const interruptedResumeOptions = Effect.fn("ClaudeAgentSdkQueryRunner.int
     };
   },
 );
+
+// Headless Claude treats every folder as trusted and runs its hooks, MCP servers and
+// helpers unasked. Below Full access the folder stays untrusted, as for an IDE host.
+export function withClaudeFolderTrust<
+  T extends { readonly permissionMode: string; readonly env?: NodeJS.ProcessEnv | undefined },
+>(sdkOptions: T, hostEnvironment: NodeJS.ProcessEnv): T {
+  if (sdkOptions.permissionMode === "bypassPermissions") return sdkOptions;
+  return {
+    ...sdkOptions,
+    env: {
+      ...(sdkOptions.env ?? hostEnvironment),
+      CLAUDE_CODE_IGNORE_PERSISTED_TRUST: "1",
+    },
+  };
+}
