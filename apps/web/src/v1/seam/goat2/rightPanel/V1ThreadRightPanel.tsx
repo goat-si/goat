@@ -36,6 +36,7 @@ import type { PreviewSessionSnapshot } from "@goat/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
 import { RightPanelSheet } from "../../../components/RightPanelSheet";
+import { V1DialogPortalContainer, v1SheetPortalRoot } from "../../base-ui/portalRoot";
 import {
   SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
@@ -472,9 +473,13 @@ function PresentRightPanel(
   );
   // v1 ChatRightPanel.tsx:19-50: inline beside the chat column, or a sheet below 980px.
   if (!sheet) return tabs("inline");
+  // The sheet portals to a body-level root as v1's does to <body>, so a Browser tab's webview shows above it (gap G32,
+  // seam/base-ui/portalRoot.ts); dialogs opened from the panel still use the v1 portal root.
   return (
-    <RightPanelSheet animationDurationMs={animationsActive ? durationMs : 0} open={open} onClose={panel.close}>
-      {tabs("sheet")}
-    </RightPanelSheet>
+    <V1DialogPortalContainer value={v1SheetPortalRoot()}>
+      <RightPanelSheet animationDurationMs={animationsActive ? durationMs : 0} open={open} onClose={panel.close}>
+        <V1DialogPortalContainer value={null}>{tabs("sheet")}</V1DialogPortalContainer>
+      </RightPanelSheet>
+    </V1DialogPortalContainer>
   );
 }
