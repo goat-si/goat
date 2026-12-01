@@ -2119,6 +2119,7 @@ impl Actor {
                         expires_at: None,
                         secret: None,
                         handoff: None,
+                        code_cell_approval: None,
                     }));
                 }
                 self.append(events);
@@ -2398,6 +2399,7 @@ impl Actor {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         };
         // The store refuses a request.opened over the line limit, and a refused write fences
         // the thread: a card that large is left out and the summary alone is filed.
@@ -3110,6 +3112,16 @@ impl Actor {
                         // Fail closed when the thread card is missing.
                         None => None,
                     };
+                    let provider_code_mode = host
+                        .inner
+                        .providers
+                        .instance(&instance)
+                        .map(|i| crate::providers::settings::code_mode_of(&i.config))
+                        .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
+                    let code_mode_listed = has_goat_tools
+                        && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
+                        && host.inner.sandbox_probe.gate_reason().is_none()
+                        && crate::mcp::code_mode::static_native_code_mode(&driver) == Some(false);
                     let instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
                         harness: super::instructions::harness_label(&driver),
@@ -3132,6 +3144,7 @@ impl Actor {
                             .built_in_skills
                             .iter()
                             .any(|s| s == "computer-use"),
+                        code_mode_listed,
                         memory_block,
                     };
                     spec.instructions = Some(crate::engine::Instructions {
@@ -4109,6 +4122,7 @@ impl Actor {
                     expires_at: None,
                     secret: None,
                     handoff: None,
+                    code_cell_approval: None,
                 };
                 events.push(LogEvent::RequestOpened(opened.clone()));
                 self.append(events);
@@ -4330,6 +4344,17 @@ impl Actor {
                         .await;
                 }
             }
+            EngineEvent::NativeCodeModeDetected {
+                has_native_code_mode,
+                source,
+            } => {
+                self.host.inner.code_mode_probes.record_engine_probe(
+                    &self.id,
+                    self.pgen,
+                    has_native_code_mode,
+                    source,
+                );
+            }
         }
     }
 
@@ -4531,6 +4556,7 @@ impl Actor {
                     expires_at: None,
                     secret: None,
                     handoff: None,
+                    code_cell_approval: None,
                 }));
                 let recorded = self.append(open_events);
                 if recorded.is_none() {
@@ -4840,6 +4866,7 @@ impl Actor {
                 expires_at: None,
                 secret: None,
                 handoff: None,
+                code_cell_approval: None,
             }));
         }
         // The folder as this turn's checkpoint (lane P3-D, v1 CheckpointCaptureService.ts), queued before
@@ -6063,6 +6090,7 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         expires_at: None,
         secret: None,
         handoff: None,
+        code_cell_approval: None,
     })
 }
 
@@ -6814,6 +6842,7 @@ mod switch_blocker_tests {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         }
     }
 

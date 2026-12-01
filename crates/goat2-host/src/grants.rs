@@ -68,6 +68,45 @@ pub fn request_id(thread: &ThreadId, run: &RunId, grant: Grant) -> RequestId {
     ))
 }
 
+/// Strictly single-call scope for a terminal grant opened inside a `goat_run` code cell
+/// (`D-2026-12-01-R` §9.5 #3): approving applies ONLY to this exact `(lineage_id, step_index, fingerprint)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeCellGrantScope {
+    pub lineage_id: String,
+    pub step_index: u32,
+    pub fingerprint: String,
+}
+
+impl CodeCellGrantScope {
+    pub(crate) fn from_active(active: &crate::api::ActiveCodeCellCall) -> Self {
+        Self {
+            lineage_id: active.lineage_id.clone(),
+            step_index: active.step_index,
+            fingerprint: active.fingerprint.clone(),
+        }
+    }
+}
+
+/// Request id scoped strictly to one single `goat_run` cell call `(thread, run, scope, lineage_id, step_index, fingerprint)`.
+pub fn code_cell_request_id(
+    thread: &ThreadId,
+    run: &RunId,
+    grant: Grant,
+    cell: &CodeCellGrantScope,
+) -> RequestId {
+    let scoped = format!(
+        "{}:codecell:{}:{}:{}",
+        grant.scope(),
+        cell.lineage_id,
+        cell.step_index,
+        cell.fingerprint
+    );
+    RequestId::new(format!(
+        "{PREFIX}{}",
+        crate::util::stable_id(&[thread.as_str(), "grant", &scoped, run.as_str()])
+    ))
+}
+
 /// Whether a request is a grant request (any attempt); the actor closes them with their run.
 pub fn is_grant_request(id: &RequestId) -> bool {
     id.as_str().starts_with(PREFIX)
@@ -129,6 +168,66 @@ fn person_runs<'a>(events: impl IntoIterator<Item = &'a LogEvent>) -> HashSet<Ru
 
 /// The grant's standing for the run from one thread's log, in order.
 pub fn standing_in(events: &[&LogEvent], thread: &ThreadId, run: &RunId, grant: Grant) -> Standing {
+    standing_in_scoped(events, thread, run, grant, None)
+}
+
+/// The grant's standing from one thread's log, optionally restricted strictly to one `goat_run`
+/// code-cell call `(lineage_id, step_index, fingerprint)` with `allow_session = false`.
+pub fn standing_in_scoped(
+    events: &[&LogEvent],
+    thread: &ThreadId,
+    run: &RunId,
+    grant: Grant,
+    cell_scope: Option<&CodeCellGrantScope>,
+) -> Standing {
+    if let Some(cell) = cell_scope {
+        let base = code_cell_request_id(thread, run, grant, cell);
+        let mut requests: HashSet<RequestId> = HashSet::new();
+        let mut resolved_ids: HashSet<RequestId> = HashSet::new();
+        let mut latest: Option<(u32, Standing)> = None;
+        for event in events {
+            match event {
+                LogEvent::RequestOpened(opened)
+                    if opened.origin == Some(RequestOrigin::Engine)
+                        && opened.kind == RequestKind::Approval
+                        && is_grant_request(&opened.request_id) =>
+                {
+                    if resolved_ids.contains(&opened.request_id) {
+                        continue;
+                    }
+                    if let Some(n) = attempt_of(&base, &opened.request_id) {
+                        requests.insert(opened.request_id.clone());
+                        if latest.as_ref().is_none_or(|(m, _)| n > *m) {
+                            latest = Some((n, Standing::Pending(opened.request_id.clone())));
+                        }
+                    }
+                }
+                LogEvent::RequestResolved(resolved) => {
+                    if !requests.remove(&resolved.request_id) {
+                        continue;
+                    }
+                    resolved_ids.insert(resolved.request_id.clone());
+                    if let Some(n) = attempt_of(&base, &resolved.request_id)
+                        && latest.as_ref().is_some_and(|(m, _)| *m == n)
+                    {
+                        // Strictly 1-call only (`allow_session = false`): only `Accept` allows.
+                        let state = match resolved.outcome {
+                            RequestOutcome::Accept => Standing::Allowed,
+                            RequestOutcome::Decline => Standing::Declined,
+                            _ => Standing::Ask(attempt_id(&base, n.saturating_add(1))),
+                        };
+                        latest = Some((n, state));
+                    }
+                }
+                _ => {}
+            }
+        }
+        return match latest {
+            Some((_, state)) => state,
+            None => Standing::Ask(base),
+        };
+    }
+
     let person = person_runs(events.iter().copied());
     // Open requests GOAT opened for a satisfying grant, by id: the run each was opened in.
     // Resolved ids are tracked so a duplicate open or late resolve cannot mutate a closed request.
@@ -241,6 +340,13 @@ impl Host {
         path: &str,
         wait_timeout: Duration,
     ) -> Result<(), SurfaceResult> {
+        // Capture task-local Code Mode call context BEFORE spawning blocking work so concurrent
+        // outer calls never inherit it and parallel reads see their own exact call metadata.
+        let active_code_cell = crate::mcp::code_run::current_active_code_cell();
+        let cell_scope = active_code_cell
+            .as_ref()
+            .map(CodeCellGrantScope::from_active);
+
         // Subscribe BEFORE checking/opening so a person's click or a run end right after append
         // can never be missed.
         let mut wake_rx = self.subscribe_secret_events();
@@ -253,9 +359,10 @@ impl Host {
         let host = self.clone();
         let thread = caller.thread_id.clone();
         let run = caller.run_id.clone();
+        let active_for_open = active_code_cell.clone();
         let standing = tokio::task::spawn_blocking(move || {
             let _fenced = fenced;
-            host.grant_standing_or_ask(&thread, &run, grant)
+            host.grant_standing_or_ask(&thread, &run, grant, active_for_open.as_ref())
         })
         .await
         .map_err(|_| unavailable())?
@@ -267,7 +374,9 @@ impl Host {
             Standing::Pending(id) | Standing::Ask(id) => id,
         };
 
-        if wait_timeout.is_zero() {
+        // Inside a `goat_run` code cell, return `NeedsHuman` immediately so the cell aborts
+        // cleanly and journals progress rather than blocking until the cell wall-clock expires.
+        if wait_timeout.is_zero() || active_code_cell.is_some() {
             return Err(needs_human(&pending_id, grant, path));
         }
 
@@ -280,10 +389,17 @@ impl Host {
                 let host = self.clone();
                 let thread = caller.thread_id.clone();
                 let run = caller.run_id.clone();
+                let scope_for_loop = cell_scope.clone();
                 let current = tokio::task::spawn_blocking(move || {
                     let lines = host.inner.store.read_after(&thread, 0).map_err(|_| ())?;
                     let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
-                    Ok::<Standing, ()>(standing_in(&events, &thread, &run, grant))
+                    Ok::<Standing, ()>(standing_in_scoped(
+                        &events,
+                        &thread,
+                        &run,
+                        grant,
+                        scope_for_loop.as_ref(),
+                    ))
                 })
                 .await
                 .map_err(|_| unavailable())?
@@ -370,10 +486,12 @@ impl Host {
         thread: &ThreadId,
         run: &RunId,
         grant: Grant,
+        active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
     ) -> Result<Standing, ()> {
         let lines = self.inner.store.read_after(thread, 0).map_err(|_| ())?;
         let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
-        let standing = standing_in(&events, thread, run, grant);
+        let cell_scope = active_code_cell.map(CodeCellGrantScope::from_active);
+        let standing = standing_in_scoped(&events, thread, run, grant, cell_scope.as_ref());
         let Standing::Ask(id) = standing else {
             return Ok(standing);
         };
@@ -388,8 +506,13 @@ impl Host {
                 "The agent wants to open terminals in this thread and type, clear, restart or close them. This also lets it read them.",
             ),
         };
-        let choices = if person_run {
+        let code_cell_approval =
+            active_code_cell.map(|ctx| self.code_cell_approval_for_request(thread, &id, ctx));
+        let offer_session = person_run && code_cell_approval.is_none();
+        let choices = if offer_session {
             "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
+        } else if code_cell_approval.is_some() {
+            "Approve: this exact single call only. Decline: not in this run."
         } else {
             "No person started this run, so an approval counts for this run only. Decline: not in this run."
         };
@@ -399,7 +522,7 @@ impl Host {
             label: "Approve".to_owned(),
             warning: None,
         }];
-        if person_run {
+        if offer_session {
             options.push(ApprovalOption {
                 decision: ApprovalDecision::AcceptForSession,
                 label: "Always allow".to_owned(),
@@ -453,6 +576,7 @@ impl Host {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval,
         };
         self.append(thread, vec![LogEvent::RequestOpened(opened)])
             .map_err(
@@ -505,6 +629,7 @@ fn needs_human(id: &RequestId, grant: Grant, path: &str) -> SurfaceResult {
             path: path.to_owned(),
             args: None,
         }),
+        cell_abort: None,
     }
 }
 
@@ -559,6 +684,7 @@ mod tests {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         })
     }
     fn resolved(id: &RequestId, outcome: RequestOutcome) -> LogEvent {

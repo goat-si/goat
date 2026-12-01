@@ -1,4 +1,7 @@
-use goat2_host::screen::child::{CellRequest, ScreenChild};
+use goat2_host::screen::{
+    child::{CellRequest, ScreenChild},
+    goat_port::CellMode,
+};
 use serde_json::json;
 use std::{path::PathBuf, time::Duration};
 
@@ -18,6 +21,8 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
             reset: false,
             limits: json!({}),
             wall_ms: 10_000,
+            mode: CellMode::Screen,
+            code_ctx: None,
         })
         .await
         .unwrap();
@@ -31,6 +36,8 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
             reset: false,
             limits: json!({}),
             wall_ms: 10_000,
+            mode: CellMode::Screen,
+            code_ctx: None,
         })
         .await
         .unwrap();
@@ -43,6 +50,8 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
             reset: false,
             limits: json!({}),
             wall_ms: 10_000,
+            mode: CellMode::Screen,
+            code_ctx: None,
         })
         .await
         .unwrap();
@@ -56,6 +65,8 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
             reset: false,
             limits: json!({}),
             wall_ms: 10_000,
+            mode: CellMode::Screen,
+            code_ctx: None,
         })
         .await
         .unwrap();
@@ -82,6 +93,8 @@ async fn real_child_stops_an_infinite_loop_at_deadline() {
             reset: false,
             limits: json!({}),
             wall_ms: 500,
+            mode: CellMode::Screen,
+            code_ctx: None,
         }),
     )
     .await

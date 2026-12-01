@@ -21,7 +21,7 @@
   const keys = Reflect.ownKeys(globalThis);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
-    if (key === 'globalThis' || key === 'screen' || key === 'console') continue;
+    if (key === 'globalThis' || key === 'screen' || key === 'console' || key === 'goat') continue;
     const field = Object.getOwnPropertyDescriptor(globalThis, key);
     if (field && 'value' in field) freezeGraph(field.value);
   }

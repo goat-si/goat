@@ -196,6 +196,11 @@ pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\n\
 goat_screen_run runs one JavaScript cell on screen.tab() and screen.app() targets; its first result or goat_describe lists the API.\n\
 </screen_code>";
 
+/// Compact resident pointer for Universal Code Mode (`goat_run`, D-2026-12-01-R; < 400 bytes).
+pub const CODE_MODE_SKILL_CORE: &str = "<code_mode>\n\
+Use `goat_run` to chain GOAT tools in one sandboxed JS cell: `goat.call(path, args)`, `goat.describe(q)`, `goat.parallel([...])` (read-only), `goat.task(args)` (async). On `needs_human`, stop and resume after approval with the returned `lineageId`.\n\
+</code_mode>";
+
 /// Compact browser core section (adapted from v1 `BROWSER_SKILL_CORE` to GOAT 2's live tools).
 pub fn browser_skill_core(listed: impl Fn(&str) -> bool) -> String {
     let has_preview = listed("preview.read") && listed("preview.snapshot");
@@ -472,6 +477,7 @@ mod tests {
     #[test]
     fn sections_fit_codex_entry_budget_and_have_no_currency_mentions_in_named_skills() {
         assert!(SCREEN_CODE_SKILL_CORE.len() < 4000);
+        assert!(CODE_MODE_SKILL_CORE.len() < 400);
         assert!(browser_skill_core(|_| false).len() < 4000);
         assert!(browser_skill_core(|_| true).len() < 4000);
         assert!(COMPUTER_USE_SKILL_CORE.len() < 4000);

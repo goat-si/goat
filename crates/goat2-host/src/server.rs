@@ -1157,7 +1157,8 @@ async fn start_inner(
         ))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(crate::assets::router(host.inner.assets.clone()))
-        .merge(crate::assets::upload_router(host.inner.uploads.clone()));
+        .merge(crate::assets::upload_router(host.inner.uploads.clone()))
+        .merge(code_cell_scripts_router(host.clone(), http_guard.clone()));
     let app = match (host.inner.remote_links.get(), overflow) {
         (Some(links), Some(overflow)) => app.merge(crate::remote_links::debug_router(
             links.clone(),
@@ -1219,6 +1220,119 @@ async fn start_inner(
         snapshots,
         lifecycle,
     })
+}
+
+/// Authenticated endpoint serving ephemeral, line-preserving redacted code cell scripts
+/// referenced by `RequestOpened.code_cell_approval.script_blob_id` (`D-2026-12-01-R` §9.5 #3).
+/// Returns 401 without valid UI bearer token, 200 `{ "script": "..." }` while the approval is
+/// open, and 404 immediately once the approval resolves/cancels/expires.
+pub(crate) fn code_cell_scripts_router(
+    host: Host,
+    http_guard: crate::http_guard::HttpGuard,
+) -> Router {
+    use axum::extract::{Path as UrlPath, State};
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+
+    #[derive(Clone)]
+    struct ScriptState {
+        host: Host,
+        http_guard: crate::http_guard::HttpGuard,
+    }
+
+    fn attach_origin_cors(
+        guard: &crate::http_guard::HttpGuard,
+        headers: &HeaderMap,
+        response: &mut Response,
+    ) {
+        // Validate `Origin` against the exact local/desktop allowlist before echoing CORS headers.
+        if let Some(origin) = guard.allowed_origin_header(headers) {
+            response
+                .headers_mut()
+                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            response
+                .headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("Origin"));
+        }
+    }
+
+    async fn preflight(State(state): State<ScriptState>, headers: HeaderMap) -> Response {
+        if headers.contains_key(header::ORIGIN)
+            && state.http_guard.allowed_origin_header(&headers).is_none()
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        attach_origin_cors(&state.http_guard, &headers, &mut response);
+        let h = response.headers_mut();
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, OPTIONS"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("authorization"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
+        response
+    }
+
+    async fn get_script(
+        State(state): State<ScriptState>,
+        UrlPath((thread_id, blob_id)): UrlPath<(String, String)>,
+        headers: HeaderMap,
+    ) -> Response {
+        let expected = crate::api::WsHost::ui_token(&state.host);
+        let authed = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .is_some_and(|presented| crate::util::token_eq(presented, &expected));
+        if !authed {
+            let mut resp = StatusCode::UNAUTHORIZED.into_response();
+            attach_origin_cors(&state.http_guard, &headers, &mut resp);
+            return resp;
+        }
+        let mut resp = match state.host.inner.ephemeral_scripts.get(&thread_id, &blob_id) {
+            Some(script) => (
+                StatusCode::OK,
+                [
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                    (header::PRAGMA, HeaderValue::from_static("no-cache")),
+                    (
+                        header::X_CONTENT_TYPE_OPTIONS,
+                        HeaderValue::from_static("nosniff"),
+                    ),
+                ],
+                axum::Json(json!({ "script": script })),
+            )
+                .into_response(),
+            None => (
+                StatusCode::NOT_FOUND,
+                [
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                    (
+                        header::X_CONTENT_TYPE_OPTIONS,
+                        HeaderValue::from_static("nosniff"),
+                    ),
+                ],
+                axum::Json(json!({ "error": "script_not_found" })),
+            )
+                .into_response(),
+        };
+        attach_origin_cors(&state.http_guard, &headers, &mut resp);
+        resp
+    }
+
+    Router::new()
+        .route(
+            "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",
+            get(get_script).options(preflight),
+        )
+        .with_state(ScriptState { host, http_guard })
 }
 
 /// One HTTP/1.0 request to 127.0.0.1 (std only, 2 s timeouts): status code and JSON body.

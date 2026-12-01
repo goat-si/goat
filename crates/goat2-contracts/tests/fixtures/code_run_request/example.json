@@ -1,0 +1,1 @@
+{"code":"return await goat.call('thread.list', {limit: 5})","reset":false,"title":"List recent threads","limits":{"callsPerCell":32,"pendingCalls":8,"cellWallMs":15000},"lineageId":"lin_0123456789abcdef"}

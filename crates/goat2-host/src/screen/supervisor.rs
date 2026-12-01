@@ -251,6 +251,8 @@ mod tests {
             reset,
             limits: json!({}),
             wall_ms: 60_000,
+            mode: super::super::goat_port::CellMode::Screen,
+            code_ctx: None,
         }
     }
     async fn cell(s: &Supervisor, thread: &str, id: &str, code: &str, reset: bool) -> CellResult {
@@ -582,6 +584,34 @@ mod tests {
             std::fs::remove_file(&marker).unwrap();
         }
     }
+
+    #[tokio::test]
+    async fn deadline_marks_poisoned_reports_last_good_cell_and_restarts_next_cell() {
+        let s = Supervisor::new(path());
+        let ok = cell(
+            &s,
+            "t_poison",
+            "good_cell",
+            "return screen.state.x = 1",
+            false,
+        )
+        .await;
+        assert!(!ok.poisoned);
+        assert_eq!(ok.state_restored_to, None);
+
+        let mut req = request("bad_cell", "while(true) {}", false);
+        req.wall_ms = 250;
+        let dead = s.run(s.admit("t_poison").unwrap(), req).await.unwrap();
+        assert_eq!(dead.frame["status"], "deadline");
+        assert!(dead.poisoned);
+        assert_eq!(dead.state_restored_to.as_deref(), Some("good_cell"));
+
+        // Next cell auto-restarts cleanly with context_reset = true.
+        let next = cell(&s, "t_poison", "recovered", "return screen.state.x", false).await;
+        assert!(next.context_reset);
+        assert!(!next.poisoned);
+        assert!(next.frame.get("value").is_none());
+    }
 }
 
 pub struct CellResult {
@@ -589,6 +619,10 @@ pub struct CellResult {
     pub waited: bool,
     pub context_reset: bool,
     pub possibly_landed_call_ids: Vec<u64>,
+    pub poisoned: bool,
+    pub state_restored_to: Option<String>,
+    pub needs_human: Option<Box<super::goat_port::CellNeedsHumanAbort>>,
+    pub unknown_outcome: Option<(u32, String)>,
 }
 
 #[derive(Default)]
@@ -597,6 +631,7 @@ struct State {
     reserved: bool,
     child: Option<Session>,
     lost: bool,
+    last_good_cell_id: Option<String>,
     idle_generation: u64,
     last_used: Option<Instant>,
     timer: Option<tokio::task::JoinHandle<()>>,
@@ -957,20 +992,72 @@ impl Supervisor {
         }
         let mut child = child.expect("child was spawned");
         let reset = request.reset;
+        let cell_id = request.cell_id.to_owned();
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
             result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
-        let frame = result?;
-        let expired = matches!(frame["status"].as_str(), Some("deadline" | "stopped"));
-        if expired {
+        let (frame, needs_human, unknown_outcome, poisoned) = match result {
+            Ok(outcome) => {
+                let expired = outcome.poisoned
+                    || outcome.needs_human.is_some()
+                    || outcome.unknown_outcome.is_some()
+                    || matches!(
+                        outcome.frame["status"].as_str(),
+                        Some("deadline" | "stopped" | "aborted")
+                    );
+                (
+                    outcome.frame,
+                    outcome.needs_human,
+                    outcome.unknown_outcome,
+                    expired,
+                )
+            }
+            Err(ChildError::Deadline) => {
+                let has_landed = !ticket.landed.lock().unwrap().is_empty();
+                let synthetic = if has_landed {
+                    serde_json::json!({
+                        "t": "result",
+                        "cellId": cell_id,
+                        "status": "failed",
+                        "error": {
+                            "code": "unknown_outcome",
+                            "message": "The cell deadline expired after a call may have landed; inspect the target before retrying."
+                        },
+                        "console": []
+                    })
+                } else {
+                    serde_json::json!({
+                        "t": "result",
+                        "cellId": cell_id,
+                        "status": "deadline",
+                        "error": {
+                            "code": "deadline",
+                            "message": "Cell deadline exceeded."
+                        },
+                        "console": []
+                    })
+                };
+                (synthetic, None, None, true)
+            }
+            Err(other) => return Err(other.into()),
+        };
+        if poisoned {
             child.kill().await;
         }
-        let (context_reset, generation) = {
+        let (context_reset, generation, state_restored_to) = {
             let mut state = ticket.thread.state.lock().unwrap();
             let context_reset = state.lost && !reset;
-            state.lost = expired;
-            state.child = if expired { None } else { Some(child) };
+            let state_restored_to = if poisoned {
+                state.last_good_cell_id.clone()
+            } else {
+                if frame["status"].as_str() == Some("completed") {
+                    state.last_good_cell_id = Some(cell_id);
+                }
+                None
+            };
+            state.lost = poisoned;
+            state.child = if poisoned { None } else { Some(child) };
             state.last_used = Some(Instant::now());
             if let Some(timer) = state.timer.take() {
                 timer.abort();
@@ -978,7 +1065,7 @@ impl Supervisor {
             state.idle_generation = state.idle_generation.wrapping_add(1);
             state.busy = false;
             state.reserved = false;
-            (context_reset, state.idle_generation)
+            (context_reset, state.idle_generation, state_restored_to)
         };
         ticket.finished = true;
         self.idle_ready.notify_waiters();
@@ -1016,6 +1103,10 @@ impl Supervisor {
             waited,
             context_reset,
             possibly_landed_call_ids: ticket.landed.lock().unwrap().iter().copied().collect(),
+            poisoned,
+            state_restored_to,
+            needs_human,
+            unknown_outcome,
         })
     }
 }

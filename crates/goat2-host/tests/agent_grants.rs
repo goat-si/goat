@@ -111,7 +111,7 @@ async fn person_run(
 
 fn pending_id(result: Result<(), SurfaceResult>) -> String {
     match result {
-        Err(SurfaceResult::NeedsHuman { handoff, next }) => {
+        Err(SurfaceResult::NeedsHuman { handoff, next, .. }) => {
             assert_eq!(handoff.kind, "approval");
             assert_eq!(handoff.target_path, "terminal.read");
             assert_eq!(next.unwrap().path, "terminal.read");
@@ -308,7 +308,7 @@ async fn full_access_never_bypasses_dock_approval_and_carries_live_dock_item() {
         )
         .await
     {
-        Err(SurfaceResult::NeedsHuman { handoff, next }) => {
+        Err(SurfaceResult::NeedsHuman { handoff, next, .. }) => {
             assert_eq!(handoff.kind, "approval");
             assert_eq!(handoff.target_path, "terminal.write");
             assert_eq!(next.unwrap().path, "terminal.write");

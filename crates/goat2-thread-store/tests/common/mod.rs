@@ -146,6 +146,7 @@ pub fn request(id: &str, run: Option<&str>, kind: RequestKind) -> LogEvent {
         expires_at: None,
         secret: None,
         handoff: None,
+        code_cell_approval: None,
     })
 }
 

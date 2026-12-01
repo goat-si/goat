@@ -532,6 +532,8 @@ mod tests {
             reset: false,
             limits: json!({}),
             wall_ms: 30_000,
+            mode: crate::screen::goat_port::CellMode::Screen,
+            code_ctx: None,
         };
         s.run(s.admit("t").unwrap(), request).await.unwrap()
     }

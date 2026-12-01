@@ -223,6 +223,7 @@ fn ensure_resend(fold: &mut Fold, run: &RunId, at: &str) -> usize {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         });
     }
     if let Some(i) = fold.held_inputs.iter().position(|h| &h.run_id == run) {

@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 150] = [
+pub const ROOTS: [&str; 154] = [
     "WorktreeInventory",
     "WorktreeInventoryRow",
     "WorktreeInventoryThread",
@@ -179,6 +179,10 @@ pub const ROOTS: [&str; 150] = [
     "MemorySyncFrame",
     "MemorySyncOp",
     "MemorySyncStatusSnapshot",
+    "CodeRunRequest",
+    "CodeRunLimitsInput",
+    "ProviderCodeMode",
+    "CodeCellApprovalMeta",
 ];
 
 const HEADER: &str =
@@ -409,6 +413,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<MemorySyncFrame>(&cfg)?;
         export::<MemorySyncOp>(&cfg)?;
         export::<MemorySyncStatusSnapshot>(&cfg)?;
+        export::<CodeRunRequest>(&cfg)?;
+        export::<CodeRunLimitsInput>(&cfg)?;
+        export::<ProviderCodeMode>(&cfg)?;
+        export::<CodeCellApprovalMeta>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -760,6 +768,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<MemorySyncFrame>(&mut files, "MemorySyncFrame");
     schema_file::<MemorySyncOp>(&mut files, "MemorySyncOp");
     schema_file::<MemorySyncStatusSnapshot>(&mut files, "MemorySyncStatusSnapshot");
+    schema_file::<CodeRunRequest>(&mut files, "CodeRunRequest");
+    schema_file::<CodeRunLimitsInput>(&mut files, "CodeRunLimitsInput");
+    schema_file::<ProviderCodeMode>(&mut files, "ProviderCodeMode");
+    schema_file::<CodeCellApprovalMeta>(&mut files, "CodeCellApprovalMeta");
     files
 }
 
@@ -956,6 +968,10 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "memory_sync_frame",
         "memory_sync_op",
         "memory_sync_status_snapshot",
+        "code_run_request",
+        "code_run_limits_input",
+        "provider_code_mode",
+        "code_cell_approval_meta",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

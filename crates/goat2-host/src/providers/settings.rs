@@ -30,6 +30,8 @@ pub const COMMAND_ARGS: &str = "commandArgs";
 pub const AUTH_METHOD_ID: &str = "authMethodId";
 pub const DISTRIBUTION: &str = "distribution";
 pub const READ_MINIMAX_CODE_QUOTA: &str = "readMiniMaxCodeQuota";
+/// Per-provider Universal Code Mode preference (`"auto"` or `"off"`, D-2026-12-01-R).
+pub const CODE_MODE: &str = "codeMode";
 /// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
 /// never stored in `provider-instances.json` and never passed to child process environments.
 pub(crate) const SECRET_CONFIG_PREFIX: &str = "__config__:";
@@ -50,9 +52,27 @@ pub(crate) fn is_secret_config_key(driver: &str, key: &str) -> bool {
 /// until a driver reads them.
 fn allowed_keys(driver: &str) -> &'static [&'static str] {
     match driver {
-        "codex" => &[BINARY_PATH, HOME_PATH, SHADOW_HOME_PATH, LAUNCH_ARGS],
-        "claudeAgent" => &[BINARY_PATH, HOME_PATH, LAUNCH_ARGS, AUTO_COMPACT_WINDOW],
-        "opencode" => &[BINARY_PATH, LAUNCH_ARGS, SERVER_URL, SERVER_PASSWORD],
+        "codex" => &[
+            BINARY_PATH,
+            HOME_PATH,
+            SHADOW_HOME_PATH,
+            LAUNCH_ARGS,
+            CODE_MODE,
+        ],
+        "claudeAgent" => &[
+            BINARY_PATH,
+            HOME_PATH,
+            LAUNCH_ARGS,
+            AUTO_COMPACT_WINDOW,
+            CODE_MODE,
+        ],
+        "opencode" => &[
+            BINARY_PATH,
+            LAUNCH_ARGS,
+            SERVER_URL,
+            SERVER_PASSWORD,
+            CODE_MODE,
+        ],
         "antigravity" => &[
             BINARY_PATH,
             LAUNCH_ARGS,
@@ -60,6 +80,7 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             API_KEY,
             GCP_PROJECT,
             GCP_LOCATION,
+            CODE_MODE,
         ],
         "acpRegistry" => &[
             BINARY_PATH,
@@ -70,8 +91,21 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             AUTH_METHOD_ID,
             DISTRIBUTION,
             READ_MINIMAX_CODE_QUOTA,
+            CODE_MODE,
         ],
-        _ => &[BINARY_PATH, LAUNCH_ARGS],
+        _ => &[BINARY_PATH, LAUNCH_ARGS, CODE_MODE],
+    }
+}
+
+/// Resolve the stored `codeMode` preference for a provider instance config (defaults to `Auto`).
+pub fn code_mode_of(config: &BTreeMap<String, String>) -> goat2_contracts::ProviderCodeMode {
+    if config
+        .get(CODE_MODE)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("off"))
+    {
+        goat2_contracts::ProviderCodeMode::Off
+    } else {
+        goat2_contracts::ProviderCodeMode::Auto
     }
 }
 
@@ -209,6 +243,15 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
                 Ok("false".to_owned())
             } else {
                 Err(format!("config key {key}: must be true or false"))
+            }
+        }
+        (_, CODE_MODE) => {
+            if value.eq_ignore_ascii_case("auto") {
+                Ok("auto".to_owned())
+            } else if value.eq_ignore_ascii_case("off") {
+                Ok("off".to_owned())
+            } else {
+                Err(format!("config key {key}: must be auto or off"))
             }
         }
         _ => Ok(value.to_owned()),
@@ -815,6 +858,42 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn code_mode_setting_validates_on_all_drivers_without_echoing_invalid_values() {
+        let patch = |val: Option<&str>| {
+            ProviderConfigPatch(BTreeMap::from([(
+                CODE_MODE.to_owned(),
+                val.map(str::to_owned),
+            )]))
+        };
+        for driver in [
+            "codex",
+            "claudeAgent",
+            "opencode",
+            "antigravity",
+            "acpRegistry",
+            "grok",
+        ] {
+            let off = apply_config(driver, true, &BTreeMap::new(), &patch(Some("OFF"))).unwrap();
+            assert_eq!(off.get(CODE_MODE).map(String::as_str), Some("off"));
+            assert_eq!(code_mode_of(&off), goat2_contracts::ProviderCodeMode::Off);
+
+            let auto = apply_config(driver, true, &off, &patch(Some("Auto"))).unwrap();
+            assert_eq!(auto.get(CODE_MODE).map(String::as_str), Some("auto"));
+            assert_eq!(code_mode_of(&auto), goat2_contracts::ProviderCodeMode::Auto);
+
+            let err = apply_config(
+                driver,
+                true,
+                &BTreeMap::new(),
+                &patch(Some("secret-bad-mode")),
+            )
+            .unwrap_err();
+            assert!(err.contains(CODE_MODE), "{err}");
+            assert!(!err.contains("secret-bad-mode"), "{err}");
+        }
     }
 }
 

@@ -189,6 +189,20 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return format!("Provider {id} {state}.");
             }
         }
+        Some(CliCommand::ProviderUpdate { .. }) => {
+            if let Some(id) = value.get("instanceId").and_then(Value::as_str) {
+                let enabled = value
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .map(|b| if b { "enabled" } else { "disabled" })
+                    .unwrap_or("unchanged");
+                let code_mode = value
+                    .get("codeMode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("auto");
+                return format!("Updated provider {id} ({enabled}, codeMode: {code_mode}).");
+            }
+        }
         Some(CliCommand::ProviderDefault { .. }) => {
             if let (Some(id), Some(model)) = (
                 value.get("instanceId").and_then(Value::as_str),

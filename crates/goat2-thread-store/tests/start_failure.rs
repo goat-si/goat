@@ -28,6 +28,7 @@ fn start_failed_resend(run: &str) -> LogEvent {
         expires_at: None,
         secret: None,
         handoff: None,
+        code_cell_approval: None,
     })
 }
 

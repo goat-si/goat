@@ -111,4 +111,49 @@ describe("dockRequests", () => {
     expect(resolveBody("resend:r1", { [RESEND_QUESTION_ID]: "Resend" }, d)).toEqual({ outcome: "resend" });
     expect(resolveBody("resend:r1", { [RESEND_QUESTION_ID]: "Drop" }, d)).toEqual({ outcome: "dropped" });
   });
+
+  it("strips acceptForSession and acceptAlways for codeCellApproval requests", () => {
+    const meta = {
+      cellId: "cell-42",
+      lineageId: "lin-7",
+      blockedStep: 2,
+      blockedPath: "worktree.remove",
+      blockedLine: 4,
+      blockedArgsSummary: '{"worktreePath":"/repo/.wt/feature"}',
+      scriptBlobId: "blob-abc-123",
+    };
+    const withAllOptions = item("t", "r1", "it-cc-1", T, {
+      type: "approval_request",
+      requestId: "req-cc-1",
+      requestKind: "permission",
+      prompt: "worktree.remove",
+      options: [
+        { decision: "accept", label: "Approve" },
+        { decision: "acceptForSession", label: "Always allow this session" },
+        { decision: "acceptAlways", label: "Always allow" },
+        { decision: "decline", label: "Decline" },
+        { decision: "cancel", label: "Cancel" },
+      ],
+    });
+    const withoutOptions = item("t", "r1", "it-cc-2", T, {
+      type: "approval_request",
+      requestId: "req-cc-2",
+      requestKind: "permission",
+      prompt: "project.delete",
+    });
+
+    const d = dockRequests(
+      [
+        { requestId: "req-cc-1", runId: "r1", itemId: "it-cc-1", kind: "approval", summary: "Approve worktree.remove?", at: T, codeCellApproval: meta },
+        { requestId: "req-cc-2", runId: "r1", itemId: "it-cc-2", kind: "approval", summary: "Approve project.delete?", at: T, codeCellApproval: meta },
+      ],
+      { "req-cc-1": withAllOptions, "req-cc-2": withoutOptions },
+    );
+
+    expect(d.approvals).toHaveLength(2);
+    expect(d.approvals[0]!.options!.map((o) => o.decision)).toEqual(["accept", "decline", "cancel"]);
+    expect(d.approvals[1]!.options!.map((o) => o.decision)).toEqual(["cancel", "decline", "accept"]);
+    expect(d.codeCellApprovals.get("req-cc-1")).toEqual(meta);
+    expect(d.codeCellApprovals.get("req-cc-2")).toEqual(meta);
+  });
 });

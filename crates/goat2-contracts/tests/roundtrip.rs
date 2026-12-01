@@ -169,6 +169,10 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "memory_sync_frame" => roundtrip::<MemorySyncFrame>(value),
         "memory_sync_op" => roundtrip::<MemorySyncOp>(value),
         "memory_sync_status_snapshot" => roundtrip::<MemorySyncStatusSnapshot>(value),
+        "code_run_request" => roundtrip::<CodeRunRequest>(value),
+        "code_run_limits_input" => roundtrip::<CodeRunLimitsInput>(value),
+        "provider_code_mode" => roundtrip::<ProviderCodeMode>(value),
+        "code_cell_approval_meta" => roundtrip::<CodeCellApprovalMeta>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -331,6 +335,10 @@ fn schema(root: &str) -> Value {
         "memory_sync_frame" => s!(MemorySyncFrame),
         "memory_sync_op" => s!(MemorySyncOp),
         "memory_sync_status_snapshot" => s!(MemorySyncStatusSnapshot),
+        "code_run_request" => s!(CodeRunRequest),
+        "code_run_limits_input" => s!(CodeRunLimitsInput),
+        "provider_code_mode" => s!(ProviderCodeMode),
+        "code_cell_approval_meta" => s!(CodeCellApprovalMeta),
         _ => panic!("unknown root {root}"),
     }
 }

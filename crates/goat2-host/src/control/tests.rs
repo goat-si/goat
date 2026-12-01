@@ -214,7 +214,7 @@ fn err_parts(result: SurfaceResult) -> (ErrorCode, String, String) {
 
 fn needs_human_id(result: SurfaceResult, expected_path: &str) -> String {
     match result {
-        SurfaceResult::NeedsHuman { handoff, next } => {
+        SurfaceResult::NeedsHuman { handoff, next, .. } => {
             assert_eq!(handoff.kind, "approval");
             assert_eq!(handoff.state, "pending");
             assert_eq!(handoff.target_path, expected_path);

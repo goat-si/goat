@@ -143,6 +143,7 @@ impl HostDesk {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         };
         let resolved = goat2_contracts::RequestResolved {
             request_id: id,
@@ -541,6 +542,7 @@ impl HostDesk {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         };
         host.append(thread, vec![LogEvent::RequestOpened(opened)])
             .map(|_| ())
@@ -1718,6 +1720,7 @@ mod tests {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         })
     }
 

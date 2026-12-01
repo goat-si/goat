@@ -491,6 +491,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         | EngineEvent::ContinuationWithdrawn { .. }
         | EngineEvent::ContinuationRequested { .. }
         | EngineEvent::SteerUpdated { .. }
+        | EngineEvent::NativeCodeModeDetected { .. }
         | EngineEvent::Exited { .. } => None,
     }
 }
@@ -617,6 +618,14 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
         EngineEvent::ContinuationRequested { key, text: t } => {
             EngineEvent::ContinuationRequested { key, text: text(t) }
         }
+        // Fixed capability label + bool: no private home or secret material.
+        EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode,
+            source,
+        } => EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode,
+            source,
+        },
         EngineEvent::Exited { reason } => EngineEvent::Exited {
             reason: diagnostic(reason),
         },
@@ -693,7 +702,7 @@ async fn start_launched(
     );
 
     let opened = open_thread(&conn, &options, &spec).await;
-    let (codex_thread_id, opened_active) = match opened {
+    let (codex_thread_id, opened_active, native_code_mode) = match opened {
         Ok(opened) => opened,
         Err((stage, error)) => {
             conn.close_input();
@@ -716,6 +725,12 @@ async fn start_launched(
     let (commands, command_rx) = mpsc::unbounded_channel();
     let (events, event_rx) = mpsc::unbounded_channel();
     let (internal, internal_rx) = mpsc::unbounded_channel();
+    if let Some(has_native_code_mode) = native_code_mode {
+        let _ = events.send(EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode,
+            source: "codex_config_read".into(),
+        });
+    }
     // The provider instance the session runs as (its target, else the thread's instance).
     let instance = spec
         .instance
@@ -772,6 +787,7 @@ async fn start_launched(
         next_steer: 0,
         stop_deadline: None,
         idle_deadline: None,
+        native_code_mode_reported: native_code_mode,
         exited: false,
     };
     let mut actor = actor;
@@ -818,6 +834,26 @@ fn extract_codex_user_mcp_servers(response: &Value) -> Result<Option<&Map<String
         Some(Value::Object(map)) => Ok(Some(map)),
         Some(_) => Err(()),
     }
+}
+
+/// Extracts Codex's native Code Mode feature flag from a `config/read` response
+/// (`D-2026-12-01-R` §9.5 #4 Layer-1 capability probe).
+///
+/// Checks, in priority order:
+/// - `/config/features/code_mode` (boolean)
+/// - `/config/features/codeMode` (boolean)
+/// - `/features/code_mode` (boolean)
+pub fn extract_codex_native_code_mode(config_read_reply: &Value) -> Option<bool> {
+    for pointer in [
+        "/config/features/code_mode",
+        "/config/features/codeMode",
+        "/features/code_mode",
+    ] {
+        if let Some(flag) = config_read_reply.pointer(pointer).and_then(Value::as_bool) {
+            return Some(flag);
+        }
+    }
+    None
 }
 
 /// Filters resolved external MCP servers against Codex's user-configured `config.mcp_servers`
@@ -869,7 +905,7 @@ async fn open_thread(
     conn: &Connection,
     options: &CodexEngineOptions,
     spec: &SessionSpec,
-) -> Result<(String, bool), (&'static str, String)> {
+) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
     let initialized: Value = conn
         .request(
             methods::INITIALIZE,
@@ -884,6 +920,7 @@ async fn open_thread(
         .and_then(crate::probe::version_from_user_agent);
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| ("initialized", e.to_string()))?;
+    let mut native_code_mode = None;
     let external_mcp = if spec.external_mcp_servers.is_empty() {
         Vec::new()
     } else {
@@ -893,6 +930,9 @@ async fn open_thread(
                 &json!({ "cwd": spec.engine.cwd, "includeLayers": false }),
             )
             .await;
+        if let Ok(response) = &configured_result {
+            native_code_mode = extract_codex_native_code_mode(response);
+        }
         let configured_map = match &configured_result {
             Ok(response) => extract_codex_user_mcp_servers(response).ok(),
             Err(_) => None,
@@ -947,7 +987,7 @@ async fn open_thread(
         .status
         .as_ref()
         .is_some_and(ThreadStatusWire::is_active);
-    Ok((opened.thread.id, active))
+    Ok((opened.thread.id, active, native_code_mode))
 }
 
 fn tail(text: &str, max: usize) -> &str {
@@ -1317,6 +1357,7 @@ enum Internal {
     ConfigRead {
         attempt: u64,
         summary: Option<String>,
+        native_code_mode: Option<bool>,
     },
     TurnStartAnswered {
         attempt: u64,
@@ -1458,6 +1499,9 @@ struct Actor {
     next_steer: u64,
     stop_deadline: Option<Instant>,
     idle_deadline: Option<Instant>,
+    /// Last native Code Mode flag emitted via [EngineEvent::NativeCodeModeDetected] for this
+    /// session, so repeated `config/read` calls do not spam duplicate capability events.
+    native_code_mode_reported: Option<bool>,
     exited: bool,
 }
 
@@ -1821,19 +1865,24 @@ impl Actor {
         let internal = self.internal.clone();
         let cwd = self.cwd.clone();
         tokio::spawn(async move {
-            let summary = conn
+            let reply = conn
                 .request_value(
                     methods::CONFIG_READ,
                     &json!({ "cwd": cwd, "includeLayers": false }),
                 )
                 .await
-                .ok()
-                .and_then(|v| {
-                    v.pointer("/config/model_reasoning_summary")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                });
-            let _ = internal.send(Internal::ConfigRead { attempt, summary });
+                .ok();
+            let summary = reply.as_ref().and_then(|v| {
+                v.pointer("/config/model_reasoning_summary")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+            let native_code_mode = reply.as_ref().and_then(extract_codex_native_code_mode);
+            let _ = internal.send(Internal::ConfigRead {
+                attempt,
+                summary,
+                native_code_mode,
+            });
         });
     }
 
@@ -3065,13 +3114,26 @@ impl Actor {
             } => {
                 self.on_turn_start_answer(attempt, ticket, result).await;
             }
-            Internal::ConfigRead { attempt, summary } => {
+            Internal::ConfigRead {
+                attempt,
+                summary,
+                native_code_mode,
+            } => {
                 // What Codex sent before answering config/read is queued: apply it first.
                 while let Ok(inbound) = self.inbound.try_recv() {
                     Box::pin(self.on_inbound_event(Some(inbound))).await;
                     if self.exited {
                         return;
                     }
+                }
+                if let Some(has_native_code_mode) = native_code_mode
+                    && self.native_code_mode_reported != Some(has_native_code_mode)
+                {
+                    self.native_code_mode_reported = Some(has_native_code_mode);
+                    self.emit(EngineEvent::NativeCodeModeDetected {
+                        has_native_code_mode,
+                        source: "codex_config_read".into(),
+                    });
                 }
                 let current = self.dispatch.as_ref().is_some_and(|d| {
                     d.attempt == attempt && matches!(d.phase, DispatchPhase::Configuring)
@@ -3477,7 +3539,7 @@ mod external_mcp_tests {
         });
 
         let options = CodexEngineOptions::default();
-        let (thread_id, active) = open_thread(&conn, &options, &spec)
+        let (thread_id, active, _native_code_mode) = open_thread(&conn, &options, &spec)
             .await
             .expect("open_thread succeeds");
         assert_eq!(thread_id, "codex-thr-1");
@@ -3913,5 +3975,124 @@ mod external_mcp_tests {
             Some("off")
         );
         assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
+    }
+
+    #[test]
+    fn extract_codex_native_code_mode_checks_supported_pointers_and_ignores_non_booleans() {
+        assert_eq!(
+            extract_codex_native_code_mode(&json!({
+                "config": { "features": { "code_mode": true } }
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            extract_codex_native_code_mode(&json!({
+                "config": { "features": { "code_mode": false } }
+            })),
+            Some(false)
+        );
+        assert_eq!(
+            extract_codex_native_code_mode(&json!({
+                "config": { "features": { "codeMode": true } }
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            extract_codex_native_code_mode(&json!({
+                "features": { "code_mode": false }
+            })),
+            Some(false)
+        );
+        // Priority: /config/features/code_mode wins over camelCase / top-level fallback.
+        assert_eq!(
+            extract_codex_native_code_mode(&json!({
+                "config": { "features": { "code_mode": false, "codeMode": true } },
+                "features": { "code_mode": true }
+            })),
+            Some(false)
+        );
+        // Non-booleans and missing fields return None.
+        assert_eq!(
+            extract_codex_native_code_mode(&json!({
+                "config": { "features": { "code_mode": "true" } }
+            })),
+            None
+        );
+        assert_eq!(
+            extract_codex_native_code_mode(&json!({ "config": {} })),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn open_thread_extracts_native_code_mode_from_config_read() {
+        let server = ResolvedExternalMcpServer {
+            name: "linear".into(),
+            provider_name: "linear_goat".into(),
+            transport: ExternalMcpTransport::Http {
+                url: "https://mcp.linear.app/sse".into(),
+                headers: Default::default(),
+            },
+        };
+
+        for expected in [Some(true), Some(false), None] {
+            let reply = match expected {
+                Some(flag) => json!({ "config": { "features": { "code_mode": flag } } }),
+                None => json!({ "config": {} }),
+            };
+            let (client_to_server, server_from_client) = tokio::io::duplex(64 * 1024);
+            let (server_to_client, client_from_server) = tokio::io::duplex(64 * 1024);
+            let (conn, _inbound) = Connection::start_with(
+                client_to_server,
+                client_from_server,
+                None,
+                TransportConfig::default(),
+            );
+            let server_task = tokio::spawn(async move {
+                let mut reader = BufReader::new(server_from_client).lines();
+                let mut writer = server_to_client;
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let frame: Value = serde_json::from_str(&line).expect("json frame");
+                    let method = frame
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let Some(id) = frame.get("id").cloned() else {
+                        continue;
+                    };
+                    let res = match method.as_str() {
+                        "initialize" => {
+                            json!({ "id": id, "result": { "userAgent": "codex-test" } })
+                        }
+                        "config/read" => json!({ "id": id, "result": reply }),
+                        "thread/start" => {
+                            let res = json!({
+                                "id": id,
+                                "result": { "thread": { "id": "codex-thr-1", "status": { "type": "idle" } } }
+                            });
+                            writer
+                                .write_all(format!("{res}\n").as_bytes())
+                                .await
+                                .unwrap();
+                            break;
+                        }
+                        other => panic!("unexpected method {other}"),
+                    };
+                    writer
+                        .write_all(format!("{res}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            });
+
+            let spec = sample_spec(vec![server.clone()], None);
+            let (_, _, detected) = open_thread(&conn, &CodexEngineOptions::default(), &spec)
+                .await
+                .expect("open_thread succeeds");
+            assert_eq!(detected, expected);
+            conn.close_input();
+            server_task.await.unwrap();
+        }
     }
 }

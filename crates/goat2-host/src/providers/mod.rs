@@ -1890,9 +1890,38 @@ impl Providers {
                     .filter(|name| !is_secret_config_storage_key(name))
                     .cloned()
                     .collect(),
+                code_mode: Some(settings::code_mode_of(&instance.config)),
+                code_mode_note: {
+                    let mode = settings::code_mode_of(&instance.config);
+                    if mode == goat2_contracts::ProviderCodeMode::Auto {
+                        if matches!(
+                            instance.driver.as_str(),
+                            "codex" | "opencode" | "opencode2" | "pi"
+                        ) {
+                            Some("Native Code Mode active".to_owned())
+                        } else {
+                            host.inner
+                                .sandbox_probe
+                                .gate_reason()
+                                .map(|reason| format!("Auto (currently Off: {reason})"))
+                        }
+                    } else {
+                        None
+                    }
+                },
             });
         }
         out
+    }
+
+    /// Latest probed CLI/engine version for `instance_id` (metadata-only telemetry).
+    pub fn probe_version(&self, instance_id: &str) -> Option<String> {
+        self.state
+            .lock()
+            .expect("providers")
+            .probes
+            .get(instance_id)
+            .and_then(|p| p.version.clone())
     }
 }
 
@@ -2803,6 +2832,8 @@ mod model_elsewhere_tests {
             usage: None,
             config: Vec::new(),
             environment: Vec::new(),
+            code_mode: None,
+            code_mode_note: None,
         }
     }
 

@@ -628,6 +628,14 @@
       ],
       "type": "object"
     },
+    "ProviderCodeMode": {
+      "description": "Per-provider Code Mode setting (`goat_run`, D-2026-12-01-R).",
+      "enum": [
+        "auto",
+        "off"
+      ],
+      "type": "string"
+    },
     "ProviderCredentialField": {
       "description": "v1 credentials interaction field.",
       "properties": {
@@ -1593,6 +1601,24 @@
     },
     "capabilities": {
       "$ref": "#/$defs/ProviderCapabilities"
+    },
+    "codeMode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProviderCodeMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Code Mode preference for this provider instance (`auto` or `off`); absent means `auto`."
+    },
+    "codeModeNote": {
+      "description": "Human-readable status note for Code Mode (e.g. `\"Native Code Mode active\"` or `\"Auto (currently Off: ...)\"`).",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "config": {
       "description": "Names of the config keys set on this instance (see `ProviderConfigPatch`), never values.",

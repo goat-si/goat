@@ -8246,6 +8246,7 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
                 expires_at: None,
                 secret: None,
                 handoff,
+                code_cell_approval: None,
             })
         };
     let card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
@@ -10009,6 +10010,7 @@ async fn operation_handoff_reads_store_without_an_active_run() {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         })
     };
     let closed = |id: &str, outcome| {
@@ -10098,6 +10100,7 @@ async fn operation_handoff_pages_past_unknown_only_events() {
                 expires_at: None,
                 secret: None,
                 handoff: None,
+                code_cell_approval: None,
             };
             t.host
                 .store()

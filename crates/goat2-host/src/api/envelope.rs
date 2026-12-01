@@ -60,6 +60,33 @@ pub struct NextCall {
     pub args: Option<Value>,
 }
 
+/// The blocked tool call where a `goat_run` code cell paused for human approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellAbortBlockedCall {
+    pub step_index: u32,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_summary: Option<String>,
+}
+
+/// Compact summary attached to `SurfaceResult::NeedsHuman` when a `goat_run` cell aborts on
+/// approval so the caller can resume deterministically via `lineageId` within ACP's 8 KiB budget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellAbortSummary {
+    pub journal_id: String,
+    pub lineage_id: String,
+    pub completed_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_keys: Vec<String>,
+    pub blocked_call: CellAbortBlockedCall,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub possibly_landed_call_ids: Vec<u64>,
+}
+
 /// v1 `AgentSurfaceResult`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -82,6 +109,8 @@ pub enum SurfaceResult {
         handoff: Handoff,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<NextCall>,
+        #[serde(rename = "cellAbort", default, skip_serializing_if = "Option::is_none")]
+        cell_abort: Option<Box<CellAbortSummary>>,
     },
 }
 

@@ -751,6 +751,8 @@ export declare function useV1RequestDock(input: {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
+  readonly renderCodeCellApproval?: (meta: import("@goat2/contracts-rs").CodeCellApprovalMeta) => import("react").ReactNode;
 }): {
   readonly active: "approval" | "question" | null;
   readonly drawer: import("react").ReactNode;

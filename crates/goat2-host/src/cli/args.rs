@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use goat2_contracts::MachineInterest;
+use goat2_contracts::{MachineInterest, ProviderCodeMode};
 
 /// Top-level usage text printed for `-h` / `--help`.
 pub const HELP_TEXT: &str = "\
@@ -19,6 +19,7 @@ Commands:
   provider list
   provider enable <instance_id>
   provider disable <instance_id>
+  provider update <instance_id> [--code-mode auto|off] [--enabled true|false]
   provider default <instance_id> [model]
   provider check [instance_id] [--refresh-models]
   machines status [node_id]
@@ -52,6 +53,11 @@ pub enum CliCommand {
     },
     ProviderDisable {
         instance_id: String,
+    },
+    ProviderUpdate {
+        instance_id: String,
+        enabled: Option<bool>,
+        code_mode: Option<ProviderCodeMode>,
     },
     ProviderDefault {
         instance_id: String,
@@ -327,6 +333,7 @@ fn parse_provider(args: &[String], json: bool) -> Result<CliCommand, ParseError>
                 json,
             )),
         },
+        "update" => parse_provider_update(rest, json),
         "default" => match rest {
             [id] => {
                 validate_provider_id(id, json)?;
@@ -387,8 +394,111 @@ fn parse_provider(args: &[String], json: bool) -> Result<CliCommand, ParseError>
         other => Err(ParseError::new(
             "invalid_arguments",
             format!(
-                "unknown provider subcommand '{other}'; expected list, enable, disable, default, or check"
+                "unknown provider subcommand '{other}'; expected list, enable, disable, update, default, or check"
             ),
+            json,
+        )),
+    }
+}
+
+fn parse_provider_update(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut instance_id: Option<String> = None;
+    let mut enabled: Option<bool> = None;
+    let mut code_mode: Option<ProviderCodeMode> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--code-mode" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--code-mode requires a value (auto | off)",
+                        json,
+                    ));
+                };
+                code_mode = Some(parse_code_mode_arg(val, json)?);
+                idx += 1;
+            }
+            "--enabled" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--enabled requires a value (true | false)",
+                        json,
+                    ));
+                };
+                enabled = Some(parse_bool_arg("--enabled", val, json)?);
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--code-mode=") {
+                    code_mode = Some(parse_code_mode_arg(val, json)?);
+                } else if let Some(val) = other.strip_prefix("--enabled=") {
+                    enabled = Some(parse_bool_arg("--enabled", val, json)?);
+                } else if other.starts_with('-') {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!("unknown option for provider update: {other}"),
+                        json,
+                    ));
+                } else {
+                    if instance_id.is_some() {
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "usage: goat2 provider update <instance_id> [--code-mode auto|off] [--enabled true|false]",
+                            json,
+                        ));
+                    }
+                    validate_provider_id(other, json)?;
+                    instance_id = Some(other.to_owned());
+                }
+                idx += 1;
+            }
+        }
+    }
+    let Some(instance_id) = instance_id else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "usage: goat2 provider update <instance_id> [--code-mode auto|off] [--enabled true|false]",
+            json,
+        ));
+    };
+    if enabled.is_none() && code_mode.is_none() {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "provider update requires at least one of --code-mode or --enabled",
+            json,
+        ));
+    }
+    Ok(CliCommand::ProviderUpdate {
+        instance_id,
+        enabled,
+        code_mode,
+    })
+}
+
+fn parse_code_mode_arg(raw: &str, json: bool) -> Result<ProviderCodeMode, ParseError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(ProviderCodeMode::Auto),
+        "off" => Ok(ProviderCodeMode::Off),
+        _ => Err(ParseError::new(
+            "invalid_code_mode",
+            "invalid --code-mode value; expected auto or off",
+            json,
+        )),
+    }
+}
+
+fn parse_bool_arg(flag: &str, raw: &str, json: bool) -> Result<bool, ParseError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(ParseError::new(
+            "invalid_arguments",
+            format!("invalid {flag} value; expected true or false"),
             json,
         )),
     }

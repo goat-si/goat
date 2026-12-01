@@ -510,3 +510,75 @@ fn dispatcher_identity_and_target_matrix() {
         }
     }
 }
+
+#[test]
+fn code_run_request_and_goat_run_redaction_contracts() {
+    use goat2_contracts::{CodeRunLimitsInput, CodeRunRequest, is_screen_tool_call};
+
+    let schema = codegen::schema_value::<CodeRunRequest>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for (value, valid) in [
+        (json!({"code": "return 1"}), true),
+        (
+            json!({"code": "return 1", "lineageId": "lin_ABC-09", "limits": {"callsPerCell": 64, "pendingCalls": 8}}),
+            true,
+        ),
+        (json!({"code": "return 1", "lineageId": ""}), false),
+        (json!({"code": "return 1", "lineageId": "bad space"}), false),
+        (
+            json!({"code": "return 1", "lineageId": "a".repeat(129)}),
+            false,
+        ),
+        (
+            json!({"code": "return 1", "limits": {"callsPerCell": 65}}),
+            false,
+        ),
+        (
+            json!({"code": "return 1", "limits": {"pendingCalls": 9}}),
+            false,
+        ),
+        (json!({"code": "return 1", "reset": null}), false),
+        (json!({"code": "return 1", "limits": null}), false),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<CodeRunRequest>(value.clone()).is_ok(),
+            valid,
+            "serde: {value}"
+        );
+        assert_eq!(validator.is_valid(&value), valid, "schema: {value}");
+    }
+
+    let req: CodeRunRequest = serde_json::from_value(json!({
+        "code": "SECRET_CODE_CANARY",
+        "title": "SECRET_TITLE_CANARY",
+        "lineageId": "lin_1"
+    }))
+    .unwrap();
+    let dbg = format!("{req:?}");
+    assert!(!dbg.contains("SECRET_CODE_CANARY"));
+    assert!(!dbg.contains("SECRET_TITLE_CANARY"));
+    assert!(dbg.contains("lin_1"));
+
+    let bad_limits = CodeRunLimitsInput {
+        calls_per_cell: Some(65),
+        ..CodeRunLimitsInput::default()
+    };
+    assert!(serde_json::to_value(bad_limits).is_err());
+
+    for (name, input) in [
+        ("goat_run", json!({"code": "SECRET"})),
+        ("goat__goat_run", json!({"code": "SECRET"})),
+        ("mcp__goat__goat_run", json!({"code": "SECRET"})),
+        ("mcp_goat_goat_run", json!({"code": "SECRET"})),
+        (
+            "goat_call",
+            json!({"path": "code.run", "args": {"code": "SECRET"}}),
+        ),
+        (
+            "mcp__goat__goat_call",
+            json!({"path": "goat_run", "args": {"code": "SECRET"}}),
+        ),
+    ] {
+        assert!(is_screen_tool_call(Some(name), &input), "{name}: {input}");
+    }
+}

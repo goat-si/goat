@@ -1,0 +1,1459 @@
+//! Comprehensive tests for Universal Code Mode (`goat_run` / `code.run`), 2-layer capability
+//! probing, deterministic `lineageId` replay, `goat.parallel`, `goat.task`, and ACP 8 KiB
+//! `needs_human` truncation preservation (`D-2026-12-01-R`).
+
+use super::*;
+use crate::api::{CellAbortBlockedCall, CellAbortSummary, Handoff, NextCall};
+use crate::mcp::code_mode::CodeModeProbeStore;
+use crate::screen::journal::{CellJournalStore, EphemeralScriptStore};
+use crate::screen::supervisor::Supervisor;
+use goat2_contracts::{ProviderCodeMode, RunId, ThreadId, ThreadKind};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::time::Duration;
+
+fn code_cell_helper_path() -> std::path::PathBuf {
+    crate::screen::test_support::ensure_helper()
+}
+
+struct CodeModeMockHost {
+    supervisor: Arc<Supervisor>,
+    journals: Arc<CellJournalStore>,
+    scripts: Arc<EphemeralScriptStore>,
+    probes: Arc<CodeModeProbeStore>,
+    probe_wait: Duration,
+    turn_tasks: Arc<AtomicU32>,
+    grants: std::sync::Mutex<HashMap<String, McpGrant>>,
+    thread_list_calls: AtomicUsize,
+    thread_read_calls: AtomicUsize,
+    memory_search_calls: AtomicUsize,
+    provider_update_calls: AtomicUsize,
+    task_create_calls: AtomicUsize,
+    thread_start_calls: AtomicUsize,
+    task_create_modes: std::sync::Mutex<Vec<Option<goat2_contracts::StartMode>>>,
+    parallel_inflight: AtomicUsize,
+    parallel_peak: AtomicUsize,
+    require_approval_for_update: AtomicBool,
+    require_approval_for_terminal_list: AtomicBool,
+    provider_update_delay_ms: std::sync::atomic::AtomicU64,
+    provider_update_started: tokio::sync::Notify,
+    sandbox_gate: std::sync::Mutex<Option<String>>,
+    live_disabled: AtomicBool,
+    attached_approvals: std::sync::Mutex<Vec<(String, goat2_contracts::CodeCellApprovalMeta)>>,
+    recorded_items: std::sync::Mutex<Vec<(String, goat2_contracts::ScreenRunStatus)>>,
+}
+
+impl CodeModeMockHost {
+    fn new() -> Arc<Self> {
+        Self::with_journals(Arc::new(CellJournalStore::new()))
+    }
+
+    fn with_journals(journals: Arc<CellJournalStore>) -> Arc<Self> {
+        let mut grants = HashMap::new();
+        grants.insert(
+            "claude".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_claude"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: true,
+                driver_kind: Some("claudeAgent".to_owned()),
+                provider_instance_id: Some("claude".to_owned()),
+                code_mode_setting: ProviderCodeMode::Auto,
+            },
+        );
+        grants.insert(
+            "claude-off".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_claude_off"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: true,
+                driver_kind: Some("claudeAgent".to_owned()),
+                provider_instance_id: Some("claude".to_owned()),
+                code_mode_setting: ProviderCodeMode::Off,
+            },
+        );
+        grants.insert(
+            "codex".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_codex"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: true,
+                driver_kind: Some("codex".to_owned()),
+                provider_instance_id: Some("codex".to_owned()),
+                code_mode_setting: ProviderCodeMode::Auto,
+            },
+        );
+        grants.insert(
+            "opencode".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_opencode"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: true,
+                driver_kind: Some("opencode".to_owned()),
+                provider_instance_id: Some("opencode".to_owned()),
+                code_mode_setting: ProviderCodeMode::Auto,
+            },
+        );
+        grants.insert(
+            "pi".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_pi"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: true,
+                driver_kind: Some("pi".to_owned()),
+                provider_instance_id: Some("pi".to_owned()),
+                code_mode_setting: ProviderCodeMode::Auto,
+            },
+        );
+        grants.insert(
+            "acp".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_acp"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: false,
+                driver_kind: Some("acpRegistry".to_owned()),
+                provider_instance_id: Some("acp-custom".to_owned()),
+                code_mode_setting: ProviderCodeMode::Auto,
+            },
+        );
+        grants.insert(
+            "acp-native".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_acp_native"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: false,
+                driver_kind: Some("acpRegistry".to_owned()),
+                provider_instance_id: Some("acp-native".to_owned()),
+                code_mode_setting: ProviderCodeMode::Auto,
+            },
+        );
+        grants.insert(
+            "acp-timeout".to_owned(),
+            McpGrant {
+                thread_id: ThreadId::new("thr_acp_timeout"),
+                process_generation: 1,
+                host_generation: 1,
+                screen_capable: false,
+                driver_kind: Some("acpRegistry".to_owned()),
+                provider_instance_id: Some("acp-timeout".to_owned()),
+                code_mode_setting: ProviderCodeMode::Auto,
+            },
+        );
+        Arc::new(Self {
+            supervisor: Arc::new(Supervisor::new(code_cell_helper_path())),
+            journals,
+            scripts: Arc::new(EphemeralScriptStore::new()),
+            probes: Arc::new(CodeModeProbeStore::new()),
+            probe_wait: Duration::from_millis(60),
+            turn_tasks: Arc::new(AtomicU32::new(0)),
+            grants: std::sync::Mutex::new(grants),
+            thread_list_calls: AtomicUsize::new(0),
+            thread_read_calls: AtomicUsize::new(0),
+            memory_search_calls: AtomicUsize::new(0),
+            provider_update_calls: AtomicUsize::new(0),
+            task_create_calls: AtomicUsize::new(0),
+            thread_start_calls: AtomicUsize::new(0),
+            task_create_modes: std::sync::Mutex::new(Vec::new()),
+            parallel_inflight: AtomicUsize::new(0),
+            parallel_peak: AtomicUsize::new(0),
+            require_approval_for_update: AtomicBool::new(false),
+            require_approval_for_terminal_list: AtomicBool::new(false),
+            provider_update_delay_ms: std::sync::atomic::AtomicU64::new(0),
+            provider_update_started: tokio::sync::Notify::new(),
+            sandbox_gate: std::sync::Mutex::new(None),
+            live_disabled: AtomicBool::new(false),
+            attached_approvals: std::sync::Mutex::new(Vec::new()),
+            recorded_items: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn service(self: &Arc<Self>) -> Service {
+        Service {
+            host: self.clone(),
+            reservations: Arc::new(Mutex::new(HashMap::new())),
+            own_keys: Keys::Memory,
+            operations: operations::OperationRegistry::new(None),
+            producer_entry: None,
+        }
+    }
+}
+
+#[async_trait]
+impl McpHost for CodeModeMockHost {
+    fn grant(&self, token: &str) -> Option<McpGrant> {
+        self.grants.lock().unwrap().get(token).cloned()
+    }
+
+    async fn caller(&self, grant: &McpGrant) -> Result<api::Caller, api::SurfaceError> {
+        Ok(api::Caller {
+            thread_id: grant.thread_id.clone(),
+            run_id: RunId::new("run_cm"),
+            process_generation: grant.process_generation,
+            kind: ThreadKind::User,
+        })
+    }
+
+    async fn resolve_code_mode_exposed(&self, grant: &McpGrant) -> bool {
+        let gate = self.sandbox_gate.lock().unwrap().clone();
+        self.probes
+            .resolve_exposed_with_sandbox(grant, self.probe_wait, gate.as_deref())
+            .await
+    }
+
+    fn sandbox_gate_reason(&self) -> Option<String> {
+        self.sandbox_gate.lock().unwrap().clone()
+    }
+
+    fn is_code_mode_disabled_live(&self, grant: &McpGrant) -> bool {
+        grant.code_mode_setting == ProviderCodeMode::Off
+            || self.live_disabled.load(Ordering::SeqCst)
+    }
+
+    fn record_mcp_initialize(
+        &self,
+        grant: &McpGrant,
+        client_name: Option<&str>,
+        has_native_code_mode: bool,
+    ) {
+        self.probes.record_mcp_initialize(
+            &grant.thread_id,
+            grant.process_generation,
+            client_name,
+            has_native_code_mode,
+        );
+    }
+
+    fn screen_supervisor(&self) -> Option<Arc<Supervisor>> {
+        Some(self.supervisor.clone())
+    }
+
+    fn cell_journals(&self) -> Option<Arc<CellJournalStore>> {
+        Some(self.journals.clone())
+    }
+
+    fn ephemeral_scripts(&self) -> Option<Arc<EphemeralScriptStore>> {
+        Some(self.scripts.clone())
+    }
+
+    fn turn_code_task_count(&self, _caller: &api::Caller) -> Arc<AtomicU32> {
+        self.turn_tasks.clone()
+    }
+
+    async fn record_code_cell_item(
+        &self,
+        _caller: &api::Caller,
+        cell_id: &str,
+        status: goat2_contracts::ScreenRunStatus,
+        _action: goat2_contracts::ScreenCellActionKind,
+        _started_at: String,
+        _duration_ms: u64,
+    ) {
+        self.recorded_items
+            .lock()
+            .unwrap()
+            .push((cell_id.to_owned(), status));
+    }
+
+    async fn attach_code_cell_approval(
+        &self,
+        _caller: &api::Caller,
+        request_id: &str,
+        meta: goat2_contracts::CodeCellApprovalMeta,
+    ) {
+        self.attached_approvals
+            .lock()
+            .unwrap()
+            .push((request_id.to_owned(), meta));
+    }
+
+    async fn authorize_control_write(
+        &self,
+        _caller: &api::Caller,
+        path: &str,
+        _target: Option<&str>,
+    ) -> Result<(), SurfaceResult> {
+        if path == "provider.update" && self.require_approval_for_update.load(Ordering::SeqCst) {
+            return Err(SurfaceResult::NeedsHuman {
+                handoff: Handoff {
+                    handoff_id: "grant_cm_1".to_owned(),
+                    kind: "approval".to_owned(),
+                    title: "Approve provider.update".to_owned(),
+                    state: "pending".to_owned(),
+                    expires_at: None,
+                    target_path: path.to_owned(),
+                },
+                next: Some(NextCall {
+                    after: "approval".to_owned(),
+                    path: path.to_owned(),
+                    args: None,
+                }),
+                cell_abort: None,
+            });
+        }
+        Ok(())
+    }
+
+    async fn provider_update(
+        &self,
+        _caller: &api::Caller,
+        args: api::ProviderUpdateArgs,
+    ) -> SurfaceResult {
+        self.provider_update_started.notify_waiters();
+        let delay = self.provider_update_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        self.provider_update_calls.fetch_add(1, Ordering::SeqCst);
+        SurfaceResult::ok(json!({
+            "instanceId": args.instance_id,
+            "enabled": args.enabled.unwrap_or(true),
+            "codeMode": args.code_mode.unwrap_or(ProviderCodeMode::Auto),
+            "clientRequestId": args.client_request_id,
+        }))
+    }
+
+    async fn thread_list(
+        &self,
+        _caller: &api::Caller,
+        _args: api::ThreadListArgs,
+    ) -> SurfaceResult {
+        self.thread_list_calls.fetch_add(1, Ordering::SeqCst);
+        SurfaceResult::ok(json!({
+            "threads": [{ "id": "thr_child_1", "title": "Release checklist" }]
+        }))
+    }
+
+    async fn thread_read(&self, _caller: &api::Caller, args: api::ThreadReadArgs) -> SurfaceResult {
+        self.thread_read_calls.fetch_add(1, Ordering::SeqCst);
+        let cur = self.parallel_inflight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.parallel_peak.fetch_max(cur, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        self.parallel_inflight.fetch_sub(1, Ordering::SeqCst);
+        SurfaceResult::ok(json!({
+            "id": args.thread_id,
+            "title": format!("Title for {}", args.thread_id),
+        }))
+    }
+
+    async fn memory_search(
+        &self,
+        _caller: &api::Caller,
+        args: api::MemorySearchArgs,
+    ) -> SurfaceResult {
+        self.memory_search_calls.fetch_add(1, Ordering::SeqCst);
+        SurfaceResult::ok(json!({
+            "query": args.query,
+            "hits": [{ "path": "notes.md", "snippet": "matched" }]
+        }))
+    }
+
+    async fn task_create(&self, _caller: &api::Caller, args: api::TaskCreateArgs) -> SurfaceResult {
+        let n = self.task_create_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        self.task_create_modes.lock().unwrap().push(args.mode);
+        SurfaceResult::ok(json!({
+            "taskId": format!("tsk_{n}"),
+            "mode": args.mode,
+            "clientRequestId": args.client_request_id,
+        }))
+    }
+
+    // Minimal required trait stubs for unused methods.
+    async fn screen_run(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ScreenRunRequest,
+        _: bool,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn thread_start(&self, _: &api::Caller, args: api::ThreadStartMcpInput) -> SurfaceResult {
+        let n = self.thread_start_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        SurfaceResult::ok(json!({
+            "threadId": format!("thr_sub_{n}"),
+            "mode": args.mode,
+        }))
+    }
+    async fn thread_send(&self, _: &api::Caller, _: api::ThreadSendArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn workspace_list(&self, _: &api::Caller, _: api::WorkspaceListArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn workspace_read(&self, _: &api::Caller, _: api::WorkspaceReadArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn workspace_search(
+        &self,
+        _: &api::Caller,
+        _: api::WorkspaceSearchArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_workspace_write(
+        &self,
+        _: &api::Caller,
+        _: &api::WorkspaceWriteArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn workspace_write(&self, _: &api::Caller, _: api::WorkspaceWriteArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn worktree_list(&self, _: &api::Caller, _: api::WorktreeListArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn worktree_inventory(
+        &self,
+        _: &api::Caller,
+        _: api::WorktreeInventoryArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_worktree_remove(
+        &self,
+        _: &api::Caller,
+        _: &api::WorktreeRemoveArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn worktree_remove(&self, _: &api::Caller, _: api::WorktreeRemoveArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_worktree_cleanup(
+        &self,
+        _: &api::Caller,
+        _: &api::WorktreeCleanupArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn worktree_cleanup(
+        &self,
+        _: &api::Caller,
+        _: api::WorktreeCleanupArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn project_list(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ProjectListInput,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn provider_list(&self, _: &api::Caller, _: api::ProviderListArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({ "providers": [] }))
+    }
+    async fn authorize_terminal_operate(
+        &self,
+        _: &api::Caller,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<(), SurfaceResult> {
+        Ok(())
+    }
+    async fn terminal_list(&self, _: &api::Caller, _: api::TerminalListArgs) -> SurfaceResult {
+        if self
+            .require_approval_for_terminal_list
+            .load(Ordering::SeqCst)
+        {
+            return SurfaceResult::NeedsHuman {
+                handoff: Handoff {
+                    handoff_id: "grant_term_list_1".to_owned(),
+                    kind: "approval".to_owned(),
+                    title: "Approve terminal.list".to_owned(),
+                    state: "pending".to_owned(),
+                    expires_at: None,
+                    target_path: "terminal.list".to_owned(),
+                },
+                next: None,
+                cell_abort: None,
+            };
+        }
+        SurfaceResult::ok(json!({ "terminals": [] }))
+    }
+    async fn terminal_read(&self, _: &api::Caller, _: api::TerminalReadArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_open(&self, _: &api::Caller, _: api::TerminalOpenArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_write(&self, _: &api::Caller, _: api::TerminalWriteArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_clear(
+        &self,
+        _: &api::Caller,
+        _: api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_restart(
+        &self,
+        _: &api::Caller,
+        _: api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_close(
+        &self,
+        _: &api::Caller,
+        _: api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn project_read(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ProjectReadInput,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_project_create(
+        &self,
+        _: &api::Caller,
+        _: &api::ProjectCreateArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn project_create(&self, _: &api::Caller, _: api::ProjectCreateArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_project_update(
+        &self,
+        _: &api::Caller,
+        _: &api::ProjectUpdateArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn project_update(&self, _: &api::Caller, _: api::ProjectUpdateArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn thread_wait(&self, _: &api::Caller, _: api::ThreadWaitArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn thread_stop(&self, _: &api::Caller, _: api::ThreadStopArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_thread_interrupt(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadInterruptArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_interrupt(
+        &self,
+        _: &api::Caller,
+        _: api::ThreadInterruptArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn report_result(&self, _: &api::Caller, _: api::ReportResultArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn user_send(&self, _: &api::Caller, _: api::UserSendArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn request_ask(&self, _: &api::Caller, _: api::RequestAskArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn html_render(&self, _: &api::Caller, _: api::HtmlRenderArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn handoff_read(
+        &self,
+        _: &ThreadId,
+        _: &str,
+    ) -> Result<api::HandoffObservation, api::SurfaceError> {
+        Err(api::SurfaceError::new(
+            ErrorCode::NotFound,
+            "not_found",
+            "none",
+            false,
+        ))
+    }
+    async fn authorize_thread_organize(
+        &self,
+        _: &api::Caller,
+        _: &goat2_contracts::ThreadOrganizeInput,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_organize(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::ThreadOrganizeInput,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_thread_fork(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadForkArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_fork(&self, _: &api::Caller, _: api::ThreadForkArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_thread_merge_back(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadMergeBackArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_merge_back(
+        &self,
+        _: &api::Caller,
+        _: api::ThreadMergeBackArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_queued_run_start(
+        &self,
+        _: &api::Caller,
+        _: &api::QueuedRunStartArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn queued_run_start(&self, _: &api::Caller, _: api::QueuedRunStartArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_attachment_prepare_upload(
+        &self,
+        _: &api::Caller,
+        _: &api::AttachmentPrepareUploadArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn attachment_prepare_upload(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentPrepareUploadArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn attachment_pending_list(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentPendingListArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn attachment_discard(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentDiscardArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_thread_send_attachments(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadSendAttachmentsArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_send_attachments(
+        &self,
+        _: &api::Caller,
+        _: api::ThreadSendAttachmentsArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+}
+
+async fn spawn_mcp_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://127.0.0.1:{port}/mcp"), handle)
+}
+
+async fn post_mcp(client: &reqwest::Client, url: &str, token: &str, body: Value) -> Value {
+    let resp = client
+        .post(url)
+        .header("authorization", format!("Bearer {token}"))
+        .header("accept", "application/json, text/event-stream")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    resp.json::<Value>().await.unwrap()
+}
+
+#[tokio::test]
+async fn code_run_executes_3_call_dependent_chain_via_service_call() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+
+    let script = r#"
+const list = await goat.call("thread.list", { limit: 5 });
+const detail = await goat.call("thread.read", { threadId: list.threads[0].id });
+const mem = await goat.call("memory.search", { query: detail.title });
+return { title: detail.title, hitCount: mem.hits.length };
+"#;
+    let res = svc.call(grant, "code.run", json!({ "code": script })).await;
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(
+        value["value"],
+        json!({ "title": "Title for thr_child_1", "hitCount": 1 })
+    );
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.thread_read_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.memory_search_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.recorded_items.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn code_run_parallel_runs_reads_concurrently_and_rejects_writes() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+
+    let script = r#"
+const [a, b, c] = await goat.parallel([
+  { path: "thread.read", args: { threadId: "t1" } },
+  { path: "thread.read", args: { threadId: "t2" } },
+  { path: "thread.read", args: { threadId: "t3" } }
+]);
+let writeErr = null;
+try {
+  await goat.parallel([
+    { path: "provider.update", args: { instanceId: "claude", codeMode: "off" } }
+  ]);
+} catch (e) {
+  writeErr = e.code || e.message;
+}
+return { titles: [a.title, b.title, c.title], writeErr };
+"#;
+    let res = svc.call(grant, "code.run", json!({ "code": script })).await;
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(
+        value["value"]["titles"],
+        json!(["Title for t1", "Title for t2", "Title for t3"])
+    );
+    assert_eq!(value["value"]["writeErr"], "parallel_read_only", "{value}");
+    assert!(
+        host.parallel_peak.load(Ordering::SeqCst) >= 2,
+        "expected concurrent read execution, peak={}",
+        host.parallel_peak.load(Ordering::SeqCst)
+    );
+    assert_eq!(host.provider_update_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn code_run_task_enforces_async_mode_and_cell_and_turn_caps() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+
+    // Cell 1: rejects mode:"wait", launches 4 async tasks, 5th hits per-cell cap (4).
+    let cell1 = r#"
+let waitErr = null;
+try {
+  await goat.task({ task: "blocked", mode: "wait" });
+} catch (e) {
+  waitErr = e.code;
+}
+const ids = [];
+for (let i = 0; i < 4; i++) {
+  const r = await goat.task({ task: "work-" + i });
+  ids.push(r.taskId);
+}
+let fifthErr = null;
+try {
+  await goat.task({ task: "work-4" });
+} catch (e) {
+  fifthErr = e.code;
+}
+return { waitErr, ids, fifthErr };
+"#;
+    let SurfaceResult::Ok { value, .. } = svc
+        .call(grant.clone(), "code.run", json!({ "code": cell1 }))
+        .await
+    else {
+        panic!("cell 1 failed");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"]["waitErr"], "invalid_argument", "{value}");
+    assert_eq!(value["value"]["ids"].as_array().unwrap().len(), 4);
+    assert!(
+        matches!(
+            value["value"]["fifthErr"].as_str(),
+            Some("task_limit" | "call_limit")
+        ),
+        "expected per-cell task cap error, got {value}"
+    );
+
+    // Cell 2: launches 4 more (total 8 in turn).
+    let cell2 = r#"
+const ids = [];
+for (let i = 0; i < 4; i++) {
+  ids.push((await goat.task({ task: "batch2-" + i })).taskId);
+}
+return ids.length;
+"#;
+    let SurfaceResult::Ok { value: v2, .. } = svc
+        .call(grant.clone(), "code.run", json!({ "code": cell2 }))
+        .await
+    else {
+        panic!("cell 2 failed");
+    };
+    assert_eq!(v2["value"], 4, "{v2}");
+
+    // Cell 3: 9th task in same turn hits per-turn cap (8)!
+    let cell3 = r#"
+try {
+  await goat.task({ task: "ninth" });
+  return "unexpected_ok";
+} catch (e) {
+  return e.code;
+}
+"#;
+    let SurfaceResult::Ok { value: v3, .. } =
+        svc.call(grant, "code.run", json!({ "code": cell3 })).await
+    else {
+        panic!("cell 3 failed");
+    };
+    assert_eq!(v3["value"], "task_limit", "{v3}");
+
+    assert_eq!(host.task_create_calls.load(Ordering::SeqCst), 8);
+    let modes = host.task_create_modes.lock().unwrap();
+    assert!(
+        modes
+            .iter()
+            .all(|m| *m == Some(goat2_contracts::StartMode::Async)),
+        "all goat.task calls must force mode=async: {modes:?}"
+    );
+}
+
+#[tokio::test]
+async fn code_run_needs_human_abort_replays_step_0_and_detects_idempotency_conflict() {
+    let host = CodeModeMockHost::new();
+    host.require_approval_for_update
+        .store(true, Ordering::SeqCst);
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+
+    // Line 1: comment with secret canary
+    // Line 2: step 0 read
+    // Line 3: step 1 write (triggers needs_human)
+    let script = "// sk-secret1234567890abcdef1234567890\n\
+const list = await goat.call(\"thread.list\", { limit: 3 });\n\
+const upd = await goat.call(\"provider.update\", { instanceId: \"claude\", codeMode: \"off\" });\n\
+return { count: list.threads.length, upd };";
+
+    let first = svc
+        .call(grant.clone(), "code.run", json!({ "code": script }))
+        .await;
+    let SurfaceResult::NeedsHuman {
+        handoff,
+        next,
+        cell_abort,
+    } = first
+    else {
+        panic!("expected NeedsHuman, got {first:?}");
+    };
+    assert_eq!(handoff.handoff_id, "grant_cm_1");
+    let abort = cell_abort.expect("cellAbort must be present");
+    let lineage_id = abort.lineage_id.clone();
+    assert!(lineage_id.starts_with("lin_"), "lineage_id={lineage_id}");
+    assert_eq!(abort.completed_count, 1);
+    assert_eq!(
+        abort.recent_keys,
+        vec![format!("codecell:{lineage_id}:step:0")]
+    );
+    assert_eq!(abort.blocked_call.step_index, 1);
+    assert_eq!(abort.blocked_call.path, "provider.update");
+    assert!(
+        next.is_none(),
+        "next must not emit an invalid lineageId-only call"
+    );
+    assert!(
+        handoff.title.contains(&lineage_id),
+        "handoff title must include lineageId for resume: {}",
+        handoff.title
+    );
+
+    // Ephemeral script blob was stored with secret redacted and exact line count preserved!
+    let attached = host.attached_approvals.lock().unwrap().clone();
+    assert_eq!(attached.len(), 1);
+    let (req_id, meta) = &attached[0];
+    assert_eq!(req_id, "grant_cm_1");
+    let blob_id = meta.script_blob_id.as_deref().expect("scriptBlobId");
+    let stored_script = host
+        .scripts
+        .get("thr_claude", blob_id)
+        .expect("script blob");
+    assert!(!stored_script.contains("sk-secret1234567890abcdef1234567890"));
+    assert_eq!(
+        stored_script.lines().count(),
+        script.lines().count(),
+        "redaction must strictly preserve line numbers"
+    );
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.provider_update_calls.load(Ordering::SeqCst), 0);
+
+    // Person approves -> flip gate, purge script, unpin journal, and resume with same lineageId!
+    host.require_approval_for_update
+        .store(false, Ordering::SeqCst);
+    assert!(host.scripts.purge_request("grant_cm_1"));
+    assert!(host.scripts.get("thr_claude", blob_id).is_none());
+    host.journals.unpin_for_request("grant_cm_1");
+
+    let resumed = svc
+        .call(
+            grant.clone(),
+            "code.run",
+            json!({ "code": script, "lineageId": lineage_id }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = resumed else {
+        panic!("expected Ok on resume, got {resumed:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"]["count"], 1);
+    assert_eq!(value["value"]["upd"]["instanceId"], "claude");
+    // Step 0 (`thread.list`) was replayed from journal WITHOUT re-executing!
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.provider_update_calls.load(Ordering::SeqCst), 1);
+
+    // Mismatched args on same lineageId step 0 MUST return idempotency_conflict!
+    let mutated = r#"
+try {
+  await goat.call("thread.list", { limit: 99 });
+  return "unexpected_ok";
+} catch (e) {
+  return e.code;
+}
+"#;
+    let conflict = svc
+        .call(
+            grant,
+            "code.run",
+            json!({ "code": mutated, "lineageId": lineage_id }),
+        )
+        .await;
+    let SurfaceResult::Ok { value: cv, .. } = conflict else {
+        panic!("expected Ok with caught error, got {conflict:?}");
+    };
+    assert_eq!(cv["value"], "idempotency_conflict", "{cv}");
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn tools_list_and_describe_follow_two_layer_probe_and_freeze() {
+    let host = CodeModeMockHost::new();
+    // Seed ACP probes: `acp` has no native code mode, `acp-native` has `_meta.codeMode: true`.
+    host.probes.record_engine_probe(
+        &ThreadId::new("thr_acp"),
+        1,
+        false,
+        "acp_initialize_absent".into(),
+    );
+    host.probes.record_engine_probe(
+        &ThreadId::new("thr_acp_native"),
+        1,
+        true,
+        "acp_initialize_meta".into(),
+    );
+    let app = router_with_challenge_store(
+        host.clone(),
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        false,
+    );
+    let (url, server) = spawn_mcp_server(app).await;
+    let client = reqwest::Client::new();
+
+    let list_names = |token: &'static str, client: reqwest::Client, url: String| async move {
+        let resp = post_mcp(
+            &client,
+            &url,
+            token,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        )
+        .await;
+        resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    // Claude Auto -> exposes goat_run; frozen even after late probe says native=true.
+    let claude_tools = list_names("claude", client.clone(), url.clone()).await;
+    assert!(
+        claude_tools.contains(&"goat_run".to_owned()),
+        "{claude_tools:?}"
+    );
+    host.probes.record_engine_probe(
+        &ThreadId::new("thr_claude"),
+        1,
+        true,
+        "late_probe_ignored".into(),
+    );
+    let claude_tools_again = list_names("claude", client.clone(), url.clone()).await;
+    assert!(
+        claude_tools_again.contains(&"goat_run".to_owned()),
+        "tools/list must stay frozen per (thread_id, process_generation)"
+    );
+
+    // Claude Off, Codex default, OpenCode, Pi, ACP native, and ACP timeout -> hide goat_run!
+    for token in [
+        "claude-off",
+        "codex",
+        "opencode",
+        "pi",
+        "acp-native",
+        "acp-timeout",
+    ] {
+        let tools = list_names(token, client.clone(), url.clone()).await;
+        assert!(
+            !tools.contains(&"goat_run".to_owned()),
+            "{token} must hide goat_run, got {tools:?}"
+        );
+    }
+
+    // ACP with probe has_native=false -> exposes goat_run!
+    let acp_tools = list_names("acp", client.clone(), url.clone()).await;
+    assert!(acp_tools.contains(&"goat_run".to_owned()), "{acp_tools:?}");
+    server.abort();
+
+    // goat_describe exposes code.run for claude, hides for codex, and sets requiresApproval hint!
+    let desc_claude = describe(&json!({"path": "code.run"}), true, true);
+    assert!(desc_claude.is_ok());
+    let desc_codex = describe(&json!({"path": "code.run"}), true, false);
+    assert!(!desc_codex.is_ok());
+
+    let SurfaceResult::Ok {
+        value: upd_desc, ..
+    } = describe(&json!({"path": "provider.update"}), true, true)
+    else {
+        panic!("expected provider.update describe ok");
+    };
+    assert_eq!(upd_desc["entry"]["requiresApproval"], json!(true));
+}
+
+#[test]
+fn acp_8kib_truncation_preserves_handoff_and_cell_abort() {
+    let huge_title = "T".repeat(12_000);
+    let huge_args = "A".repeat(4_000);
+    let result = SurfaceResult::NeedsHuman {
+        handoff: Handoff {
+            handoff_id: "grant_huge_1".to_owned(),
+            kind: "approval".to_owned(),
+            title: huge_title,
+            state: "pending".to_owned(),
+            expires_at: None,
+            target_path: "provider.update".to_owned(),
+        },
+        next: Some(NextCall {
+            after: "approval".to_owned(),
+            path: "code.run".to_owned(),
+            args: Some(json!({ "lineageId": "lin_acp_cap" })),
+        }),
+        cell_abort: Some(Box::new(CellAbortSummary {
+            journal_id: "cj_acp_1".to_owned(),
+            lineage_id: "lin_acp_cap".to_owned(),
+            completed_count: 5,
+            recent_keys: vec![
+                "codecell:lin_acp_cap:step:1".to_owned(),
+                "codecell:lin_acp_cap:step:2".to_owned(),
+                "codecell:lin_acp_cap:step:3".to_owned(),
+                "codecell:lin_acp_cap:step:4".to_owned(),
+            ],
+            blocked_call: CellAbortBlockedCall {
+                step_index: 5,
+                path: "provider.update".to_owned(),
+                line: Some(7),
+                args_summary: Some(huge_args),
+            },
+            possibly_landed_call_ids: vec![4],
+        })),
+    };
+
+    let tool_res = tool_result_with_cap(result, ACP_MCP_RESULT_MAX_BYTES).unwrap();
+    let content = serde_json::to_value(&tool_res.content).unwrap();
+    let text = content[0]["text"].as_str().expect("text content");
+    assert!(
+        text.len() <= ACP_MCP_RESULT_MAX_BYTES,
+        "truncated ACP result must fit 8 KiB, got {}",
+        text.len()
+    );
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(parsed["status"], "needs_human");
+    assert_eq!(parsed["truncated"], true);
+    assert_eq!(parsed["handoff"]["handoffId"], "grant_huge_1");
+    assert_eq!(parsed["handoff"]["targetPath"], "provider.update");
+    assert_eq!(parsed["cellAbort"]["journalId"], "cj_acp_1");
+    assert_eq!(parsed["cellAbort"]["lineageId"], "lin_acp_cap");
+    assert_eq!(parsed["cellAbort"]["completedCount"], 5);
+    assert_eq!(
+        parsed["cellAbort"]["recentKeys"].as_array().unwrap().len(),
+        3,
+        "recentKeys must be capped to 3"
+    );
+    assert_eq!(parsed["cellAbort"]["blockedCall"]["stepIndex"], 5);
+    assert_eq!(
+        parsed["cellAbort"]["blockedCall"]["path"],
+        "provider.update"
+    );
+    assert_eq!(parsed["cellAbort"]["blockedCall"]["line"], 7);
+    assert_eq!(parsed["cellAbort"]["possiblyLandedCallIds"], json!([4]));
+}
+
+#[tokio::test]
+async fn p1_3_alias_paths_cannot_bypass_wait_or_task_guards() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+
+    // 1. Wait aliases (`goat_thread_wait`, `goat_operation_wait`), task wait aliases
+    //    (`goat_task_create`, `thread.start`, `goat_thread_start` with mode:"wait"), and
+    //    recursion aliases (`goat_code_run`, `goat_screen_run`) MUST ALL be rejected with
+    //    `invalid_argument` BEFORE consuming task quotas!
+    // 2. Task caps MUST count BOTH `goat_task_create` and `thread.start` together (4/cell).
+    // 3. Per-tool cap (16) MUST share a single counter across `thread.list` + `goat_thread_list`!
+    let script = r#"
+async function catchCode(fn) {
+  try {
+    await fn();
+    return "unexpected_ok";
+  } catch (e) {
+    return e.code || e.message;
+  }
+}
+
+const waitAlias = await catchCode(() => goat.call("goat_thread_wait", { threadId: "t1" }));
+const opWaitAlias = await catchCode(() => goat.call("goat_operation_wait", { operationId: "op1" }));
+const taskWaitAlias = await catchCode(() => goat.call("goat_task_create", { task: "w1", mode: "wait" }));
+const startWait = await catchCode(() => goat.call("thread.start", { task: "w2", mode: "wait" }));
+const startWaitAlias = await catchCode(() => goat.call("goat_thread_start", { task: "w3", mode: "wait" }));
+const recCode = await catchCode(() => goat.call("goat_code_run", { code: "return 1" }));
+const recScreen = await catchCode(() => goat.call("goat_screen_run", { code: "return 1" }));
+
+// 2 calls via `goat_task_create` + 2 calls via `thread.start` = 4 tasks (all forced async).
+const t1 = await goat.call("goat_task_create", { task: "a1" });
+const t2 = await goat.call("goat_task_create", { task: "a2" });
+const t3 = await goat.call("thread.start", { task: "s1" });
+const t4 = await goat.call("goat_thread_start", { task: "s2" });
+// 5th task (via thread.start) MUST hit the 4/cell task cap!
+const fifthTask = await catchCode(() => goat.call("thread.start", { task: "s3" }));
+
+// Alias-split per-tool cap: 10 x `thread.list` + 6 x `goat_thread_list` = 16; 17th MUST fail!
+for (let i = 0; i < 10; i++) {
+  await goat.call("thread.list", { limit: i + 1 });
+}
+for (let i = 0; i < 6; i++) {
+  await goat.call("goat_thread_list", { limit: i + 11 });
+}
+const seventeenthList = await catchCode(() => goat.call("goat_thread_list", { limit: 99 }));
+
+return {
+  waitAlias,
+  opWaitAlias,
+  taskWaitAlias,
+  startWait,
+  startWaitAlias,
+  recCode,
+  recScreen,
+  tasksOk: [t1.mode, t2.mode, t3.mode, t4.mode],
+  fifthTask,
+  seventeenthList,
+};
+"#;
+    let res = svc
+        .call(grant.clone(), "code.run", json!({ "code": script }))
+        .await;
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    let v = &value["value"];
+    assert_eq!(v["waitAlias"], "invalid_argument", "{v}");
+    assert_eq!(v["opWaitAlias"], "invalid_argument", "{v}");
+    assert_eq!(v["taskWaitAlias"], "invalid_argument", "{v}");
+    assert_eq!(v["startWait"], "invalid_argument", "{v}");
+    assert_eq!(v["startWaitAlias"], "invalid_argument", "{v}");
+    assert_eq!(v["recCode"], "invalid_argument", "{v}");
+    assert_eq!(v["recScreen"], "invalid_argument", "{v}");
+    assert_eq!(v["tasksOk"], json!(["async", "async", "async", "async"]));
+    assert!(
+        matches!(v["fifthTask"].as_str(), Some("task_limit" | "call_limit")),
+        "5th task in cell must be rejected by per-cell task cap: {v}"
+    );
+    assert_eq!(v["seventeenthList"], "tool_call_limit", "{v}");
+
+    // Rejected wait/recursion/task_limit pre-checks MUST NOT consume turn quota: exactly 4 used!
+    assert_eq!(host.turn_tasks.load(Ordering::SeqCst), 4);
+    assert_eq!(host.task_create_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(host.thread_start_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 16);
+
+    // Cell 2: 4 more `thread.start` calls reach the 8/turn cap, then Cell 3 hits host `task_limit`!
+    let cell2 = r#"
+for (let i = 0; i < 4; i++) {
+  await goat.call("thread.start", { task: "turn-cap-" + i });
+}
+return "ok";
+"#;
+    let SurfaceResult::Ok { value: v2, .. } = svc
+        .call(grant.clone(), "code.run", json!({ "code": cell2 }))
+        .await
+    else {
+        panic!("cell 2 failed");
+    };
+    assert_eq!(v2["status"], "completed", "{v2}");
+    assert_eq!(host.turn_tasks.load(Ordering::SeqCst), 8);
+
+    let cell3 = r#"
+try {
+  await goat.call("thread.start", { task: "ninth-via-thread-start" });
+  return "unexpected_ok";
+} catch (e) {
+  return e.code;
+}
+"#;
+    let SurfaceResult::Ok { value: v3, .. } = svc
+        .call(grant.clone(), "code.run", json!({ "code": cell3 }))
+        .await
+    else {
+        panic!("cell 3 failed");
+    };
+    assert_eq!(v3["value"], "task_limit", "{v3}");
+    assert_eq!(host.thread_start_calls.load(Ordering::SeqCst), 6);
+
+    // Also verify live `ProviderCodeMode::Off` check immediately refuses `code.run` even after
+    // `tools/list` was already frozen to exposed!
+    host.live_disabled.store(true, Ordering::SeqCst);
+    let disabled_res = svc
+        .call(grant, "code.run", json!({ "code": "return 1;" }))
+        .await;
+    match disabled_res {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::Unavailable);
+            assert_eq!(error.reason, "code_mode_disabled");
+        }
+        other => panic!("expected live code_mode_disabled error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn p1_4_read_needs_human_preserves_inflight_write_without_double_execution() {
+    // Sub-case A: An unawaited slow write is in flight when a concurrent read triggers NeedsHuman.
+    // The host MUST await the in-flight write (within remaining wall clock), journal its completed
+    // result, and replay it on resume with ZERO double execution!
+    let host = CodeModeMockHost::new();
+    host.provider_update_delay_ms.store(120, Ordering::SeqCst);
+    host.require_approval_for_terminal_list
+        .store(true, Ordering::SeqCst);
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+
+    let script = r#"
+const writePromise = goat.call("provider.update", { instanceId: "claude", codeMode: "off" });
+const terms = await goat.call("terminal.list", {});
+const upd = await writePromise;
+return { terms, upd };
+"#;
+
+    let first = svc
+        .call(grant.clone(), "code.run", json!({ "code": script }))
+        .await;
+    let SurfaceResult::NeedsHuman { cell_abort, .. } = first else {
+        panic!("expected NeedsHuman from terminal.list, got {first:?}");
+    };
+    let abort = cell_abort.expect("cellAbort present");
+    let lineage_id = abort.lineage_id.clone();
+    assert_eq!(abort.blocked_call.path, "terminal.list");
+    assert_eq!(
+        abort.completed_count, 1,
+        "in-flight write must be awaited and journaled before returning NeedsHuman: {abort:?}"
+    );
+    assert_eq!(
+        host.provider_update_calls.load(Ordering::SeqCst),
+        1,
+        "in-flight write must have finished once"
+    );
+    assert!(
+        !abort.possibly_landed_call_ids.is_empty(),
+        "possiblyLandedCallIds must record the landed write callId"
+    );
+
+    // Approve terminal.list and resume with same lineageId: step 0 (provider.update) MUST replay
+    // from the journal with ZERO double execution!
+    host.require_approval_for_terminal_list
+        .store(false, Ordering::SeqCst);
+    host.provider_update_delay_ms.store(0, Ordering::SeqCst);
+    let resumed = svc
+        .call(
+            grant.clone(),
+            "code.run",
+            json!({ "code": script, "lineageId": lineage_id }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = resumed else {
+        panic!("expected Ok on resume, got {resumed:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(
+        host.provider_update_calls.load(Ordering::SeqCst),
+        1,
+        "resuming after in-flight write MUST NOT double-execute provider.update!"
+    );
+
+    // Sub-case B: In-flight write exceeds remaining cell wall clock during NeedsHuman abort ->
+    // host marks step `unknown_outcome` AND records its callId in `possiblyLandedCallIds` ->
+    // resuming on that lineageId fails closed with `ErrorCode::UnknownOutcome` (NEVER re-executes!).
+    let host2 = CodeModeMockHost::new();
+    host2
+        .provider_update_delay_ms
+        .store(5_000, Ordering::SeqCst);
+    host2
+        .require_approval_for_terminal_list
+        .store(true, Ordering::SeqCst);
+    let svc2 = host2.service();
+    let grant2 = host2.grant("claude").unwrap();
+
+    let first2 = svc2
+        .call(
+            grant2.clone(),
+            "code.run",
+            json!({ "code": script, "limits": { "cellWallMs": 1_000 } }),
+        )
+        .await;
+    let SurfaceResult::NeedsHuman {
+        cell_abort: abort2, ..
+    } = first2
+    else {
+        panic!("expected NeedsHuman on sub-case B, got {first2:?}");
+    };
+    let abort2 = abort2.expect("cellAbort present");
+    let lineage_id2 = abort2.lineage_id.clone();
+    assert_eq!(abort2.completed_count, 0);
+    assert!(
+        !abort2.possibly_landed_call_ids.is_empty(),
+        "timed-out in-flight write callId must be preserved in possiblyLandedCallIds"
+    );
+
+    // Resume on lineage_id2 -> MUST fail closed with ErrorCode::UnknownOutcome and NEVER re-run write!
+    host2
+        .require_approval_for_terminal_list
+        .store(false, Ordering::SeqCst);
+    host2.provider_update_delay_ms.store(0, Ordering::SeqCst);
+    let resumed2 = svc2
+        .call(
+            grant2,
+            "code.run",
+            json!({ "code": script, "lineageId": lineage_id2 }),
+        )
+        .await;
+    match resumed2 {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::UnknownOutcome, "{error:?}");
+            assert_eq!(error.reason, "unknown_outcome");
+        }
+        other => panic!("expected ErrorCode::UnknownOutcome on resume, got {other:?}"),
+    }
+    assert_eq!(
+        host2.provider_update_calls.load(Ordering::SeqCst),
+        0,
+        "unknown_outcome step MUST NEVER be re-executed on resume"
+    );
+}
+
+#[tokio::test]
+async fn p1_5_durable_sqlite_journal_survives_restart_and_missing_lineage_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("code_cell_journals.sqlite");
+
+    let script = r#"
+const list = await goat.call("thread.list", { limit: 3 });
+const upd = await goat.call("provider.update", { instanceId: "claude", codeMode: "off" });
+return { count: list.threads.length, upd };
+"#;
+
+    // 1. Run cell on first host instance backed by durable SQLite journal; hits NeedsHuman on step 1.
+    let lineage_id = {
+        let journals = Arc::new(CellJournalStore::open(&db_path).expect("open sqlite journal"));
+        let host = CodeModeMockHost::with_journals(journals);
+        host.require_approval_for_update
+            .store(true, Ordering::SeqCst);
+        let svc = host.service();
+        let grant = host.grant("claude").unwrap();
+
+        let res = svc.call(grant, "code.run", json!({ "code": script })).await;
+        let SurfaceResult::NeedsHuman { cell_abort, .. } = res else {
+            panic!("expected NeedsHuman, got {res:?}");
+        };
+        let abort = cell_abort.expect("cellAbort");
+        assert_eq!(abort.completed_count, 1);
+        assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(host.provider_update_calls.load(Ordering::SeqCst), 0);
+        abort.lineage_id
+    };
+
+    // 2. Simulate full host restart: reopen CellJournalStore from the exact same SQLite file!
+    let journals_reopened =
+        Arc::new(CellJournalStore::open(&db_path).expect("reopen sqlite journal"));
+    let host2 = CodeModeMockHost::with_journals(journals_reopened);
+    let svc2 = host2.service();
+    let grant2 = host2.grant("claude").unwrap();
+
+    // Unknown / expired lineageId MUST fail closed immediately with `journal_missing`!
+    let missing = svc2
+        .call(
+            grant2.clone(),
+            "code.run",
+            json!({ "code": script, "lineageId": "lin_unknown_expired_999" }),
+        )
+        .await;
+    match missing {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.code, ErrorCode::FailedPrecondition, "{error:?}");
+            assert_eq!(error.reason, "journal_missing");
+        }
+        other => panic!("expected journal_missing error, got {other:?}"),
+    }
+    assert_eq!(host2.thread_list_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(host2.provider_update_calls.load(Ordering::SeqCst), 0);
+
+    // Resuming with the persisted lineageId replays step 0 from SQLite without calling thread.list!
+    let resumed = svc2
+        .call(
+            grant2,
+            "code.run",
+            json!({ "code": script, "lineageId": lineage_id }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = resumed else {
+        panic!("expected Ok on durable resume, got {resumed:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"]["count"], 1);
+    assert_eq!(
+        host2.thread_list_calls.load(Ordering::SeqCst),
+        0,
+        "step 0 must replay from durable SQLite without re-executing after restart"
+    );
+    assert_eq!(host2.provider_update_calls.load(Ordering::SeqCst), 1);
+}

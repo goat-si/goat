@@ -1,0 +1,87 @@
+{
+  "$defs": {
+    "CodeCellCompletedStep": {
+      "description": "One completed step recorded before a `goat_run` code cell paused for human approval.",
+      "properties": {
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "stepIndex": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stepIndex",
+        "path",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Metadata attached to `request.opened` when a `goat_run` code cell blocks on human approval.\nNever carries raw inline script; the redacted script body lives in an ephemeral host store\nkeyed by `scriptBlobId` and is purged as soon as the request resolves, cancels or expires.",
+  "properties": {
+    "blockedArgsSummary": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "blockedLine": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "blockedPath": {
+      "type": "string"
+    },
+    "blockedStep": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "cellId": {
+      "type": "string"
+    },
+    "completedSteps": {
+      "items": {
+        "$ref": "#/$defs/CodeCellCompletedStep"
+      },
+      "type": "array"
+    },
+    "lineageId": {
+      "type": "string"
+    },
+    "scriptBlobId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "cellId",
+    "lineageId",
+    "blockedStep",
+    "blockedPath"
+  ],
+  "title": "CodeCellApprovalMeta",
+  "type": "object"
+}

@@ -3225,3 +3225,63 @@ async fn a_finished_command_and_tool_carry_their_output_without_the_session_toke
     assert!(items[1].get("outputOmitted").is_none());
     finish(h).await;
 }
+
+#[tokio::test]
+async fn config_read_emits_native_code_mode_detected_for_true_and_false() {
+    for flag in [true, false] {
+        let t = basic_with_config(
+            json!({"result": {"config": {"model_reasoning_summary": "detailed", "features": {"code_mode": flag}}}}),
+            "detailed",
+        );
+        let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+        accepted(
+            h.session
+                .start_turn(
+                    input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                    &settings(RuntimeMode::ApprovalRequired),
+                )
+                .await,
+        );
+        let events = until(&mut h, is_finished).await;
+        let detected: Vec<(bool, String)> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::NativeCodeModeDetected {
+                    has_native_code_mode,
+                    source,
+                } => Some((*has_native_code_mode, source.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            detected,
+            vec![(flag, "codex_config_read".to_string())],
+            "flag={flag}, events={events:#?}"
+        );
+        finish(h).await;
+    }
+
+    // Absent features.code_mode does not emit NativeCodeModeDetected so the host static table
+    // default applies cleanly.
+    let t = basic_with_config(
+        json!({"result": {"config": {"model_reasoning_summary": "detailed"}}}),
+        "detailed",
+    );
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::NativeCodeModeDetected { .. })),
+        "unexpected NativeCodeModeDetected when features.code_mode is absent: {events:#?}"
+    );
+    finish(h).await;
+}

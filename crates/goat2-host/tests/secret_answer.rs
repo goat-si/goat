@@ -841,6 +841,7 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
                     site_origin: None,
                 }),
                 handoff: None,
+                code_cell_approval: None,
             })],
         )
         .unwrap();
@@ -1112,6 +1113,7 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
                         site_origin: None,
                     }),
                     handoff: None,
+                    code_cell_approval: None,
                 }),
             ],
         )

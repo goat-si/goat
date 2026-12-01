@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "CodeRunLimitsInput": {
+      "additionalProperties": false,
+      "description": "Lower one or more Code Mode (`goat_run`) runtime ceilings. All present values must be positive\nand at most the ceiling.",
+      "properties": {
+        "argBytes": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "callsPerCell": {
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "cellWallMs": {
+          "format": "uint32",
+          "maximum": 30000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "consoleBytes": {
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "heapBytes": {
+          "format": "uint32",
+          "maximum": 16777216,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pendingCalls": {
+          "format": "uint32",
+          "maximum": 8,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "returnBytes": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sourceBytes": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "stackBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "MCP request for Universal Code Mode (`goat_run` / `code.run`).\nRaw source code and title are redacted from Debug output.",
+  "properties": {
+    "code": {
+      "description": "JavaScript source, at most 65536 UTF-8 bytes.",
+      "maxLength": 65536,
+      "minLength": 1,
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/CodeRunLimitsInput"
+    },
+    "lineageId": {
+      "description": "Optional lineage identifier (1..=128 ASCII `[A-Za-z0-9_-]`) for deterministic replay\nacross `needs_human` approval resumptions.",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "type": "string"
+    },
+    "reset": {
+      "type": "boolean"
+    },
+    "title": {
+      "maxLength": 80,
+      "not": {
+        "pattern": "[\\r\\n\\x0B\\x0C  ]"
+      },
+      "pattern": "[^\\t\\r\\n\\x0B\\x0C    -     　﻿]",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code"
+  ],
+  "title": "CodeRunRequest",
+  "type": "object"
+}

@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock } from "@v1/surfaces";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
+import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 
 export interface ComposerDock {
   readonly active: "approval" | "question" | null;
@@ -42,6 +43,7 @@ export function useComposerDock(input: {
     setDraft: input.setDraft,
     disabled: connection !== "open",
     suspended: input.suspended === true,
+    renderCodeCellApproval: (meta) => <CodeCellApprovalContext threadId={input.threadId} meta={meta} />,
     resolve: async (body) => {
       if (!input.threadId) return "This thread has no host thread yet.";
       const r = await client.command({ type: "resolve_request", threadId: input.threadId, ...body });

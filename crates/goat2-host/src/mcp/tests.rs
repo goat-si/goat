@@ -1,5 +1,6 @@
 use super::*;
 
+mod code_mode;
 mod operation;
 mod registry_contract;
 use async_trait::async_trait;
@@ -116,6 +117,7 @@ impl McpHost for Fake {
                     target_path: path.into(),
                 },
                 next: None,
+                cell_abort: None,
             })
         } else {
             Ok(())
@@ -149,6 +151,10 @@ impl McpHost for Fake {
         _: api::ProviderSetEnabledArgs,
     ) -> SurfaceResult {
         self.routes.lock().unwrap().push("provider.set_enabled");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn provider_update(&self, _: &api::Caller, _: api::ProviderUpdateArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("provider.update");
         SurfaceResult::ok(json!({}))
     }
     async fn provider_set_default(
@@ -399,6 +405,8 @@ impl McpHost for Fake {
                 host_generation: 1,
                 screen_capable: token != "untrusted",
                 driver_kind: (token == "antigravity").then(|| "antigravity".to_owned()),
+                provider_instance_id: (token == "antigravity").then(|| "antigravity".to_owned()),
+                code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
             }),
             _ => None,
         }
@@ -500,6 +508,7 @@ impl McpHost for Fake {
                     target_path: "thread.start".into(),
                 },
                 next: None,
+                cell_abort: None,
             };
         }
         if a.task == "uncertain" {
@@ -699,6 +708,7 @@ impl McpHost for Fake {
                 path: "handoff.create".into(),
                 args: None,
             }),
+            cell_abort: None,
         }
     }
     async fn handoff_withdraw(
@@ -1519,6 +1529,9 @@ fn registry_examples_decode() {
                 "provider.set_enabled" => {
                     serde_json::from_value::<api::ProviderSetEnabledArgs>(a).map(|_| ())
                 }
+                "provider.update" => {
+                    serde_json::from_value::<api::ProviderUpdateArgs>(a).map(|_| ())
+                }
                 "provider.set_default" => {
                     serde_json::from_value::<api::ProviderSetDefaultArgs>(a).map(|_| ())
                 }
@@ -1536,6 +1549,9 @@ fn registry_examples_decode() {
                 "request.ask" => serde_json::from_value::<api::RequestAskArgs>(a).map(|_| ()),
                 "screen.run" => {
                     serde_json::from_value::<goat2_contracts::ScreenRunRequest>(a).map(|_| ())
+                }
+                "code.run" => {
+                    serde_json::from_value::<goat2_contracts::CodeRunRequest>(a).map(|_| ())
                 }
                 "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
                     .map(|a| assert_eq!(a.check(), Ok(()))),
@@ -1732,6 +1748,11 @@ fn registry_schema_fields_match_structs() {
             "environment.settings_read" => fields::<api::EnvironmentSettingsReadArgs>(e),
             "environment.settings_update" => fields::<api::EnvironmentSettingsUpdateArgs>(e),
             "provider.set_enabled" => fields::<api::ProviderSetEnabledArgs>(e),
+            "provider.update" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["enabled"] = json!(true);
+                fields::<api::ProviderUpdateArgs>(&full);
+            }
             "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
             "provider.check" => fields::<api::ProviderCheckArgs>(e),
             "machine.status" => fields::<api::MachineStatusArgs>(e),
@@ -1794,6 +1815,10 @@ fn registry_schema_fields_match_structs() {
                 e["inputSchema"],
                 goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>()
             ),
+            "code.run" => assert_eq!(
+                e["inputSchema"],
+                goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>()
+            ),
             // The meta tools have no dedicated serde input structs.
             "surface.describe" | "surface.call" => (),
             path => panic!("no schema comparison for {path}"),
@@ -1840,6 +1865,13 @@ async fn every_canonical_example_reaches_a_handler() {
                 "screen.run" => {
                     assert_eq!(
                         result["error"]["reason"], "screen_runtime_not_ready",
+                        "{path}: {result}"
+                    );
+                    assert_eq!(&recorded[before..], &[] as &[&str]);
+                }
+                "code.run" => {
+                    assert_eq!(
+                        result["error"]["reason"], "code_mode_disabled",
                         "{path}: {result}"
                     );
                     assert_eq!(&recorded[before..], &[] as &[&str]);
@@ -1920,6 +1952,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "environment.settings_read"
                 | "environment.settings_update"
                 | "provider.set_enabled"
+                | "provider.update"
                 | "provider.set_default"
                 | "provider.check"
                 | "machine.status"

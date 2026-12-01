@@ -71,6 +71,7 @@ fn request(kind: RequestKind) -> RequestOpened {
         expires_at: None,
         secret: None,
         handoff: None,
+        code_cell_approval: None,
     }
 }
 

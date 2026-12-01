@@ -34,7 +34,8 @@ import { ShieldIcon } from "../../../components/solar/index.tsx";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody, type Goat2OpenRequest, type Goat2Resolve } from "./requests.ts";
+import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody, SINGLE_CALL_APPROVAL_DECISIONS, type Goat2OpenRequest, type Goat2Resolve } from "./requests.ts";
+import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
 import type { TurnItem } from "../../../../host/wire.ts";
 
 export type Goat2ResolveRequest = { readonly requestId: string } & (
@@ -56,6 +57,8 @@ export interface V1RequestDockInput {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
+  readonly renderCodeCellApproval?: (meta: CodeCellApprovalMeta) => ReactNode;
 }
 
 export interface V1RequestDock {
@@ -154,7 +157,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     setDrafts(apply);
   };
   const onRespondToApproval = async (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
-    if (!KNOWN_APPROVAL_DECISIONS.has(decision)) return; // never send a decision this client does not know
+    const allowedDecisions = dock.codeCellApprovals.has(requestId)
+      ? SINGLE_CALL_APPROVAL_DECISIONS
+      : KNOWN_APPROVAL_DECISIONS;
+    if (!allowedDecisions.has(decision)) return; // never send a decision this client does not allow
     await send({ requestId, outcome: decision });
   };
   const onToggleOption = (questionId: string, optionValue: string) => {
@@ -198,6 +204,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
 
   const disabled = input.disabled === true;
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
+  const activeCodeCellMeta = approval ? (dock.codeCellApprovals.get(approval.requestId) ?? null) : null;
   const drawer = approval ? (
     <ComposerBanner.Attachment>
       <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="warning" density="spacious">
@@ -219,6 +226,11 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
             />
           </ComposerBanner.Actions>
         </ComposerBanner.Row>
+        {activeCodeCellMeta && input.renderCodeCellApproval ? (
+          <div data-code-cell-approval-drawer="" style={{ paddingInline: 12, paddingBottom: 10 }}>
+            {input.renderCodeCellApproval(activeCodeCellMeta)}
+          </div>
+        ) : null}
       </ComposerBanner.Root>
     </ComposerBanner.Attachment>
   ) : userInput && threadRef ? (

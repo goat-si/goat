@@ -729,6 +729,42 @@ pub struct ItemCompleted {
     pub blob: Option<BlobRef>,
 }
 
+/// One completed step recorded before a `goat_run` code cell paused for human approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeCellCompletedStep {
+    pub step_index: u32,
+    pub path: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub key: Option<String>,
+}
+
+/// Metadata attached to `request.opened` when a `goat_run` code cell blocks on human approval.
+/// Never carries raw inline script; the redacted script body lives in an ephemeral host store
+/// keyed by `scriptBlobId` and is purged as soon as the request resolves, cancels or expires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeCellApprovalMeta {
+    pub cell_id: String,
+    pub lineage_id: String,
+    pub blocked_step: u32,
+    pub blocked_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blocked_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blocked_args_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<CodeCellCompletedStep>>")]
+    pub completed_steps: Vec<CodeCellCompletedStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub script_blob_id: Option<String>,
+}
+
 /// `request.opened`: a person is needed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -814,6 +850,16 @@ pub struct RequestOpened {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub handoff: Option<crate::RequestHandoff>,
+    /// Code Mode (`goat_run`) approval metadata when a cell paused on a human approval gate.
+    /// Never carries raw inline script; absent on other requests; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::CodeCellApprovalMeta")]
+    pub code_cell_approval: Option<CodeCellApprovalMeta>,
 }
 
 /// One choice of a `decision` request.

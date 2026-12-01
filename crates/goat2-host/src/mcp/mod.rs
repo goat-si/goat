@@ -26,6 +26,8 @@ use std::{
 use tokio::sync::{Mutex, watch};
 
 mod catalog;
+pub mod code_mode;
+pub(crate) mod code_run;
 pub(crate) mod host_status;
 pub mod remote_dispatch;
 pub(crate) mod workspace_path;
@@ -40,6 +42,19 @@ fn registry() -> &'static Vec<Value> {
         // The contracts generator is the single owner of the public request schema.
         screen["inputSchema"] =
             goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>();
+        let code = entries
+            .iter_mut()
+            .find(|e| e["path"] == "code.run")
+            .expect("registry has code.run");
+        code["inputSchema"] =
+            goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>();
+        for e in &mut entries {
+            if e["effect"].as_str().is_some_and(|eff| eff != "read")
+                && e["capability"].as_str().is_some_and(|cap| cap != "none")
+            {
+                e["requiresApproval"] = json!(true);
+            }
+        }
         entries
     })
 }
@@ -65,7 +80,7 @@ fn described(e: &Value, detail: &str, path: bool) -> Value {
     }
     let mut result = json!({"path":e["path"], "name":e["name"], "summary":e["summary"]});
     if detail != "names" {
-        for key in ["effect", "requires", "description"] {
+        for key in ["effect", "requires", "description", "requiresApproval"] {
             if let Some(value) = e.get(key) {
                 result[key] = value.clone();
             }
@@ -84,17 +99,21 @@ fn described(e: &Value, detail: &str, path: bool) -> Value {
 fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
-fn nearest(name: &str, screen_capable: bool) -> Vec<&'static str> {
+fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool) -> bool {
+    let p = e["path"].as_str().unwrap_or("");
+    (screen_capable || p != "screen.run") && (code_mode_exposed || p != "code.run")
+}
+fn nearest(name: &str, screen_capable: bool, code_mode_exposed: bool) -> Vec<&'static str> {
     let first = name.split(['.', '_']).next().unwrap_or("");
     registry()
         .iter()
+        .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
         .filter_map(|e| e["path"].as_str())
-        .filter(|p| screen_capable || *p != "screen.run")
         .filter(|p| !first.is_empty() && p.contains(first))
         .take(3)
         .collect()
 }
-fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
+fn describe(args: &Value, screen_capable: bool, code_mode_exposed: bool) -> SurfaceResult {
     let entries = registry();
     let detail = args
         .get("detail")
@@ -108,12 +127,16 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
         let mut missing = Vec::new();
         for p in paths {
             if let Some(s) = p.as_str() {
-                if let Some(e) = entry(s).filter(|e| screen_capable || e["path"] != "screen.run") {
+                if let Some(e) =
+                    entry(s).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
+                {
                     if !found.iter().any(|found: &Value| found["path"] == e["path"]) {
                         found.push(described(e, detail, true));
                     }
                 } else {
-                    missing.push(json!({"path":s,"nearest":nearest(s, screen_capable)}));
+                    missing.push(
+                        json!({"path":s,"nearest":nearest(s, screen_capable, code_mode_exposed)}),
+                    );
                 }
             }
         }
@@ -126,7 +149,7 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
         let words: Vec<_> = q.split_whitespace().map(str::to_lowercase).collect();
         let mut matches = Vec::new();
         for e in entries {
-            if !screen_capable && e["path"] == "screen.run" {
+            if !visible_in_describe(e, screen_capable, code_mode_exposed) {
                 continue;
             }
             if let Some(resource) = args.get("path").and_then(Value::as_str)
@@ -235,13 +258,15 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
         return SurfaceResult::ok(result);
     }
     if let Some(path) = args.get("path").and_then(Value::as_str) {
-        if let Some(e) = entry(path).filter(|e| screen_capable || e["path"] != "screen.run") {
+        if let Some(e) =
+            entry(path).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
+        {
             return SurfaceResult::ok(json!({"depth":"path","entry":described(e, detail, true)}));
         }
         let selected: Vec<_> = entries
             .iter()
             .filter(|e| {
-                if !screen_capable && e["path"] == "screen.run" {
+                if !visible_in_describe(e, screen_capable, code_mode_exposed) {
                     return false;
                 }
                 e["path"]
@@ -267,7 +292,7 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
     }
     let mut resources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in entries {
-        if !screen_capable && e["path"] == "screen.run" {
+        if !visible_in_describe(e, screen_capable, code_mode_exposed) {
             continue;
         }
         if let Some((r, v)) = e["path"].as_str().and_then(|s| s.split_once('.')) {
@@ -552,6 +577,7 @@ async fn dispatch(
     service: &Service,
     caller: &api::Caller,
     screen_capable: bool,
+    code_mode_exposed: bool,
     path: &str,
     args: Value,
     e: &Value,
@@ -837,7 +863,7 @@ async fn dispatch(
             )
             .await
         }
-        "surface.describe" => describe(&args, screen_capable),
+        "surface.describe" => describe(&args, screen_capable, code_mode_exposed),
         "html.render" => {
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
                 .await
@@ -887,6 +913,10 @@ async fn dispatch(
             host.provider_set_enabled(caller, decode!(args, e, api::ProviderSetEnabledArgs))
                 .await
         }
+        "provider.update" => {
+            host.provider_update(caller, decode!(args, e, api::ProviderUpdateArgs))
+                .await
+        }
         "provider.set_default" => {
             host.provider_set_default(caller, decode!(args, e, api::ProviderSetDefaultArgs))
                 .await
@@ -929,10 +959,12 @@ impl Service {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,
         caller: api::Caller,
         screen_capable: bool,
+        code_mode_exposed: bool,
         path: &str,
         args: Value,
         e: &'static Value,
@@ -959,12 +991,30 @@ impl Service {
             return self
                 .operations
                 .start(kind, &principal, self.host.clone(), settled, async move {
-                    dispatch(&svc, &caller, screen_capable, &path, args, e).await
+                    dispatch(
+                        &svc,
+                        &caller,
+                        screen_capable,
+                        code_mode_exposed,
+                        &path,
+                        args,
+                        e,
+                    )
+                    .await
                 })
                 .await;
         }
         (
-            dispatch(self, &caller, screen_capable, path, args, e).await,
+            dispatch(
+                self,
+                &caller,
+                screen_capable,
+                code_mode_exposed,
+                path,
+                args,
+                e,
+            )
+            .await,
             None,
         )
     }
@@ -1001,6 +1051,9 @@ impl Service {
             "screen.run" => {
                 serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args.clone())
                     .map(|_| ())
+            }
+            "code.run" => {
+                serde_json::from_value::<goat2_contracts::CodeRunRequest>(args.clone()).map(|_| ())
             }
             "thread.start" => {
                 serde_json::from_value::<api::ThreadStartMcpInput>(args.clone()).map(|_| ())
@@ -1164,6 +1217,9 @@ impl Service {
             "provider.set_enabled" => {
                 serde_json::from_value::<api::ProviderSetEnabledArgs>(args.clone()).map(|_| ())
             }
+            "provider.update" => {
+                serde_json::from_value::<api::ProviderUpdateArgs>(args.clone()).map(|_| ())
+            }
             "provider.set_default" => {
                 serde_json::from_value::<api::ProviderSetDefaultArgs>(args.clone()).map(|_| ())
             }
@@ -1187,6 +1243,8 @@ impl Service {
         if let Err(err) = valid {
             let message = if path == "screen.run" {
                 "invalid screen run arguments".into()
+            } else if path == "code.run" {
+                "invalid code run arguments".into()
             } else {
                 err.to_string()
             };
@@ -1490,6 +1548,22 @@ impl Service {
                     return invalid(e, "invalid instanceId".into());
                 }
             }
+            "provider.update" => {
+                let decoded: api::ProviderUpdateArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                    return invalid(e, "invalid instanceId".into());
+                }
+                if decoded.enabled.is_none() && decoded.code_mode.is_none() {
+                    return invalid(
+                        e,
+                        "at least one of enabled or codeMode must be provided".into(),
+                    );
+                }
+            }
             "provider.set_default" => {
                 let decoded: api::ProviderSetDefaultArgs =
                     serde_json::from_value(args.clone()).expect("decoded");
@@ -1578,8 +1652,35 @@ impl Service {
             Ok(c) => c,
             Err(err) => return err.into(),
         };
+        if path == "code.run" {
+            if let Some(reason) = self.host.sandbox_gate_reason() {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "code_mode_unavailable",
+                    format!("Code Mode (goat_run) is unavailable: {reason}"),
+                    false,
+                );
+            }
+            let exposed = self.host.resolve_code_mode_exposed(&grant).await;
+            if !exposed {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "code_mode_disabled",
+                    "Code Mode (goat_run) is not enabled for this provider session.",
+                    false,
+                );
+            }
+            let request: goat2_contracts::CodeRunRequest =
+                serde_json::from_value(args).expect("decoded");
+            return code_run::execute_code_run(self, grant, &caller, request).await;
+        }
         // Bound to the engine when its process started; never taken from the caller's arguments.
         let screen_capable = grant.screen_capable;
+        let code_mode_exposed = if path == "surface.describe" {
+            self.host.resolve_code_mode_exposed(&grant).await
+        } else {
+            false
+        };
         if path == "workspace.write" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_workspace_write(&caller, &decoded).await {
@@ -1607,6 +1708,7 @@ impl Service {
             path,
             "environment.settings_update"
                 | "provider.set_enabled"
+                | "provider.update"
                 | "provider.set_default"
                 | "provider.check"
                 | "machine.connect"
@@ -1945,7 +2047,8 @@ impl Service {
             drop(map);
             let svc = self.clone();
             let path = path.to_owned();
-            tokio::spawn(async move {
+            let active_code_cell = code_run::current_active_code_cell();
+            let run_keyed = async move {
                 // An earlier start may have kept this key's outcome.
                 // One store for the whole call: the reservation and the settlement.
                 let keys = svc.keys();
@@ -1980,6 +2083,7 @@ impl Service {
                     .execute(
                         caller,
                         screen_capable,
+                        code_mode_exposed,
                         &path,
                         args,
                         e,
@@ -2088,7 +2192,12 @@ impl Service {
                 if tx.borrow().is_none() {
                     tx.send_replace(Some(result));
                 }
-            });
+            };
+            if let Some(ctx) = active_code_cell {
+                tokio::spawn(code_run::ACTIVE_CODE_CELL_CALL.scope(ctx, run_keyed));
+            } else {
+                tokio::spawn(run_keyed);
+            }
             loop {
                 if let Some(result) = rx.borrow().clone() {
                     return result;
@@ -2103,9 +2212,17 @@ impl Service {
                 }
             }
         }
-        self.execute(caller, screen_capable, path, args, e, None)
-            .await
-            .0
+        self.execute(
+            caller,
+            screen_capable,
+            code_mode_exposed,
+            path,
+            args,
+            e,
+            None,
+        )
+        .await
+        .0
     }
 }
 fn listed_tools(entries: &[Value]) -> Vec<Tool> {
@@ -2179,16 +2296,38 @@ impl ServerHandler for Service {
             info
         }
     }
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, ErrorData> {
+        if let Some(grant) = ctx
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.extensions.get::<McpGrant>())
+        {
+            let (client_name, has_native) = code_mode::detect_mcp_init_native_code_mode(&request);
+            self.host
+                .record_mcp_initialize(grant, client_name.as_deref(), has_native);
+        }
+        ctx.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
+    }
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let screen_capable = ctx
+        let grant = ctx
             .extensions
             .get::<axum::http::request::Parts>()
             .and_then(|p| p.extensions.get::<McpGrant>())
-            .is_some_and(|g| g.screen_capable);
+            .cloned();
+        let screen_capable = grant.as_ref().is_some_and(|g| g.screen_capable);
+        let code_mode_exposed = match grant.as_ref() {
+            Some(g) => self.host.resolve_code_mode_exposed(g).await,
+            None => false,
+        };
         let mut tools = listed_tools(registry());
         // goat_screen_run is listed after the core pair, only for engines that may run cells.
         if screen_capable {
@@ -2196,6 +2335,21 @@ impl ServerHandler for Service {
                 registry()
                     .iter()
                     .filter(|e| e["listing"] == "screen")
+                    .map(|e| {
+                        Tool::new(
+                            e["name"].as_str().unwrap_or("").to_owned(),
+                            e["description"].as_str().unwrap_or("").to_owned(),
+                            e["inputSchema"].as_object().cloned().unwrap_or_default(),
+                        )
+                    }),
+            );
+        }
+        // goat_run is listed only when the 2-layer capability probe exposes Code Mode.
+        if code_mode_exposed {
+            tools.extend(
+                registry()
+                    .iter()
+                    .filter(|e| e["listing"] == "code_mode")
                     .map(|e| {
                         Tool::new(
                             e["name"].as_str().unwrap_or("").to_owned(),
@@ -2222,8 +2376,12 @@ impl ServerHandler for Service {
         let args = Value::Object(req.arguments.unwrap_or_default());
         let result = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
             Some("screen.run") => self.call(grant, "screen.run", args).await,
+            Some("code.run") => self.call(grant, "code.run", args).await,
             Some("surface.describe") => match self.host.caller(&grant).await {
-                Ok(_) => describe(&args, grant.screen_capable),
+                Ok(_) => {
+                    let code_mode_exposed = self.host.resolve_code_mode_exposed(&grant).await;
+                    describe(&args, grant.screen_capable, code_mode_exposed)
+                }
                 Err(e) => e.into(),
             },
             Some("surface.call") => {
@@ -2297,6 +2455,69 @@ fn utf8_prefix(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+fn compact_cell_abort(raw: &Value, args_summary_cap: usize) -> Option<Value> {
+    let obj = raw.as_object()?;
+    let mut out = serde_json::Map::new();
+    for key in ["journalId", "lineageId", "completedCount"] {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    if let Some(keys) = obj.get("recentKeys").and_then(Value::as_array) {
+        let tail: Vec<Value> = if keys.len() > crate::screen::journal::MAX_RECENT_KEYS {
+            keys[keys.len() - crate::screen::journal::MAX_RECENT_KEYS..].to_vec()
+        } else {
+            keys.clone()
+        };
+        if !tail.is_empty() {
+            out.insert("recentKeys".to_owned(), Value::Array(tail));
+        }
+    }
+    if let Some(ids) = obj.get("possiblyLandedCallIds").and_then(Value::as_array)
+        && !ids.is_empty()
+    {
+        out.insert(
+            "possiblyLandedCallIds".to_owned(),
+            Value::Array(ids.clone()),
+        );
+    }
+    if let Some(blocked) = obj.get("blockedCall").and_then(Value::as_object) {
+        let mut b = serde_json::Map::new();
+        for key in ["stepIndex", "path", "line"] {
+            if let Some(v) = blocked.get(key) {
+                b.insert(key.to_owned(), v.clone());
+            }
+        }
+        if let Some(summary) = blocked.get("argsSummary").and_then(Value::as_str)
+            && args_summary_cap > 0
+        {
+            b.insert(
+                "argsSummary".to_owned(),
+                Value::String(utf8_prefix(summary, args_summary_cap).to_owned()),
+            );
+        }
+        out.insert("blockedCall".to_owned(), Value::Object(b));
+    }
+    Some(Value::Object(out))
+}
+
+fn compact_handoff(raw: &Value, title_cap: usize) -> Option<Value> {
+    let obj = raw.as_object()?;
+    let mut out = serde_json::Map::new();
+    for key in ["handoffId", "kind", "state", "expiresAt", "targetPath"] {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    if let Some(title) = obj.get("title").and_then(Value::as_str) {
+        out.insert(
+            "title".to_owned(),
+            Value::String(utf8_prefix(title, title_cap).to_owned()),
+        );
+    }
+    Some(Value::Object(out))
+}
+
 fn build_truncated_envelope(
     value: &Value,
     original_bytes: usize,
@@ -2329,6 +2550,20 @@ fn build_truncated_envelope(
         }
         out["error"] = Value::Object(preserved);
     }
+    if status == "needs_human" {
+        if let Some(handoff) = value.get("handoff").and_then(|h| compact_handoff(h, 512)) {
+            out["handoff"] = handoff;
+        }
+        if let Some(next) = value.get("next") {
+            out["next"] = next.clone();
+        }
+        if let Some(abort) = value
+            .get("cellAbort")
+            .and_then(|a| compact_cell_abort(a, crate::screen::journal::MAX_ARGS_SUMMARY_BYTES))
+        {
+            out["cellAbort"] = abort;
+        }
+    }
     out
 }
 
@@ -2343,21 +2578,47 @@ fn truncate_value_to_cap(value: &Value, serialized: &str, max_bytes: usize) -> V
         }
         if preview_limit == 0 {
             let status = value.get("status").and_then(Value::as_str).unwrap_or("ok");
-            let minimal = json!({
+            let mut minimal = json!({
                 "status": status,
                 "truncated": true,
                 "originalBytes": original_bytes,
                 "maxBytes": max_bytes,
                 "hint": TRUNCATED_HINT,
             });
+            if status == "needs_human" {
+                if let Some(handoff) = value.get("handoff").and_then(|h| compact_handoff(h, 256)) {
+                    minimal["handoff"] = handoff;
+                }
+                if let Some(next) = value.get("next") {
+                    minimal["next"] = next.clone();
+                }
+                if let Some(abort) = value
+                    .get("cellAbort")
+                    .and_then(|a| compact_cell_abort(a, 128))
+                {
+                    minimal["cellAbort"] = abort;
+                }
+            }
             if minimal.to_string().len() <= max_bytes {
                 return minimal;
             }
-            return json!({
+            let mut bare = json!({
                 "status": status,
                 "truncated": true,
                 "originalBytes": original_bytes,
             });
+            if status == "needs_human" {
+                if let Some(handoff) = value.get("handoff").and_then(|h| compact_handoff(h, 128)) {
+                    bare["handoff"] = handoff;
+                }
+                if let Some(abort) = value
+                    .get("cellAbort")
+                    .and_then(|a| compact_cell_abort(a, 0))
+                {
+                    bare["cellAbort"] = abort;
+                }
+            }
+            return bare;
         }
         preview_limit /= 2;
     }

@@ -850,6 +850,8 @@ impl Host {
                     reset: args.reset.unwrap_or(false),
                     limits,
                     wall_ms: u64::from(wall),
+                    mode: crate::screen::goat_port::CellMode::Screen,
+                    code_ctx: None,
                 },
             )
             .await;
@@ -1033,6 +1035,7 @@ impl Host {
                         path: "screen.run".to_owned(),
                         args: None,
                     }),
+                    cell_abort: None,
                 };
             }
             value["permissionRequestId"] = json!(request.to_string());
@@ -3901,6 +3904,7 @@ impl McpHost for Host {
                 target_path: "request.ask".to_owned(),
             },
             next: None,
+            cell_abort: None,
         };
         let expires_at = match args.expires_at.as_deref().map(crate::bot::asks::expiry) {
             Some(Err(message)) => {
@@ -3988,6 +3992,7 @@ impl McpHost for Host {
             expires_at,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         };
         events.push(LogEvent::RequestOpened(opened.clone()));
         if let Err(e) = self.append(&caller.thread_id, events) {
@@ -4380,6 +4385,7 @@ impl McpHost for Host {
                     path: "handoff.create".to_owned(),
                     args: None,
                 }),
+                cell_abort: None,
             };
 
         let mut owns_card = false;
@@ -4510,6 +4516,7 @@ impl McpHost for Host {
                     expires_at: Some(expires_at),
                     secret: Some(expected_secret),
                     handoff: None,
+                    code_cell_approval: None,
                 };
                 if let Err(e) = self.append(
                     &caller.thread_id,
@@ -4805,6 +4812,148 @@ impl McpHost for Host {
         args: crate::api::ProviderSetEnabledArgs,
     ) -> SurfaceResult {
         crate::control::provider::set_enabled(self, caller, args).await
+    }
+
+    async fn provider_update(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProviderUpdateArgs,
+    ) -> SurfaceResult {
+        crate::control::provider::update(self, caller, args).await
+    }
+
+    async fn resolve_code_mode_exposed(&self, grant: &McpGrant) -> bool {
+        let gate_reason = self.inner.sandbox_probe.gate_reason();
+        self.inner
+            .code_mode_probes
+            .resolve_exposed_with_sandbox(
+                grant,
+                crate::mcp::code_mode::DEFAULT_PROBE_WAIT,
+                gate_reason.as_deref(),
+            )
+            .await
+    }
+
+    fn sandbox_gate_reason(&self) -> Option<String> {
+        self.inner.sandbox_probe.gate_reason()
+    }
+
+    fn is_code_mode_disabled_live(&self, grant: &McpGrant) -> bool {
+        if grant.code_mode_setting == goat2_contracts::ProviderCodeMode::Off {
+            return true;
+        }
+        grant
+            .provider_instance_id
+            .as_deref()
+            .and_then(|id| self.inner.providers.instance(id))
+            .is_some_and(|inst| {
+                crate::providers::settings::code_mode_of(&inst.config)
+                    == goat2_contracts::ProviderCodeMode::Off
+            })
+    }
+
+    fn provider_version(&self, grant: &McpGrant) -> Option<String> {
+        grant
+            .provider_instance_id
+            .as_deref()
+            .and_then(|id| self.inner.providers.probe_version(id))
+    }
+
+    fn record_mcp_initialize(
+        &self,
+        grant: &McpGrant,
+        client_name: Option<&str>,
+        has_native_code_mode: bool,
+    ) {
+        self.inner.code_mode_probes.record_mcp_initialize(
+            &grant.thread_id,
+            grant.process_generation,
+            client_name,
+            has_native_code_mode,
+        );
+    }
+
+    fn screen_supervisor(&self) -> Option<std::sync::Arc<crate::screen::supervisor::Supervisor>> {
+        Some(self.inner.screen.clone())
+    }
+
+    fn cell_journals(&self) -> Option<std::sync::Arc<crate::screen::journal::CellJournalStore>> {
+        Some(self.inner.cell_journals.clone())
+    }
+
+    fn ephemeral_scripts(
+        &self,
+    ) -> Option<std::sync::Arc<crate::screen::journal::EphemeralScriptStore>> {
+        Some(self.inner.ephemeral_scripts.clone())
+    }
+
+    fn turn_code_task_count(
+        &self,
+        caller: &Caller,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicU32> {
+        self.inner
+            .turn_code_task_counts
+            .lock()
+            .expect("turn_code_task_counts")
+            .entry(caller.thread_id.clone())
+            .or_insert_with(|| std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)))
+            .clone()
+    }
+
+    fn redact_text(&self, text: &str) -> String {
+        let without_live = self.inner.approval_values.redact(text);
+        crate::secrets::redact::redact_text(&without_live)
+    }
+
+    async fn record_code_cell_item(
+        &self,
+        caller: &Caller,
+        cell_id: &str,
+        status: goat2_contracts::ScreenRunStatus,
+        action: goat2_contracts::ScreenCellActionKind,
+        started_at: String,
+        duration_ms: u64,
+    ) {
+        let Ok(_guard) = self.fence(caller).await else {
+            return;
+        };
+        let screen_turn_id = self
+            .runtime_of(&caller.thread_id)
+            .and_then(|rt| rt.screen_turn_id);
+        let completed_at = crate::util::now_rfc3339();
+        let item = goat2_contracts::TurnItem {
+            id: ItemId::from(cell_id),
+            thread_id: caller.thread_id.clone(),
+            run_id: Some(caller.run_id.clone()),
+            provider_thread_id: None,
+            provider_turn_id: screen_turn_id,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: goat2_contracts::TurnItemStatus::Completed,
+            title: None,
+            started_at: Some(started_at),
+            completed_at: Some(completed_at.clone()),
+            updated_at: completed_at,
+            body: goat2_contracts::TurnItemBody::ScreenCell {
+                cell_status: status,
+                action,
+                engine: None,
+                duration_ms,
+                images: Vec::new(),
+            },
+        };
+        let _ = self.append(
+            &caller.thread_id,
+            vec![LogEvent::ItemCompleted(Box::new(
+                goat2_contracts::ItemCompleted {
+                    run_id: caller.run_id.clone(),
+                    item,
+                    engine_locator: None,
+                    blob: None,
+                },
+            ))],
+        );
     }
 
     async fn provider_set_default(
@@ -5211,7 +5360,7 @@ mod handoff_tests {
         };
         let request = crate::cua::desk::permission_request_id(&thread, &caller.run_id);
         let pending = run("return await screen.list_apps()").await;
-        let SurfaceResult::NeedsHuman { handoff, next } = &pending else {
+        let SurfaceResult::NeedsHuman { handoff, next, .. } = &pending else {
             panic!("{pending:?}")
         };
         assert_eq!(handoff.handoff_id, request.to_string());
@@ -5292,6 +5441,7 @@ mod handoff_tests {
                 expires_at: None,
                 secret: None,
                 handoff: None,
+                code_cell_approval: None,
             })
         };
         host.append(
@@ -5787,7 +5937,7 @@ mod handoff_tests {
             )
             .await;
         let handoff_id = match created {
-            SurfaceResult::NeedsHuman { handoff, next } => {
+            SurfaceResult::NeedsHuman { handoff, next, .. } => {
                 assert_eq!(handoff.kind, "secret");
                 assert_eq!(handoff.title, "GitHub sign-in");
                 assert_eq!(handoff.state, "open");
@@ -6156,6 +6306,7 @@ mod handoff_tests {
                 title: HandoffTitle::parse("Finish a step in Sign in").unwrap(),
                 location: HandoffLocation::parse("The agent's browser tab").unwrap(),
             }),
+            code_cell_approval: None,
         };
         host.append(&thread_id, vec![LogEvent::RequestOpened(browser_handoff)])
             .unwrap();

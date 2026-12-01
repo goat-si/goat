@@ -282,6 +282,7 @@ fn standing_or_open(
     thread: &ThreadId,
     run: &RunId,
     policy: &GatePolicy,
+    active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
 ) -> Result<Standing, ()> {
     let lines = host.inner.store.read_after(thread, 0).map_err(|_| ())?;
     let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
@@ -289,11 +290,16 @@ fn standing_or_open(
     let Standing::Ask(id) = standing else {
         return Ok(standing);
     };
-    let offer_session = policy.allow_session && person_runs(events.iter().copied()).contains(run);
+    let code_cell_approval =
+        active_code_cell.map(|ctx| host.code_cell_approval_for_request(thread, &id, ctx));
+    // Inside a goat_run code cell, approval is strictly 1-call only (never AcceptForSession).
+    let offer_session = code_cell_approval.is_none()
+        && policy.allow_session
+        && person_runs(events.iter().copied()).contains(run);
     let choices = if offer_session {
         "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
-    } else if !policy.allow_session {
-        "Approve: this exact action for this run only. Decline: not in this run."
+    } else if !policy.allow_session || code_cell_approval.is_some() {
+        "Approve: this exact single call only. Decline: not in this run."
     } else {
         "No person started this run, so an approval counts for this run only. Decline: not in this run."
     };
@@ -354,6 +360,7 @@ fn standing_or_open(
         expires_at: None,
         secret: None,
         handoff: None,
+        code_cell_approval,
     };
     host.append(thread, vec![LogEvent::RequestOpened(opened)])
         .map_err(|e| {
@@ -372,7 +379,18 @@ pub(crate) async fn fence_and_authorize_write(
     path: &str,
     target: Option<&str>,
 ) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
-    let policy = GatePolicy::for_call(path, target)?;
+    // Capture task-local Code Mode call context BEFORE spawning blocking work so concurrent outer
+    // calls on the same thread never inherit it, and scope approvals strictly to this single call
+    // `(lineage_id, step_index, fingerprint)` with `allow_session = false`.
+    let active_code_cell = crate::mcp::code_run::current_active_code_cell();
+    let mut policy = GatePolicy::for_call(path, target)?;
+    if let Some(ref ctx) = active_code_cell {
+        policy.scope = format!(
+            "{}:codecell:{}:{}:{}",
+            policy.scope, ctx.lineage_id, ctx.step_index, ctx.fingerprint
+        );
+        policy.allow_session = false;
+    }
     let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     let runtime_mode = check_preconditions(host, caller)?;
     if policy.full_access_bypass && matches!(runtime_mode, RuntimeMode::FullAccess) {
@@ -383,8 +401,15 @@ pub(crate) async fn fence_and_authorize_write(
     let thread = caller.thread_id.clone();
     let run = caller.run_id.clone();
     let policy_for_task = policy.clone();
+    let active_for_task = active_code_cell.clone();
     let (fenced, standing) = tokio::task::spawn_blocking(move || {
-        let standing = standing_or_open(&cloned_host, &thread, &run, &policy_for_task);
+        let standing = standing_or_open(
+            &cloned_host,
+            &thread,
+            &run,
+            &policy_for_task,
+            active_for_task.as_ref(),
+        );
         (fenced, standing)
     })
     .await
@@ -448,6 +473,7 @@ fn needs_human(id: &RequestId, path: &str, title: &str) -> SurfaceResult {
             path: path.to_owned(),
             args: None,
         }),
+        cell_abort: None,
     }
 }
 

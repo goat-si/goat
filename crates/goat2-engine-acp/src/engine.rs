@@ -4052,6 +4052,19 @@ impl AcpEngineFactory {
         if let Some(message) = flavor.initialize_refusal(&init) {
             return Err(EngineError::StartFailed(message));
         }
+        // Layer-1 capability probe (`D-2026-12-01-R` §9.5 #4): always emit after `initialize`
+        // so the host's 2-second probe waiter resolves immediately even when the flag is absent.
+        let (has_native_code_mode, source) = match init.native_code_mode {
+            Some(flag) => (flag, "acp_initialize_meta"),
+            None => (false, "acp_initialize_absent"),
+        };
+        emit(
+            shared,
+            EngineEvent::NativeCodeModeDetected {
+                has_native_code_mode,
+                source: source.into(),
+            },
+        );
         if let Some(run) = &self.sign_in {
             self.sign_in_step(shared, &init, run).await?;
         }

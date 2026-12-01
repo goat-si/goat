@@ -11,7 +11,7 @@
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
 // dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat/contracts";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type CodeCellApprovalMeta } from "@goat2/contracts-rs";
 import type { ThreadPendingApproval, ThreadPendingUserInput, ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
 import type { RequestOpened, TurnItem } from "../../../../host/wire.ts";
 
@@ -22,6 +22,8 @@ export interface Goat2DockRequests {
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
   /** Bot decisions: request id -> the option ids offered (each option's v1 value is its id). */
   readonly decisionOptionIds: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** Code Mode (`goat_run`) approval metadata: request id -> blocked call / script blob context. */
+  readonly codeCellApprovals: ReadonlyMap<string, CodeCellApprovalMeta>;
   /** GOAT 2 resend asks (answered resend / dropped). */
   readonly resendRequests: ReadonlySet<string>;
   /** Requests whose waiting item is not loaded: shown, dismissible, never answered. */
@@ -31,12 +33,22 @@ export interface Goat2DockRequests {
 export const DECISION_QUESTION_ID = "decision";
 /** Approval decisions this client can send (contracts RequestOutcomeKnown); an engine may offer newer ones. */
 export const KNOWN_APPROVAL_DECISIONS: ReadonlySet<string> = new Set(["accept", "acceptForSession", "acceptAlways", "decline", "cancel"]);
+/** Code Mode (`goat_run`) approvals allow single-call decisions only (D-2026-12-01-R §9.5 #3). */
+export const SINGLE_CALL_APPROVAL_DECISIONS: ReadonlySet<string> = new Set(["accept", "decline", "cancel"]);
+const DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "cancel", label: "Cancel" },
+  { decision: "decline", label: "Decline" },
+  { decision: "accept", label: "Approve" },
+];
 export const RESEND_QUESTION_ID = "resend";
 const RESEND_LABEL = "Resend";
 const DROP_LABEL = "Drop";
 
-function knownOptions(options: ReadonlyArray<{ readonly decision: string; readonly label: string }>): ReadonlyArray<ProviderApprovalOption> {
-  const known = options.filter((o) => KNOWN_APPROVAL_DECISIONS.has(o.decision)) as unknown as ReadonlyArray<ProviderApprovalOption>;
+function knownOptions(
+  options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
+  allowed: ReadonlySet<string> = KNOWN_APPROVAL_DECISIONS,
+): ReadonlyArray<ProviderApprovalOption> {
+  const known = options.filter((o) => allowed.has(o.decision)) as unknown as ReadonlyArray<ProviderApprovalOption>;
   return known.length > 0 ? known : [{ decision: "cancel", label: "Dismiss" }];
 }
 
@@ -52,6 +64,7 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
   const approvals: ThreadPendingApproval[] = [];
   const userInputs: ThreadPendingUserInput[] = [];
   const decisionOptionIds = new Map<string, ReadonlyMap<string, string>>();
+  const codeCellApprovals = new Map<string, CodeCellApprovalMeta>();
   const resendRequests = new Set<string>();
   const unloaded = new Set<string>();
   const notLoaded = (requestId: RuntimeRequestId, createdAt: string, header: string, summary: string) => {
@@ -71,6 +84,15 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
     if (r.kind === "approval") {
       const a = item && isKnownTurnItem(item) && item.type === "approval_request" ? item : null;
       if (!a) { notLoaded(requestId, createdAt, "Approval", r.summary); continue; }
+      const codeCellMeta = r.codeCellApproval;
+      if (codeCellMeta) {
+        codeCellApprovals.set(r.requestId, codeCellMeta);
+      }
+      const options = a.options
+        ? knownOptions(a.options, codeCellMeta ? SINGLE_CALL_APPROVAL_DECISIONS : KNOWN_APPROVAL_DECISIONS)
+        : codeCellMeta
+          ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS
+          : undefined;
       approvals.push({
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
@@ -79,7 +101,8 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
         ...(a.reason ? { reason: a.reason } : {}),
         // Only decisions this client knows are offered: a newer one is never sent. If the engine offered only newer
         // ones, the person can still dismiss (cancel), never approve something the engine did not offer.
-        ...(a.options ? { options: knownOptions(a.options) } : {}),
+        // Code Mode (`goat_run`) approvals strip session/always decisions so approval applies to 1 call only.
+        ...(options ? { options } : {}),
         responseCapability: "live",
         supportsFeedback: false,
       });
@@ -137,7 +160,7 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
       notLoaded(requestId, createdAt, "Request", r.summary);
     }
   }
-  return { approvals, userInputs, decisionOptionIds, resendRequests, unloaded };
+  return { approvals, userInputs, decisionOptionIds, codeCellApprovals, resendRequests, unloaded };
 }
 
 export type Goat2Resolve =

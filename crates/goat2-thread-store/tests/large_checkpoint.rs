@@ -33,6 +33,7 @@ fn runless_request_with_item(n: usize) -> LogEvent {
         expires_at: None,
         secret: None,
         handoff: None,
+        code_cell_approval: None,
     })
 }
 

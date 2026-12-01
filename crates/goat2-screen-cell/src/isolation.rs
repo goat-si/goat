@@ -10,6 +10,20 @@ pub fn apply() -> io::Result<()> {
     platform::apply()
 }
 
+/// Validates the Windows child environment allowlist: only `SystemRoot` (case-insensitive)
+/// may be present. Fail-closed on any unexpected variable.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn validate_windows_env_keys<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    for key in keys {
+        if !key.eq_ignore_ascii_case("SystemRoot") {
+            return Err(format!("unexpected environment variable: {key}"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
     use std::io;
@@ -275,7 +289,274 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+mod platform {
+    use std::{ffi::c_void, io, mem::size_of, ptr};
+
+    type Handle = *mut c_void;
+    type Bool = i32;
+
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_IS_APP_CONTAINER: i32 = 29;
+    const TOKEN_CAPABILITIES: i32 = 30;
+
+    const PROCESS_DYNAMIC_CODE_POLICY: i32 = 2;
+    const PROCESS_SIGNATURE_POLICY: i32 = 8;
+    const PROCESS_IMAGE_LOAD_POLICY: i32 = 10;
+    const PROCESS_CHILD_PROCESS_POLICY: i32 = 13;
+
+    const PROHIBIT_DYNAMIC_CODE: u32 = 1 << 0;
+    const NO_CHILD_PROCESS_CREATION: u32 = 1 << 0;
+    const PREFER_SYSTEM32_IMAGES: u32 = 1 << 2;
+    const MICROSOFT_SIGNED_ONLY: u32 = 1 << 0;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> Handle;
+        fn CloseHandle(h_object: Handle) -> Bool;
+        fn IsProcessInJob(process_handle: Handle, job_handle: Handle, result: *mut Bool) -> Bool;
+        fn GetProcessMitigationPolicy(
+            h_process: Handle,
+            mitigation_policy: i32,
+            lp_buffer: *mut c_void,
+            dw_length: usize,
+        ) -> Bool;
+        fn SetProcessMitigationPolicy(
+            mitigation_policy: i32,
+            lp_buffer: *const c_void,
+            dw_length: usize,
+        ) -> Bool;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(
+            process_handle: Handle,
+            desired_access: u32,
+            token_handle: *mut Handle,
+        ) -> Bool;
+        fn GetTokenInformation(
+            token_handle: Handle,
+            token_information_class: i32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> Bool;
+    }
+
+    struct OwnedHandle(Handle);
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn verify_environment() -> io::Result<()> {
+        let mut keys = Vec::new();
+        for (key, _) in std::env::vars_os() {
+            let Some(name) = key.to_str() else {
+                return Err(io::Error::other(
+                    "environment: unexpected non-UTF-8 environment variable",
+                ));
+            };
+            keys.push(name.to_owned());
+        }
+        super::validate_windows_env_keys(keys.iter().map(String::as_str))
+            .map_err(|err| io::Error::other(format!("environment: {err}")))
+    }
+
+    fn verify_token(process: Handle) -> io::Result<()> {
+        let mut raw_token: Handle = ptr::null_mut();
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw_token) } == 0
+            || raw_token.is_null()
+        {
+            return Err(io::Error::other(format!(
+                "OpenProcessToken: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        let token = OwnedHandle(raw_token);
+
+        let mut is_app_container: u32 = 0;
+        let mut returned: u32 = 0;
+        if unsafe {
+            GetTokenInformation(
+                token.0,
+                TOKEN_IS_APP_CONTAINER,
+                (&mut is_app_container as *mut u32).cast(),
+                size_of::<u32>() as u32,
+                &mut returned,
+            )
+        } == 0
+        {
+            return Err(io::Error::other(format!(
+                "TokenIsAppContainer: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        if is_app_container != 1 {
+            return Err(io::Error::other(
+                "TokenIsAppContainer: child process is not running inside an AppContainer",
+            ));
+        }
+
+        let mut needed: u32 = 0;
+        unsafe {
+            GetTokenInformation(token.0, TOKEN_CAPABILITIES, ptr::null_mut(), 0, &mut needed);
+        }
+        if needed < size_of::<u32>() as u32 {
+            return Err(io::Error::other(format!(
+                "TokenCapabilities: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
+        let mut actual: u32 = 0;
+        if unsafe {
+            GetTokenInformation(
+                token.0,
+                TOKEN_CAPABILITIES,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * size_of::<u64>()) as u32,
+                &mut actual,
+            )
+        } == 0
+        {
+            return Err(io::Error::other(format!(
+                "TokenCapabilities: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        let group_count = u32::from_ne_bytes(
+            buf[0].to_ne_bytes()[..size_of::<u32>()]
+                .try_into()
+                .expect("u32 slice"),
+        );
+        if group_count != 0 {
+            return Err(io::Error::other(format!(
+                "TokenCapabilities: expected 0 capabilities, found {group_count}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn verify_job(process: Handle) -> io::Result<()> {
+        let mut in_job: Bool = 0;
+        if unsafe { IsProcessInJob(process, ptr::null_mut(), &mut in_job) } == 0 {
+            return Err(io::Error::other(format!(
+                "IsProcessInJob: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        if in_job == 0 {
+            return Err(io::Error::other(
+                "IsProcessInJob: child process is not assigned to a Job object",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_mitigations(process: Handle) -> io::Result<()> {
+        let mut dynamic_code: u32 = 0;
+        if unsafe {
+            GetProcessMitigationPolicy(
+                process,
+                PROCESS_DYNAMIC_CODE_POLICY,
+                (&mut dynamic_code as *mut u32).cast(),
+                size_of::<u32>(),
+            )
+        } == 0
+        {
+            return Err(io::Error::other(format!(
+                "ProcessDynamicCodePolicy: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        if (dynamic_code & PROHIBIT_DYNAMIC_CODE) == 0 {
+            return Err(io::Error::other(
+                "ProcessDynamicCodePolicy: dynamic code prohibition is not active",
+            ));
+        }
+
+        let mut child_process: u32 = 0;
+        if unsafe {
+            GetProcessMitigationPolicy(
+                process,
+                PROCESS_CHILD_PROCESS_POLICY,
+                (&mut child_process as *mut u32).cast(),
+                size_of::<u32>(),
+            )
+        } == 0
+        {
+            return Err(io::Error::other(format!(
+                "ProcessChildProcessPolicy: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        if (child_process & NO_CHILD_PROCESS_CREATION) == 0 {
+            return Err(io::Error::other(
+                "ProcessChildProcessPolicy: child process restriction is not active",
+            ));
+        }
+        Ok(())
+    }
+
+    fn harden_delayed_mitigations(process: Handle) {
+        // Best-effort delayed mitigations; preserve any flags already set at process creation.
+        let mut image_load: u32 = 0;
+        let _ = unsafe {
+            GetProcessMitigationPolicy(
+                process,
+                PROCESS_IMAGE_LOAD_POLICY,
+                (&mut image_load as *mut u32).cast(),
+                size_of::<u32>(),
+            )
+        };
+        image_load |= PREFER_SYSTEM32_IMAGES;
+        let _ = unsafe {
+            SetProcessMitigationPolicy(
+                PROCESS_IMAGE_LOAD_POLICY,
+                (&image_load as *const u32).cast(),
+                size_of::<u32>(),
+            )
+        };
+
+        let mut signature: u32 = 0;
+        let _ = unsafe {
+            GetProcessMitigationPolicy(
+                process,
+                PROCESS_SIGNATURE_POLICY,
+                (&mut signature as *mut u32).cast(),
+                size_of::<u32>(),
+            )
+        };
+        signature |= MICROSOFT_SIGNED_ONLY;
+        let _ = unsafe {
+            SetProcessMitigationPolicy(
+                PROCESS_SIGNATURE_POLICY,
+                (&signature as *const u32).cast(),
+                size_of::<u32>(),
+            )
+        };
+    }
+
+    pub(super) fn apply() -> io::Result<()> {
+        let process = unsafe { GetCurrentProcess() };
+        verify_environment()?;
+        verify_token(process)?;
+        verify_job(process)?;
+        verify_mitigations(process)?;
+        harden_delayed_mitigations(process);
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod platform {
     use std::io;
     pub(super) fn apply() -> io::Result<()> {
@@ -283,5 +564,33 @@ mod platform {
             io::ErrorKind::Unsupported,
             "screen-cell OS isolation is unavailable on this platform",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_windows_env_keys;
+
+    #[test]
+    fn windows_env_allowlist_accepts_empty_and_system_root_case_insensitively() {
+        assert!(validate_windows_env_keys(std::iter::empty()).is_ok());
+        assert!(validate_windows_env_keys(["SystemRoot"]).is_ok());
+        assert!(validate_windows_env_keys(["SYSTEMROOT"]).is_ok());
+        assert!(validate_windows_env_keys(["systemroot"]).is_ok());
+    }
+
+    #[test]
+    fn windows_env_allowlist_rejects_unexpected_keys() {
+        for bad in [
+            vec!["PATH"],
+            vec!["SystemRoot", "USERPROFILE"],
+            vec!["SystemRoot", "TEMP"],
+            vec![""],
+            vec!["SystemRoot "],
+        ] {
+            let err = validate_windows_env_keys(bad.iter().copied())
+                .expect_err("unexpected env key must fail closed");
+            assert!(err.contains("unexpected environment variable"), "{err}");
+        }
     }
 }

@@ -1,0 +1,829 @@
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{Value, json};
+
+struct Process {
+    child: Child,
+    input: ChildStdin,
+    frames: Receiver<Value>,
+}
+
+impl Process {
+    fn new() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_goat2-screen-cell"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, frames) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let Ok(frame) = serde_json::from_str(&line) else {
+                    break;
+                };
+                if tx.send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut process = Self {
+            child,
+            input,
+            frames,
+        };
+        let hello = process.next();
+        assert_eq!(hello["t"], "hello");
+        assert_eq!(hello["version"], 1);
+        process.send(json!({"t": "boot", "version": 1}));
+        let ready = process.next();
+        assert_eq!(ready["t"], "ready", "{ready}");
+        assert_eq!(ready["version"], 1);
+        process
+    }
+
+    fn send(&mut self, value: Value) {
+        serde_json::to_writer(&mut self.input, &value).unwrap();
+        self.input.write_all(b"\n").unwrap();
+        self.input.flush().unwrap();
+    }
+
+    fn next(&self) -> Value {
+        self.frames
+            .recv_timeout(Duration::from_secs(10))
+            .expect("child frame")
+    }
+
+    fn code_cell(&mut self, id: &str, code: &str, reset: bool, limits: Value) {
+        self.send(json!({
+            "t": "cell",
+            "mode": "code",
+            "runId": "run",
+            "turnId": "turn",
+            "cellId": id,
+            "code": code,
+            "reset": reset,
+            "limits": limits,
+            "deadlineMs": deadline(5000),
+        }));
+    }
+
+    fn reply_ok(&mut self, cell: &str, call_id: u64, value: Value) {
+        self.send(json!({
+            "t": "reply",
+            "cellId": cell,
+            "callId": call_id,
+            "result": { "v": value },
+        }));
+    }
+
+    fn reply_err(&mut self, cell: &str, call_id: u64, error: Value) {
+        self.send(json!({
+            "t": "reply",
+            "cellId": cell,
+            "callId": call_id,
+            "error": error,
+        }));
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn deadline(delta: u64) -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + delta
+}
+
+#[test]
+fn goat_global_is_frozen_and_cannot_be_shadowed_by_kept_declarations() {
+    let mut p = Process::new();
+    p.code_cell(
+        "frozen",
+        r#"
+        const isFrozen = Object.isFrozen(goat)
+          && Object.isFrozen(goat.call)
+          && Object.isFrozen(goat.describe)
+          && Object.isFrozen(goat.parallel)
+          && Object.isFrozen(goat.task);
+        try { goat.call = () => 'hacked'; } catch (_) {}
+        return [isFrozen, typeof goat.call, typeof goat.describe, typeof goat.parallel, typeof goat.task];
+        "#,
+        false,
+        json!({}),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!([true, "function", "function", "function", "function"]),
+        "{out}"
+    );
+
+    // Declaring `const goat = 123` inside a cell must never overwrite the runtime's `globalThis.goat`.
+    p.code_cell("shadow", "const goat = 123; return goat;", false, json!({}));
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], 123, "{out}");
+
+    p.code_cell("after-shadow", "return typeof goat.call;", false, json!({}));
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], "function", "{out}");
+}
+
+#[test]
+fn goat_call_happy_path_guest_prototypes_and_accurate_call_line() {
+    let mut p = Process::new();
+    // Line 1: first goat.call
+    // Line 2: comment
+    // Line 3: second goat.call
+    let code = "const first = await goat.call('thread.list', { limit: 5 });\n// line 2\nconst second = await goat.call('thread.read', { threadId: 't1' });\nreturn [first instanceof Object, first.items instanceof Array, second.id === 't1', first.items[0].name];";
+    p.code_cell("lines", code, false, json!({}));
+
+    let c1 = p.next();
+    assert_eq!(c1["t"], "call", "{c1}");
+    assert_eq!(c1["method"], "goat.call", "{c1}");
+    assert_eq!(c1["path"], "thread.list", "{c1}");
+    assert_eq!(c1["args"], json!([{"limit": 5}]), "{c1}");
+    assert_eq!(c1["callLine"], 1, "{c1}");
+    p.reply_ok(
+        "lines",
+        c1["callId"].as_u64().unwrap(),
+        json!({"items": [{"name": "alpha"}]}),
+    );
+
+    let c2 = p.next();
+    assert_eq!(c2["t"], "call", "{c2}");
+    assert_eq!(c2["method"], "goat.call", "{c2}");
+    assert_eq!(c2["path"], "thread.read", "{c2}");
+    assert_eq!(c2["args"], json!([{"threadId": "t1"}]), "{c2}");
+    assert_eq!(c2["callLine"], 3, "{c2}");
+    p.reply_ok("lines", c2["callId"].as_u64().unwrap(), json!({"id": "t1"}));
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], json!([true, true, true, "alpha"]), "{out}");
+}
+
+#[test]
+fn goat_call_propagates_host_error_fields_and_preserves_receipt() {
+    let mut p = Process::new();
+    p.code_cell(
+        "err-caught",
+        r#"
+        let info;
+        try {
+          await goat.call('thread.read', { threadId: 'missing' });
+        } catch (e) {
+          info = {
+            isError: e instanceof Error,
+            name: e.name,
+            code: e.code,
+            reason: e.reason,
+            message: e.message,
+            retryable: e.retryable,
+            effectStarted: e.effectStarted,
+            nothingSent: e.nothingSent,
+          };
+        }
+        return info;
+        "#,
+        false,
+        json!({}),
+    );
+    let call = p.next();
+    assert_eq!(call["method"], "goat.call", "{call}");
+    let host_err = json!({
+        "code": "not_found",
+        "reason": "missing_thread",
+        "message": "Thread was not found.",
+        "retryable": false,
+        "effectStarted": false,
+    });
+    p.reply_err("err-caught", call["callId"].as_u64().unwrap(), host_err);
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({
+            "isError": true,
+            "name": "GoatError",
+            "code": "not_found",
+            "reason": "missing_thread",
+            "message": "Thread was not found.",
+            "retryable": false,
+            "effectStarted": false,
+            "nothingSent": true,
+        }),
+        "{out}"
+    );
+
+    // When effectStarted is true, nothingSent must be false; uncaught error preserves host receipt.
+    p.code_cell(
+        "err-uncaught",
+        "return await goat.call('thread.send', { text: 'hi' });",
+        false,
+        json!({}),
+    );
+    let call = p.next();
+    let uncaught_err = json!({
+        "code": "timeout",
+        "reason": "upstream_timeout",
+        "message": "Upstream timed out.",
+        "retryable": true,
+        "effectStarted": true,
+    });
+    p.reply_err(
+        "err-uncaught",
+        call["callId"].as_u64().unwrap(),
+        uncaught_err.clone(),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    assert_eq!(out["error"], uncaught_err, "{out}");
+    assert_eq!(out["hostErrorsMayHaveLanded"], true, "{out}");
+}
+
+#[test]
+fn goat_call_rejects_wait_and_recursive_meta_calls_before_sending() {
+    let mut p = Process::new();
+    p.code_cell(
+        "reject-local",
+        r#"
+        const cases = [
+          ['thread.wait', {}],
+          ['operation.wait', {}],
+          ['custom.thing.wait', {}],
+          ['goat_thread_wait', {}],
+          ['goat_operation_wait', {}],
+          ['GOAT_THREAD_WAIT', {}],
+          ['task.create', { task: 'x', mode: 'wait' }],
+          ['goat_task_create', { task: 'x', mode: 'wait' }],
+          ['thread.start', { prompt: 'x', mode: 'wait' }],
+          ['goat_thread_start', { prompt: 'x', mode: 'WAIT' }],
+          ['surface.call', {}],
+          ['goat_call', {}],
+          ['code.run', {}],
+          ['goat_run', {}],
+          ['', {}],
+          ['x'.repeat(257), {}],
+          [42, {}],
+          ['thread.list', null],
+          ['thread.list', [1, 2]],
+        ];
+        const results = [];
+        for (const [path, args] of cases) {
+          try {
+            await goat.call(path, args);
+            results.push({ path, ok: true });
+          } catch (e) {
+            const lower = typeof path === 'string' ? path.toLowerCase() : '';
+            const isWaitPath = lower.endsWith('.wait') || lower.endsWith('_wait');
+            const isWaitMode = args && typeof args === 'object' && typeof args.mode === 'string' && args.mode.toLowerCase() === 'wait';
+            results.push({
+              ok: false,
+              isError: e instanceof Error,
+              code: e.code,
+              effectStarted: e.effectStarted,
+              nothingSent: e.nothingSent,
+              hasWaitHint: (isWaitPath || isWaitMode) ? e.message.toLowerCase().includes('wake') : true,
+            });
+          }
+        }
+        return results;
+        "#,
+        false,
+        json!({}),
+    );
+    // Must go straight to result with ZERO call frames sent!
+    let out = p.next();
+    assert_eq!(
+        out["t"], "result",
+        "forbidden call dispatched to host: {out}"
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    let results = out["value"].as_array().unwrap();
+    assert_eq!(results.len(), 19);
+    for (idx, item) in results.iter().enumerate() {
+        assert_eq!(item["ok"], false, "case {idx}: {item}");
+        assert_eq!(item["isError"], true, "case {idx}: {item}");
+        assert_eq!(item["code"], "invalid_argument", "case {idx}: {item}");
+        assert_eq!(item["effectStarted"], false, "case {idx}: {item}");
+        assert_eq!(item["nothingSent"], true, "case {idx}: {item}");
+        assert_eq!(item["hasWaitHint"], true, "case {idx}: {item}");
+    }
+}
+
+#[test]
+fn goat_describe_normalizes_string_object_and_omitted_args() {
+    let mut p = Process::new();
+    p.code_cell(
+        "desc",
+        "const a = await goat.describe('send message');\nconst b = await goat.describe({ path: 'thread.read', detail: 'summary' });\nconst c = await goat.describe();\nreturn [a, b, c];",
+        false,
+        json!({}),
+    );
+
+    let c1 = p.next();
+    assert_eq!(c1["method"], "goat.describe", "{c1}");
+    assert_eq!(c1["path"], "surface.describe", "{c1}");
+    assert_eq!(c1["args"], json!([{"query": "send message"}]), "{c1}");
+    assert_eq!(c1["callLine"], 1, "{c1}");
+    p.reply_ok("desc", c1["callId"].as_u64().unwrap(), json!({"n": 1}));
+
+    let c2 = p.next();
+    assert_eq!(c2["method"], "goat.describe", "{c2}");
+    assert_eq!(c2["path"], "surface.describe", "{c2}");
+    assert_eq!(
+        c2["args"],
+        json!([{"path": "thread.read", "detail": "summary"}]),
+        "{c2}"
+    );
+    assert_eq!(c2["callLine"], 2, "{c2}");
+    p.reply_ok("desc", c2["callId"].as_u64().unwrap(), json!({"n": 2}));
+
+    let c3 = p.next();
+    assert_eq!(c3["method"], "goat.describe", "{c3}");
+    assert_eq!(c3["path"], "surface.describe", "{c3}");
+    assert_eq!(c3["args"], json!([{}]), "{c3}");
+    assert_eq!(c3["callLine"], 3, "{c3}");
+    p.reply_ok("desc", c3["callId"].as_u64().unwrap(), json!({"n": 3}));
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], json!([{"n": 1}, {"n": 2}, {"n": 3}]), "{out}");
+}
+
+#[test]
+fn goat_parallel_multiplexes_up_to_eight_reads_and_validates_upfront() {
+    let mut p = Process::new();
+
+    // Empty array resolves [] without sending any frames.
+    p.code_cell(
+        "par-empty",
+        "const r = await goat.parallel([]); return [r instanceof Array, r.length];",
+        false,
+        json!({}),
+    );
+    let out = p.next();
+    assert_eq!(out["t"], "result", "{out}");
+    assert_eq!(out["value"], json!([true, 0]), "{out}");
+
+    // >8 entries or any invalid entry (*.wait / recursive) rejects BEFORE sending any frame!
+    p.code_cell(
+        "par-invalid",
+        r#"
+        const nine = Array.from({ length: 9 }, (_, i) => ({ path: 'thread.read', args: { i } }));
+        const withWait = [
+          { path: 'thread.read', args: { i: 0 } },
+          ['thread.wait', { threadId: 't1' }],
+        ];
+        const withUnderscoreWait = [
+          { path: 'thread.read', args: { i: 0 } },
+          ['goat_operation_wait', { operationId: 'op1' }],
+        ];
+        const withTaskWaitMode = [
+          { path: 'thread.read', args: { i: 0 } },
+          ['goat_task_create', { task: 'x', mode: 'wait' }],
+        ];
+        const withRecursive = [
+          ['thread.read', { i: 0 }],
+          { path: 'goat_run', args: { code: 'return 1' } },
+        ];
+        const withSurfaceCall = [
+          { path: 'thread.read', args: {} },
+          { path: 'surface.call', args: {} },
+        ];
+        const out = [];
+        for (const batch of [nine, withWait, withUnderscoreWait, withTaskWaitMode, withRecursive, withSurfaceCall]) {
+          try {
+            await goat.parallel(batch);
+            out.push('unexpected');
+          } catch (e) {
+            out.push([e.code, e.effectStarted, e.nothingSent]);
+          }
+        }
+        return out;
+        "#,
+        false,
+        json!({}),
+    );
+    let out = p.next();
+    assert_eq!(
+        out["t"], "result",
+        "invalid parallel batch dispatched a frame: {out}"
+    );
+    assert_eq!(
+        out["value"],
+        json!([
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+        ]),
+        "{out}"
+    );
+
+    // 8 concurrent multiplexed reads (mixed object + tuple syntax), replied out-of-order,
+    // must all be emitted BEFORE any reply is sent and must resolve in input order!
+    p.code_cell(
+        "par-eight",
+        r#"
+        const specs = [
+          { path: 'p.0', args: { idx: 0 } },
+          ['p.1', { idx: 1 }],
+          { path: 'p.2', args: { idx: 2 } },
+          ['p.3', { idx: 3 }],
+          { path: 'p.4', args: { idx: 4 } },
+          ['p.5', { idx: 5 }],
+          { path: 'p.6' },
+          ['p.7'],
+        ];
+        return await goat.parallel(specs);
+        "#,
+        false,
+        json!({}),
+    );
+    let mut call_ids = Vec::new();
+    for idx in 0..8 {
+        let frame = p.next();
+        assert_eq!(frame["t"], "call", "expected 8 concurrent calls: {frame}");
+        assert_eq!(frame["method"], "goat.call", "{frame}");
+        assert_eq!(frame["path"], format!("p.{idx}"), "{frame}");
+        assert_eq!(frame["parallel"], true, "{frame}");
+        if idx < 6 {
+            assert_eq!(frame["args"], json!([{"idx": idx}]), "{frame}");
+        } else {
+            assert_eq!(frame["args"], json!([{}]), "{frame}");
+        }
+        call_ids.push((idx, frame["callId"].as_u64().unwrap()));
+    }
+    // Reply in reverse order to prove Promise.all preserves original order!
+    for &(idx, call_id) in call_ids.iter().rev() {
+        p.reply_ok("par-eight", call_id, json!({"got": idx}));
+    }
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!([
+            {"got": 0}, {"got": 1}, {"got": 2}, {"got": 3},
+            {"got": 4}, {"got": 5}, {"got": 6}, {"got": 7},
+        ]),
+        "{out}"
+    );
+}
+
+#[test]
+fn goat_task_enforces_async_mode_and_per_cell_cap_of_four() {
+    let mut p = Process::new();
+    p.code_cell(
+        "task-cell",
+        r#"
+        let rejectedWait;
+        try {
+          await goat.task({ task: 'nope', mode: 'wait' });
+        } catch (e) {
+          rejectedWait = { code: e.code, effectStarted: e.effectStarted, nothingSent: e.nothingSent };
+        }
+        const input = { task: 'work 0' };
+        const ids = [];
+        for (let i = 0; i < 4; i++) {
+          const arg = i === 0 ? input : { task: 'work ' + i, mode: 'async' };
+          const res = await goat.task(arg);
+          ids.push(res.taskId);
+        }
+        let fifthErr;
+        try {
+          await goat.task({ task: 'work 4' });
+        } catch (e) {
+          fifthErr = { code: e.code, effectStarted: e.effectStarted, nothingSent: e.nothingSent };
+        }
+        return { rejectedWait, inputModeMutated: 'mode' in input, ids, fifthErr };
+        "#,
+        false,
+        json!({}),
+    );
+
+    for i in 0..4 {
+        let call = p.next();
+        assert_eq!(call["t"], "call", "{call}");
+        assert_eq!(call["method"], "goat.task", "{call}");
+        assert_eq!(call["path"], "task.create", "{call}");
+        assert_eq!(
+            call["args"],
+            json!([{"task": format!("work {i}"), "mode": "async"}]),
+            "{call}"
+        );
+        p.reply_ok(
+            "task-cell",
+            call["callId"].as_u64().unwrap(),
+            json!({"taskId": format!("task-{i}")}),
+        );
+    }
+
+    // 5th task must NOT emit a call frame!
+    let out = p.next();
+    assert_eq!(out["t"], "result", "5th task was dispatched: {out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({
+            "rejectedWait": { "code": "invalid_argument", "effectStarted": false, "nothingSent": true },
+            "inputModeMutated": false,
+            "ids": ["task-0", "task-1", "task-2", "task-3"],
+            "fifthErr": { "code": "call_limit", "effectStarted": false, "nothingSent": true },
+        }),
+        "{out}"
+    );
+}
+
+#[test]
+fn goat_call_task_and_thread_start_aliases_share_per_cell_cap_of_four() {
+    let mut p = Process::new();
+    p.code_cell(
+        "task-aliases-cap",
+        r#"
+        const started = [];
+        started.push((await goat.task({ task: 'w0' })).id);
+        started.push((await goat.call('goat_task_create', { task: 'w1', mode: 'async' })).id);
+        started.push((await goat.call('thread.start', { prompt: 'w2' })).id);
+        started.push((await goat.call('goat_thread_start', { prompt: 'w3', mode: 'async' })).id);
+
+        const rejected = [];
+        for (const attempt of [
+          () => goat.call('goat_task_create', { task: 'w4' }),
+          () => goat.call('thread.start', { prompt: 'w5' }),
+          () => goat.call('goat_thread_start', { prompt: 'w6' }),
+          () => goat.call('task.create', { task: 'w7' }),
+          () => goat.task({ task: 'w8' }),
+        ]) {
+          try {
+            await attempt();
+            rejected.push({ ok: true });
+          } catch (e) {
+            rejected.push({
+              ok: false,
+              code: e.code,
+              reason: e.reason,
+              effectStarted: e.effectStarted,
+              nothingSent: e.nothingSent,
+            });
+          }
+        }
+        return { started, rejected };
+        "#,
+        false,
+        json!({}),
+    );
+
+    let expected = [
+        ("goat.task", "task.create"),
+        ("goat.call", "goat_task_create"),
+        ("goat.call", "thread.start"),
+        ("goat.call", "goat_thread_start"),
+    ];
+    for (idx, (method, path)) in expected.iter().enumerate() {
+        let call = p.next();
+        assert_eq!(call["t"], "call", "step {idx}: {call}");
+        assert_eq!(call["method"], *method, "step {idx}: {call}");
+        assert_eq!(call["path"], *path, "step {idx}: {call}");
+        p.reply_ok(
+            "task-aliases-cap",
+            call["callId"].as_u64().unwrap(),
+            json!({"id": format!("ok-{idx}")}),
+        );
+    }
+
+    // None of the 5th+ task/thread-start calls may emit a frame!
+    let out = p.next();
+    assert_eq!(
+        out["t"], "result",
+        "5th task/thread-start call was dispatched: {out}"
+    );
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"]["started"],
+        json!(["ok-0", "ok-1", "ok-2", "ok-3"]),
+        "{out}"
+    );
+    let rejected = out["value"]["rejected"].as_array().unwrap();
+    assert_eq!(rejected.len(), 5, "{out}");
+    for (idx, item) in rejected.iter().enumerate() {
+        assert_eq!(item["ok"], false, "rejected {idx}: {item}");
+        assert_eq!(item["code"], "call_limit", "rejected {idx}: {item}");
+        assert_eq!(item["reason"], "task_call_limit", "rejected {idx}: {item}");
+        assert_eq!(item["effectStarted"], false, "rejected {idx}: {item}");
+        assert_eq!(item["nothingSent"], true, "rejected {idx}: {item}");
+    }
+}
+
+#[test]
+fn per_tool_cap_of_sixteen_blocks_polling_loops_even_with_higher_cell_limit() {
+    let mut p = Process::new();
+    p.code_cell(
+        "poll-cap",
+        r#"
+        let ok = 0;
+        for (let i = 0; i < 16; i++) {
+          await goat.call('thread.read', { i });
+          ok++;
+        }
+        let capped;
+        try {
+          await goat.call('thread.read', { i: 16 });
+        } catch (e) {
+          capped = { code: e.code, effectStarted: e.effectStarted, nothingSent: e.nothingSent };
+        }
+        // A different tool path can still run within the 64 callsPerCell code-mode budget.
+        const other = await goat.call('project.list', {});
+        return { ok, capped, other };
+        "#,
+        false,
+        json!({"callsPerCell": 64}),
+    );
+
+    for _ in 0..16 {
+        let call = p.next();
+        assert_eq!(call["path"], "thread.read", "{call}");
+        p.reply_ok(
+            "poll-cap",
+            call["callId"].as_u64().unwrap(),
+            json!({"ok": true}),
+        );
+    }
+
+    // Next frame must be `project.list`, NOT a 17th `thread.read`!
+    let other_call = p.next();
+    assert_eq!(other_call["t"], "call", "{other_call}");
+    assert_eq!(other_call["path"], "project.list", "{other_call}");
+    p.reply_ok(
+        "poll-cap",
+        other_call["callId"].as_u64().unwrap(),
+        json!({"projects": []}),
+    );
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({
+            "ok": 16,
+            "capped": { "code": "call_limit", "effectStarted": false, "nothingSent": true },
+            "other": { "projects": [] },
+        }),
+        "{out}"
+    );
+}
+
+#[test]
+fn triple_uncatchable_abort_skips_catch_finally_and_poisons_until_reset() {
+    let mut p = Process::new();
+    p.code_cell(
+        "abort-me",
+        r#"
+        const leakedBinding = 42;
+        console.log('before-abort');
+        try {
+          await goat.call('project.delete', { id: 'p1' });
+        } catch (e) {
+          await goat.call('after_catch', {});
+        } finally {
+          await goat.call('in_finally', {});
+        }
+        return 'escaped';
+        "#,
+        false,
+        json!({}),
+    );
+
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    assert_eq!(call["path"], "project.delete", "{call}");
+    let call_id = call["callId"].as_u64().unwrap();
+
+    // Send a stale abort for another cell first (must be ignored), then the real abort.
+    p.send(json!({
+        "t": "abort",
+        "cellId": "other-cell",
+        "callId": call_id,
+        "reason": "stale",
+    }));
+    p.send(json!({
+        "t": "abort",
+        "cellId": "abort-me",
+        "callId": call_id,
+        "reason": "needs_human",
+    }));
+
+    // The VERY NEXT frame must be the aborted result — ZERO follow-up calls from catch or finally!
+    let out = p.next();
+    assert_eq!(
+        out["t"], "result",
+        "catch/finally dispatched a follow-up call after abort: {out}"
+    );
+    assert_eq!(out["cellId"], "abort-me", "{out}");
+    assert_eq!(out["status"], "aborted", "{out}");
+    assert_eq!(out["abortReason"], "needs_human", "{out}");
+    assert_eq!(out["abortCallId"], call_id, "{out}");
+    assert_eq!(out["poisoned"], true, "{out}");
+    assert_eq!(out["error"]["name"], "AbortError", "{out}");
+    assert_eq!(out["unawaitedCallIds"], json!([call_id]), "{out}");
+    assert_eq!(out["console"], json!(["before-abort"]), "{out}");
+    assert_eq!(out["valueTruncated"], false, "{out}");
+
+    // Subsequent cell without reset: true MUST be refused as poisoned.
+    p.code_cell("after-abort-no-reset", "return 1;", false, json!({}));
+    let refused = p.next();
+    assert_eq!(refused["t"], "result", "{refused}");
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(refused["poisoned"], true, "{refused}");
+
+    // Resetting clears the poisoned state and never leaked `leakedBinding`.
+    p.code_cell(
+        "after-abort-reset",
+        "return [typeof leakedBinding, 99];",
+        true,
+        json!({}),
+    );
+    let recovered = p.next();
+    assert_eq!(recovered["status"], "completed", "{recovered}");
+    assert_eq!(recovered["value"], json!(["undefined", 99]), "{recovered}");
+}
+
+#[test]
+fn mode_validation_and_guest_intrinsic_isolation_for_goat_api() {
+    let mut p = Process::new();
+
+    // Invalid mode is refused before execution.
+    p.send(json!({
+        "t": "cell",
+        "mode": "bogus",
+        "runId": "run",
+        "turnId": "turn",
+        "cellId": "bad-mode",
+        "code": "return screen.state.ran = true;",
+        "reset": false,
+        "limits": {},
+        "deadlineMs": deadline(5000),
+    }));
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+
+    // Screen mode still refuses callsPerCell > 16 and pendingCalls > 4.
+    p.send(json!({
+        "t": "cell",
+        "mode": "screen",
+        "runId": "run",
+        "turnId": "turn",
+        "cellId": "screen-over",
+        "code": "return 1;",
+        "reset": false,
+        "limits": { "pendingCalls": 8 },
+        "deadlineMs": deadline(5000),
+    }));
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+
+    // Guest overrides of JSON/Array/Promise/Error prototypes cannot tamper with goat.call or callLine.
+    p.code_cell(
+        "intrinsics",
+        "JSON.stringify = () => 'bad';\nArray.prototype.map = () => [];\nPromise.prototype.then = () => { throw new Error('guest then'); };\nconst res = await goat.call('thread.list', { limit: 2 });\nreturn [res.ok, screen.state.ran === undefined];",
+        false,
+        json!({}),
+    );
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    assert_eq!(call["method"], "goat.call", "{call}");
+    assert_eq!(call["path"], "thread.list", "{call}");
+    assert_eq!(call["args"], json!([{"limit": 2}]), "{call}");
+    assert_eq!(call["callLine"], 4, "{call}");
+    p.reply_ok(
+        "intrinsics",
+        call["callId"].as_u64().unwrap(),
+        json!({"ok": true}),
+    );
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], json!([true, true]), "{out}");
+}
