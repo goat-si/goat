@@ -4770,11 +4770,19 @@ mod snapshot_racy_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = repo(dir.path(), "project");
         sh(&root, &["config", "core.trustctime", "false"]);
-        std::fs::write(root.join("note.txt"), "hello\n").unwrap();
+        let file = root.join("note.txt");
+        std::fs::write(&file, "hello\n").unwrap();
+        // Dated 10 s back before it is indexed, so the index is written well after the entry's
+        // mtime and git never treats the entry as racy on its own (cc-03's deterministic setup).
+        let tick = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(tick)
+            .unwrap();
         sh(&root, &["add", "note.txt"]);
         sh(&root, &["commit", "-q", "-m", "note"]);
-        let file = root.join("note.txt");
-        let tick = std::fs::metadata(&file).unwrap().modified().unwrap();
         std::fs::write(&file, "dirty\n").unwrap();
         let set = |p: &Path| {
             std::fs::OpenOptions::new()
