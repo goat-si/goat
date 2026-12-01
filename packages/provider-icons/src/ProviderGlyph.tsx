@@ -27,16 +27,49 @@ const DEF_BY_DRIVER: Record<string, ProviderIcon> = {
   devinCloud: devinCloudIcon,
 };
 
-function DefIcon(props: { def: ProviderIcon; size: number; dark: boolean }) {
+function DefIcon(props: {
+  def: ProviderIcon;
+  size: number;
+  dark?: boolean | undefined;
+  style?: CSSProperties | undefined;
+}) {
   const gid = useId();
-  const { def, size, dark } = props;
+  const { def, size, dark, style } = props;
+  const autoTheme = dark === undefined;
+  const svgStyle: CSSProperties | undefined = autoTheme
+    ? ({
+        "--goat2-icon-light": def.fill.light,
+        "--goat2-icon-dark": def.fill.dark,
+        ...style,
+      } as CSSProperties)
+    : style;
   return (
-    <svg width={size} height={size} viewBox={def.viewBox} aria-hidden="true">
+    <svg
+      width={size}
+      height={size}
+      viewBox={def.viewBox}
+      fill={autoTheme ? def.fill.light : undefined}
+      data-goat2-provider-icon={autoTheme ? "" : undefined}
+      style={svgStyle}
+      aria-hidden="true"
+    >
       {def.paths.map((path, index) => {
         const gradientId = `${gid}-g${index}`;
-        const fill = path.gradient
+        const explicitFill = path.gradient
           ? `url(#${gradientId})`
           : (dark ? path.fill?.dark : path.fill?.light) ?? (dark ? def.fill.dark : def.fill.light);
+        const pathFill = autoTheme
+          ? path.gradient
+            ? `url(#${gradientId})`
+            : path.fill?.light
+          : explicitFill;
+        const pathFillDef = autoTheme && !path.gradient ? path.fill : undefined;
+        const pathStyle: CSSProperties | undefined = pathFillDef
+          ? ({
+              "--goat2-path-light": pathFillDef.light,
+              "--goat2-path-dark": pathFillDef.dark,
+            } as CSSProperties)
+          : undefined;
         return (
           <g key={index}>
             {path.gradient ? (
@@ -55,7 +88,13 @@ function DefIcon(props: { def: ProviderIcon; size: number; dark: boolean }) {
                 </linearGradient>
               </defs>
             ) : null}
-            <path d={path.d} fill={fill} fillRule={path.fillRule} />
+            <path
+              d={path.d}
+              fill={pathFill}
+              fillRule={path.fillRule}
+              data-goat2-provider-path={pathFillDef ? "" : undefined}
+              style={pathStyle}
+            />
           </g>
         );
       })}
@@ -65,27 +104,62 @@ function DefIcon(props: { def: ProviderIcon; size: number; dark: boolean }) {
 
 export function ProviderGlyph(props: {
   driver: string;
-  size?: number;
-  dark?: boolean;
-  style?: CSSProperties;
+  size?: number | undefined;
+  dark?: boolean | undefined;
+  style?: CSSProperties | undefined;
 }) {
   const size = props.size ?? 12;
-  const dark = props.dark ?? false;
   switch (props.driver) {
-    case "codex":
-      return <OpenAI width={size} height={size} fill={dark ? "#fff" : "#000"} aria-hidden="true" />;
+    case "codex": {
+      if (props.dark === undefined) {
+        return (
+          <OpenAI
+            width={size}
+            height={size}
+            fill="#000"
+            data-goat2-provider-icon=""
+            style={
+              {
+                "--goat2-icon-light": "#000",
+                "--goat2-icon-dark": "#fff",
+                ...props.style,
+              } as CSSProperties
+            }
+            aria-hidden="true"
+          />
+        );
+      }
+      const fill = props.dark ? "#fff" : "#000";
+      return (
+        <OpenAI
+          width={size}
+          height={size}
+          fill={fill}
+          style={{ fill, ...props.style }}
+          aria-hidden="true"
+        />
+      );
+    }
     case "claudeAgent":
     case "claude":
     case "claudeCloud":
-      return <ClaudeAI width={size} height={size} fill="#d97757" aria-hidden="true" />;
+      return <ClaudeAI width={size} height={size} fill="#d97757" style={props.style} aria-hidden="true" />;
     case "antigravity":
-      return <AntigravityIcon width={size} height={size} aria-hidden="true" />;
+      return <AntigravityIcon width={size} height={size} style={props.style} aria-hidden="true" />;
     default: {
       const def = DEF_BY_DRIVER[props.driver];
-      if (def) return <DefIcon def={def} size={size} dark={dark} />;
+      if (def) return <DefIcon def={def} size={size} dark={props.dark} style={props.style} />;
       // Unknown driver: initials, like goat's providerInstanceInitials fallback.
       return (
-        <span style={{ fontSize: size * 0.7, fontWeight: 600, lineHeight: 1 }}>
+        <span
+          style={{
+            fontSize: size * 0.7,
+            fontWeight: 600,
+            lineHeight: 1,
+            ...(props.dark === undefined ? {} : { color: props.dark ? "#fff" : "#000" }),
+            ...props.style,
+          }}
+        >
           {props.driver.slice(0, 2).toUpperCase()}
         </span>
       );

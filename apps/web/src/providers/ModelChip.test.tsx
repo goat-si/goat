@@ -284,4 +284,49 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     const withoutVarFallbacks = withoutComments.replace(/var\(--goat2-[a-z0-9-]+,\s*[^)]+\)/g, "VAR_TOKEN");
     expect(withoutVarFallbacks.match(/#[0-9A-Fa-f]{3,8}/g)).toBeNull();
   });
+
+  it("renders theme-aware provider glyphs and distinct active/inactive rail backgrounds + status dot rings", () => {
+    const baseEntries = demoProviderEntries("2026-11-30T11:55:00.000Z");
+    // Enable cursor, opencode, pi, omo, grok, fx alongside codex so all dark-fill DefIcon drivers appear on the rail.
+    const railEntries: ServerProviderEntry[] = baseEntries.map((entry) =>
+      ["codex", "cursor", "opencode", "pi", "omo", "grok", "fx"].includes(entry.driver)
+        ? { ...entry, enabled: true }
+        : entry,
+    );
+
+    render(
+      <ProvidersProvider port={makePort(railEntries)}>
+        <ModelPicker
+          entries={railEntries}
+          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ProvidersProvider>,
+    );
+
+    const rail = document.querySelector<HTMLElement>('[role="group"][aria-label="Providers"]');
+    expect(rail).not.toBeNull();
+
+    // Every dark-ink provider mark on the rail emits auto theme-aware CSS vars.
+    const themeIcons = [...(rail?.querySelectorAll<SVGElement>("[data-goat2-provider-icon]") ?? [])];
+    expect(themeIcons.length).toBeGreaterThanOrEqual(4);
+    for (const icon of themeIcons) {
+      expect(icon.style.getPropertyValue("--goat2-icon-light")).not.toBe("");
+      expect(icon.style.getPropertyValue("--goat2-icon-dark")).not.toBe("");
+    }
+
+    // Active rail button uses --goat2-popover-selected (distinct from #282828 --goat2-popover in dark mode).
+    const activeBtn = rail?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+    expect(activeBtn).not.toBeNull();
+    expect(activeBtn?.style.backgroundColor).toBe("var(--goat2-popover-selected, #EDEDED)");
+
+    // Needs-you rail button keeps dimmed icon at 0.55 opacity and StatusDot at full opacity with matching ring.
+    const statusDot = rail?.querySelector<HTMLElement>("[data-status-dot]");
+    expect(statusDot).not.toBeNull();
+    expect(statusDot?.style.boxShadow).toContain("var(--goat2-popover, #FFFFFF)");
+    const iconWrapper = statusDot?.previousElementSibling as HTMLElement | null;
+    expect(iconWrapper?.style.opacity).toBe("0.55");
+  });
 });

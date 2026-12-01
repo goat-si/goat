@@ -1,7 +1,8 @@
 // Small building blocks of the provider boards (1PBB-2 and siblings). Every value is copied from the board export
 // (design/paper/part2/*.jsx): type sizes, colours, radii, spacing. No values that are not on the boards.
-import type { CSSProperties, ReactNode } from "react";
+import { useId, type CSSProperties, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
+import { resolveOfficialAcpRegistryIconUrl } from "../v1/packages/contracts/src/acpRegistry.ts";
 import { DOT_COLOR, type Dot } from "./view.ts";
 import "./focus.css";
 
@@ -39,11 +40,53 @@ export function Toggle({ on, onChange, disabled, label, title }: { on: boolean; 
   );
 }
 
+function isMonochromeRegistryIconUrl(url: string): boolean {
+  if (resolveOfficialAcpRegistryIconUrl(url) !== null) return true;
+  if (!url.startsWith("data:image/svg+xml")) return false;
+  try {
+    return /\bcurrentColor\b/i.test(decodeURIComponent(url));
+  } catch {
+    return /\bcurrentColor\b/i.test(url);
+  }
+}
+
+/** Matches v1 AcpRegistryIcon: recolor monochrome external/data SVGs via a local SVG filter (works despite CDN CORS). */
+function RegistryIcon({ url, size, dark }: { url: string; size: number; dark?: boolean | undefined }) {
+  const filterId = useId();
+  const imgStyle: CSSProperties = {
+    backgroundImage: `url("${url}")`,
+    backgroundPosition: "50%",
+    backgroundRepeat: "no-repeat",
+    backgroundSize: "contain",
+    flexShrink: 0,
+    height: size,
+    width: size,
+  };
+  if (!isMonochromeRegistryIconUrl(url)) return <span style={imgStyle} />;
+  const color = dark === undefined ? INK : dark ? "rgb(255 255 255)" : "rgb(0 0 0)";
+  return (
+    <span
+      data-registry-icon="monochrome"
+      style={{ color, display: "flex", flexShrink: 0, height: size, position: "relative", width: size }}
+    >
+      <svg aria-hidden="true" focusable="false" style={{ height: 0, pointerEvents: "none", position: "absolute", width: 0 }}>
+        <defs>
+          <filter id={filterId} colorInterpolationFilters="sRGB">
+            <feFlood floodColor="currentColor" />
+            <feComposite in2="SourceAlpha" operator="in" />
+          </filter>
+        </defs>
+      </svg>
+      <span style={{ ...imgStyle, filter: `url(#${filterId})` }} />
+    </span>
+  );
+}
+
 /** Provider logo: the real mark (@goat2/provider-icons) or a registry icon, on the board's grey tile when sized. */
-export function Logo({ icon, tile, size = 16 }: { icon: { driver: string } | { url: string }; tile?: 32 | 36; size?: number }) {
+export function Logo({ icon, tile, size = 16, dark }: { icon: { driver: string } | { url: string }; tile?: 32 | 36; size?: number; dark?: boolean | undefined }) {
   const mark = "url" in icon
-    ? <span style={{ backgroundImage: `url("${icon.url}")`, backgroundPosition: "50%", backgroundRepeat: "no-repeat", backgroundSize: "contain", height: size, width: size, flexShrink: 0 }} />
-    : <ProviderGlyph driver={icon.driver} size={size} />;
+    ? <RegistryIcon url={icon.url} size={size} dark={dark} />
+    : <ProviderGlyph driver={icon.driver} size={size} dark={dark} />;
   if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: size, width: size, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
   return <span style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
 }

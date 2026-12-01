@@ -495,7 +495,7 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
                       const blocked = lockedOut || needsYou(entry) !== null;
                       return (
                         <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
-                          style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 10, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "var(--goat2-row-selected, #F3F3F3)" } : {}), opacity: blocked ? 0.5 : 1 }}>
+                          style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 10, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "var(--goat2-popover-selected, #F3F3F3)" } : {}), opacity: blocked ? 0.5 : 1 }}>
                           <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry) : blocked ? `${title(entry)} needs you first.` : undefined}
                             style={{ all: "unset", flex: "1 1 0%", minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {model.name}{s.key === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
@@ -589,19 +589,19 @@ function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
 }
 
 /**
- * A rail button (27px, proposal image). A provider that needs you: icon dimmed (0.45), red status dot at full opacity
- * (board 2O3S-0). A provider a started thread's lock rules out: disabled at half opacity (v1 ModelPickerSidebar.tsx:139-160),
- * unless it needs you: its tab then opens the sign-in panel (owner 2026-11-30).
+ * A rail button (27px, proposal image). A provider that needs you: icon dimmed (0.55 for crisp contrast on dark
+ * surfaces), red status dot at full opacity (board 2O3S-0). A provider a started thread's lock rules out: disabled at
+ * half opacity (v1 ModelPickerSidebar.tsx:139-160), unless it needs you: its tab then opens the sign-in panel (owner 2026-11-30).
  */
 function RailButton({ children, label, active, needs, lockedOut = false, description, onClick }: { children: ReactNode; label: string; active: boolean; needs?: boolean; lockedOut?: boolean; description?: string | undefined; onClick: () => void }) {
-  const bg = active ? "var(--goat2-row-selected, #EDEDED)" : "var(--goat2-popover, #FFFFFF)";
+  const bg = active ? "var(--goat2-popover-selected, #EDEDED)" : "var(--goat2-popover, #FFFFFF)";
   const off = lockedOut && !needs;
   return (
     <button type="button" aria-pressed={active} aria-label={label} title={description ? `${label}. ${description}` : label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined}
       onClick={off ? undefined : onClick}
       style={{ all: "unset", alignItems: "center", borderRadius: 7, display: "flex", flexShrink: 0, height: 27, justifyContent: "center", width: 27, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
       <span style={{ display: "flex", height: 14, position: "relative", width: 14 }}>
-        <span style={{ display: "flex", ...(needs ? { opacity: 0.45 } : {}) }}>{children}</span>
+        <span style={{ display: "flex", ...(needs ? { opacity: 0.55 } : {}) }}>{children}</span>
         {needs ? <StatusDot ring={bg} /> : null}
       </span>
     </button>

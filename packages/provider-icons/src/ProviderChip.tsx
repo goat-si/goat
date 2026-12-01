@@ -5,15 +5,18 @@ import { ProviderGlyph } from "./ProviderGlyph.tsx";
 
 const SPIN_KEYFRAMES = "@keyframes goat2-chip-spin{to{transform:rotate(360deg)}}";
 
+const DEFAULT_RING_COLOR = "var(--goat2-surface-subtle, #F7F7F8)";
+
 export function ProviderChip(props: {
   driver: string;
-  working?: boolean;
+  working?: boolean | undefined;
   /** Matches the surface behind the avatar so the chip looks cut out. */
-  ringColor?: string;
-  size?: number;
+  ringColor?: string | undefined;
+  size?: number | undefined;
+  dark?: boolean | undefined;
 }) {
   const size = props.size ?? 16;
-  const ring = props.ringColor ?? "#F7F7F8";
+  const ring = props.ringColor ?? DEFAULT_RING_COLOR;
   return (
     <span
       title={props.driver}
@@ -33,7 +36,7 @@ export function ProviderChip(props: {
         justifyContent: "center",
       }}
     >
-      <ProviderGlyph driver={props.driver} size={Math.round(size * 0.65)} />
+      <ProviderGlyph driver={props.driver} size={Math.round(size * 0.65)} dark={props.dark} />
       {props.working ? (
         <>
           <style>{SPIN_KEYFRAMES}</style>
@@ -69,10 +72,12 @@ export function ProviderChip(props: {
 export function AvatarWithChip(props: {
   children: ReactNode;
   driver: string;
-  working?: boolean;
-  needsYou?: boolean;
-  ringColor?: string;
+  working?: boolean | undefined;
+  needsYou?: boolean | undefined;
+  ringColor?: string | undefined;
+  dark?: boolean | undefined;
 }) {
+  const ring = props.ringColor ?? DEFAULT_RING_COLOR;
   return (
     <span style={{ position: "relative", display: "inline-flex", width: 40, height: 40, flexShrink: 0 }}>
       {props.children}
@@ -87,11 +92,11 @@ export function AvatarWithChip(props: {
             height: 10,
             borderRadius: 9999,
             background: "#E5484D",
-            boxShadow: `0 0 0 2px ${props.ringColor ?? "#F7F7F8"}`,
+            boxShadow: `0 0 0 2px ${ring}`,
           }}
         />
       ) : null}
-      <ProviderChip driver={props.driver} working={props.working ?? false} ringColor={props.ringColor ?? "#F7F7F8"} />
+      <ProviderChip driver={props.driver} working={props.working ?? false} ringColor={ring} dark={props.dark} />
     </span>
   );
 }

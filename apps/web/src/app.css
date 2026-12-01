@@ -20,6 +20,7 @@
   --goat2-message-user-ink: #FFFFFF;
   --goat2-input-bg: #EDEDED;
   --goat2-row-selected: #EAEAEA;
+  --goat2-popover-selected: #EDEDED;
   --goat2-selected-strong: #E8E8E8;
   --goat2-selected-shadow: #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px;
   --goat2-seg-track: #F3F3F3;
@@ -99,6 +100,7 @@ html.dark {
   --goat2-message-user-ink: #ECECEC;
   --goat2-input-bg: #1F1F1F;
   --goat2-row-selected: #282828;
+  --goat2-popover-selected: #383838;
   --goat2-selected-strong: #2A2A2A;
   --goat2-selected-shadow: rgb(255 255 255 / 12%) 0px 0px 0px 1px inset, rgb(0 0 0 / 35%) 0px 1px 2px;
   --goat2-seg-track: #1A1A1A;
@@ -151,6 +153,7 @@ html[data-high-contrast="true"] {
 }
 
 html.dark[data-high-contrast="true"] {
+  --goat2-popover-selected: #424242;
   --goat2-ink: #FFFFFF;
   --goat2-ink-soft: #FFFFFF;
   --goat2-ink-body: #FFFFFF;
@@ -166,6 +169,11 @@ html.dark[data-high-contrast="true"] {
 }
 
 html, body, #root { margin: 0; height: 100%; background-color: var(--goat2-bg); color: var(--goat2-ink); }
+/* Theme-aware provider marks (@goat2/provider-icons ProviderGlyph when `dark` is omitted). */
+[data-goat2-provider-icon] { fill: var(--goat2-icon-light); }
+html.dark [data-goat2-provider-icon] { fill: var(--goat2-icon-dark); }
+[data-goat2-provider-path] { fill: var(--goat2-path-light); }
+html.dark [data-goat2-provider-path] { fill: var(--goat2-path-dark); }
 body { overflow: hidden; font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif); }
 code, pre, kbd, samp { font-family: var(--font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace); }
 /* #6C: inherit runtime typography overrides from document.documentElement into [data-v1] boundaries
