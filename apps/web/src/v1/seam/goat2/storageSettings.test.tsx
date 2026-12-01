@@ -116,7 +116,8 @@ async function renderStorageScreen(client: HostClient | null) {
     null,
     createElement(StorageSettingsScreen, {
       diskUsageSection: createElement(DiskUsageSection),
-      worktreeSection: createElement(WorktreeSettingsSection),
+      renderWorktreeSection: (leadingRow) =>
+        createElement(WorktreeSettingsSection, { leadingRow }),
       previewPanel: createElement(WorktreeCleanupPreviewPanel),
     }),
   );
@@ -250,33 +251,42 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(diskUsage?.textContent).toContain("not available on this host yet");
     expect(diskUsage?.querySelectorAll("button")).toHaveLength(0);
 
-    // 2. Worktree location row right above P5-U2 WorktreeSettingsSection
+    // 2. Worktree location is Row 1 INSIDE #storage-worktrees (before WorktreeRetentionRows / Delete worktrees with deleted threads)
     const worktreesLocation = container.querySelector("#storage-worktrees-location");
     const worktreesSection = container.querySelector("#storage-worktrees");
     if (!worktreesLocation || !worktreesSection) {
       throw new Error("Expected worktrees location row and worktrees section");
     }
-    expect(
-      worktreesLocation.compareDocumentPosition(worktreesSection) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    expect(worktreesLocation?.textContent).toContain("Worktree location");
-    expect(worktreesLocation?.textContent).toContain(
+    expect(worktreesSection.contains(worktreesLocation)).toBe(true);
+    const worktreeRows = [...worktreesSection.querySelectorAll('[data-slot="settings-row"]')];
+    expect(worktreeRows[0]).toBe(worktreesLocation);
+    expect(worktreesLocation.textContent).toContain("Worktree location");
+    expect(worktreesLocation.textContent).toContain(
       "Worktree location is not available on this host yet.",
     );
-    expect(worktreesLocation?.querySelectorAll("input, button")).toHaveLength(0);
+    expect(worktreesLocation.querySelectorAll("input, button")).toHaveLength(0);
 
-    // P5-U2 WorktreeSettingsSection live rows
-    expect(worktreesSection?.textContent).toContain("Keep the most recently used worktrees");
-    expect(worktreesSection?.textContent).toContain("Clean up when a thread is archived");
-    expect(worktreesSection?.textContent).toContain("Clean up worktrees with uncommitted changes");
-    expect(worktreesSection?.textContent).toContain("Keep snapshots for");
-    expect(worktreesSection?.textContent).toContain("Preview before automatic cleanup");
-    expect(worktreesSection?.textContent).toContain("Delete worktrees with deleted threads");
-    expect(worktreesSection?.textContent).toContain("Clean up worktrees unused for");
-    expect(worktreesSection?.textContent).toContain("Delete settled worktrees");
-    expect(worktreesSection?.textContent).toContain("Delete merged worktrees");
-    expect(worktreesSection?.textContent).toContain("Delete unchanged worktrees");
+    // P5-U2 WorktreeSettingsSection live rows (including Keep worktrees with local changes from 8f866e7d658)
+    const worktreeRowTitles = worktreeRows.map((row) => row.querySelector("h3")?.textContent?.trim());
+    expect(worktreeRowTitles[0]).toBe("Worktree location");
+    expect(worktreeRowTitles.indexOf("Worktree location")).toBeLessThan(
+      worktreeRowTitles.indexOf("Keep the most recently used worktrees"),
+    );
+    expect(worktreeRowTitles.indexOf("Worktree location")).toBeLessThan(
+      worktreeRowTitles.indexOf("Delete worktrees with deleted threads"),
+    );
+    expect(worktreesSection.textContent).toContain("Keep the most recently used worktrees");
+    expect(worktreesSection.textContent).toContain("Clean up when a thread is archived");
+    expect(worktreesSection.textContent).toContain("Clean up worktrees with uncommitted changes");
+    expect(worktreesSection.textContent).toContain("Keep snapshots for");
+    expect(worktreesSection.textContent).toContain("Preview before automatic cleanup");
+    expect(worktreesSection.textContent).toContain("Delete worktrees with deleted threads");
+    expect(worktreesSection.textContent).toContain("Clean up worktrees unused for");
+    expect(worktreesSection.textContent).toContain("Delete settled worktrees");
+    expect(worktreesSection.textContent).toContain("Delete merged worktrees");
+    expect(worktreesSection.textContent).toContain("Delete unchanged worktrees");
+    expect(worktreesSection.textContent).toContain("Keep worktrees with local changes");
+    expect(worktreeRowTitles.at(-1)).toBe("Keep worktrees with local changes");
 
     // 3. Artifacts and logs (calm unavailable, zero fake retention controls)
     const artifacts = container.querySelector("#storage-artifacts");
@@ -376,6 +386,7 @@ describe("Settings › Storage (Neon W8)", () => {
     expect(container.querySelector("[data-storage-unavailable]")).not.toBeNull();
     expect(container.textContent).toContain("Storage settings are not available on this host.");
     expect(container.querySelector("#storage-worktrees")).toBeNull();
+    expect(container.querySelector("#storage-worktrees-location")).toBeNull();
     expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
   });
 
@@ -384,6 +395,8 @@ describe("Settings › Storage (Neon W8)", () => {
 
     expect(container.querySelector("[data-storage-unavailable]")).not.toBeNull();
     expect(container.textContent).toContain("Storage settings are not available on this host.");
+    expect(container.querySelector("#storage-worktrees")).toBeNull();
+    expect(container.querySelector("#storage-worktrees-location")).toBeNull();
     expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
   });
 

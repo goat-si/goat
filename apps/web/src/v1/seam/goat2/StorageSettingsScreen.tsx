@@ -124,15 +124,15 @@ function CleanupResults({
 export interface StorageSettingsScreenProps {
   /** Mounted for Disk usage when host_status.disk is reported (P5-U2's exported DiskUsageSection). */
   readonly diskUsageSection?: ReactNode;
-  /** Mounted for the live Worktrees rules section (P5-U2's exported WorktreeSettingsSection). */
-  readonly worktreeSection?: ReactNode;
+  /** Mounted for the live Worktrees rules section (P5-U2's exported WorktreeSettingsSection), receiving the leading Worktree location row. */
+  readonly renderWorktreeSection?: (leadingRow: ReactNode) => ReactNode;
   /** Mounted inside id="storage-cleanup" (P5-U2's exported WorktreeCleanupPreviewPanel). */
   readonly previewPanel?: ReactNode;
 }
 
 export function StorageSettingsScreen({
   diskUsageSection,
-  worktreeSection,
+  renderWorktreeSection,
   previewPanel,
 }: StorageSettingsScreenProps) {
   const gt = useGT();
@@ -230,6 +230,17 @@ export function StorageSettingsScreen({
     }
   };
 
+  const worktreeLocationRow = (
+    <SettingsRow
+      {...setting("storage-worktrees-location")}
+      description={gt(
+        "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the GOAT home folder.",
+      )}
+      status={gt("Worktree location is not available on this host yet.")}
+      data-worktrees-directory-unavailable=""
+    />
+  );
+
   return (
     <FallbackToastProviders>
       <SettingsPageContainer>
@@ -251,22 +262,12 @@ export function StorageSettingsScreen({
           </SettingsSection>
         )}
 
-        {/* GOAT 1 StorageSettings.tsx:129,566-567 — Worktree location + P5-U2 WorktreeSettingsSection.
-            P5-U2's WorktreeSettingsSection renders its own <SettingsSection id="storage-worktrees" title="Worktrees">,
-            so the calm unavailable Worktree location row sits cleanly right above it without duplicating the Worktrees heading. */}
-        <div className="space-y-3" data-storage-worktrees-group="">
-          <SettingsGroup>
-            <SettingsRow
-              {...setting("storage-worktrees-location")}
-              description={gt(
-                "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the GOAT home folder.",
-              )}
-              status={gt("Worktree location is not available on this host yet.")}
-              data-worktrees-directory-unavailable=""
-            />
-          </SettingsGroup>
-          {worktreeSection !== undefined ? worktreeSection : <V1WorktreeSettingsSection />}
-        </div>
+        {/* GOAT 1 StorageSettings.tsx:565-750 — Worktrees (Worktree location as Row 1 inside P5-U2's WorktreeSettingsSection). */}
+        {renderWorktreeSection !== undefined ? (
+          renderWorktreeSection(worktreeLocationRow)
+        ) : (
+          <V1WorktreeSettingsSection leadingRow={worktreeLocationRow} />
+        )}
 
         {/* GOAT 1 StorageSettings.tsx:764-798 — Artifacts and logs */}
         <SettingsSection id="storage-artifacts" title={gt("Artifacts and logs")}>

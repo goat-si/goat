@@ -1,6 +1,6 @@
 // Machine-scoped rows from StorageSettings.tsx:561-750 @ 916b5ccc1b2 (keep-when row :707-750, labels :182-186).
-// The directory row and project-scope controls are omitted: GOAT 2 has no per-project cleanup UI yet.
-import { useRef, useState } from "react";
+// Project-scope controls are omitted: GOAT 2 has no per-project cleanup UI yet.
+import { useRef, useState, type ReactNode } from "react";
 import { msg, useGT, useMessages } from "gt-react";
 import { StorageCleanupSettings, type StorageCleanupSettingsPatch } from "@goat/contracts";
 import * as Schema from "effect/Schema";
@@ -24,7 +24,7 @@ const isKeepWhen = (value: string): value is KeepWhen => value === "any-local-fi
 
 const decodeStorageCleanup = Schema.decodeUnknownOption(StorageCleanupSettings);
 
-function WorktreeRows() {
+function WorktreeRows({ leadingRow }: { readonly leadingRow?: ReactNode }) {
   const gt = useGT();
   const m = useMessages();
   const [errors, setErrors] = useState<Partial<Record<keyof StorageCleanupSettings, string>>>({});
@@ -63,6 +63,7 @@ function WorktreeRows() {
     });
   };
   return <SettingsSection id="storage-worktrees" title={gt("Worktrees")}>
+    {leadingRow}
     <WorktreeRetentionRows settings={decoded.value} isProjectScope={false} status={(key) => errors[key]} updateWorktree={update} update={update} />
     <SettingsRow title={gt("Delete worktrees with deleted threads")} status={errors.worktreeOnDelete} description={gt("Remove unused worktrees when active or archived threads are deleted.")} serverScoped control={<Switch aria-label={gt("Delete worktrees with deleted threads")} checked={liveSettings.storageCleanup.worktreeOnDelete} onCheckedChange={(worktreeOnDelete) => update({ worktreeOnDelete })} />} />
     <SettingsRow title={gt("Clean up worktrees unused for")} status={errors.worktreeAfterDays} description={gt("Remove worktrees after their threads have been inactive for this many days. Worktrees with commits that are not merged stay. Branches and thread history are kept.")} serverScoped control={<RetentionControl label={gt("Clean up worktrees unused for")} value={liveSettings.storageCleanup.worktreeAfterDays} onChange={(worktreeAfterDays, onFailed) => update({ worktreeAfterDays }, { onFailed })} />} />
@@ -103,6 +104,6 @@ function WorktreeRows() {
   </SettingsSection>;
 }
 
-export function V1WorktreeSettingsSection() {
-  return <V1Boundary><WorktreeRows /></V1Boundary>;
+export function V1WorktreeSettingsSection({ leadingRow }: { readonly leadingRow?: ReactNode } = {}) {
+  return <V1Boundary><WorktreeRows leadingRow={leadingRow} /></V1Boundary>;
 }

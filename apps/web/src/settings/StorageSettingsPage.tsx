@@ -32,7 +32,7 @@ export function StorageSettingsMain({ hash }: { readonly hash?: string | undefin
     >
       <StorageSettingsScreen
         diskUsageSection={<DiskUsageSection />}
-        worktreeSection={<WorktreeSettingsSection />}
+        renderWorktreeSection={(leadingRow) => <WorktreeSettingsSection leadingRow={leadingRow} />}
         previewPanel={<WorktreeCleanupPreviewPanel />}
       />
     </V1Boundary>
