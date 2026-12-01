@@ -288,6 +288,7 @@ export function isMobilePreviewDemoAllowed(): boolean {
 }
 
 export function getMobilePreviewDemoState(): DemoPreviewState {
+  if (!isMobilePreviewDemoAllowed()) return INACTIVE_DEMO_STATE;
   return currentDemoState;
 }
 
@@ -334,7 +335,7 @@ export function setMobilePreviewDemoState(patch: Partial<DemoPreviewState> | nul
 }
 
 export function dismissMobileDemoInboxItem(id: string) {
-  if (!currentDemoState.enabled) return;
+  if (!isMobilePreviewDemoAllowed() || !currentDemoState.enabled) return;
   currentDemoState = {
     ...currentDemoState,
     inbox: currentDemoState.inbox.filter((item) => item.id !== id),

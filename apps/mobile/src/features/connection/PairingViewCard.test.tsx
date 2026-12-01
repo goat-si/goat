@@ -1,0 +1,329 @@
+// @vitest-environment jsdom
+import type { ReactNode } from "react";
+import { act, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
+import type { PairingView } from "../../connection/penPairing";
+import type { PenMachine } from "../../connection/penMachines";
+
+const { Children } = vi.hoisted(() => ({
+  Children: ({ children }: { children?: ReactNode }) => <>{children}</>,
+}));
+
+vi.mock("react-native", () => ({
+  ActivityIndicator: () => <span data-testid="spinner">Loading</span>,
+  View: Children,
+  Pressable: ({
+    children,
+    onPress,
+    disabled,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) => (
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <span data-testid="spinner">Loading</span>,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: (props: {
+    accessibilityLabel?: string;
+    placeholder?: string;
+    value?: string;
+    maxLength?: number;
+    keyboardType?: string;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel ?? props.placeholder}
+      placeholder={props.placeholder}
+      value={props.value ?? ""}
+      maxLength={props.maxLength}
+      data-keyboard-type={props.keyboardType}
+      onInput={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+}));
+
+import {
+  formatPairingCode,
+  PairedPenMachinesSection,
+  PairingViewCard,
+  type PenIdentityState,
+} from "./PairingViewCard";
+
+function render(element: ReactNode) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(element));
+  return {
+    container,
+    rerender(next: ReactNode) {
+      act(() => root.render(next));
+    },
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+describe("formatPairingCode", () => {
+  it("formats a 6-digit code with a center space", () => {
+    expect(formatPairingCode("482917")).toBe("482 917");
+    expect(formatPairingCode(" 001234 ")).toBe("001 234");
+  });
+
+  it("returns non-6-digit codes trimmed unchanged", () => {
+    expect(formatPairingCode(" 1234 ")).toBe("1234");
+    expect(formatPairingCode("abc")).toBe("abc");
+  });
+});
+
+describe("PairingViewCard", () => {
+  it("renders nothing when view and error are both null", () => {
+    using rendered = render(<PairingViewCard view={null} error={null} />);
+    expect(rendered.container.innerHTML).toBe("");
+  });
+
+  it("renders nothing for superseded views", () => {
+    using rendered = render(<PairingViewCard view={{ tag: "superseded" }} error={null} />);
+    expect(rendered.container.innerHTML).toBe("");
+  });
+
+  it("renders error card when view is null and error is set", () => {
+    const onScanAgain = vi.fn();
+    using rendered = render(
+      <PairingViewCard view={null} error="Pen pairing already in progress" onScanAgain={onScanAgain} />,
+    );
+    expect(rendered.container.textContent).toContain("Pen pairing already in progress");
+    const button = Array.from(rendered.container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Scan again"),
+    );
+    expect(button).toBeDefined();
+    act(() => button?.click());
+    expect(onScanAgain).toHaveBeenCalledOnce();
+  });
+
+  it("renders dialling state for new pairing and key replacement", () => {
+    using rendered = render(
+      <PairingViewCard view={{ tag: "dialling", replacing: false }} error={null} />,
+    );
+    expect(rendered.container.querySelector('[data-testid="spinner"]')).not.toBeNull();
+    expect(rendered.container.textContent).toContain("Connecting to machine…");
+
+    rendered.rerender(<PairingViewCard view={{ tag: "dialling", replacing: true }} error={null} />);
+    expect(rendered.container.textContent).toContain("Replacing existing phone key…");
+  });
+
+  it("renders requesting state with spinner", () => {
+    using rendered = render(<PairingViewCard view={{ tag: "requesting" }} error={null} />);
+    expect(rendered.container.querySelector('[data-testid="spinner"]')).not.toBeNull();
+    expect(rendered.container.textContent).toContain("Sending pairing request…");
+  });
+
+  it("renders code state with formatted 6-digit code and local match/mismatch verification", () => {
+    function Harness() {
+      const [codeInput, setCodeInput] = useState("");
+      return (
+        <PairingViewCard
+          view={{ tag: "code", code: "482917" }}
+          error={null}
+          codeInput={codeInput}
+          onChangeCodeInput={setCodeInput}
+        />
+      );
+    }
+
+    using rendered = render(<Harness />);
+    expect(rendered.container.textContent).toContain("482 917");
+    expect(rendered.container.textContent).toContain(
+      "Confirm this 6-digit code matches GOAT Desktop, then approve on your computer.",
+    );
+
+    const input = rendered.container.querySelector<HTMLInputElement>(
+      'input[placeholder="Enter 6-digit code to verify"]',
+    );
+    expect(input).not.toBeNull();
+    expect(input?.getAttribute("data-keyboard-type")).toBe("number-pad");
+    expect(input?.maxLength).toBe(6);
+
+    setInputValue(input!, "482917");
+    expect(rendered.container.textContent).toContain("Codes match — approve on GOAT Desktop");
+
+    setInputValue(input!, "111222");
+    expect(rendered.container.textContent).toContain("Code does not match — decline on GOAT Desktop");
+  });
+
+  it("renders checking state with spinner", () => {
+    using rendered = render(
+      <PairingViewCard view={{ tag: "checking", until: Date.now() + 60_000 }} error={null} />,
+    );
+    expect(rendered.container.querySelector('[data-testid="spinner"]')).not.toBeNull();
+    expect(rendered.container.textContent).toContain("Checking pairing status…");
+  });
+
+  it.each<[PenIdentityState, string]>([
+    ["identifying", "Finishing machine setup…"],
+    ["completed", "Ready to connect"],
+    ["pending", "Paired — will finish naming on next connection"],
+    ["refused", "Machine refused this key — scan QR again"],
+  ])("renders paired state with %s identity status and Done button", (identityState, expectedCopy) => {
+    const onDone = vi.fn();
+    using rendered = render(
+      <PairingViewCard
+        view={{ tag: "paired", deviceId: "dev-1" }}
+        error={null}
+        identityState={identityState}
+        onDone={onDone}
+      />,
+    );
+    expect(rendered.container.textContent).toContain("Machine paired");
+    expect(rendered.container.textContent).toContain(expectedCopy);
+    const doneButton = Array.from(rendered.container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Done"),
+    );
+    expect(doneButton).toBeDefined();
+    act(() => doneButton?.click());
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, string]>([
+    ["mismatch", "Verification codes did not match."],
+    ["declined", "Pairing was declined on the machine."],
+    ["expired", "This pairing code expired. Show a new QR on your machine."],
+    ["full", "This machine already has the maximum number of paired phones."],
+    ["custom server refusal", "custom server refusal"],
+  ])("maps refused reason %s to calm copy with Scan again button", (reason, expectedText) => {
+    const onScanAgain = vi.fn();
+    using rendered = render(
+      <PairingViewCard
+        view={{ tag: "refused", reason }}
+        error={null}
+        onScanAgain={onScanAgain}
+      />,
+    );
+    expect(rendered.container.textContent).toContain(expectedText);
+    const button = Array.from(rendered.container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Scan again"),
+    );
+    act(() => button?.click());
+    expect(onScanAgain).toHaveBeenCalledOnce();
+  });
+
+  it("renders not-paired, not-confirmed, connect-once, pending-unresolved, replacement-pending, and discarded views", () => {
+    const onScanAgain = vi.fn();
+    const cases: Array<[PairingView, string, boolean]> = [
+      [{ tag: "not-paired", reason: "could not reach the server for pairing" }, "could not reach the server for pairing", true],
+      [{ tag: "not-confirmed" }, "Pairing was not confirmed in time.", true],
+      [{ tag: "connect-once" }, "Open a connection to this machine once before pairing again.", false],
+      [{ tag: "pending-unresolved" }, "An earlier pairing attempt is still pending for this machine.", false],
+      [{ tag: "replacement-pending" }, "Connect once with your new phone key before replacing it again.", false],
+      [{ tag: "discarded" }, "Pairing attempt was cancelled.", true],
+    ];
+
+    for (const [view, expectedText, hasScanAgain] of cases) {
+      onScanAgain.mockClear();
+      using rendered = render(
+        <PairingViewCard view={view} error={null} onScanAgain={onScanAgain} />,
+      );
+      expect(rendered.container.textContent).toContain(expectedText);
+      const scanAgain = Array.from(rendered.container.querySelectorAll("button")).find((el) =>
+        el.textContent?.includes("Scan again"),
+      );
+      if (hasScanAgain) {
+        expect(scanAgain).toBeDefined();
+        act(() => scanAgain?.click());
+        expect(onScanAgain).toHaveBeenCalledOnce();
+      } else {
+        expect(scanAgain).toBeUndefined();
+      }
+    }
+  });
+});
+
+describe("PairedPenMachinesSection", () => {
+  const readyMachine: PenMachine = {
+    nodeId: "node-ready-111111111111111",
+    noisePub: "pub1",
+    relays: ["wss://relay.example"],
+    phoneKeyRef: "goat.pen.key.1",
+    pairedAt: 1_700_000_000_000,
+    environmentId: "env-1",
+    label: "Mac Studio",
+  };
+  const pendingMachine: PenMachine = {
+    nodeId: "node-pending-2222222222222",
+    noisePub: "pub2",
+    relays: ["wss://relay.example"],
+    phoneKeyRef: "goat.pen.key.2",
+    pairedAt: 1_700_000_000_000,
+  };
+  const refusedMachine: PenMachine = {
+    nodeId: "node-refused-3333333333333",
+    noisePub: "pub3",
+    relays: ["wss://relay.example"],
+    phoneKeyRef: "goat.pen.key.3",
+    pairedAt: 1_700_000_000_000,
+    label: "Old Laptop",
+    refusedAt: 1_700_000_100_000,
+  };
+
+  it("renders nothing when empty and not loading or errored", () => {
+    using rendered = render(<PairedPenMachinesSection machines={[]} />);
+    expect(rendered.container.innerHTML).toBe("");
+  });
+
+  it("renders loading and error states calmly", () => {
+    using rendered = render(<PairedPenMachinesSection machines={[]} loading />);
+    expect(rendered.container.textContent).toContain("Loading paired machines…");
+
+    rendered.rerender(
+      <PairedPenMachinesSection machines={[]} error="Could not load paired machines." />,
+    );
+    expect(rendered.container.textContent).toContain("Could not load paired machines.");
+  });
+
+  it("renders ready, pending (with Retry button), and refused machines", () => {
+    const onRetryIdentity = vi.fn();
+    using rendered = render(
+      <PairedPenMachinesSection
+        machines={[readyMachine, pendingMachine, refusedMachine]}
+        onRetryIdentity={onRetryIdentity}
+      />,
+    );
+
+    expect(rendered.container.textContent).toContain("Mac Studio");
+    expect(rendered.container.textContent).toContain("Paired");
+    expect(rendered.container.textContent).toContain(pendingMachine.nodeId);
+    expect(rendered.container.textContent).toContain("Completing setup…");
+    expect(rendered.container.textContent).toContain("Old Laptop");
+    expect(rendered.container.textContent).toContain("Removed on machine · scan QR to pair again");
+
+    const retryButton = Array.from(rendered.container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Retry"),
+    );
+    expect(retryButton).toBeDefined();
+    act(() => retryButton?.click());
+    expect(onRetryIdentity).toHaveBeenCalledOnce();
+  });
+});

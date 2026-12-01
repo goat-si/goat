@@ -90,6 +90,7 @@ function WorkspaceRootContent() {
   const selectTab = useSelectWorkspaceTab();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const demo = useMobilePreviewDemoState();
+  const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
   const { width: windowWidth } = useWindowDimensions();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   const primaryColumn = use(NativePrimaryColumnContext);
@@ -171,8 +172,8 @@ function WorkspaceRootContent() {
     [width, navigation],
   );
   const renderAccountHeaderLeft = useCallback(
-    () => <AccountAvatarButton label={demo.enabled ? demo.accountName : "G"} onPress={openAccountMenu} />,
-    [demo.accountName, demo.enabled, openAccountMenu],
+    () => <AccountAvatarButton label={demoEnabled ? demo.accountName : "G"} onPress={openAccountMenu} />,
+    [demo.accountName, demoEnabled, openAccountMenu],
   );
   // Settings is a workspace tab too; its list takes the place of the selected tab's.
   const settingsOpen = workspace.settingsOpen;
@@ -187,7 +188,7 @@ function WorkspaceRootContent() {
     (state.selectedTab === "bots" ||
       state.selectedTab === "inbox" ||
       state.selectedTab === "library" ||
-      (state.selectedTab === "threads" && demo.enabled));
+      (state.selectedTab === "threads" && demoEnabled));
   const bottomClearance = usesMuseDock
     ? museDockBottomClearance({
         bottomInset: insets.bottom,
@@ -238,7 +239,7 @@ function WorkspaceRootContent() {
               sidebarNavigation,
               enabled.length,
               usesCustomHeader,
-              demo.enabled,
+              demoEnabled,
             ]}
             options={{
               title: settingsOpen
@@ -304,7 +305,7 @@ function WorkspaceRootContent() {
           ) : state.selectedTab === "bots" ? (
             <BotsTabScreen onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
           ) : state.selectedTab === "threads" ? (
-            demo.enabled ? (
+            demoEnabled ? (
               <ThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
             ) : (
               <HomeRouteScreen />
@@ -324,7 +325,7 @@ function WorkspaceRootContent() {
         {enabled.length === 0 && !settingsOpen ? null : (
             settingsOpen
               ? Platform.OS === "ios"
-              : state.selectedTab === "threads" && !demo.enabled
+              : state.selectedTab === "threads" && !demoEnabled
           ) ? (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
         ) : !usesCustomHeader ? (

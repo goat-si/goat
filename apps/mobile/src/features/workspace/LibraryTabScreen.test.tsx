@@ -1,0 +1,401 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  openSettings: vi.fn(),
+  workspace: {
+    environments: [] as Array<{
+      readonly environmentId: string;
+      readonly environmentLabel: string;
+      readonly connectionState: string;
+    }>,
+  },
+  presentationById: new Map<
+    string,
+    {
+      readonly serverConfig?: {
+        readonly environment: {
+          readonly capabilities?: {
+            readonly goatBotLibrary?: boolean;
+            readonly goatBotNotes?: boolean;
+          };
+        };
+      };
+    }
+  >(),
+  projects: [] as Array<{
+    readonly environmentId: string;
+    readonly id: string;
+    readonly title: string;
+    readonly workspaceRoot: string;
+  }>,
+  threads: [] as Array<{
+    readonly environmentId: string;
+    readonly id: string;
+    readonly projectId: string;
+    readonly archivedAt: string | null;
+    readonly deletedAt: string | null;
+  }>,
+  demo: {
+    enabled: false,
+    empty: false,
+    accountMenuOpen: false,
+    librarySegment: "memory" as const,
+    nowCards: [],
+    bots: [],
+    inbox: [],
+    threads: [],
+    openPrCount: 0,
+    machineCount: 0,
+    onlineMachineCount: 0,
+    accountName: "",
+    accountEmail: "",
+  },
+  botLibraryMounts: [] as Array<{
+    environmentId: string | null;
+    connected: boolean;
+    supported: boolean;
+  }>,
+  botMemoryMounts: [] as Array<{
+    environmentId: string | null;
+    connected: boolean;
+    supported: boolean;
+  }>,
+}));
+
+vi.mock("react-native", () => ({
+  View: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
+  ScrollView: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
+  Pressable: (props: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { selected?: boolean };
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      role={props.accessibilityRole}
+      aria-selected={props.accessibilityState?.selected}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: mocks.navigate }),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  AppTextInput: (props: {
+    accessibilityLabel?: string;
+    value?: string;
+    placeholder?: string;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      placeholder={props.placeholder}
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../components/ui/GlassSurface", () => ({
+  GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("../../lib/uuid", () => ({
+  uuidv4: () => "draft-req-1",
+}));
+vi.mock("../../state/entities", () => ({
+  useProjects: () => mocks.projects,
+  useThreadShells: () => mocks.threads,
+}));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({
+    presentationById: mocks.presentationById,
+  }),
+}));
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => mocks.workspace,
+}));
+vi.mock("../goat-bot/MobileBotLibrary", () => ({
+  MobileBotLibrary: (props: {
+    environmentId: string | null;
+    connected: boolean;
+    supported: boolean;
+  }) => {
+    mocks.botLibraryMounts.push(props);
+    return <div data-testid="mobile-bot-library">{String(props.environmentId)}</div>;
+  },
+}));
+vi.mock("../goat-bot/MobileBotMemory", () => ({
+  MobileBotMemory: (props: {
+    environmentId: string | null;
+    connected: boolean;
+    supported: boolean;
+  }) => {
+    mocks.botMemoryMounts.push(props);
+    return <div data-testid="mobile-bot-memory">{String(props.environmentId)}</div>;
+  },
+}));
+vi.mock("../goat-bot/useMobileBotRoster", () => ({
+  useMobileBotRoster: () => ({
+    environmentId: "stale-roster-env",
+    connected: true,
+    bots: [],
+  }),
+}));
+vi.mock("../settings/settings-navigation", () => ({
+  openSettings: (...args: unknown[]) => mocks.openSettings(...args),
+}));
+vi.mock("../showcase/mobilePreviewDemo", () => ({
+  isMobilePreviewDemoAllowed: () => false,
+  useMobilePreviewDemoState: () => mocks.demo,
+}));
+vi.mock("./AccountMenuPopover", () => ({
+  AccountAvatarButton: (props: { label: string; onPress: () => void }) => (
+    <button type="button" aria-label="Account" onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
+vi.mock("./WorkspaceMuseDock", () => ({
+  museDockBottomClearance: () => 96,
+}));
+
+const { LibraryTabScreen } = await import("./LibraryTabScreen");
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function renderLibrary() {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  act(() => {
+    root.render(<LibraryTabScreen onOpenAccountMenu={() => {}} />);
+  });
+  return {
+    host,
+    unmount: () => {
+      act(() => root.unmount());
+    },
+  };
+}
+
+describe("LibraryTabScreen live production data", () => {
+  beforeEach(() => {
+    mocks.navigate.mockReset();
+    mocks.openSettings.mockReset();
+    mocks.workspace.environments = [];
+    mocks.presentationById.clear();
+    mocks.projects = [];
+    mocks.threads = [];
+    mocks.botLibraryMounts = [];
+    mocks.botMemoryMounts = [];
+  });
+
+  it("renders real projects with thread counts, filters via inline search, and opens ThreadFiles or draft Thread", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
+      { environmentId: "env-linux", environmentLabel: "Linux Box", connectionState: "connected" },
+    ];
+    mocks.presentationById.set("env-mac", {
+      serverConfig: { environment: { capabilities: {} } },
+    });
+    mocks.presentationById.set("env-linux", {
+      serverConfig: { environment: { capabilities: { goatBotLibrary: true } } },
+    });
+    mocks.projects = [
+      {
+        environmentId: "env-mac",
+        id: "proj-goat",
+        title: "goat2",
+        workspaceRoot: "/Users/jun/Developer/goat2",
+      },
+      {
+        environmentId: "env-mac",
+        id: "proj-notes",
+        title: "handbook",
+        workspaceRoot: "/Users/jun/Documents/handbook",
+      },
+      {
+        environmentId: "env-linux",
+        id: "proj-pen",
+        title: "pen-relay",
+        workspaceRoot: "/srv/pen-relay",
+      },
+    ];
+    mocks.threads = [
+      {
+        environmentId: "env-mac",
+        id: "t-1",
+        projectId: "proj-goat",
+        archivedAt: null,
+        deletedAt: null,
+      },
+      {
+        environmentId: "env-mac",
+        id: "t-2",
+        projectId: "proj-goat",
+        archivedAt: null,
+        deletedAt: null,
+      },
+    ];
+
+    const { host, unmount } = renderLibrary();
+
+    // Switch to Files segment
+    const filesTab = Array.from(host.querySelectorAll('button[role="tab"]')).find((btn) =>
+      btn.textContent?.includes("Files"),
+    ) as HTMLButtonElement;
+    act(() => {
+      filesTab.click();
+    });
+
+    // Real projects for Mac Studio, thread counts shown, no demo fixtures, no v1 MobileBotLibrary when unsupported
+    const text = host.textContent ?? "";
+    expect(text).toContain("goat2");
+    expect(text).toContain("/Users/jun/Developer/goat2");
+    expect(text).toContain("2 threads");
+    expect(text).toContain("handbook");
+    expect(text).toContain("0 threads");
+    expect(text).not.toContain("AGENTS.md");
+    expect(text).not.toContain("episodic");
+    expect(host.querySelector('[data-testid="mobile-bot-library"]')).toBeNull();
+
+    // Clicking project with existing thread navigates to ThreadFiles
+    const goatRow = host.querySelector('button[aria-label="Browse goat2"]') as HTMLButtonElement;
+    act(() => {
+      goatRow.click();
+    });
+    expect(mocks.navigate).toHaveBeenCalledWith("ThreadFiles", {
+      environmentId: "env-mac",
+      threadId: "t-1",
+    });
+
+    // Clicking project with 0 threads opens a Thread draft (NOT SettingsEnvironments!)
+    mocks.navigate.mockReset();
+    const handbookRow = host.querySelector(
+      'button[aria-label="Browse handbook"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      handbookRow.click();
+    });
+    expect(mocks.openSettings).not.toHaveBeenCalled();
+    expect(mocks.navigate).toHaveBeenCalledWith("Thread", {
+      draft: {
+        requestId: "draft-req-1",
+        environmentId: "env-mac",
+        projectId: "proj-notes",
+        title: "handbook",
+      },
+    });
+
+    // Top-right button toggles inline filter search (does NOT open SettingsEnvironments)
+    const filterButton = host.querySelector(
+      'button[aria-label="Filter library"]',
+    ) as HTMLButtonElement | null;
+    expect(filterButton).not.toBeNull();
+    act(() => {
+      filterButton?.click();
+    });
+    expect(mocks.openSettings).not.toHaveBeenCalled();
+
+    const searchInput = host.querySelector("input") as HTMLInputElement | null;
+    expect(searchInput).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(searchInput, "handbook");
+      searchInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector('button[aria-label="Browse handbook"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="Browse goat2"]')).toBeNull();
+
+    // Collapse search, then switch machine with Change button
+    act(() => {
+      filterButton?.click();
+    });
+    const changeButton = host.querySelector(
+      'button[aria-label="Change machine"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      changeButton.click();
+    });
+    expect(host.textContent).toContain("pen-relay");
+    expect(host.textContent).toContain("Linux Box");
+    // Linux Box supports goatBotLibrary -> MobileBotLibrary mounts with Linux Box environmentId
+    expect(host.querySelector('[data-testid="mobile-bot-library"]')?.textContent).toBe("env-linux");
+
+    unmount();
+  });
+
+  it("shows honest GOAT 2 memory unavailable state and respects capability + Change machine", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-goat2", environmentLabel: "Mac Studio", connectionState: "connected" },
+      { environmentId: "env-v1", environmentLabel: "Legacy Host", connectionState: "connected" },
+    ];
+    mocks.presentationById.set("env-goat2", {
+      serverConfig: { environment: { capabilities: { goatBotNotes: false } } },
+    });
+    mocks.presentationById.set("env-v1", {
+      serverConfig: { environment: { capabilities: { goatBotNotes: true } } },
+    });
+
+    const { host, unmount } = renderLibrary();
+
+    // Default segment is Memory: GOAT 2 host lacks goatBotNotes -> honest unavailable card, NO MobileBotMemory, NO demo fixtures
+    const text = host.textContent ?? "";
+    expect(host.querySelector('[data-testid="mobile-bot-memory"]')).toBeNull();
+    expect(text).toContain("~/.goat2/memory");
+    expect(text).not.toContain("episodic");
+    expect(text).not.toContain("USER.md");
+
+    // Switch machine to env-v1 which supports goatBotNotes -> MobileBotMemory mounts with env-v1
+    const changeButton = host.querySelector(
+      'button[aria-label="Change machine"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      changeButton.click();
+    });
+    expect(host.querySelector('[data-testid="mobile-bot-memory"]')?.textContent).toBe("env-v1");
+    expect(mocks.botMemoryMounts.at(-1)).toMatchObject({
+      environmentId: "env-v1",
+      connected: true,
+      supported: true,
+    });
+
+    unmount();
+  });
+
+  it("shows calm pair-a-machine card with Scan QR code button when no machine is paired", () => {
+    mocks.workspace.environments = [];
+    const { host, unmount } = renderLibrary();
+
+    const scanButton = host.querySelector(
+      'button[aria-label="Scan pairing QR code"]',
+    ) as HTMLButtonElement | null;
+    expect(scanButton).not.toBeNull();
+    act(() => {
+      scanButton?.click();
+    });
+    expect(mocks.openSettings).toHaveBeenCalledWith(expect.anything(), "SettingsEnvironmentNew");
+
+    unmount();
+  });
+});

@@ -209,11 +209,13 @@ export function HomeRouteScreen() {
         />
         {Platform.OS === "ios" ? (
           <Toolbar placement="left">
-            <Toolbar.Button
-              accessibilityLabel="Open notes"
-              icon="doc.text"
-              onPress={() => navigation.navigate("Notes")}
-            />
+            {workspace === null ? (
+              <Toolbar.Button
+                accessibilityLabel="Open notes"
+                icon="doc.text"
+                onPress={() => navigation.navigate("Notes")}
+              />
+            ) : null}
             {legacyBotSplit && botModel ? (
               <Toolbar.Menu
                 title={botModel.label}

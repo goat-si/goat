@@ -1,4 +1,5 @@
 import type { BotRosterEntry } from "@goat/client-runtime/goatBot";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
@@ -8,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
+import { useNowMinuteMs } from "../../lib/clock";
 import { decisionInbox, steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import { GoatBotFace } from "../goat-bot/GoatBotFace";
@@ -15,6 +17,7 @@ import { useMobileBotRoster } from "../goat-bot/useMobileBotRoster";
 import { useMobileGoatBotFace } from "../goat-bot/useMobileGoatBotFace";
 import { openSettings } from "../settings/settings-navigation";
 import {
+  isMobilePreviewDemoAllowed,
   useMobilePreviewDemoState,
   type DemoBotItem,
   type DemoNowCard,
@@ -42,6 +45,97 @@ function memberColorFor(index: number): string {
   return MEMBER_COLORS[index % MEMBER_COLORS.length] ?? "#5F6672";
 }
 
+function threadScopedKey(environmentId: string, threadId: string): string {
+  return `${environmentId}:${threadId}`;
+}
+
+function isThreadWaitingForUser(thread: EnvironmentThreadShell): boolean {
+  if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+  return (
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    thread.runtime?.status === "waiting" ||
+    thread.source?.status === "waiting" ||
+    (thread.source?.pendingRuntimeRequest ?? null) !== null
+  );
+}
+
+function isBotKindThread(thread: EnvironmentThreadShell): boolean {
+  return (
+    thread.source?.createdBy === "agent" ||
+    thread.lineage?.relationshipToParent === "subagent" ||
+    thread.source?.creationSource === "server" ||
+    thread.source?.creationSource === "provider"
+  );
+}
+
+function resolveWorkingStartedAtMs(thread: EnvironmentThreadShell): number | null {
+  const fromRuntime = thread.runtime?.activityStartedAt;
+  if (typeof fromRuntime === "string") {
+    const parsed = Date.parse(fromRuntime);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const fromSource = thread.source?.activityRunStartedAt;
+  if (fromSource != null) {
+    if (typeof fromSource === "string") {
+      const parsed = Date.parse(fromSource);
+      if (Number.isFinite(parsed)) return parsed;
+    } else if (typeof fromSource === "object" && "epochMillis" in fromSource) {
+      const ms = Number((fromSource as { readonly epochMillis: number }).epochMillis);
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
+  if (thread.latestRun && thread.latestRun.completedAt === null) {
+    const fromRun = thread.latestRun.startedAt ?? thread.latestRun.requestedAt;
+    if (typeof fromRun === "string") {
+      const parsed = Date.parse(fromRun);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+
+function formatWorkingSubtitle(
+  thread: EnvironmentThreadShell,
+  machineLabel: string,
+  nowMs: number,
+): string {
+  const startedMs = resolveWorkingStartedAtMs(thread);
+  if (startedMs !== null) {
+    const elapsedMinutes = Math.floor((nowMs - startedMs) / 60_000);
+    if (elapsedMinutes >= 60) {
+      const hours = Math.floor(elapsedMinutes / 60);
+      const mins = elapsedMinutes % 60;
+      const duration = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+      return `Working ${duration} · ${machineLabel}`;
+    }
+    if (elapsedMinutes >= 1) {
+      return `Working ${elapsedMinutes}m · ${machineLabel}`;
+    }
+  }
+  return `Working · ${machineLabel}`;
+}
+
+function formatActivitySubtitle(
+  thread: EnvironmentThreadShell,
+  machineLabel: string,
+  nowMs: number,
+): string {
+  if (isThreadWaitingForUser(thread)) {
+    return `Needs you · ${machineLabel}`;
+  }
+  if (isThreadWorking(thread)) {
+    return formatWorkingSubtitle(thread, machineLabel, nowMs);
+  }
+  if (thread.runtime?.status === "failed" || thread.source?.status === "failed") {
+    return `Failed · ${machineLabel}`;
+  }
+  if (thread.latestRun?.status === "completed") {
+    return `Done · ${machineLabel}`;
+  }
+  return `Ready · ${machineLabel}`;
+}
+
 function NowStripCard(props: {
   readonly card: DemoNowCard;
   readonly onPress: () => void;
@@ -49,6 +143,7 @@ function NowStripCard(props: {
   const { card } = props;
   return (
     <Pressable
+      testID="bots-now-card"
       accessibilityRole="button"
       accessibilityLabel={`${card.botName}: ${card.title}`}
       onPress={props.onPress}
@@ -68,6 +163,11 @@ function NowStripCard(props: {
         <Text numberOfLines={1} className="font-goat-bold text-[14px] text-foreground">
           {card.title}
         </Text>
+        {card.kind === "needs_you" && card.subtitle ? (
+          <Text numberOfLines={1} className="text-[11px] text-foreground-muted">
+            {card.subtitle}
+          </Text>
+        ) : null}
       </View>
 
       {card.kind === "needs_you" ? (
@@ -85,12 +185,20 @@ function NowStripCard(props: {
   );
 }
 
+interface LiveNeedsYouEntry {
+  readonly id: string;
+  readonly botName: string;
+  readonly title: string;
+  readonly machineLabel: string;
+  readonly onPress: () => void;
+}
+
 /**
  * GOAT 2 Bots Tab (Part 9 board A1 / 1HQE-2):
  * - Top bar: circular Account button (left), connection badge (center when offline/reconnecting), circular `+` (right)
  * - "Now" horizontal strip: up to 3 cards (needs-you first with blue dot & Answer CTA, then active working threads)
  * - Pinned bots row (large GOAT faces)
- * - "Needs you" & "Bots" sections
+ * - "Needs you", "Bots", and "Bot activity" sections
  * - Clean Pen 2 pairing CTA when no machines are connected yet
  */
 export function BotsTabScreen(props: {
@@ -107,15 +215,99 @@ export function BotsTabScreen(props: {
   const inboxState = useAtomValue(decisionInbox.itemsAtom);
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const demo = useMobilePreviewDemoState();
+  const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
+  const nowMs = useNowMinuteMs();
 
   const bottomClearance = museDockBottomClearance({
     bottomInset: insets.bottom,
     showsComposer: true,
   });
 
-  // Build "Now" cards (max 3: needs-you first, then actively running threads)
+  const machineLabelById = new Map<string, string>();
+  for (const env of workspace.environments) {
+    machineLabelById.set(String(env.environmentId), env.environmentLabel);
+  }
+  const resolveMachineLabel = (environmentId: string): string =>
+    machineLabelById.get(environmentId) ?? "Paired machine";
+
+  const liveThreads = threads.filter(
+    (thread) => thread.archivedAt === null && thread.deletedAt === null,
+  );
+  const liveThreadByKey = new Map<string, EnvironmentThreadShell>();
+  for (const thread of liveThreads) {
+    liveThreadByKey.set(threadScopedKey(String(thread.environmentId), String(thread.id)), thread);
+  }
+
+  const botNameByThreadKey = new Map<string, string>();
+  for (const entry of roster.bots) {
+    if (entry.profile?.sessionThreadId && entry.profile?.environmentId) {
+      botNameByThreadKey.set(
+        threadScopedKey(String(entry.profile.environmentId), String(entry.profile.sessionThreadId)),
+        entry.profile.name,
+      );
+    }
+  }
+
+  // Collect live needs-you items from BOTH decisionInbox and waiting shell threads, deduplicated by environmentId:threadId
+  const seenNeedsYouKeys = new Set<string>();
+  const liveNeedsYouItems: LiveNeedsYouEntry[] = [];
+  if (!demoEnabled) {
+    for (const item of inboxState.items) {
+      const envId = String(item.ref.environmentId);
+      const threadId = String(item.ref.threadId);
+      const key = threadScopedKey(envId, threadId);
+      seenNeedsYouKeys.add(key);
+      const title =
+        item.kind === "approval"
+          ? item.request.appName ?? item.request.detail ?? "Approval needed"
+          : item.kind === "user_input"
+            ? item.request.questions[0]?.question ?? "Question waiting"
+            : item.kind === "decision"
+              ? item.decision.title
+              : item.handoff.title;
+      liveNeedsYouItems.push({
+        id: `inbox:${item.id}`,
+        botName: item.routing.threadTitle ?? botNameByThreadKey.get(key) ?? "GOAT",
+        title,
+        machineLabel: resolveMachineLabel(envId),
+        onPress: () => selectTab("inbox"),
+      });
+    }
+
+    for (const thread of liveThreads) {
+      if (!isThreadWaitingForUser(thread)) continue;
+      const envId = String(thread.environmentId);
+      const threadId = String(thread.id);
+      const key = threadScopedKey(envId, threadId);
+      if (seenNeedsYouKeys.has(key)) continue;
+      seenNeedsYouKeys.add(key);
+      liveNeedsYouItems.push({
+        id: `waiting:${key}`,
+        botName: botNameByThreadKey.get(key) ?? "GOAT",
+        title: thread.source?.pendingRuntimeRequest?.handoff?.title ?? thread.title,
+        machineLabel: resolveMachineLabel(envId),
+        onPress: () =>
+          selectDetail({
+            name: "Thread",
+            params: {
+              environmentId: envId,
+              threadId,
+            },
+          }),
+      });
+    }
+  }
+
+  const liveWorkingThreads = demoEnabled
+    ? []
+    : liveThreads.filter((thread) => {
+        const key = threadScopedKey(String(thread.environmentId), String(thread.id));
+        return !seenNeedsYouKeys.has(key) && isThreadWorking(thread);
+      });
+
+  // Build "Now" cards (max 3: needs-you first, then actively working threads)
   const liveNowCards: Array<DemoNowCard & { readonly onPress: () => void }> = [];
-  if (demo.enabled) {
+  if (demoEnabled) {
     for (const card of demo.nowCards.slice(0, 3)) {
       liveNowCards.push({
         ...card,
@@ -129,47 +321,40 @@ export function BotsTabScreen(props: {
       });
     }
   } else {
-    for (const item of inboxState.items.slice(0, 2)) {
-      const title =
-        item.kind === "approval"
-          ? item.request.appName ?? item.request.detail ?? "Approval needed"
-          : item.kind === "user_input"
-            ? item.request.questions[0]?.question ?? "Question waiting"
-            : item.kind === "decision"
-              ? item.decision.title
-              : item.handoff.title;
+    for (const item of liveNeedsYouItems.slice(0, 3)) {
       liveNowCards.push({
-        id: `inbox:${item.id}`,
+        id: item.id,
         kind: "needs_you",
-        botName: item.routing.threadTitle ?? "GOAT",
+        botName: item.botName,
         botShape: "goat",
         botColor: "#2E2E30",
-        title,
-        subtitle: String(item.ref.environmentId),
+        title: item.title,
+        subtitle: item.machineLabel,
         actionLabel: "Answer",
-        onPress: () => selectTab("inbox"),
+        onPress: item.onPress,
       });
     }
     const remaining = 3 - liveNowCards.length;
     if (remaining > 0) {
-      const runningThreads = threads
-        .filter((thread) => isThreadWorking(thread))
-        .slice(0, remaining);
-      for (const thread of runningThreads) {
+      for (const thread of liveWorkingThreads.slice(0, remaining)) {
+        const envId = String(thread.environmentId);
+        const threadId = String(thread.id);
+        const key = threadScopedKey(envId, threadId);
+        const machineLabel = resolveMachineLabel(envId);
         liveNowCards.push({
-          id: `thread:${thread.environmentId}:${thread.id}`,
+          id: `thread:${key}`,
           kind: "working",
-          botName: "GOAT",
+          botName: botNameByThreadKey.get(key) ?? "GOAT",
           botShape: "goat",
           botColor: "#2E2E30",
           title: thread.title,
-          subtitle: "Working",
+          subtitle: formatWorkingSubtitle(thread, machineLabel, nowMs),
           onPress: () =>
             selectDetail({
               name: "Thread",
               params: {
-                environmentId: String(thread.environmentId),
-                threadId: String(thread.id),
+                environmentId: envId,
+                threadId,
               },
             }),
         });
@@ -178,9 +363,9 @@ export function BotsTabScreen(props: {
   }
 
   // Build bot lists
-  const demoPinned = demo.enabled ? demo.bots.filter((bot) => bot.pinned) : [];
-  const demoNeedsYou = demo.enabled ? demo.bots.filter((bot) => !bot.pinned && bot.needsYou) : [];
-  const demoOtherBots = demo.enabled ? demo.bots.filter((bot) => !bot.pinned && !bot.needsYou) : [];
+  const demoPinned = demoEnabled ? demo.bots.filter((bot) => bot.pinned) : [];
+  const demoNeedsYou = demoEnabled ? demo.bots.filter((bot) => !bot.pinned && bot.needsYou) : [];
+  const demoOtherBots = demoEnabled ? demo.bots.filter((bot) => !bot.pinned && !bot.needsYou) : [];
 
   const openBotEntry = (entry: BotRosterEntry) => {
     selectDetail({
@@ -189,13 +374,82 @@ export function BotsTabScreen(props: {
     });
   };
 
+  const sortedLiveThreads = [...liveThreads].sort((a, b) => {
+    const rank = (thread: EnvironmentThreadShell) =>
+      isThreadWaitingForUser(thread) ? 0 : isThreadWorking(thread) ? 1 : 2;
+    const rankDiff = rank(a) - rank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+
+  const deriveRosterBotSubtitle = (entry: BotRosterEntry): string => {
+    const profile = entry.profile;
+    if (profile?.environmentId && profile.sessionThreadId) {
+      const sessionThread = liveThreadByKey.get(
+        threadScopedKey(String(profile.environmentId), String(profile.sessionThreadId)),
+      );
+      if (sessionThread) {
+        const machineLabel = resolveMachineLabel(String(sessionThread.environmentId));
+        if (isThreadWaitingForUser(sessionThread)) {
+          return `Needs you · ${machineLabel}`;
+        }
+        if (isThreadWorking(sessionThread)) {
+          return formatWorkingSubtitle(sessionThread, machineLabel, nowMs);
+        }
+        const excerpt = sessionThread.source?.latestAnswerExcerpt?.trim();
+        if (excerpt) return excerpt;
+        return `${sessionThread.title} · ${machineLabel}`;
+      }
+    }
+    if (entry.kind === "main") {
+      const waitingCount = liveNeedsYouItems.length;
+      const workingCount = liveWorkingThreads.length;
+      if (waitingCount > 0 && workingCount > 0) {
+        return `${waitingCount} need you · ${workingCount} working`;
+      }
+      if (waitingCount > 0) {
+        return `${waitingCount} ${waitingCount === 1 ? "item needs" : "items need"} you`;
+      }
+      if (workingCount > 0) {
+        return `Working on ${workingCount} ${workingCount === 1 ? "thread" : "threads"}`;
+      }
+      const latest = sortedLiveThreads[0];
+      if (latest) {
+        return latest.source?.latestAnswerExcerpt?.trim() || latest.title;
+      }
+      return "Main assistant";
+    }
+    return entry.profile.purpose.trim() || "Member bot";
+  };
+
+  const rosterEntryNeedsYou = (entry: BotRosterEntry): boolean => {
+    if (entry.kind === "main") return liveNeedsYouItems.length > 0;
+    if (!entry.profile.environmentId || !entry.profile.sessionThreadId) return false;
+    const key = threadScopedKey(
+      String(entry.profile.environmentId),
+      String(entry.profile.sessionThreadId),
+    );
+    if (seenNeedsYouKeys.has(key)) return true;
+    const sessionThread = liveThreadByKey.get(key);
+    return sessionThread ? isThreadWaitingForUser(sessionThread) : false;
+  };
+
   const livePinnedEntries = roster.bots.slice(0, 3);
   const liveRestEntries = roster.bots.slice(3);
-  const hasAnyMachine = demo.enabled ? demo.machineCount > 0 : workspace.environments.length > 0;
-  const onlineMachines = demo.enabled
+  const hasMemberBots = roster.bots.some((entry) => entry.kind === "member");
+  const botKindThreads = sortedLiveThreads.filter(isBotKindThread);
+  const liveActivityThreads =
+    botKindThreads.length > 0
+      ? botKindThreads.slice(0, 8)
+      : !hasMemberBots
+        ? sortedLiveThreads.slice(0, 6)
+        : [];
+
+  const hasAnyMachine = demoEnabled ? demo.machineCount > 0 : workspace.environments.length > 0;
+  const onlineMachines = demoEnabled
     ? demo.onlineMachineCount
     : workspace.environments.filter((env) => env.connectionState === "connected").length;
-  const accountInitial = demo.enabled ? demo.accountName : "G";
+  const accountInitial = demoEnabled ? demo.accountName : "G";
 
   const renderDemoBotRow = (bot: DemoBotItem) => (
     <Pressable
@@ -289,7 +543,7 @@ export function BotsTabScreen(props: {
         ) : null}
 
         {/* Pinned Bots Faces Row */}
-        {demo.enabled ? (
+        {demoEnabled ? (
           <View className="mb-6 flex-row items-start justify-around px-4 pt-2">
             {demoPinned.map((bot) => (
               <Pressable
@@ -318,6 +572,7 @@ export function BotsTabScreen(props: {
               livePinnedEntries.map((entry, idx) => {
                 const isMain = entry.kind === "main";
                 const label = isMain ? (entry.profile?.name ?? "GOAT") : entry.profile.name;
+                const needsYou = rosterEntryNeedsYou(entry);
                 return (
                   <Pressable
                     key={isMain ? "main" : entry.profile.botId}
@@ -329,7 +584,7 @@ export function BotsTabScreen(props: {
                     {isMain ? (
                       <View className="relative">
                         <GoatBotFace state={mainFace.state} size={66} />
-                        {inboxState.items.length > 0 ? (
+                        {needsYou ? (
                           <View className="absolute -top-0.5 -right-0.5 size-3 rounded-full border-2 border-screen bg-focus" />
                         ) : null}
                       </View>
@@ -338,6 +593,7 @@ export function BotsTabScreen(props: {
                         shape={memberShapeFor(idx - 1)}
                         color={memberColorFor(idx - 1)}
                         size={66}
+                        needsYou={needsYou}
                       />
                     )}
                     <Text
@@ -364,7 +620,7 @@ export function BotsTabScreen(props: {
         )}
 
         {/* Demo Needs You + Bots Sections */}
-        {demo.enabled ? (
+        {demoEnabled ? (
           <>
             {demoNeedsYou.length > 0 ? (
               <View className="mb-4">
@@ -386,6 +642,41 @@ export function BotsTabScreen(props: {
           </>
         ) : (
           <>
+            {liveNeedsYouItems.length > 0 ? (
+              <View className="mb-4">
+                <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
+                  Needs you
+                </Text>
+                {liveNeedsYouItems.map((item) => (
+                  <Pressable
+                    key={`needs:${item.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${item.title}. ${item.botName} on ${item.machineLabel}`}
+                    onPress={item.onPress}
+                    className="min-h-[60px] flex-row items-center gap-3.5 px-5 py-2.5 active:bg-row-hover"
+                  >
+                    <WorkspaceBotGlyph shape="goat" size={34} needsYou />
+                    <View className="min-w-0 flex-1">
+                      <Text
+                        numberOfLines={1}
+                        className="font-goat-bold text-[16px] text-foreground"
+                      >
+                        {item.title}
+                      </Text>
+                      <Text numberOfLines={1} className="text-[13px] text-foreground-muted">
+                        {item.botName} · {item.machineLabel}
+                      </Text>
+                    </View>
+                    <SymbolView
+                      name="chevron.right"
+                      size={12}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
             {liveRestEntries.length > 0 ? (
               <View className="mb-4">
                 <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
@@ -394,11 +685,13 @@ export function BotsTabScreen(props: {
                 {liveRestEntries.map((entry, idx) => {
                   const isMain = entry.kind === "main";
                   const label = isMain ? (entry.profile?.name ?? "GOAT") : entry.profile.name;
+                  const subtitle = deriveRosterBotSubtitle(entry);
+                  const needsYou = rosterEntryNeedsYou(entry);
                   return (
                     <Pressable
                       key={isMain ? "main-row" : entry.profile.botId}
                       accessibilityRole="button"
-                      accessibilityLabel={`Open ${label}`}
+                      accessibilityLabel={`Open ${label}. ${subtitle}`}
                       onPress={() => openBotEntry(entry)}
                       className="min-h-[60px] flex-row items-center gap-3.5 px-5 py-2.5 active:bg-row-hover"
                     >
@@ -406,6 +699,7 @@ export function BotsTabScreen(props: {
                         shape={isMain ? "goat" : memberShapeFor(idx + 2)}
                         color={isMain ? undefined : memberColorFor(idx + 2)}
                         size={34}
+                        needsYou={needsYou}
                       />
                       <View className="min-w-0 flex-1">
                         <Text
@@ -415,7 +709,62 @@ export function BotsTabScreen(props: {
                           {label}
                         </Text>
                         <Text numberOfLines={1} className="text-[13px] text-foreground-muted">
-                          {isMain ? "Main assistant" : "Member bot"}
+                          {subtitle}
+                        </Text>
+                      </View>
+                      <SymbolView
+                        name="chevron.right"
+                        size={12}
+                        tintColorClassName="accent-icon-muted"
+                      />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+
+            {liveActivityThreads.length > 0 ? (
+              <View className="mb-4">
+                <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
+                  Bot activity
+                </Text>
+                {liveActivityThreads.map((thread, idx) => {
+                  const envId = String(thread.environmentId);
+                  const threadId = String(thread.id);
+                  const machineLabel = resolveMachineLabel(envId);
+                  const statusLabel = formatActivitySubtitle(thread, machineLabel, nowMs);
+                  const needsYou = isThreadWaitingForUser(thread);
+                  return (
+                    <Pressable
+                      key={`activity:${threadScopedKey(envId, threadId)}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${thread.title}. ${statusLabel}`}
+                      onPress={() =>
+                        selectDetail({
+                          name: "Thread",
+                          params: {
+                            environmentId: envId,
+                            threadId,
+                          },
+                        })
+                      }
+                      className="min-h-[60px] flex-row items-center gap-3.5 px-5 py-2.5 active:bg-row-hover"
+                    >
+                      <WorkspaceBotGlyph
+                        shape={memberShapeFor(idx)}
+                        color={memberColorFor(idx)}
+                        size={34}
+                        needsYou={needsYou}
+                      />
+                      <View className="min-w-0 flex-1">
+                        <Text
+                          numberOfLines={1}
+                          className="font-goat-bold text-[16px] text-foreground"
+                        >
+                          {thread.title}
+                        </Text>
+                        <Text numberOfLines={1} className="text-[13px] text-foreground-muted">
+                          {statusLabel}
                         </Text>
                       </View>
                       <SymbolView

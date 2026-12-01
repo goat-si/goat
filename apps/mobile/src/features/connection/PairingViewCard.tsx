@@ -1,0 +1,530 @@
+import { Pressable, View } from "react-native";
+import type { PenMachine } from "../../connection/penMachines";
+import type { PairingView } from "../../connection/penPairing";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
+
+export type PenIdentityState = "idle" | "identifying" | "completed" | "pending" | "refused";
+
+export interface PairingViewCardProps {
+  readonly view: PairingView | null;
+  readonly error: string | null;
+  readonly identityState?: PenIdentityState;
+  readonly codeInput?: string;
+  readonly onChangeCodeInput?: (value: string) => void;
+  readonly onScanAgain?: () => void;
+  readonly onDone?: () => void;
+}
+
+export interface PairedPenMachinesSectionProps {
+  readonly machines: ReadonlyArray<PenMachine>;
+  readonly loading?: boolean;
+  readonly error?: string | null;
+  readonly retrying?: boolean;
+  readonly onRetryIdentity?: () => void;
+}
+
+const KNOWN_REFUSAL_COPY: Readonly<Record<string, string>> = {
+  mismatch: "Verification codes did not match.",
+  declined: "Pairing was declined on the machine.",
+  expired: "This pairing code expired. Show a new QR on your machine.",
+  full: "This machine already has the maximum number of paired phones.",
+};
+
+export function formatPairingCode(code: string): string {
+  const compact = code.replace(/\s+/g, "");
+  if (/^\d{6}$/.test(compact)) {
+    return `${compact.slice(0, 3)} ${compact.slice(3)}`;
+  }
+  return code.trim();
+}
+
+function formatRefusalReason(reason: string): string {
+  return KNOWN_REFUSAL_COPY[reason] ?? reason;
+}
+
+function formatIdentityStatus(identityState: PenIdentityState | undefined): string | null {
+  switch (identityState) {
+    case "identifying":
+      return "Finishing machine setup…";
+    case "completed":
+      return "Ready to connect";
+    case "pending":
+      return "Paired — will finish naming on next connection";
+    case "refused":
+      return "Machine refused this key — scan QR again";
+    case "idle":
+    case undefined:
+      return null;
+  }
+}
+
+function ActionButton(props: {
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly tone?: "primary" | "secondary";
+  readonly disabled?: boolean;
+}) {
+  const primary = props.tone === "primary";
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      className={cn(
+        "min-h-10 self-start rounded-full px-4 py-2 active:opacity-70",
+        primary ? "bg-foreground" : "bg-subtle-strong",
+        props.disabled ? "opacity-50" : undefined,
+      )}
+    >
+      <Text
+        className={cn(
+          "text-sm font-goat-medium",
+          primary ? "text-screen" : "text-foreground",
+        )}
+      >
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}
+
+export function PairingViewCard(props: PairingViewCardProps) {
+  const { view, error, identityState, codeInput, onChangeCodeInput, onScanAgain, onDone } = props;
+
+  if (view?.tag === "superseded") {
+    return null;
+  }
+
+  if (view === null) {
+    if (!error) return null;
+    return (
+      <View
+        collapsable={false}
+        accessibilityLiveRegion="polite"
+        className="gap-3 overflow-hidden rounded-[26px] border-continuous bg-grouped-card p-4"
+      >
+        <View collapsable={false} className="flex-row items-start gap-3">
+          <SymbolView
+            name="exclamationmark.circle"
+            size={22}
+            tintColorClassName="accent-danger-foreground"
+            type="monochrome"
+          />
+          <View collapsable={false} className="min-w-0 flex-1 gap-1">
+            <Text className="text-base font-goat-medium text-foreground">Pairing failed</Text>
+            <Text className="text-sm leading-normal text-danger-foreground">{error}</Text>
+          </View>
+        </View>
+        {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+      </View>
+    );
+  }
+
+  let content: React.ReactNode;
+  switch (view.tag) {
+    case "dialling": {
+      content = (
+        <View collapsable={false} className="flex-row items-center gap-3">
+          <AppActivityIndicator />
+          <Text className="min-w-0 flex-1 text-base text-foreground">
+            {view.replacing ? "Replacing existing phone key…" : "Connecting to machine…"}
+          </Text>
+        </View>
+      );
+      break;
+    }
+    case "requesting": {
+      content = (
+        <View collapsable={false} className="flex-row items-center gap-3">
+          <AppActivityIndicator />
+          <Text className="min-w-0 flex-1 text-base text-foreground">
+            Sending pairing request…
+          </Text>
+        </View>
+      );
+      break;
+    }
+    case "code": {
+      const formattedCode = formatPairingCode(view.code);
+      const expectedDigits = view.code.replace(/\D/g, "");
+      const enteredDigits = (codeInput ?? "").replace(/\D/g, "");
+      const hasSixDigits = enteredDigits.length === 6;
+      const codesMatch = hasSixDigits && enteredDigits === expectedDigits;
+      content = (
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="gap-1">
+            <Text className="text-xs font-goat-medium uppercase tracking-wider text-foreground-muted">
+              Verification code
+            </Text>
+            <Text
+              selectable
+              accessibilityLabel={`Verification code ${formattedCode}`}
+              className="font-mono text-3xl font-goat-semibold tracking-widest text-foreground"
+            >
+              {formattedCode}
+            </Text>
+            <Text className="text-sm leading-normal text-foreground-muted">
+              Confirm this 6-digit code matches GOAT Desktop, then approve on your computer.
+            </Text>
+          </View>
+          {onChangeCodeInput ? (
+            <View collapsable={false} className="gap-2">
+              <AppTextInput
+                accessibilityLabel="Enter 6-digit code to verify"
+                placeholder="Enter 6-digit code to verify"
+                keyboardType="number-pad"
+                maxLength={6}
+                value={codeInput ?? ""}
+                onChangeText={(text) => onChangeCodeInput(text.replace(/\D/g, "").slice(0, 6))}
+              />
+              {hasSixDigits ? (
+                <View collapsable={false} className="flex-row items-center gap-2">
+                  <SymbolView
+                    name={codesMatch ? "checkmark.circle.fill" : "xmark.circle.fill"}
+                    size={18}
+                    tintColorClassName={
+                      codesMatch ? "accent-foreground" : "accent-danger-foreground"
+                    }
+                    type="monochrome"
+                  />
+                  <Text
+                    className={cn(
+                      "min-w-0 flex-1 text-sm leading-normal",
+                      codesMatch ? "text-foreground" : "text-danger-foreground",
+                    )}
+                  >
+                    {codesMatch
+                      ? "Codes match — approve on GOAT Desktop"
+                      : "Code does not match — decline on GOAT Desktop"}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      );
+      break;
+    }
+    case "checking": {
+      content = (
+        <View collapsable={false} className="gap-2">
+          <View collapsable={false} className="flex-row items-center gap-3">
+            <AppActivityIndicator />
+            <Text className="min-w-0 flex-1 text-base font-goat-medium text-foreground">
+              Checking pairing status…
+            </Text>
+          </View>
+          <Text className="text-sm leading-normal text-foreground-muted">
+            Verifying approval from GOAT Desktop. Keep your machine online while confirmation
+            completes.
+          </Text>
+        </View>
+      );
+      break;
+    }
+    case "paired": {
+      const statusCopy = formatIdentityStatus(identityState);
+      content = (
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="flex-row items-start gap-3">
+            <SymbolView
+              name="checkmark.circle.fill"
+              size={22}
+              tintColorClassName="accent-foreground"
+              type="monochrome"
+            />
+            <View collapsable={false} className="min-w-0 flex-1 gap-1">
+              <Text className="text-base font-goat-medium text-foreground">Machine paired</Text>
+              {statusCopy ? (
+                <Text
+                  className={cn(
+                    "text-sm leading-normal",
+                    identityState === "refused"
+                      ? "text-danger-foreground"
+                      : "text-foreground-muted",
+                  )}
+                >
+                  {statusCopy}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+          <View collapsable={false} className="flex-row items-center gap-2">
+            {onDone ? <ActionButton label="Done" onPress={onDone} tone="primary" /> : null}
+            {identityState === "refused" && onScanAgain ? (
+              <ActionButton label="Scan again" onPress={onScanAgain} />
+            ) : null}
+          </View>
+        </View>
+      );
+      break;
+    }
+    case "refused": {
+      content = (
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="flex-row items-start gap-3">
+            <SymbolView
+              name="xmark.circle.fill"
+              size={22}
+              tintColorClassName="accent-danger-foreground"
+              type="monochrome"
+            />
+            <View collapsable={false} className="min-w-0 flex-1 gap-1">
+              <Text className="text-base font-goat-medium text-foreground">Pairing refused</Text>
+              <Text className="text-sm leading-normal text-foreground-muted">
+                {formatRefusalReason(view.reason)}
+              </Text>
+            </View>
+          </View>
+          {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+        </View>
+      );
+      break;
+    }
+    case "not-paired": {
+      content = (
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="flex-row items-start gap-3">
+            <SymbolView
+              name="exclamationmark.circle"
+              size={22}
+              tintColorClassName="accent-danger-foreground"
+              type="monochrome"
+            />
+            <View collapsable={false} className="min-w-0 flex-1 gap-1">
+              <Text className="text-base font-goat-medium text-foreground">Not paired</Text>
+              <Text className="text-sm leading-normal text-foreground-muted">{view.reason}</Text>
+            </View>
+          </View>
+          {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+        </View>
+      );
+      break;
+    }
+    case "not-confirmed": {
+      content = (
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="flex-row items-start gap-3">
+            <SymbolView
+              name="clock"
+              size={22}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+            <View collapsable={false} className="min-w-0 flex-1 gap-1">
+              <Text className="text-base font-goat-medium text-foreground">
+                Pairing not confirmed
+              </Text>
+              <Text className="text-sm leading-normal text-foreground-muted">
+                Pairing was not confirmed in time.
+              </Text>
+            </View>
+          </View>
+          {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+        </View>
+      );
+      break;
+    }
+    case "connect-once": {
+      content = (
+        <View collapsable={false} className="flex-row items-start gap-3">
+          <SymbolView
+            name="info.circle"
+            size={22}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+          <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
+            Open a connection to this machine once before pairing again.
+          </Text>
+        </View>
+      );
+      break;
+    }
+    case "pending-unresolved": {
+      content = (
+        <View collapsable={false} className="flex-row items-start gap-3">
+          <SymbolView
+            name="info.circle"
+            size={22}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+          <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
+            An earlier pairing attempt is still pending for this machine.
+          </Text>
+        </View>
+      );
+      break;
+    }
+    case "replacement-pending": {
+      content = (
+        <View collapsable={false} className="flex-row items-start gap-3">
+          <SymbolView
+            name="info.circle"
+            size={22}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+          <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
+            Connect once with your new phone key before replacing it again.
+          </Text>
+        </View>
+      );
+      break;
+    }
+    case "discarded": {
+      content = (
+        <View collapsable={false} className="gap-3">
+          <View collapsable={false} className="flex-row items-start gap-3">
+            <SymbolView
+              name="info.circle"
+              size={22}
+              tintColorClassName="accent-icon-muted"
+              type="monochrome"
+            />
+            <Text className="min-w-0 flex-1 text-sm leading-normal text-foreground-muted">
+              Pairing attempt was cancelled.
+            </Text>
+          </View>
+          {onScanAgain ? <ActionButton label="Scan again" onPress={onScanAgain} /> : null}
+        </View>
+      );
+      break;
+    }
+    default: {
+      const exhaustive: never = view;
+      return exhaustive;
+    }
+  }
+
+  return (
+    <View
+      collapsable={false}
+      accessibilityLiveRegion="polite"
+      className="gap-3 overflow-hidden rounded-[26px] border-continuous bg-grouped-card p-4"
+    >
+      {content}
+      {error ? (
+        <Text className="text-sm leading-normal text-danger-foreground">{error}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+function formatMachineSubtitle(machine: PenMachine): {
+  readonly text: string;
+  readonly needsIdentityRetry: boolean;
+  readonly isRefused: boolean;
+} {
+  if (machine.refusedAt !== undefined) {
+    return {
+      text: "Removed on machine · scan QR to pair again",
+      needsIdentityRetry: false,
+      isRefused: true,
+    };
+  }
+  if (!machine.environmentId || !machine.label) {
+    return {
+      text: "Completing setup…",
+      needsIdentityRetry: true,
+      isRefused: false,
+    };
+  }
+  const relaySuffix =
+    machine.relays.length === 1 ? "1 relay" : `${machine.relays.length} relays`;
+  return {
+    text: `Paired · ${relaySuffix}`,
+    needsIdentityRetry: false,
+    isRefused: false,
+  };
+}
+
+export function PairedPenMachinesSection(props: PairedPenMachinesSectionProps) {
+  const { machines, loading = false, error = null, retrying = false, onRetryIdentity } = props;
+
+  if (!loading && !error && machines.length === 0) {
+    return null;
+  }
+
+  return (
+    <View collapsable={false} className="gap-2">
+      <Text className="px-4 text-sm font-goat-medium text-foreground-muted">
+        Paired machines
+      </Text>
+      {loading && machines.length === 0 ? (
+        <View
+          collapsable={false}
+          className="flex-row items-center gap-3 rounded-[26px] border-continuous bg-grouped-card px-4 py-3.5"
+        >
+          <AppActivityIndicator />
+          <Text className="text-sm text-foreground-muted">Loading paired machines…</Text>
+        </View>
+      ) : null}
+      {machines.length > 0 ? (
+        <View
+          collapsable={false}
+          className="overflow-hidden rounded-[26px] border-continuous bg-grouped-card"
+        >
+          {machines.map((machine, index) => {
+            const status = formatMachineSubtitle(machine);
+            return (
+              <View key={machine.nodeId} collapsable={false}>
+                {index > 0 ? <View className="ml-4 border-t border-border-subtle" /> : null}
+                <View
+                  collapsable={false}
+                  className="min-h-14 flex-row items-center justify-between gap-3 px-4 py-3"
+                >
+                  <View collapsable={false} className="min-w-0 flex-1 flex-row items-center gap-3">
+                    <SymbolView
+                      name="desktopcomputer"
+                      size={20}
+                      tintColorClassName={
+                        status.isRefused ? "accent-danger-foreground" : "accent-icon-muted"
+                      }
+                      type="monochrome"
+                    />
+                    <View collapsable={false} className="min-w-0 flex-1 gap-0.5">
+                      <Text numberOfLines={1} className="text-base text-foreground">
+                        {machine.label ?? machine.nodeId}
+                      </Text>
+                      <Text
+                        className={cn(
+                          "text-sm leading-normal",
+                          status.isRefused
+                            ? "text-danger-foreground"
+                            : "text-foreground-muted",
+                        )}
+                      >
+                        {status.text}
+                      </Text>
+                    </View>
+                  </View>
+                  {status.needsIdentityRetry && onRetryIdentity ? (
+                    <ActionButton
+                      label={retrying ? "Retrying…" : "Retry"}
+                      disabled={retrying}
+                      onPress={onRetryIdentity}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+      {error ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          className="px-4 text-sm leading-normal text-danger-foreground"
+        >
+          {error}
+        </Text>
+      ) : null}
+    </View>
+  );
+}

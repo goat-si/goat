@@ -1,5 +1,12 @@
 import { decodePairQr, filterRelays } from "../../../../packages/v1/pen-protocol/src/client/pairing";
 
+const PEN_PAIRING_QR_LINK_PATTERN = /^(goat|goat-dev|goat-preview):\/\/pair\?pen=[A-Za-z0-9_-]+$/;
+
+/** Matches a GOAT Pen pairing QR link (matching packages/v1/pen-protocol/src/client/pairing.ts). */
+export function isPenPairingQrPayload(input: string): boolean {
+  return PEN_PAIRING_QR_LINK_PATTERN.test(input.trim());
+}
+
 // A caller that has not loaded the native channel list trusts no relays.
 export const COMPILED_PEN_RELAYS: readonly string[] = Object.freeze([]);
 let compiledPromise: Promise<readonly string[]> | undefined;

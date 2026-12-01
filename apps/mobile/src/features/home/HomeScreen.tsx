@@ -719,7 +719,7 @@ export function HomeScreen(props: HomeScreenProps) {
             paddingRight: 32 + (contentSideInsets?.right ?? 0),
           }}
         >
-          <DecisionInboxRow onPress={props.onOpenDecisions} />
+          {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
           <View className="flex-1 items-center justify-center">
             <View className="w-full max-w-[430px]">
               <EmptyState
@@ -778,7 +778,7 @@ export function HomeScreen(props: HomeScreenProps) {
           onProjectChange={props.onProjectChange}
         />
       ) : null}
-      <DecisionInboxRow onPress={props.onOpenDecisions} />
+      {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
     </>
   );
 
@@ -824,7 +824,7 @@ export function HomeScreen(props: HomeScreenProps) {
           className="flex-1 overflow-hidden rounded-t-[28px] bg-screen px-4"
           style={{ paddingBottom: insets.bottom }}
         >
-          <DecisionInboxRow onPress={props.onOpenDecisions} />
+          {workspace === null ? <DecisionInboxRow onPress={props.onOpenDecisions} /> : null}
           <View className="flex-1 items-center justify-center">{v2ListEmpty}</View>
         </View>
       </View>

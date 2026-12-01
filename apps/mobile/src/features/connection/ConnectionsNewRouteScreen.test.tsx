@@ -6,22 +6,50 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-const { Children, harness } = vi.hoisted(() => ({
-  Children: ({ children }: { children?: ReactNode }) => <>{children}</>,
-  harness: {
-    connect: vi.fn(),
-    remember: vi.fn(),
-    remove: vi.fn(),
-    leave: vi.fn(),
-    alert: vi.fn(),
-    setOptions: vi.fn(),
-  },
-}));
+const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
+  class MockPenPairingBusyError extends Error {
+    constructor() {
+      super("Pen pairing already in progress");
+      this.name = "PenPairingBusyError";
+    }
+  }
+  return {
+    Children: ({ children }: { children?: ReactNode }) => <>{children}</>,
+    MockPenPairingBusyError,
+    harness: {
+      connect: vi.fn(),
+      remember: vi.fn(),
+      remove: vi.fn(),
+      leave: vi.fn(),
+      alert: vi.fn(),
+      setOptions: vi.fn(),
+      createMobilePenPairing: vi.fn(),
+      getMobilePenMachines: vi.fn(),
+      penMachinesList: vi.fn(),
+      recoverMachineIdentities: vi.fn(),
+      cameraPermission: null as { granted: boolean; status: string; canAskAgain: boolean } | null,
+      onBarcodeScanned: null as ((result: { data: string }) => void) | null,
+    },
+  };
+});
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => <span data-testid="spinner">Loading</span>,
   View: Children,
-  Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => (
-    <button onClick={onPress}>{children}</button>
+  Pressable: ({
+    children,
+    onPress,
+    disabled,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) => (
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
   ),
   Linking: { openSettings: vi.fn() },
   StyleSheet: { absoluteFill: {} },
@@ -48,8 +76,14 @@ vi.mock("@effect/atom-react", async () => {
 });
 vi.mock("@clerk/expo", () => ({ useAuth: () => ({ isLoaded: false, isSignedIn: false }) }));
 vi.mock("expo-camera", () => ({
-  CameraView: () => null,
-  useCameraPermissions: () => [null, vi.fn(async () => ({ granted: true }))],
+  CameraView: (props: { onBarcodeScanned?: (result: { data: string }) => void }) => {
+    harness.onBarcodeScanned = props.onBarcodeScanned ?? null;
+    return null;
+  },
+  useCameraPermissions: () => [
+    harness.cameraPermission,
+    vi.fn(async () => ({ granted: true, status: "granted", canAskAgain: true })),
+  ],
 }));
 vi.mock("expo-haptics", () => ({
   notificationAsync: vi.fn(async () => {}),
@@ -61,14 +95,18 @@ vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Child
 vi.mock("../../components/ui/AppText", () => ({
   AppText: Children,
   AppTextInput: (props: {
-    accessibilityLabel: string;
-    value: string;
-    onChangeText: (value: string) => void;
+    accessibilityLabel?: string;
+    placeholder?: string;
+    value?: string;
+    maxLength?: number;
+    onChangeText?: (value: string) => void;
   }) => (
     <input
-      aria-label={props.accessibilityLabel}
-      value={props.value}
-      onInput={(event) => props.onChangeText(event.currentTarget.value)}
+      aria-label={props.accessibilityLabel ?? props.placeholder}
+      placeholder={props.placeholder}
+      value={props.value ?? ""}
+      maxLength={props.maxLength}
+      onInput={(event) => props.onChangeText?.(event.currentTarget.value)}
     />
   ),
 }));
@@ -139,6 +177,11 @@ vi.mock("../../connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
   return { environmentCatalog: { networkStatusValueAtom: Atom.make("online") } };
 });
+vi.mock("../../connection/penPairingPlatform", () => ({
+  PenPairingBusyError: MockPenPairingBusyError,
+  createMobilePenPairing: (...args: unknown[]) => harness.createMobilePenPairing(...args),
+  getMobilePenMachines: () => harness.getMobilePenMachines(),
+}));
 
 import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
 import {
@@ -157,6 +200,18 @@ function setup(params: Params = { intent: "change-hub" }, dev = false) {
   harness.connect.mockReset().mockResolvedValue(failure("Pairing code expired."));
   harness.remember.mockReset().mockResolvedValue(undefined);
   harness.remove.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  harness.cameraPermission = null;
+  harness.onBarcodeScanned = null;
+  harness.penMachinesList.mockReset().mockResolvedValue([]);
+  harness.recoverMachineIdentities.mockReset().mockResolvedValue([]);
+  harness.getMobilePenMachines.mockReset().mockResolvedValue({
+    list: harness.penMachinesList,
+    load: vi.fn(),
+    completeMachineIdentity: vi.fn(),
+    noteMachineSession: vi.fn(),
+    recoverMachineIdentities: harness.recoverMachineIdentities,
+  });
+  harness.createMobilePenPairing.mockReset();
   setPendingConnectionError("Could not send the message.");
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -473,4 +528,207 @@ it("fills both fields from a pasted pairing link and preserves code on address e
   screen.edit("Address", "100.82.53.92:3773");
   expect(address?.value).toBe("100.82.53.92:3773");
   expect(code?.value).toBe("replacement-code");
+});
+
+it("routes a scanned Pen QR through createMobilePenPairing, shows PairingView states, awaits identified(), and refreshes paired machines", async () => {
+  using screen = setup();
+  harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
+
+  let emitView: ((view: { tag: string; [key: string]: unknown }) => void) | undefined;
+  const pairDeferred = Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>();
+  const identifiedDeferred = Promise.withResolvers<"completed">();
+  const pairFn = vi.fn(() => pairDeferred.promise);
+  const identifiedFn = vi.fn(() => identifiedDeferred.promise);
+
+  harness.createMobilePenPairing.mockImplementationOnce(
+    async (show: (view: { tag: string; [key: string]: unknown }) => void) => {
+      emitView = show;
+      return { pair: pairFn, identified: identifiedFn };
+    },
+  );
+
+  screen.rerender({ intent: "hub" });
+  expect(harness.onBarcodeScanned).not.toBeNull();
+
+  const penQr = "goat://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+  await act(async () => {
+    harness.onBarcodeScanned?.({ data: penQr });
+    await Promise.resolve();
+  });
+
+  expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
+  expect(pairFn).toHaveBeenCalledWith(penQr);
+  expect(harness.connect).not.toHaveBeenCalled();
+
+  act(() => emitView?.({ tag: "dialling", replacing: false }));
+  expect(screen.container.textContent).toContain("Connecting to machine…");
+
+  act(() => emitView?.({ tag: "requesting" }));
+  expect(screen.container.textContent).toContain("Sending pairing request…");
+
+  act(() => emitView?.({ tag: "code", code: "482917" }));
+  expect(screen.container.textContent).toContain("482 917");
+
+  screen.edit("Enter 6-digit code to verify", "482917");
+  expect(screen.container.textContent).toContain("Codes match — approve on GOAT Desktop");
+
+  harness.penMachinesList.mockResolvedValueOnce([
+    {
+      nodeId: "node-paired-11111111111111",
+      noisePub: "pub1",
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "goat.pen.key.1",
+      pairedAt: 1_700_000_000_000,
+    },
+  ]);
+  await act(async () => {
+    emitView?.({ tag: "paired", deviceId: null });
+    pairDeferred.resolve({ tag: "paired", deviceId: null });
+    await pairDeferred.promise;
+    await Promise.resolve();
+  });
+
+  expect(screen.container.textContent).toContain("Machine paired");
+  expect(screen.container.textContent).toContain("Finishing machine setup…");
+
+  harness.penMachinesList.mockResolvedValueOnce([
+    {
+      nodeId: "node-paired-11111111111111",
+      noisePub: "pub1",
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "goat.pen.key.1",
+      pairedAt: 1_700_000_000_000,
+      environmentId: "env-1",
+      label: "Studio Mac",
+    },
+  ]);
+  await act(async () => {
+    identifiedDeferred.resolve("completed");
+    await identifiedDeferred.promise;
+    await Promise.resolve();
+  });
+
+  expect(identifiedFn).toHaveBeenCalledOnce();
+  expect(screen.container.textContent).toContain("Ready to connect");
+  expect(screen.container.textContent).toContain("Studio Mac");
+});
+
+it("displays a calm busy message when PenPairingBusyError is thrown", async () => {
+  using screen = setup();
+  harness.createMobilePenPairing.mockResolvedValueOnce({
+    pair: vi.fn(async () => {
+      throw new MockPenPairingBusyError();
+    }),
+    identified: vi.fn(async () => undefined),
+  });
+
+  await act(async () => {
+    screen.edit("Address", "goat://pair?pen=busyTestPayload_123");
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(screen.container.textContent).toContain("already in progress");
+  expect(harness.connect).not.toHaveBeenCalled();
+});
+
+it("shows refused and not-paired reasons and lets the user scan again", async () => {
+  using screen = setup();
+  harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
+
+  harness.createMobilePenPairing.mockResolvedValueOnce({
+    pair: vi.fn(async () => ({ tag: "refused" as const, reason: "declined" })),
+    identified: vi.fn(async () => undefined),
+  });
+
+  screen.rerender({ intent: "hub" });
+  await act(async () => {
+    harness.onBarcodeScanned?.({ data: "goat://pair?pen=declinedPayload_123" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(screen.container.textContent).toContain("Pairing was declined on the machine.");
+  const scanAgain = Array.from(screen.container.querySelectorAll("button")).find((button) =>
+    button.textContent?.includes("Scan again"),
+  );
+  expect(scanAgain).toBeDefined();
+  act(() => scanAgain?.click());
+  expect(screen.container.textContent).not.toContain("Pairing was declined on the machine.");
+
+  harness.createMobilePenPairing.mockResolvedValueOnce({
+    pair: vi.fn(async () => ({ tag: "not-paired" as const, reason: "could not reach the server for pairing" })),
+    identified: vi.fn(async () => undefined),
+  });
+
+  await act(async () => {
+    harness.onBarcodeScanned?.({ data: "goat://pair?pen=unreachablePayload_123" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(screen.container.textContent).toContain("could not reach the server for pairing");
+});
+
+it("renders paired machines from getMobilePenMachines and retries identity recovery", async () => {
+  using screen = setup();
+  harness.penMachinesList.mockResolvedValue([
+    {
+      nodeId: "node-pending-9999999999999",
+      noisePub: "pub-pending",
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "goat.pen.key.pending",
+      pairedAt: 1_700_000_000_000,
+    },
+  ]);
+
+  await act(async () => {
+    screen.rerender({ intent: "add-server" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(screen.container.textContent).toContain("node-pending-9999999999999");
+  expect(screen.container.textContent).toContain("Completing setup…");
+
+  harness.penMachinesList.mockResolvedValue([
+    {
+      nodeId: "node-pending-9999999999999",
+      noisePub: "pub-pending",
+      relays: ["wss://relay.example"],
+      phoneKeyRef: "goat.pen.key.pending",
+      pairedAt: 1_700_000_000_000,
+      environmentId: "env-recovered",
+      label: "Recovered Mac",
+    },
+  ]);
+
+  const retryButton = Array.from(screen.container.querySelectorAll("button")).find((button) =>
+    button.textContent?.includes("Retry"),
+  );
+  expect(retryButton).toBeDefined();
+
+  await act(async () => {
+    retryButton?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(harness.recoverMachineIdentities).toHaveBeenCalledOnce();
+  expect(screen.container.textContent).toContain("Recovered Mac");
+  expect(screen.container.textContent).toContain("Paired");
+});
+
+it("handles getMobilePenMachines failures calmly without crashing", async () => {
+  using screen = setup();
+  harness.getMobilePenMachines.mockRejectedValue(new Error("Pen native module unavailable"));
+
+  await act(async () => {
+    screen.rerender({ intent: "hub" });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(screen.container.textContent).toContain("Pen native module unavailable");
 });

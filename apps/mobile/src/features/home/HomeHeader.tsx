@@ -9,8 +9,9 @@ export type { HomeHeaderEnvironment } from "./HomeHeader.types";
  * The iOS thread list lives in the workspace, whose WorkspaceToolbar owns its header and search.
  * GOAT adds its own left toolbar buttons: Notes, and the GOAT Bot toggle.
  */
-export function HomeHeader(_props: HomeHeaderProps) {
+export function HomeHeader(props: HomeHeaderProps) {
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
+  if (props.usesWorkspaceToolbar) return null;
   return (
     <Toolbar placement="left">
       <Toolbar.Button

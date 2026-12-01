@@ -1,5 +1,5 @@
 import { useNavigation } from "@react-navigation/native";
-import { Modal, Pressable, View } from "react-native";
+import { Modal, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -33,35 +33,67 @@ interface AccountMenuRowProps {
   readonly label: string;
   readonly badge?: string | number | null;
   readonly danger?: boolean;
-  readonly onPress: () => void;
+  readonly unavailableReason?: string;
+  readonly onPress?: () => void;
 }
 
 function AccountMenuRow(props: AccountMenuRowProps) {
+  const isUnavailable = Boolean(props.unavailableReason);
+  const accessibilityLabel = isUnavailable
+    ? `${props.label}. ${props.unavailableReason}`
+    : props.label;
+
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={props.label}
-      onPress={props.onPress}
-      className="min-h-[48px] flex-row items-center gap-3 px-4 py-3 active:bg-row-hover"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled: isUnavailable }}
+      disabled={isUnavailable}
+      onPress={isUnavailable ? undefined : props.onPress}
+      className={
+        isUnavailable
+          ? "min-h-[48px] flex-row items-center gap-3 px-4 py-2.5 opacity-75"
+          : "min-h-[48px] flex-row items-center gap-3 px-4 py-3 active:bg-row-hover"
+      }
     >
       <SymbolView
         name={props.icon}
         size={19}
-        tintColorClassName={props.danger ? "accent-danger-foreground" : "accent-icon"}
-      />
-      <Text
-        className={
-          props.danger
-            ? "flex-1 font-goat-medium text-[15px] text-danger-foreground"
-            : "flex-1 font-goat-medium text-[15px] text-foreground"
+        tintColorClassName={
+          isUnavailable
+            ? "accent-icon-muted"
+            : props.danger
+              ? "accent-danger-foreground"
+              : "accent-icon"
         }
-      >
-        {props.label}
-      </Text>
-      {props.badge !== undefined && props.badge !== null && props.badge !== 0 ? (
-        <Text className="font-goat-medium text-sm text-foreground-muted">{String(props.badge)}</Text>
+      />
+      <View className="min-w-0 flex-1">
+        <Text
+          className={
+            isUnavailable
+              ? "font-goat-medium text-[15px] text-foreground-muted"
+              : props.danger
+                ? "font-goat-medium text-[15px] text-danger-foreground"
+                : "font-goat-medium text-[15px] text-foreground"
+          }
+        >
+          {props.label}
+        </Text>
+        {isUnavailable ? (
+          <Text numberOfLines={2} className="mt-0.5 text-xs text-foreground-muted">
+            {props.unavailableReason}
+          </Text>
+        ) : null}
+      </View>
+      {!isUnavailable &&
+      props.badge !== undefined &&
+      props.badge !== null &&
+      props.badge !== 0 ? (
+        <Text className="font-goat-medium text-sm text-foreground-muted">
+          {String(props.badge)}
+        </Text>
       ) : null}
-      {!props.danger ? (
+      {!isUnavailable && !props.danger ? (
         <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
       ) : null}
     </Pressable>
@@ -70,7 +102,7 @@ function AccountMenuRow(props: AccountMenuRowProps) {
 
 /**
  * Top-left account button menu (GOAT 2 Part 9 board A3):
- * Account header + Machines/Pairing + Pull requests + Usage + Settings + Help.
+ * Account header + Machines/Pairing + Pull requests + Usage + Settings + Pair a machine + Help + Sign out.
  */
 export function AccountMenuPopover(props: {
   readonly open: boolean;
@@ -91,11 +123,11 @@ export function AccountMenuPopover(props: {
     ? demo.onlineMachineCount
     : workspace.environments.filter((env) => env.connectionState === "connected").length;
   const displayName = demo.enabled ? demo.accountName : "GOAT Account";
-  const subtitle = demo.enabled
-    ? `${demo.accountEmail} · ${machineCount} machines`
-    : machineCount === 0
+  const machineStatus =
+    machineCount === 0
       ? "No machines paired"
       : `${onlineCount} of ${machineCount} machine${machineCount === 1 ? "" : "s"} online`;
+  const demoSubtitle = `${demo.accountEmail} · ${machineCount} machines`;
   const prBadge = demo.enabled ? demo.openPrCount : (props.openPrCount ?? 0);
   const initial = displayName.trim().charAt(0).toUpperCase() || "G";
 
@@ -109,6 +141,14 @@ export function AccountMenuPopover(props: {
   const runAction = (action: () => void) => {
     closeAll();
     action();
+  };
+
+  const openSettingsRoot = () => {
+    if (Platform.OS === "android") {
+      navigation.navigate("Settings");
+      return;
+    }
+    selectTab("settings");
   };
 
   return (
@@ -145,18 +185,53 @@ export function AccountMenuPopover(props: {
               }}
             >
               <View className="flex-row items-center gap-3 border-b border-border px-4 py-3.5">
-                <View className="size-10 items-center justify-center rounded-full bg-primary">
-                  <Text className="font-goat-bold text-base text-primary-foreground">
+                <View
+                  className={
+                    demo.enabled
+                      ? "size-10 items-center justify-center rounded-full bg-primary"
+                      : "size-10 items-center justify-center rounded-full border border-border bg-subtle"
+                  }
+                >
+                  <Text
+                    className={
+                      demo.enabled
+                        ? "font-goat-bold text-base text-primary-foreground"
+                        : "font-goat-bold text-base text-foreground-muted"
+                    }
+                  >
                     {initial}
                   </Text>
                 </View>
                 <View className="min-w-0 flex-1">
-                  <Text numberOfLines={1} className="font-goat-bold text-[15px] text-foreground">
-                    {displayName}
-                  </Text>
-                  <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                    {subtitle}
-                  </Text>
+                  <View className="flex-row items-center gap-2">
+                    <Text
+                      numberOfLines={1}
+                      className="shrink font-goat-bold text-[15px] text-foreground"
+                    >
+                      {displayName}
+                    </Text>
+                    {!demo.enabled ? (
+                      <View className="rounded-full border border-border bg-subtle px-2 py-0.5">
+                        <Text className="font-goat-medium text-[11px] text-foreground-muted">
+                          Unavailable
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {demo.enabled ? (
+                    <Text numberOfLines={1} className="text-xs text-foreground-muted">
+                      {demoSubtitle}
+                    </Text>
+                  ) : (
+                    <>
+                      <Text numberOfLines={2} className="mt-0.5 text-xs text-foreground-muted">
+                        Account sign-in is not available on GOAT 2 yet.
+                      </Text>
+                      <Text numberOfLines={1} className="mt-0.5 text-xs text-foreground-muted">
+                        {machineStatus}
+                      </Text>
+                    </>
+                  )}
                 </View>
               </View>
 
@@ -184,22 +259,27 @@ export function AccountMenuPopover(props: {
                 <AccountMenuRow
                   icon="gearshape"
                   label="Settings"
-                  onPress={() => runAction(() => selectTab("settings"))}
+                  onPress={() => runAction(openSettingsRoot)}
                 />
-                <AccountMenuRow
-                  icon="questionmark.circle"
-                  label="Help & Diagnostics"
-                  onPress={() => runAction(() => openSettings(navigation, "SettingsAbout"))}
-                />
-              </View>
-
-              <View className="py-1">
                 <AccountMenuRow
                   icon="qrcode.viewfinder"
                   label="Pair a machine"
                   onPress={() =>
                     runAction(() => openSettings(navigation, "SettingsEnvironmentNew"))
                   }
+                />
+              </View>
+
+              <View className="py-1">
+                <AccountMenuRow
+                  icon="questionmark.circle"
+                  label="Help"
+                  unavailableReason="Help center is not available on GOAT 2 yet."
+                />
+                <AccountMenuRow
+                  icon="rectangle.portrait.and.arrow.right"
+                  label="Sign out"
+                  unavailableReason="Not available until GOAT 2 accounts land."
                 />
               </View>
             </GlassSurface>

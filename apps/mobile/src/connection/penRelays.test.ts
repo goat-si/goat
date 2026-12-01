@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { encodePairQr } from "../../../../packages/v1/pen-protocol/src/client/pairing";
-import { decodeMobilePenPairQr, loadPenRelays, allowedPenRelays } from "./penRelays";
+import {
+  allowedPenRelays,
+  decodeMobilePenPairQr,
+  isPenPairingQrPayload,
+  loadPenRelays,
+} from "./penRelays";
 
 const native = vi.hoisted(() => ({ allowedRelays: vi.fn(async () => ["wss://relay.example"]) }));
 vi.mock("@goat/mobile-pen-native", () => native);
@@ -33,5 +38,32 @@ describe("mobile Pen relay allowlist", () => {
     expect(native.allowedRelays).toHaveBeenCalledOnce();
     expect(allowedPenRelays(compiled, ["wss://evil.example", "wss://relay.example"])).toEqual(["wss://relay.example"]);
     expect(() => allowedPenRelays(compiled, ["wss://evil.example"])).toThrow("no allowed Pen relays");
+  });
+});
+
+describe("isPenPairingQrPayload", () => {
+  it.each([
+    "goat://pair?pen=abc123_DEF-456",
+    "goat-dev://pair?pen=payload_01-AZ",
+    "goat-preview://pair?pen=XYZ789",
+    "  goat://pair?pen=trimmedPayload_1-2 \n",
+  ])("accepts valid Pen pairing QR link: %s", (input) => {
+    expect(isPenPairingQrPayload(input)).toBe(true);
+  });
+
+  it.each([
+    "",
+    "   ",
+    "goat://pair?pairingUrl=https://192.168.1.10:3773#token=abc",
+    "https://192.168.1.10:3773/pair#token=abc",
+    "http://100.82.53.91:3773",
+    "t3code://pair?pen=abc123",
+    "goat://pair?pen=",
+    "goat://pair?pen=abc+def=",
+    "goat://pair?pen=abc123&extra=1",
+    "goat://other?pen=abc123",
+    "goat-beta://pair?pen=abc123",
+  ])("rejects non-Pen or malformed payload: %s", (input) => {
+    expect(isPenPairingQrPayload(input)).toBe(false);
   });
 });
