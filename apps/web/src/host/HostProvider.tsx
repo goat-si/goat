@@ -2,7 +2,7 @@ import { withManyThreads } from "./demoManyThreads.ts";
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
-import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
@@ -18,6 +18,13 @@ declare global { interface Window { goat2Host?: Goat2HostConfig } }
 
 export interface HostContextValue { transport?: WebSocketTransport; rawTransport?: Transport; client: HostClient; now: () => Date; desktop: boolean; build: Goat2HostConfig["build"] | null }
 const Ctx = createContext<HostContextValue | null>(null);
+
+let activeHostClient: HostClient | null = null;
+
+/** The active mounted HostProvider's client, for synchronous readers outside React hooks (e.g. readThreadShell). */
+export function getActiveHostClient(): HostClient | null {
+  return activeHostClient;
+}
 
 export function createHostFromLocation(loc: Location = window.location): HostContextValue {
   const params = new URLSearchParams(loc.search);
@@ -68,6 +75,14 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
 }
 
 export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {
+  // Set synchronously so first-render readers and immediate event handlers see the mounted client.
+  activeHostClient = value.client;
+  useLayoutEffect(() => {
+    activeHostClient = value.client;
+    return () => {
+      if (activeHostClient === value.client) activeHostClient = null;
+    };
+  }, [value.client]);
   useEffect(() => {
     const bridge = window.goat2Desktop;
     if (!bridge?.onSystemWake || !value.transport) return;

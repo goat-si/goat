@@ -227,6 +227,7 @@ async fn a_native_fork_without_input_switches() {
                 project_id: None,
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: None,
                 engine_ref: Some(goat2_contracts::EngineRef {

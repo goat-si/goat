@@ -3581,6 +3581,7 @@ mod shutdown_tests {
             project_id: None,
             bot_id: None,
             parent: None,
+            launched_by: None,
             side_chat_of: None,
             forked_from: None,
             engine_ref: None,

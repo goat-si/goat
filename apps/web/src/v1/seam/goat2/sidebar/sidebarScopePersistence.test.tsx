@@ -308,14 +308,23 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     expect(container.textContent).toContain("Beta settled task");
   });
 
-  it("renders all 7 needs_you worker children immediately when expanded without capping at 5, while keeping +3 more for finished children", async () => {
+  it("renders all 7 needs_you launched children immediately when expanded without capping at 5, while keeping +3 more for finished children", async () => {
     const parent: ThreadCard = makeSidebarCard("p-launch", "Coordinator");
+    const launchedBy = {
+      kind: "launch" as const,
+      threadId: parent.id,
+      environmentId: null,
+      environmentLabel: null,
+      threadTitle: parent.title,
+      via: "thread_launch" as const,
+    };
     const cards: Record<string, ThreadCard> = { [parent.id]: parent };
     for (let i = 1; i <= 7; i++) {
       cards[`w-need-${i}`] = {
         ...makeSidebarCard(`w-need-${i}`, `Approval worker ${i}`),
-        kind: "worker",
-        parent: { threadId: parent.id },
+        kind: "user",
+        parent: null,
+        launchedBy,
         status: "needs_you",
         needsYou: { kind: "approval", summary: `Approve step ${i}` },
         updatedAt: `2026-11-30T12:0${i}:00.000Z`,
@@ -324,8 +333,9 @@ describe("U-26: sidebar project scope persistence and approval-first launch unfo
     for (let i = 1; i <= 3; i++) {
       cards[`w-done-${i}`] = {
         ...makeSidebarCard(`w-done-${i}`, `Finished worker ${i}`),
-        kind: "worker",
-        parent: { threadId: parent.id },
+        kind: "user",
+        parent: null,
+        launchedBy,
         status: "idle",
         needsYou: null,
         updatedAt: `2026-11-30T11:0${i}:00.000Z`,

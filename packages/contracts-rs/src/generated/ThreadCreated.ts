@@ -4,6 +4,7 @@ import type { EngineConfig } from "./EngineConfig.ts";
 import type { EngineRef } from "./EngineRef.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
+import type { LaunchLineage } from "./LaunchLineage.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -18,7 +19,14 @@ export type ThreadCreated = { kind: ThreadKind, title: string, projectId: Projec
  * For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
  * the child budget and a bot parent's worker brief.
  */
-parent: ParentRef | null, sideChatOf?: ThreadId, forkedFrom?: ForkedFrom, engineRef?: EngineRef, workspace?: ThreadWorkspace,
+parent: ParentRef | null,
+/**
+ * Who launched this thread (`thread.launch`, remote `task.create`, `ssh.thread_launch`,
+ * or promotion; v1 `OrchestrationV2ThreadLauncher`, `orchestrationV2.ts:193`).
+ * Distinct from `parent` (local `task.create` / `thread.start` subagent lineage).
+ * Absent when started directly by a person or for local subagents; null is invalid.
+ */
+launchedBy?: LaunchLineage, sideChatOf?: ThreadId, forkedFrom?: ForkedFrom, engineRef?: EngineRef, workspace?: ThreadWorkspace,
 /**
  * Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.
  */

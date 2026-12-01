@@ -657,6 +657,7 @@ async fn writes_landing_between_a_decision_and_its_commit() {
         parent: None,
         engine: old.engine.clone(),
         follow_up_mode: old.follow_up_mode.clone(),
+        launched_by: None,
         side_chat_of: None,
         forked_from: None,
         engine_ref: None,

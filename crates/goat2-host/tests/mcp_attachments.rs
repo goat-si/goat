@@ -551,6 +551,7 @@ async fn other_targets_and_ended_runs_change_nothing() {
                     thread_id: thread.clone(),
                     by_item_id: ItemId::from("item"),
                 }),
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: None,
                 engine_ref: None,

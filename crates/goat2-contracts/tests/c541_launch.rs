@@ -1,4 +1,7 @@
-use goat2_contracts::{ThreadLaunchMcpInput, ThreadLaunchMcpResult};
+use goat2_contracts::{
+    LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, LogLine, ProjectText, ThreadCard,
+    ThreadLaunchMcpInput, ThreadLaunchMcpResult,
+};
 use serde_json::{Value, json};
 
 #[test]
@@ -84,4 +87,110 @@ fn launch_result_refusal_does_not_echo_status() {
             .to_string(),
         "invalid thread launch result"
     );
+}
+
+#[test]
+fn thread_card_and_created_launched_by_roundtrip_and_reject_null() {
+    let card_schema = serde_json::to_value(schemars::schema_for!(ThreadCard)).unwrap();
+    let card_validator = jsonschema::validator_for(&card_schema).unwrap();
+    let line_schema = serde_json::to_value(schemars::schema_for!(LogLine)).unwrap();
+    let line_validator = jsonschema::validator_for(&line_schema).unwrap();
+
+    // Absent launchedBy stays absent on roundtrip for both ThreadCard and ThreadCreated.
+    let card_base: Value =
+        serde_json::from_str(include_str!("fixtures/thread_card/example.json")).unwrap();
+    let parsed_card: ThreadCard = serde_json::from_value(card_base.clone()).unwrap();
+    assert_eq!(parsed_card.launched_by, None);
+    let roundtripped_card = serde_json::to_value(&parsed_card).unwrap();
+    assert_eq!(roundtripped_card, card_base);
+    assert!(roundtripped_card.get("launchedBy").is_none());
+    assert!(card_validator.is_valid(&roundtripped_card));
+
+    let line_base: Value =
+        serde_json::from_str(include_str!("fixtures/log_line/thread_created.json")).unwrap();
+    let parsed_line: LogLine = serde_json::from_value(line_base.clone()).unwrap();
+    match &parsed_line.event {
+        LogEvent::ThreadCreated(created) => assert_eq!(created.launched_by, None),
+        other => panic!("expected ThreadCreated, got {other:?}"),
+    }
+    let roundtripped_line = serde_json::to_value(&parsed_line).unwrap();
+    assert_eq!(roundtripped_line, line_base);
+    assert!(roundtripped_line.get("launchedBy").is_none());
+    assert!(line_validator.is_valid(&roundtripped_line));
+
+    // Present launchedBy roundtrips identically and passes JSON Schema for local & remote cases.
+    let expected_local = LaunchLineage {
+        kind: LaunchLineageKind::Launch,
+        thread_id: ProjectText::parse("thr_parent").unwrap(),
+        environment_id: None,
+        environment_label: None,
+        thread_title: Some("Coordinator".into()),
+        via: Some(LaunchLineageVia::ThreadLaunch),
+        work_kind: None,
+        run_id: None,
+    };
+    let expected_remote = LaunchLineage {
+        kind: LaunchLineageKind::Launch,
+        thread_id: ProjectText::parse("thr_origin").unwrap(),
+        environment_id: Some(ProjectText::parse("peer-a").unwrap()),
+        environment_label: Some("Mac Studio".into()),
+        thread_title: Some("Origin Coordinator".into()),
+        via: Some(LaunchLineageVia::DelegateTask),
+        work_kind: None,
+        run_id: None,
+    };
+    for (lineage_json, expected) in [
+        (
+            json!({
+                "kind": "launch",
+                "threadId": "thr_parent",
+                "environmentId": null,
+                "environmentLabel": null,
+                "threadTitle": "Coordinator",
+                "via": "thread_launch"
+            }),
+            expected_local,
+        ),
+        (
+            json!({
+                "kind": "launch",
+                "threadId": "thr_origin",
+                "environmentId": "peer-a",
+                "environmentLabel": "Mac Studio",
+                "threadTitle": "Origin Coordinator",
+                "via": "delegate_task"
+            }),
+            expected_remote,
+        ),
+    ] {
+        let mut card_with = card_base.clone();
+        card_with["launchedBy"] = lineage_json.clone();
+        assert!(card_validator.is_valid(&card_with));
+        let card: ThreadCard = serde_json::from_value(card_with.clone()).unwrap();
+        assert_eq!(card.launched_by.as_ref(), Some(&expected));
+        assert_eq!(serde_json::to_value(&card).unwrap(), card_with);
+
+        let mut line_with = line_base.clone();
+        line_with["launchedBy"] = lineage_json;
+        assert!(line_validator.is_valid(&line_with));
+        let line: LogLine = serde_json::from_value(line_with.clone()).unwrap();
+        match &line.event {
+            LogEvent::ThreadCreated(created) => {
+                assert_eq!(created.launched_by.as_ref(), Some(&expected));
+            }
+            other => panic!("expected ThreadCreated, got {other:?}"),
+        }
+        assert_eq!(serde_json::to_value(&line).unwrap(), line_with);
+    }
+
+    // Explicit null is invalid on both ThreadCard and ThreadCreated (absent-only contract).
+    let mut card_null = card_base;
+    card_null["launchedBy"] = Value::Null;
+    assert!(!card_validator.is_valid(&card_null));
+    assert!(serde_json::from_value::<ThreadCard>(card_null).is_err());
+
+    let mut line_null = line_base;
+    line_null["launchedBy"] = Value::Null;
+    assert!(!line_validator.is_valid(&line_null));
+    assert!(serde_json::from_value::<LogLine>(line_null).is_err());
 }

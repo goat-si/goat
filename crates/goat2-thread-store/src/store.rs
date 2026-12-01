@@ -1984,7 +1984,7 @@ impl Store {
                 "thread.created event is {size} bytes"
             )));
         }
-        let created_event = LogEvent::ThreadCreated(created.clone());
+        let created_event = LogEvent::ThreadCreated(Box::new(created.clone()));
         if let Some(field) = crate::known::event(&created_event) {
             return Err(StoreError::InvalidEvent(format!(
                 "invalid or unknown value in {field}"

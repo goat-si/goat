@@ -195,6 +195,7 @@ impl World {
                     project_id: Some(project_id(m)),
                     bot_id: None,
                     parent: None,
+                    launched_by: None,
                     side_chat_of: None,
                     engine: EngineConfig {
                         provider_instance_id: ProviderInstanceId::new("codex"),

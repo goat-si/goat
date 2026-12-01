@@ -1,0 +1,351 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@goat/contracts";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import { HostClient } from "../../../host/client.ts";
+import { HostProvider } from "../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../host/outbox.ts";
+import type { ConnectionState, Transport } from "../../../host/transport.ts";
+import type { HostFrame } from "../../../host/wire.ts";
+import { TurnThreadCardsRow } from "../../components/chat/TurnThreadCards.tsx";
+import { TimelineRowCtx, type TimelineRowSharedState } from "../../components/chat/timelineRowContext.ts";
+import type { MessagesTimelineRow } from "../../components/chat/MessagesTimeline.logic.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
+import { readThreadShell, useQuietThreadShell } from "./entities.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeCard(id: string, title: string, overrides: Partial<ThreadCard> = {}): ThreadCard {
+  return {
+    id,
+    kind: "user",
+    botId: null,
+    title,
+    projectId: null,
+    parent: null,
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6" },
+      runtimeMode: "full-access",
+      cwd: "/Users/dev/goat2",
+    },
+    engineRef: null,
+    status: "idle",
+    needsYou: null,
+    latestAnswerExcerpt: "",
+    children: { running: 0, total: 0 },
+    followUpMode: "followup",
+    archivedAt: null,
+    updatedAt: "2026-12-01T12:00:00.000Z",
+    epoch: "e1",
+    appliedSeq: 1,
+    cardSeq: 1,
+    ...overrides,
+  } as ThreadCard;
+}
+
+function createManualHost(initialCards: ReadonlyArray<ThreadCard>) {
+  const frameListeners = new Set<(frame: HostFrame) => void>();
+  const stateListeners = new Set<(state: ConnectionState) => void>();
+  let state: ConnectionState = "open";
+  const transport: Transport = {
+    get state() {
+      return state;
+    },
+    send() {},
+    close() {
+      state = "closed";
+      for (const cb of stateListeners) cb(state);
+    },
+    onState(cb) {
+      stateListeners.add(cb);
+      return () => stateListeners.delete(cb);
+    },
+    onFrame(cb) {
+      frameListeners.add(cb);
+      return () => frameListeners.delete(cb);
+    },
+  };
+  const client = new HostClient(transport, {
+    outbox: memoryStorage(),
+    cache: {
+      load: () => ({
+        cards: Object.fromEntries(initialCards.map((c) => [c.id, c])),
+        bots: {},
+      }),
+      save: () => {},
+    },
+    demo: null,
+  });
+  const emit = (frame: HostFrame) => {
+    for (const cb of frameListeners) cb(frame);
+  };
+  return { client, emit };
+}
+
+let cleanup: (() => void) | null = null;
+
+afterEach(() => {
+  cleanup?.();
+  vi.restoreAllMocks();
+});
+
+describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", () => {
+  it("renders TurnThreadCardsRow with the launched child title, status badge, excerpt/fallback, and clickable button", () => {
+    const doneChild = makeCard("t-probe-a", "Probe A: inherited launch check", {
+      status: "idle",
+      latestAnswerExcerpt: "Inherited cwd and model verified.",
+    });
+    const runningChild = makeCard("t-probe-b", "Probe B: fresh launch", {
+      status: "running",
+      latestAnswerExcerpt: "",
+    });
+    const { client } = createManualHost([doneChild, runningChild]);
+    const onOpenThread = vi.fn();
+    const ctx = {
+      activeThreadEnvironmentId: GOAT2_ENVIRONMENT_ID,
+      onOpenThread,
+    } as unknown as TimelineRowSharedState;
+    const row: Extract<MessagesTimelineRow, { kind: "thread-cards" }> = {
+      kind: "thread-cards",
+      id: "cards-turn-1",
+      targets: [
+        { threadId: doneChild.id, title: null, host: null, via: "launch" },
+        { threadId: runningChild.id, title: null, host: null, via: "launch" },
+      ],
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+      cleanup = null;
+    };
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement(
+            TimelineRowCtx.Provider,
+            { value: ctx },
+            createElement(TurnThreadCardsRow, { row }),
+          ),
+        ),
+      );
+    });
+
+    expect(container.textContent).not.toContain("Another thread");
+    expect(container.textContent).not.toContain("Not available in this app");
+
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons).toHaveLength(2);
+
+    // Card 1: done with excerpt
+    expect(buttons[0]!.textContent).toContain("Probe A: inherited launch check");
+    expect(buttons[0]!.textContent).toContain("Done");
+    expect(buttons[0]!.textContent).toContain("Inherited cwd and model verified.");
+
+    // Card 2: running with no excerpt -> "Started in this turn"
+    expect(buttons[1]!.textContent).toContain("Probe B: fresh launch");
+    expect(buttons[1]!.textContent).toContain("Working");
+    expect(buttons[1]!.textContent).toContain("Started in this turn");
+
+    act(() => buttons[0]!.click());
+    expect(onOpenThread).toHaveBeenCalledTimes(1);
+    expect(onOpenThread).toHaveBeenCalledWith("t-probe-a");
+  });
+
+  it("does NOT re-render useQuietThreadShell on noisy card/streaming updates, and DOES re-render on quiet field changes", async () => {
+    const initial = makeCard("t-quiet", "Initial title", {
+      status: "running",
+      latestAnswerExcerpt: "",
+      updatedAt: "2026-12-01T12:00:00.000Z",
+      appliedSeq: 1,
+      cardSeq: 1,
+    });
+    const { client, emit } = createManualHost([initial]);
+    const stopWatch = client.watchThread(initial.id);
+    const cardsSubId = client.getSnapshot().state.cardsSubId!;
+    const threadSubId = client.getSnapshot().state.threads[initial.id]?.subId ?? "t-sub-1";
+    const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(initial.id));
+    let renderCount = 0;
+    let latestTitle: string | null = null;
+    let latestStatus: string | undefined;
+    let latestExcerpt: string | undefined;
+
+    function Probe() {
+      renderCount += 1;
+      const shell = useQuietThreadShell(ref);
+      latestTitle = shell?.title ?? null;
+      latestStatus = shell?.runtime?.status ?? shell?.latestRun?.status;
+      latestExcerpt = shell?.source.latestAnswerExcerpt;
+      return createElement("div", null, latestTitle ?? "none");
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      stopWatch();
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+      cleanup = null;
+    };
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement(Probe),
+        ),
+      );
+    });
+    expect(renderCount).toBe(1);
+    expect(latestTitle).toBe("Initial title");
+    expect(latestStatus).toBe("running");
+
+    // 1. Noisy card update (updatedAt, appliedSeq, cardSeq, children, openAsks) + streaming text_append -> zero re-renders.
+    await act(async () => {
+      emit({
+        type: "card_changed",
+        subId: cardsSubId,
+        card: {
+          ...initial,
+          updatedAt: "2026-12-01T12:00:05.000Z",
+          appliedSeq: 12,
+          cardSeq: 12,
+          children: { running: 1, total: 1 },
+          openAsks: 1,
+        },
+      });
+      emit({
+        type: "text_append",
+        subId: threadSubId,
+        threadId: initial.id,
+        itemId: "item-1",
+        offset: 0,
+        text: "streaming token chunk",
+        streamKind: "assistant_text",
+      } as HostFrame);
+      await new Promise((r) => setTimeout(r, 35));
+    });
+    // Confirm the host client actually published the noisy updates while Probe stayed at 1 render.
+    expect(client.getSnapshot().state.cards[initial.id]?.appliedSeq).toBe(12);
+    expect(client.getSnapshot().state.threads[initial.id]?.streaming["item-1"]).toBe("streaming token chunk");
+    expect(renderCount).toBe(1);
+
+    // 2. Quiet field change: title changes -> re-renders.
+    await act(async () => {
+      emit({
+        type: "card_changed",
+        subId: cardsSubId,
+        card: {
+          ...initial,
+          title: "Updated title",
+          updatedAt: "2026-12-01T12:00:10.000Z",
+          appliedSeq: 13,
+          cardSeq: 13,
+        },
+      });
+      await new Promise((r) => setTimeout(r, 35));
+    });
+    expect(renderCount).toBe(2);
+    expect(latestTitle).toBe("Updated title");
+
+    // 3. Quiet field change: status + latestAnswerExcerpt changes -> re-renders.
+    await act(async () => {
+      emit({
+        type: "card_changed",
+        subId: cardsSubId,
+        card: {
+          ...initial,
+          title: "Updated title",
+          status: "idle",
+          latestAnswerExcerpt: "All checks green.",
+          updatedAt: "2026-12-01T12:00:15.000Z",
+          appliedSeq: 14,
+          cardSeq: 14,
+        },
+      });
+      await new Promise((r) => setTimeout(r, 35));
+    });
+    expect(renderCount).toBe(3);
+    expect(latestStatus).toBe("completed");
+    expect(latestExcerpt).toBe("All checks green.");
+  });
+
+  it("safely returns null from useQuietThreadShell outside HostProvider", () => {
+    const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-standalone"));
+    let seen: unknown = "unset";
+    function Standalone() {
+      seen = useQuietThreadShell(ref);
+      return createElement("div", null, seen === null ? "null" : "present");
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+      cleanup = null;
+    };
+
+    act(() => {
+      root.render(createElement(Standalone));
+    });
+    expect(seen).toBeNull();
+    expect(container.textContent).toBe("null");
+  });
+
+  it("returns the decoded shell from readThreadShell while HostProvider is mounted and null for unknown threads, other environments, or after unmount", () => {
+    const card = makeCard("t-readable", "Readable thread", {
+      status: "idle",
+      latestAnswerExcerpt: "Ready.",
+    });
+    const { client } = createManualHost([card]);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+      cleanup = null;
+    };
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement("div", null, "mounted"),
+        ),
+      );
+    });
+
+    const known = readThreadShell(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.id)));
+    expect(known).not.toBeNull();
+    expect(known?.id).toBe(card.id);
+    expect(known?.title).toBe("Readable thread");
+    expect(known?.source.latestAnswerExcerpt).toBe("Ready.");
+
+    expect(readThreadShell(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-missing")))).toBeNull();
+    expect(readThreadShell(scopeThreadRef(EnvironmentId.make("remote-env"), ThreadId.make(card.id)))).toBeNull();
+
+    // After HostProvider unmounts, active client is cleared.
+    act(() => root.unmount());
+    expect(readThreadShell(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.id)))).toBeNull();
+  });
+});

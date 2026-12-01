@@ -256,6 +256,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
                 project_id: card.project_id.clone(),
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: Some(goat2_contracts::ForkedFrom {
                     thread_id: target.clone(),
@@ -453,6 +454,7 @@ async fn merge_back_durable_replay_and_busy_target() {
                 project_id: card.project_id.clone(),
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: Some(goat2_contracts::ForkedFrom {
                     thread_id: target.clone(),
@@ -634,6 +636,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
                     project_id: card.project_id.clone(),
                     bot_id: None,
                     parent: None,
+                    launched_by: None,
                     side_chat_of: None,
                     forked_from: Some(goat2_contracts::ForkedFrom {
                         thread_id: target.clone(),
@@ -2145,6 +2148,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
                 title: "half".into(),
                 project_id: None,
                 bot_id: parent_card.bot_id.clone(),
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: None,
                 engine_ref: None,

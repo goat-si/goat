@@ -649,3 +649,104 @@ fn fork_creation_initializes_card_and_survives_reload() {
     assert!(log.contains("\"clientRequestId\":\"request\""));
     assert!(log.contains(&format!("\"requestHash\":\"{}\"", "a".repeat(64))));
 }
+
+#[test]
+fn launched_by_folds_and_survives_index_rebuild_replay_and_compaction() {
+    use goat2_thread_store::{IndexOutcome, Store, StoreOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOptions {
+        compact_bytes: 8 * 1024,
+        ..Default::default()
+    };
+    let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
+    let id = tid("launched");
+    let expected = LaunchLineage {
+        kind: LaunchLineageKind::Launch,
+        thread_id: ProjectText::parse("thr_launcher").unwrap(),
+        environment_id: Some(ProjectText::parse("peer-a").unwrap()),
+        environment_label: Some("Mac Studio".into()),
+        thread_title: Some("Launcher Thread".into()),
+        via: Some(LaunchLineageVia::ThreadLaunch),
+        work_kind: None,
+        run_id: None,
+    };
+    let mut creation = created("Launched Child", "/repo");
+    creation.launched_by = Some(expected.clone());
+    let card = store.create_thread(Some(id.clone()), creation).unwrap();
+    assert_eq!(card.launched_by.as_ref(), Some(&expected));
+    assert_eq!(card.parent, None);
+
+    // Persisted in both goat.jsonl and card.json.
+    let log = log_text(dir.path(), "launched");
+    assert!(log.contains("\"launchedBy\""));
+    let card_json = std::fs::read_to_string(dir.path().join("threads/launched/card.json")).unwrap();
+    assert!(card_json.contains("\"launchedBy\""));
+
+    // Delete cards.sqlite and reopen -> index rebuild preserves launched_by.
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let p = dir.path().join(format!("cards.sqlite{suffix}"));
+        let _ = std::fs::remove_file(p);
+    }
+    let (store, report) = Store::open(dir.path(), opts.clone()).unwrap();
+    assert!(matches!(report.index, IndexOutcome::Rebuilt { .. }));
+    let rebuilt_card = store.card(&id).unwrap().unwrap();
+    assert_eq!(rebuilt_card.launched_by.as_ref(), Some(&expected));
+    assert_eq!(rebuilt_card.parent, None);
+
+    // Delete both cards.sqlite and card.json -> full log replay preserves launched_by.
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(format!("cards.sqlite{suffix}")));
+    }
+    std::fs::remove_file(dir.path().join("threads/launched/card.json")).unwrap();
+    let (store, report) = Store::open(dir.path(), opts.clone()).unwrap();
+    assert!(matches!(report.index, IndexOutcome::Rebuilt { .. }));
+    let replayed_card = store.card(&id).unwrap().unwrap();
+    assert_eq!(replayed_card.launched_by.as_ref(), Some(&expected));
+
+    // Trigger checkpoint compaction so thread.created moves into a sealed segment and hot log starts
+    // with a checkpoint carrying the folded ThreadCard.
+    for n in 0..20 {
+        store
+            .append(
+                &id,
+                full_run(&format!("r{n}"), &format!("i{n}"), &"x".repeat(900)),
+            )
+            .unwrap();
+    }
+    let segments: Vec<String> = std::fs::read_dir(dir.path().join("threads/launched"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".jsonl.zst"))
+        .collect();
+    assert!(
+        !segments.is_empty(),
+        "expected compaction to seal at least one segment"
+    );
+    let hot = log_text(dir.path(), "launched");
+    let first_hot: LogLine = serde_json::from_str(hot.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(
+        first_hot.event.type_tag(),
+        "checkpoint",
+        "hot log should start with a checkpoint after compaction"
+    );
+    match &first_hot.event {
+        LogEvent::Checkpoint(cp) => {
+            assert_eq!(cp.card.launched_by.as_ref(), Some(&expected));
+        }
+        other => panic!("expected Checkpoint, got {other:?}"),
+    }
+
+    // Reopen after deleting both cards.sqlite and card.json on the compacted log.
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(format!("cards.sqlite{suffix}")));
+    }
+    std::fs::remove_file(dir.path().join("threads/launched/card.json")).unwrap();
+    let (store, _) = Store::open(dir.path(), opts).unwrap();
+    let compacted_card = store.card(&id).unwrap().unwrap();
+    assert_eq!(compacted_card.launched_by.as_ref(), Some(&expected));
+    assert_eq!(compacted_card.parent, None);
+}

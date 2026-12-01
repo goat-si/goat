@@ -28,6 +28,7 @@ pub fn created(title: &str, cwd: &str) -> ThreadCreated {
         client_request_id: None,
         request_hash: None,
         parent: None,
+        launched_by: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: ModelSelection {

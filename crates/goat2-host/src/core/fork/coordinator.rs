@@ -443,6 +443,7 @@ pub(crate) async fn fork_thread(
             .as_ref()
             .and_then(|(_, parent, _)| parent.bot_id.clone()),
         parent: child.as_ref().map(|(parent, _, _)| parent.clone()),
+        launched_by: None,
         side_chat_of: None,
         forked_from: Some(point.forked_from),
         engine_ref,

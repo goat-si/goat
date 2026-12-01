@@ -6,13 +6,14 @@ import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type Repos
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { GOAT2_SCRATCH_ROOT, listedProjects, useListedProjects } from "../goat2/newThreadDraft";
 import { parseScopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { useContext, useMemo, useSyncExternalStore } from "react";
-import { useHostSelector, useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { useContext, useMemo, useRef, useSyncExternalStore } from "react";
+import type { HostClient } from "../../../host/client.ts";
+import { getActiveHostClient, useHostSelector, useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
-import { cardShell } from "../goat2/sidebar/cardShell";
+import { cardShell, type Goat2SidebarCard } from "../goat2/sidebar/cardShell";
 import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
-import { usePalettePort } from "../goat2/palette/palettePort";
+import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
 
 const EMPTY_KEYS: ReadonlyArray<string> = [];
@@ -132,29 +133,251 @@ export function useServerConfigs(): ReadonlyMap<
 // P3-R: command rows stream their output (seam state/orchestration.ts over the host's live command output and get_turn_item).
 const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 
+function localLauncherIdOf(card: ThreadCard): string | null {
+  if (card.parent !== null) return null;
+  const launcher = card.launchedBy;
+  if (launcher == null) return null;
+  const envId = typeof launcher.environmentId === "string" && launcher.environmentId.trim().length > 0 ? launcher.environmentId : null;
+  return envId === null ? launcher.threadId : null;
+}
+
+function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): string {
+  let at = card;
+  const seen = new Set<string>();
+  while (at.parent && !seen.has(at.id)) {
+    const next = cards[at.parent.threadId];
+    if (!next) break;
+    seen.add(at.id);
+    at = next;
+  }
+  return at.id;
+}
+
+function lookupCardsFor(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): Record<string, Goat2SidebarCard> {
+  const out: Record<string, Goat2SidebarCard> = { [card.id]: card };
+  let at: ThreadCard = card;
+  const seen = new Set<string>();
+  while (at.parent && !seen.has(at.id)) {
+    seen.add(at.id);
+    const next = cards[at.parent.threadId];
+    if (!next) break;
+    out[next.id] = next;
+    at = next;
+  }
+  const launcherId = localLauncherIdOf(card);
+  if (launcherId !== null) {
+    const launcher = cards[launcherId];
+    if (launcher) out[launcher.id] = launcher;
+  }
+  return out;
+}
+
+interface QuietCardKey {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly botId: string | null;
+  readonly projectId: string | null;
+  readonly status: string;
+  readonly archivedAt: string | null;
+  readonly latestAnswerExcerpt: string;
+  readonly sideChatOf: string | undefined;
+  readonly pinnedAt: string | undefined;
+  readonly pinOrderKey: string | undefined;
+  readonly settledOverride: string | null | undefined;
+  readonly settledAt: string | null | undefined;
+  readonly unsettledAt: string | null | undefined;
+  readonly snoozedUntil: string | null | undefined;
+  readonly snoozedAt: string | null | undefined;
+  readonly autoSettleDisabledAt: string | null | undefined;
+  readonly activeRunStartedAt: string | null | undefined;
+  readonly unread: boolean | undefined;
+  readonly fencedAt: string | undefined;
+  readonly needsYouKind: string | undefined;
+  readonly needsYouSummary: string | undefined;
+  readonly workspacePreparation: string | null | undefined;
+  readonly workspaceBranch: string | null | undefined;
+  readonly parentThreadId: string | null;
+  readonly launcherKind: string | undefined;
+  readonly launcherThreadId: string | undefined;
+  readonly launcherEnvironmentId: string | null | undefined;
+  readonly launcherEnvironmentLabel: string | null | undefined;
+  readonly launcherThreadTitle: string | null | undefined;
+  readonly launcherVia: string | null | undefined;
+  readonly launcherWorkKind: string | null | undefined;
+  readonly launcherRunId: string | null | undefined;
+  readonly localLauncherTitle: string | undefined;
+  readonly root: string;
+  readonly engineProviderInstanceId: string;
+  readonly engineModelInstanceId: string;
+  readonly engineModel: string;
+  readonly engineRuntimeMode: string;
+  readonly engineCwd: string;
+}
+
+function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): QuietCardKey {
+  const launcher = card.parent === null ? card.launchedBy : undefined;
+  const launcherId = localLauncherIdOf(card);
+  return {
+    id: card.id,
+    kind: card.kind,
+    title: card.title,
+    botId: card.botId,
+    projectId: card.projectId,
+    status: card.status,
+    archivedAt: card.archivedAt,
+    latestAnswerExcerpt: card.latestAnswerExcerpt,
+    sideChatOf: card.sideChatOf,
+    pinnedAt: card.pinnedAt,
+    pinOrderKey: card.pinOrderKey,
+    settledOverride: card.settledOverride,
+    settledAt: card.settledAt,
+    unsettledAt: card.unsettledAt,
+    snoozedUntil: card.snoozedUntil,
+    snoozedAt: card.snoozedAt,
+    autoSettleDisabledAt: card.autoSettleDisabledAt,
+    activeRunStartedAt: card.activeRunStartedAt,
+    unread: card.unread,
+    fencedAt: card.fenced?.at,
+    needsYouKind: card.needsYou?.kind,
+    needsYouSummary: card.needsYou?.summary,
+    workspacePreparation: card.workspace?.preparation,
+    workspaceBranch: card.workspace?.branch,
+    parentThreadId: card.parent?.threadId ?? null,
+    launcherKind: launcher?.kind,
+    launcherThreadId: launcher?.threadId,
+    launcherEnvironmentId: launcher?.environmentId,
+    launcherEnvironmentLabel: launcher?.environmentLabel,
+    launcherThreadTitle: launcher?.threadTitle,
+    launcherVia: launcher?.via,
+    launcherWorkKind: launcher?.workKind,
+    launcherRunId: launcher?.runId,
+    localLauncherTitle: launcherId !== null ? cards[launcherId]?.title : undefined,
+    root: rootIdOf(card, cards),
+    engineProviderInstanceId: card.engine.providerInstanceId,
+    engineModelInstanceId: card.engine.modelSelection.instanceId,
+    engineModel: card.engine.modelSelection.model,
+    engineRuntimeMode: card.engine.runtimeMode,
+    engineCwd: card.engine.cwd,
+  };
+}
+
+function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
+  return (
+    a.id === b.id &&
+    a.kind === b.kind &&
+    a.title === b.title &&
+    a.botId === b.botId &&
+    a.projectId === b.projectId &&
+    a.status === b.status &&
+    a.archivedAt === b.archivedAt &&
+    a.latestAnswerExcerpt === b.latestAnswerExcerpt &&
+    a.sideChatOf === b.sideChatOf &&
+    a.pinnedAt === b.pinnedAt &&
+    a.pinOrderKey === b.pinOrderKey &&
+    a.settledOverride === b.settledOverride &&
+    a.settledAt === b.settledAt &&
+    a.unsettledAt === b.unsettledAt &&
+    a.snoozedUntil === b.snoozedUntil &&
+    a.snoozedAt === b.snoozedAt &&
+    a.autoSettleDisabledAt === b.autoSettleDisabledAt &&
+    a.activeRunStartedAt === b.activeRunStartedAt &&
+    a.unread === b.unread &&
+    a.fencedAt === b.fencedAt &&
+    a.needsYouKind === b.needsYouKind &&
+    a.needsYouSummary === b.needsYouSummary &&
+    a.workspacePreparation === b.workspacePreparation &&
+    a.workspaceBranch === b.workspaceBranch &&
+    a.parentThreadId === b.parentThreadId &&
+    a.launcherKind === b.launcherKind &&
+    a.launcherThreadId === b.launcherThreadId &&
+    a.launcherEnvironmentId === b.launcherEnvironmentId &&
+    a.launcherEnvironmentLabel === b.launcherEnvironmentLabel &&
+    a.launcherThreadTitle === b.launcherThreadTitle &&
+    a.launcherVia === b.launcherVia &&
+    a.launcherWorkKind === b.launcherWorkKind &&
+    a.launcherRunId === b.launcherRunId &&
+    a.localLauncherTitle === b.localLauncherTitle &&
+    a.root === b.root &&
+    a.engineProviderInstanceId === b.engineProviderInstanceId &&
+    a.engineModelInstanceId === b.engineModelInstanceId &&
+    a.engineModel === b.engineModel &&
+    a.engineRuntimeMode === b.engineRuntimeMode &&
+    a.engineCwd === b.engineCwd
+  );
+}
+
 // Lane F, gap G6: a thread's shell from its GOAT 2 card (seam goat2/sidebar/cardShell.ts), so the inbox and the timeline's
 // thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).
 export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   const inSidebar = useContext(InThreadSidebar);
   const threadId = inSidebar || ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID ? null : ref.threadId;
-  // Only this thread's card and its launcher's (for the parent title): other cards' frames do not re-render the caller.
-  const pair = useHostSelector((snapshot) => {
-    const card = threadId ? snapshot.state.cards[threadId] : undefined;
-    return { card, parent: card?.parent ? snapshot.state.cards[card.parent.threadId] : undefined };
+  // Only this thread's card, its parent chain, and its local launcher (for root / launcher title):
+  // other cards' frames do not re-render the caller.
+  const lookup = useHostSelector((snapshot) => {
+    if (threadId === null) return null;
+    const card = snapshot.state.cards[threadId];
+    return card ? lookupCardsFor(card, snapshot.state.cards) : null;
   });
-  if (!pair.card) return null;
-  const cards = pair.parent ? { [pair.card.id]: pair.card, [pair.parent.id]: pair.parent } : { [pair.card.id]: pair.card };
-  return cardShell(pair.card, cards);
+  if (!lookup || threadId === null) return null;
+  const card = lookup[threadId];
+  return card ? cardShell(card, lookup) : null;
 }
 
-// wp7 (MessagesTimeline): the shells the lifted rows read. GOAT 2 has no v1 thread/project shells, so they are null;
-// the assistant text comes from the row itself (v1 reads the same text from its atoms).
-export function useQuietThreadShell(_ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
-  return null;
+const READ_NULL_SHELL = () => null;
+
+// Quiet thread shell selector for TurnThreadCards and other timeline/details consumers:
+// compares only quiet card fields (plus local launcher title & lineage root) so noisy streaming/timestamp/cursor
+// updates (updatedAt, appliedSeq, cardSeq, contextUsage, children, openAsks, openResends) do not re-render callers.
+export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
+  const client = useOptionalHostClient();
+  const threadId = client !== null && ref !== null && ref.environmentId === GOAT2_ENVIRONMENT_ID ? ref.threadId : null;
+  const cacheRef = useRef<{
+    readonly client: HostClient | null;
+    readonly threadId: string | null;
+    readonly key: QuietCardKey | null;
+    readonly shell: EnvironmentThreadShell | null;
+  } | null>(null);
+
+  const subscribe = client !== null && threadId !== null ? client.subscribe : NO_SUBSCRIBE;
+
+  const getSnapshot = (): EnvironmentThreadShell | null => {
+    if (client === null || threadId === null) {
+      if (cacheRef.current !== null && cacheRef.current.client === client && cacheRef.current.threadId === null && cacheRef.current.shell === null) {
+        return null;
+      }
+      cacheRef.current = { client, threadId: null, key: null, shell: null };
+      return null;
+    }
+    const cards = client.getSnapshot().state.cards;
+    const card = cards[threadId];
+    if (!card) {
+      if (cacheRef.current !== null && cacheRef.current.client === client && cacheRef.current.threadId === threadId && cacheRef.current.key === null) {
+        return cacheRef.current.shell;
+      }
+      cacheRef.current = { client, threadId, key: null, shell: null };
+      return null;
+    }
+    const key = quietCardKeyOf(card, cards);
+    const prev = cacheRef.current;
+    if (prev !== null && prev.client === client && prev.threadId === threadId && prev.key !== null && quietKeyEqual(prev.key, key)) {
+      return prev.shell;
+    }
+    const shell = cardShell(card, lookupCardsFor(card, cards));
+    cacheRef.current = { client, threadId, key, shell };
+    return shell;
+  };
+
+  return useSyncExternalStore(subscribe, getSnapshot, READ_NULL_SHELL);
 }
 
-export function readThreadShell(_ref: ScopedThreadRef): EnvironmentThreadShell | null {
-  return null;
+export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
+  if (ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
+  const cards = getActiveHostClient()?.getSnapshot().state.cards ?? currentPalettePort()?.cards();
+  if (!cards) return null;
+  const card = cards[ref.threadId];
+  if (!card) return null;
+  return cardShell(card, cards);
 }
 
 /** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (the host's projects and the

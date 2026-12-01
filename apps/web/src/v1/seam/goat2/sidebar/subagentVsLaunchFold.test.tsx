@@ -1,0 +1,363 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import { resolveThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { projectAgents } from "../../../../agents/project.ts";
+import { emptyState, type HostState } from "../../../../host/store.ts";
+import { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import { OfflineTransport } from "../../../../host/transport.ts";
+import { buildSidebarSubagentIndex } from "../../../components/Sidebar.logic.ts";
+import { V1I18n } from "../i18n.tsx";
+import { clearThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
+import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
+import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeCard(
+  id: string,
+  title: string,
+  index: number,
+  overrides: Partial<Goat2SidebarCard> = {},
+): Goat2SidebarCard {
+  const updatedAt = new Date(Date.UTC(2026, 11, 1, 12, 0, 0) - index * 1000).toISOString();
+  return {
+    id,
+    kind: "user",
+    botId: null,
+    title,
+    projectId: null,
+    parent: null,
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6" },
+      runtimeMode: "full-access",
+      cwd: "/Users/dev/goat2",
+    },
+    engineRef: null,
+    status: "idle",
+    needsYou: null,
+    latestAnswerExcerpt: "",
+    children: { running: 0, waiting: 0, total: 0 },
+    followUpMode: "followup",
+    archivedAt: null,
+    updatedAt,
+    epoch: "e1",
+    appliedSeq: 1,
+    cardSeq: 1,
+    ...overrides,
+  } as Goat2SidebarCard;
+}
+
+let cleanup: (() => void) | null = null;
+
+function installJsdomMocks() {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: () => ({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  Element.prototype.getAnimations = () => [];
+  Element.prototype.scrollIntoView = () => {};
+}
+
+function renderSidebar(props: Partial<ThreadSidebarListProps> & { readonly cards: Record<string, Goat2SidebarCard> }) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const noop = () => {};
+  const hostClient = new HostClient(new OfflineTransport(), {
+    outbox: memoryStorage(),
+    cache: null,
+    demo: null,
+  });
+  const mergedProps: ThreadSidebarListProps = {
+    activeThreadId: null,
+    foldOpen: true,
+    onFoldOpenChange: noop,
+    snoozedOpen: false,
+    onSnoozedOpenChange: noop,
+    onOpenThread: noop,
+    onPin: noop,
+    onUnpin: noop,
+    onReorderPinned: async () => true,
+    onRename: noop,
+    onSettle: noop,
+    onUnsettle: noop,
+    onSnooze: noop,
+    onUnsnooze: noop,
+    onSetAutoSettle: noop,
+    onArchive: noop,
+    onRegenerateTitle: noop,
+    onDelete: noop,
+    onError: noop,
+    onMarkRead: async () => true,
+    providers: null,
+    ...props,
+  };
+  act(() => {
+    root.render(
+      createElement(
+        V1I18n,
+        null,
+        createElement(
+          HostProvider,
+          { value: { client: hostClient, now: () => new Date(), desktop: false, build: null } },
+          createElement(ThreadSidebarList, mergedProps),
+        ),
+      ),
+    );
+  });
+  cleanup = () => {
+    act(() => root.unmount());
+    hostClient.close();
+    container.remove();
+    cleanup = null;
+  };
+  return { container };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  installJsdomMocks();
+  clearThreadSidebarSearch();
+});
+
+afterEach(() => {
+  cleanup?.();
+  clearThreadSidebarSearch();
+  vi.restoreAllMocks();
+});
+
+describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
+  it("keeps 5 task.create subagents out of ThreadSidebarList rows and launch folds while preserving subagent attention and right-panel projectAgents", () => {
+    const owner = makeCard("t-owner", "Assistant Identity", 0, {
+      status: "idle",
+      latestAnswerExcerpt: "Coordinating work.",
+      children: { total: 5, running: 2 } as never,
+    });
+    const cards: Record<string, Goat2SidebarCard> = { [owner.id]: owner };
+    for (let i = 1; i <= 5; i++) {
+      const subId = `t-sub-${i}`;
+      cards[subId] = makeCard(subId, `Worker subagent ${i}`, i, {
+        kind: "worker",
+        parent: { threadId: owner.id },
+        status: i === 1 ? "needs_you" : i <= 2 ? "running" : "idle",
+        needsYou: i === 1 ? { kind: "approval", summary: "Run cargo test?" } : null,
+        latestAnswerExcerpt: i > 2 ? "Finished check." : "",
+      });
+    }
+
+    // 1. Verify shell projection & buildSidebarSubagentIndex + foldLaunchedThreadsByFamily directly.
+    const ownerShell = cardShell(owner, cards)!;
+    const subagentShells = [1, 2, 3, 4, 5].map((i) => cardShell(cards[`t-sub-${i}`]!, cards)!);
+    for (const shell of subagentShells) {
+      expect(shell.lineage.parentThreadId).toBe(owner.id);
+      expect(shell.lineage.relationshipToParent).toBe("subagent");
+      expect(shell.source.launchedBy).toBeUndefined();
+    }
+    const allShells = [ownerShell, ...subagentShells];
+    const { attentionByOwnerKey } = buildSidebarSubagentIndex(allShells);
+    const ownerKey = `${ownerShell.environmentId}:${owner.id}`;
+    expect(attentionByOwnerKey.get(ownerKey)).toBe("approval");
+
+    const fold = foldLaunchedThreadsByFamily({
+      visible: [ownerShell],
+      all: allShells,
+      now: "2026-12-01T12:05:00.000Z",
+      delegatedAttentionByKey: attentionByOwnerKey,
+      unseen: (t: EnvironmentThreadShell) => resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2,
+    });
+    expect(fold.roots.map((t) => t.id)).toEqual([owner.id]);
+    expect(fold.folded).toHaveLength(0);
+    expect(fold.childrenByParentKey.size).toBe(0);
+
+    // 2. Verify ThreadSidebarList DOM: zero subagent rows, zero "5 threads" launch-group toggle.
+    const { container } = renderSidebar({ cards, activeThreadId: owner.id });
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
+    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([ownerKey]);
+    expect(container.textContent).toContain("Assistant Identity");
+    expect(container.textContent).not.toContain("Worker subagent");
+    expect(container.textContent).not.toContain("5 threads");
+
+    // 3. Verify right-panel Agents projection still sees all 5 task.create subagents.
+    const state: HostState = {
+      ...emptyState(),
+      cardsCaughtUp: true,
+      cards: cards as unknown as Record<string, ThreadCard>,
+      threads: {
+        [owner.id]: {
+          lines: [],
+          streaming: {},
+          streamKinds: {},
+          running: {},
+          caughtUp: true,
+          hasOlder: false,
+          cursor: { epoch: "e1", seq: 1 },
+          replayRule: 0,
+          checkpointFold: null,
+          toolOutputs: {},
+        } as never,
+      },
+    };
+    const projection = projectAgents({
+      state,
+      parentThreadId: owner.id,
+      recoveredNative: { epoch: "e1", entries: new Map(), complete: true, truncatedCount: 0 },
+    });
+    expect(projection.entries).toHaveLength(5);
+    expect(projection.entries.map((e) => e.childThreadId).sort()).toEqual([
+      "t-sub-1",
+      "t-sub-2",
+      "t-sub-3",
+      "t-sub-4",
+      "t-sub-5",
+    ]);
+  });
+
+  it("folds 2 thread.launch child threads under their launcher in ThreadSidebarList without leaking loose top-level rows", () => {
+    const launcher = makeCard("t-launcher", "Assistant Identity", 0, {
+      status: "idle",
+      latestAnswerExcerpt: "Launched two probes.",
+    });
+    const probeA = makeCard("t-probe-a", "Probe A: inherited launch check", 1, {
+      kind: "user",
+      parent: null,
+      status: "idle",
+      latestAnswerExcerpt: "Probe A passed.",
+      launchedBy: {
+        kind: "launch",
+        threadId: launcher.id,
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: launcher.title,
+        via: "thread_launch",
+      },
+    });
+    const probeB = makeCard("t-probe-b", "Probe B: follow-up launch check", 2, {
+      kind: "user",
+      parent: null,
+      status: "running",
+      latestAnswerExcerpt: "",
+      launchedBy: {
+        kind: "launch",
+        threadId: launcher.id,
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: launcher.title,
+        via: "thread_launch",
+      },
+    });
+    const cards: Record<string, Goat2SidebarCard> = {
+      [launcher.id]: launcher,
+      [probeA.id]: probeA,
+      [probeB.id]: probeB,
+    };
+
+    // 1. Verify foldLaunchedThreadsByFamily folds both probes under launcher.
+    const shells = [launcher, probeA, probeB].map((c) => cardShell(c, cards)!);
+    const fold = foldLaunchedThreadsByFamily({
+      visible: shells,
+      all: shells,
+      now: "2026-12-01T12:05:00.000Z",
+      unseen: (t: EnvironmentThreadShell) => resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2,
+    });
+    const launcherKey = `${shells[0]!.environmentId}:${launcher.id}`;
+    expect(fold.roots.map((t) => t.id)).toEqual([launcher.id]);
+    expect(fold.folded.map((t) => t.id).sort()).toEqual([probeA.id, probeB.id]);
+    expect(fold.childrenByParentKey.get(launcherKey)?.map((t) => t.id).sort()).toEqual([probeA.id, probeB.id]);
+
+    // 2. Verify ThreadSidebarList renders only the launcher top-level row plus a collapsed "2 threads" launch fold.
+    const { container } = renderSidebar({ cards, activeThreadId: launcher.id });
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
+    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([launcherKey]);
+    expect(container.textContent).toContain("Assistant Identity");
+    expect(container.textContent).toContain("2 threads");
+    expect(container.textContent).not.toContain("Probe A: inherited launch check");
+    expect(container.textContent).not.toContain("Probe B: follow-up launch check");
+
+    // Expanding the launch group reveals both folded child threads.
+    const toggle = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("2 threads"),
+    );
+    expect(toggle).toBeDefined();
+    act(() => toggle!.click());
+    expect(container.textContent).toContain("Probe A: inherited launch check");
+    expect(container.textContent).toContain("Probe B: follow-up launch check");
+  });
+
+  it("folds a thread.launch child launched by a subagent under the subagent's owning top-level row", () => {
+    const owner = makeCard("t-owner", "Top-level Coordinator", 0, {
+      status: "idle",
+      latestAnswerExcerpt: "Delegated to worker.",
+    });
+    const subagent = makeCard("t-sub", "Delegated Worker", 1, {
+      kind: "worker",
+      parent: { threadId: owner.id },
+      status: "running",
+    });
+    const launchedBySub = makeCard("t-launched-by-sub", "Child launched by subagent", 2, {
+      kind: "user",
+      parent: null,
+      status: "running",
+      launchedBy: {
+        kind: "launch",
+        threadId: subagent.id,
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: subagent.title,
+        via: "thread_launch",
+      },
+    });
+    const cards: Record<string, Goat2SidebarCard> = {
+      [owner.id]: owner,
+      [subagent.id]: subagent,
+      [launchedBySub.id]: launchedBySub,
+    };
+
+    const ownerShell = cardShell(owner, cards)!;
+    const subagentShell = cardShell(subagent, cards)!;
+    const launchedShell = cardShell(launchedBySub, cards)!;
+    const ownerKey = `${ownerShell.environmentId}:${owner.id}`;
+
+    // Subagent is in `all` (subagentShells) but not `visible` (shells).
+    const fold = foldLaunchedThreadsByFamily({
+      visible: [ownerShell, launchedShell],
+      all: [ownerShell, launchedShell, subagentShell],
+      now: "2026-12-01T12:05:00.000Z",
+      unseen: (t: EnvironmentThreadShell) => resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2,
+    });
+    expect(fold.roots.map((t) => t.id)).toEqual([owner.id]);
+    expect(fold.folded.map((t) => t.id)).toEqual([launchedBySub.id]);
+    expect(fold.childrenByParentKey.get(ownerKey)?.map((t) => t.id)).toEqual([launchedBySub.id]);
+
+    // Verify rendered ThreadSidebarList folds it under Top-level Coordinator as "1 thread".
+    const { container } = renderSidebar({ cards, activeThreadId: owner.id });
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
+    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([ownerKey]);
+    expect(container.textContent).toContain("Top-level Coordinator");
+    expect(container.textContent).toContain("1 thread");
+    expect(container.textContent).not.toContain("Delegated Worker");
+    expect(container.textContent).not.toContain("Child launched by subagent");
+  });
+});

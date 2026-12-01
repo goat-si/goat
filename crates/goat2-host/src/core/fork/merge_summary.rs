@@ -347,6 +347,7 @@ mod tests {
                     client_request_id: None,
                     request_hash: None,
                     parent: None,
+                    launched_by: None,
                     engine: card.engine,
                     follow_up_mode: FollowUpMode::Steer,
                 },

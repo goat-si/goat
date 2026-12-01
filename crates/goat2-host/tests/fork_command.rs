@@ -218,6 +218,7 @@ async fn harness_with_store(
                 project_id: None,
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: None,
                 engine_ref: None,
@@ -392,6 +393,7 @@ async fn fork_runtime_mode_respects_parent_ceiling() {
                     project_id: None,
                     bot_id: None,
                     parent: None,
+                    launched_by: None,
                     side_chat_of: None,
                     forked_from: None,
                     engine_ref: None,
@@ -503,6 +505,7 @@ async fn fork_replay_after_parent_deletion_returns_existing_child() {
                 project_id: None,
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: None,
                 engine_ref: None,
@@ -596,6 +599,7 @@ async fn pre_parent_fork_creation_receipt_still_replays() {
                 project_id: None,
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: None,
                 engine_ref: None,
@@ -1053,7 +1057,7 @@ async fn worktree_fork_replays_when_recording_stopped_after_card_creation() {
     let created = created.clone();
     t.host.shutdown().await;
     t.host.store().delete(&id).unwrap();
-    t.host.store().create(&id, created).unwrap();
+    t.host.store().create(&id, *created).unwrap();
     let opts = HostOptions::new(
         t._dir.path().to_path_buf(),
         2,
@@ -1709,6 +1713,7 @@ async fn fork_unavailable_refusals_are_retried_with_same_key() {
         project_id: None,
         bot_id: None,
         parent: None,
+        launched_by: None,
         side_chat_of,
         forked_from: None,
         engine_ref: None,

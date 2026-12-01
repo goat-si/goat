@@ -81,6 +81,7 @@ pub(crate) fn create_bot(
             title: name.clone(),
             bot_id: Some(bot_id.clone()),
             parent: None,
+            launched_by: None,
             side_chat_of: None,
             // A bot thread has no parent: the owner's default (full-access, docs/DECISIONS.md).
             engine: engine_config(

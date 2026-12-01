@@ -10,6 +10,7 @@ import type { HandoffPending } from "./HandoffPending.ts";
 import type { IsoDateTime } from "./IsoDateTime.ts";
 import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
 import type { LatestRunOutcome } from "./LatestRunOutcome.ts";
+import type { LaunchLineage } from "./LaunchLineage.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
@@ -70,6 +71,13 @@ projectId: ProjectId | null, botId: BotId | null,
  * the child budget and a bot parent's worker brief.
  */
 parent: ParentRef | null,
+/**
+ * Who launched this thread (`thread.launch`, remote `task.create`, `ssh.thread_launch`,
+ * or promotion; v1 `OrchestrationV2ThreadLauncher`, `orchestrationV2.ts:193`).
+ * Distinct from `parent` (local `task.create` / `thread.start` subagent lineage).
+ * Absent when started directly by a person or for local subagents; null is invalid.
+ */
+launchedBy?: LaunchLineage,
 /**
  * The main thread for a side chat (v1 `sideChatOf`).
  */

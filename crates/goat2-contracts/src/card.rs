@@ -486,6 +486,18 @@ pub struct ThreadCard {
     /// For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
     /// the child budget and a bot parent's worker brief.
     pub parent: Option<ParentRef>,
+    /// Who launched this thread (`thread.launch`, remote `task.create`, `ssh.thread_launch`,
+    /// or promotion; v1 `OrchestrationV2ThreadLauncher`, `orchestrationV2.ts:193`).
+    /// Distinct from `parent` (local `task.create` / `thread.start` subagent lineage).
+    /// Absent when started directly by a person or for local subagents; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::LaunchLineage")]
+    pub launched_by: Option<crate::LaunchLineage>,
     /// The main thread for a side chat (v1 `sideChatOf`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

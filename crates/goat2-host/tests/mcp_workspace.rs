@@ -50,6 +50,7 @@ fn add_thread(store: &LaneAStore, id: &str, root: &std::path::Path, parent: Opti
                     thread_id: ThreadId::from(p),
                     by_item_id: ItemId::from("item"),
                 }),
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: None,
                 engine_ref: None,

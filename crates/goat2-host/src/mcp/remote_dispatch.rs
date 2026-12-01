@@ -21,13 +21,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
+use goat2_contracts::limits::{BLOB_THRESHOLD_BYTES, CARD_TITLE_MAX_CHARS};
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    EngineConfig, HostFrame, InputMode, InputSource, LogEvent, ModelSelection, ProjectId,
-    ProviderOptionSelection, RunId, RunOutcome, RuntimeMode, StartMode, ThreadCard, ThreadId,
-    ThreadKind, ThreadStartMcpIsolation, ThreadStartMcpOptions, ThreadStatus, TurnItemBody,
-    WorkspaceStrategy,
+    EngineConfig, HostFrame, InputMode, InputSource, LaunchLineage, LaunchLineageKind,
+    LaunchLineageVia, LogEvent, ModelSelection, ProjectId, ProjectText, ProviderOptionSelection,
+    RunId, RunOutcome, RuntimeMode, StartMode, ThreadCard, ThreadId, ThreadKind,
+    ThreadStartMcpIsolation, ThreadStartMcpOptions, ThreadStatus, TurnItemBody, WorkspaceStrategy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1130,6 +1130,11 @@ pub fn resolve_target_host(
     Ok(Some(trimmed.to_owned()))
 }
 
+fn normalized_launcher_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| clamp_chars(trimmed, CARD_TITLE_MAX_CHARS))
+}
+
 // ------------------------------------------------------------------ MCP Handlers (Caller / Local)
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
@@ -1227,6 +1232,18 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         start_runtime_mode(args.runtime_mode, Some(&caller_card.engine.runtime_mode));
 
     let correlation_id = new_id("corr");
+    let launched_by = ProjectText::parse(caller.thread_id.as_str())
+        .ok()
+        .map(|thread_id| LaunchLineage {
+            kind: LaunchLineageKind::Launch,
+            thread_id,
+            environment_id: None,
+            environment_label: None,
+            thread_title: normalized_launcher_title(&caller_card.title),
+            via: Some(LaunchLineageVia::ThreadLaunch),
+            work_kind: None,
+            run_id: None,
+        });
     let card = match create_thread(
         host,
         None,
@@ -1237,6 +1254,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             title: title.clone(),
             bot_id: None,
             parent: None,
+            launched_by,
             engine: EngineConfig {
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
@@ -2445,6 +2463,29 @@ async fn execute_remote_launch(
         RemoteWorkKind::Launch => ThreadKind::User,
     };
 
+    let origin_peer_name = if peer.name.is_empty() {
+        peer.node_id.clone()
+    } else {
+        peer.name.clone()
+    };
+    let launched_by = ProjectText::parse(caller_thread_id.as_str())
+        .ok()
+        .map(|thread_id| LaunchLineage {
+            kind: LaunchLineageKind::Launch,
+            thread_id,
+            environment_id: ProjectText::parse(&peer.node_id).ok(),
+            environment_label: (!origin_peer_name.is_empty()).then(|| origin_peer_name.clone()),
+            // Keep remote_dispatch/1 LaunchThread wire shape unchanged so mixed-version peers
+            // with deny_unknown_fields never reject frames; remote cards display environment_label.
+            thread_title: None,
+            via: Some(match work_kind {
+                RemoteWorkKind::Launch => LaunchLineageVia::ThreadLaunch,
+                RemoteWorkKind::Task => LaunchLineageVia::DelegateTask,
+            }),
+            work_kind: None,
+            run_id: None,
+        });
+
     let card = match create_thread(
         host,
         None,
@@ -2455,6 +2496,7 @@ async fn execute_remote_launch(
             title: title.clone(),
             bot_id: None,
             parent: None,
+            launched_by,
             engine: EngineConfig {
                 provider_instance_id: selection.instance_id.clone(),
                 model_selection: selection.clone(),
@@ -2484,11 +2526,6 @@ async fn execute_remote_launch(
         );
     }
 
-    let origin_peer_name = if peer.name.is_empty() {
-        peer.node_id.clone()
-    } else {
-        peer.name.clone()
-    };
     let binding = RemoteOriginBinding {
         thread_id: card.id.clone(),
         origin_peer_node_id: peer.node_id.clone(),

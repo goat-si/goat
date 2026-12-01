@@ -92,6 +92,7 @@ async fn organize_checks_ownership_and_pins_child() {
                         thread_id: parent.clone(),
                         by_item_id: ItemId::from("item"),
                     }),
+                    launched_by: None,
                     side_chat_of: None,
                     forked_from: None,
                     engine_ref: None,

@@ -1068,6 +1068,7 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
                 project_id: None,
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: None,
                 engine_ref: None,

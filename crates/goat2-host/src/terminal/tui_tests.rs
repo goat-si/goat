@@ -910,6 +910,7 @@ async fn merge_back_refused_by_tui_hold_can_retry_same_key() {
                 project_id: None,
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 side_chat_of: None,
                 forked_from: Some(ForkedFrom {
                     thread_id: target.clone(),

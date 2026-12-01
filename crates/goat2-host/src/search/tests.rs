@@ -24,6 +24,7 @@ fn created(title: &str, project: Option<&str>) -> ThreadCreated {
         project_id: project.map(ProjectId::new),
         bot_id: None,
         parent: None,
+        launched_by: None,
         side_chat_of: None,
         forked_from: None,
         engine_ref: None,
@@ -950,7 +951,11 @@ fn bench_10k_threads() {
         };
         let (mut card, _) =
             goat2_thread_store::fold::initial(&id, &make, &Epoch::from("e"), 1, &at(0));
-        let mut lines = vec![LogLine::new(1, at(0), LogEvent::ThreadCreated(make))];
+        let mut lines = vec![LogLine::new(
+            1,
+            at(0),
+            LogEvent::ThreadCreated(Box::new(make)),
+        )];
         let mut seq = 1;
         for k in 0..per_thread / 2 {
             let mut text = String::new();
@@ -1765,7 +1770,7 @@ fn review3_5_far_past_and_far_future_times_keep_order_without_overflow() {
         let (mut card, _) = goat2_thread_store::fold::initial(&id, &make, &Epoch::from("e"), 1, at);
         let inp = format!("i{n}");
         let lines = vec![
-            LogLine::new(1, (*at).to_owned(), LogEvent::ThreadCreated(make)),
+            LogLine::new(1, (*at).to_owned(), LogEvent::ThreadCreated(Box::new(make))),
             LogLine::new(2, (*at).to_owned(), input(&inp, "a timeless murrelet")),
             LogLine::new(3, (*at).to_owned(), run_started("r", &[&inp])),
         ];

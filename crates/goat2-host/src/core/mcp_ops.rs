@@ -3011,6 +3011,7 @@ impl McpHost for Host {
                     thread_id: caller.thread_id.clone(),
                     by_item_id: by_item_id.clone(),
                 }),
+                launched_by: None,
                 engine: EngineConfig {
                     provider_instance_id: selection.instance_id.clone(),
                     model_selection: selection,
@@ -4913,6 +4914,7 @@ mod handoff_tests {
                 title: "Secret handoff test".into(),
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 engine: goat2_contracts::EngineConfig {
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -5446,6 +5448,7 @@ mod handoff_tests {
                 title: "Another thread".into(),
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 engine: goat2_contracts::EngineConfig {
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -5882,6 +5885,7 @@ mod handoff_tests {
                 title: "Other thread".into(),
                 bot_id: None,
                 parent: None,
+                launched_by: None,
                 engine: goat2_contracts::EngineConfig {
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -6664,6 +6668,7 @@ mod paging_tests {
             project_id: None,
             bot_id: None,
             parent: None,
+            launched_by: None,
             side_chat_of: None,
             engine: EngineConfig {
                 provider_instance_id: ProviderInstanceId::from("codex"),

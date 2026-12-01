@@ -3,7 +3,7 @@ import { isSideChatThread } from "@goat/contracts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
 import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
-import { cardShell, isSidebarLaunchedWorker, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
@@ -21,16 +21,66 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     expect(resolveThreadListStatus(cardShell(approval, all)!)).toBe("approval");
     expect(resolveThreadListStatus(cardShell(question, all)!)).toBe("input");
   });
-  it("projects a non-bot worker child as a v1 launched thread, keeps bot-owned and non-worker children as subagents, and shows an unread finished thread as unseen", () => {
+  it("projects local task.create worker subagents without launchedBy, projects thread.launch and remote task.create threads with launchedBy, and shows unread completions", () => {
     const all = cards();
     const parent = Object.values(all).find((c) => c.kind === "user")!;
-    const workerChild = { ...parent, id: "x-worker-child", kind: "worker", botId: null, parent: { threadId: parent.id }, pinnedAt: undefined };
+
+    // 1. Local task.create worker subagent (user-owned): relationshipToParent = "subagent", no launchedBy, never folds.
+    const workerChild: Goat2SidebarCard = { ...parent, id: "x-worker-child", kind: "worker", botId: null, parent: { threadId: parent.id }, pinnedAt: undefined };
     const workerCards = { ...all, [workerChild.id]: workerChild };
-    expect(isSidebarLaunchedWorker(workerChild, workerCards)).toBe(true);
     const workerShell = cardShell(workerChild, workerCards)!;
     expect(workerShell.lineage.parentThreadId).toBe(parent.id);
-    expect(workerShell.lineage.relationshipToParent).toBeNull();
-    expect(workerShell.source.launchedBy).toEqual({
+    expect(workerShell.lineage.relationshipToParent).toBe("subagent");
+    expect(workerShell.lineage.rootThreadId).toBe(parent.id);
+    expect(workerShell.source.launchedBy).toBeUndefined();
+    expect(workerShell.source.createdBy).toBe("agent");
+    expect(workerShell.source.creationSource).toBe("mcp");
+    expect(foldsUnderLauncherRow(workerShell)).toBe(false);
+
+    // Even if a local subagent also carries a launchedBy field, parent !== null keeps it strictly on the subagent path.
+    const workerWithLauncher: Goat2SidebarCard = {
+      ...workerChild,
+      id: "x-worker-with-launcher",
+      launchedBy: { kind: "launch", threadId: parent.id, environmentId: null, environmentLabel: null, threadTitle: parent.title, via: "delegate_task" },
+    };
+    const workerWithLauncherShell = cardShell(workerWithLauncher, { ...all, [workerWithLauncher.id]: workerWithLauncher })!;
+    expect(workerWithLauncherShell.lineage.relationshipToParent).toBe("subagent");
+    expect(workerWithLauncherShell.source.launchedBy).toBeUndefined();
+    expect(foldsUnderLauncherRow(workerWithLauncherShell)).toBe(false);
+
+    // 2. Bot-owned worker subagent: also relationshipToParent = "subagent", no launchedBy, never folds.
+    const botParent = Object.values(all).find((c) => c.kind === "bot")!;
+    const botChild: Goat2SidebarCard = { ...parent, id: "x-bot-worker-child", kind: "worker", botId: "reviewer", parent: { threadId: botParent.id }, pinnedAt: undefined };
+    const botChildShell = cardShell(botChild, { ...all, [botChild.id]: botChild })!;
+    expect(botChildShell.lineage.relationshipToParent).toBe("subagent");
+    expect(botChildShell.source.launchedBy).toBeUndefined();
+    expect(foldsUnderLauncherRow(botChildShell)).toBe(false);
+
+    // 3. thread.launch child (kind: "user", parent: null, launchedBy set): folds under launcher & tracks live launcher rename.
+    const launchedChild: Goat2SidebarCard = {
+      ...parent,
+      id: "x-launched-child",
+      kind: "user",
+      botId: null,
+      parent: null,
+      pinnedAt: undefined,
+      launchedBy: {
+        kind: "launch",
+        threadId: parent.id,
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: "Stale launch title",
+        via: "thread_launch",
+      },
+    };
+    const launchedCards = { ...all, [launchedChild.id]: launchedChild };
+    const launchedShell = cardShell(launchedChild, launchedCards)!;
+    expect(launchedShell.lineage.parentThreadId).toBeNull();
+    expect(launchedShell.lineage.relationshipToParent).toBeNull();
+    expect(launchedShell.lineage.rootThreadId).toBe(launchedChild.id);
+    expect(launchedShell.source.createdBy).toBe("agent");
+    expect(launchedShell.source.creationSource).toBe("mcp");
+    expect(launchedShell.source.launchedBy).toEqual({
       kind: "launch",
       threadId: parent.id,
       environmentId: null,
@@ -38,41 +88,78 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
       threadTitle: parent.title,
       via: "thread_launch",
     });
-    expect(workerShell.source.createdBy).toBe("agent");
-    expect(workerShell.source.creationSource).toBe("mcp");
-    expect(foldsUnderLauncherRow(workerShell)).toBe(true);
-    // Renaming the parent invalidates the child's cache entry and updates launchedBy.threadTitle.
+    expect(foldsUnderLauncherRow(launchedShell)).toBe(true);
+
+    // Renaming the local launcher invalidates shellCache and updates launchedBy.threadTitle.
     const renamedParent = { ...parent, title: parent.title + " (renamed)" };
-    const updatedWorkerShell = cardShell(workerChild, { ...all, [parent.id]: renamedParent, [workerChild.id]: workerChild })!;
-    expect(updatedWorkerShell).not.toBe(workerShell);
-    expect(updatedWorkerShell.source.launchedBy?.threadTitle).toBe(renamedParent.title);
+    const updatedLaunchedShell = cardShell(launchedChild, { ...all, [parent.id]: renamedParent, [launchedChild.id]: launchedChild })!;
+    expect(updatedLaunchedShell).not.toBe(launchedShell);
+    expect(updatedLaunchedShell.source.launchedBy?.threadTitle).toBe(renamedParent.title);
 
-    // Bot-owned worker children (`botId != null` or parent `kind === "bot"`) stay on the subagent path
-    // so they never appear as orphan top-level rows in the Threads sidebar (where bot cards are omitted).
-    const botParent = Object.values(all).find((c) => c.kind === "bot")!;
-    const botChild = { ...parent, id: "x-bot-worker-child", kind: "worker", botId: "reviewer", parent: { threadId: botParent.id }, pinnedAt: undefined };
-    const botChildCards = { ...all, [botChild.id]: botChild };
-    expect(isSidebarLaunchedWorker(botChild, botChildCards)).toBe(false);
-    const botChildShell = cardShell(botChild, botChildCards)!;
-    expect(botChildShell.lineage.relationshipToParent).toBe("subagent");
-    expect(botChildShell.source.launchedBy).toBeUndefined();
-    expect(foldsUnderLauncherRow(botChildShell)).toBe(false);
+    // 4. Remote task.create child (kind: "worker", parent: null, launchedBy with environmentId + delegate_task): folds under launcher.
+    const remoteChild: Goat2SidebarCard = {
+      ...parent,
+      id: "x-remote-task-child",
+      kind: "worker",
+      botId: null,
+      parent: null,
+      pinnedAt: undefined,
+      launchedBy: {
+        kind: "launch",
+        threadId: "remote-parent-1",
+        environmentId: "peer-1",
+        environmentLabel: "Build Mac",
+        threadTitle: "Remote orchestrator",
+        via: "delegate_task",
+      },
+    };
+    const remoteShell = cardShell(remoteChild, { ...all, [remoteChild.id]: remoteChild })!;
+    expect(remoteShell.lineage.parentThreadId).toBeNull();
+    expect(remoteShell.lineage.relationshipToParent).toBeNull();
+    expect(remoteShell.lineage.rootThreadId).toBe(remoteChild.id);
+    expect(remoteShell.source.createdBy).toBe("agent");
+    expect(remoteShell.source.creationSource).toBe("mcp");
+    expect(remoteShell.source.launchedBy).toEqual({
+      kind: "launch",
+      threadId: "remote-parent-1",
+      environmentId: "peer-1",
+      environmentLabel: "Build Mac",
+      threadTitle: "Remote orchestrator",
+      via: "delegate_task",
+    });
+    expect(foldsUnderLauncherRow(remoteShell)).toBe(true);
 
-    // Even if `botId` is null, arriving bot parent invalidates the cache and demotes to subagent.
-    const lateBotChild = { ...parent, id: "x-late-bot-child", kind: "worker", botId: null, parent: { threadId: "x-bot-parent" }, pinnedAt: undefined };
-    const beforeBotParent = cardShell(lateBotChild, { [lateBotChild.id]: lateBotChild })!;
-    expect(foldsUnderLauncherRow(beforeBotParent)).toBe(true);
-    const lateBotParent = { ...botParent, id: "x-bot-parent", kind: "bot" };
-    const afterBotParent = cardShell(lateBotChild, { [lateBotChild.id]: lateBotChild, [lateBotParent.id]: lateBotParent })!;
-    expect(afterBotParent.lineage.relationshipToParent).toBe("subagent");
-    expect(foldsUnderLauncherRow(afterBotParent)).toBe(false);
+    // 5. Unknown future via/workKind on launchedBy never breaks v1 schema decode.
+    const futureLauncherChild: Goat2SidebarCard = {
+      ...parent,
+      id: "x-future-launcher",
+      kind: "user",
+      parent: null,
+      pinnedAt: undefined,
+      launchedBy: {
+        kind: "launch",
+        threadId: parent.id,
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: parent.title,
+        via: "future_surface_v9",
+        workKind: "future_work_kind",
+      },
+    };
+    const futureShell = cardShell(futureLauncherChild, { ...all, [futureLauncherChild.id]: futureLauncherChild })!;
+    expect(futureShell).not.toBeNull();
+    expect(futureShell.source.launchedBy?.kind).toBe("launch");
+    expect(futureShell.source.launchedBy?.via).toBeUndefined();
+    expect(futureShell.source.launchedBy?.workKind).toBeUndefined();
+    expect(foldsUnderLauncherRow(futureShell)).toBe(true);
 
-    const subagentChild = { ...parent, id: "x-child", kind: "user", botId: null, parent: { threadId: parent.id }, pinnedAt: undefined };
-    const subagentShell = cardShell(subagentChild, { ...all, [subagentChild.id]: subagentChild })!;
-    expect(subagentShell.lineage.parentThreadId).toBe(parent.id);
-    expect(subagentShell.lineage.relationshipToParent).toBe("subagent");
-    expect(subagentShell.source.launchedBy).toBeUndefined();
-    expect(foldsUnderLauncherRow(subagentShell)).toBe(false);
+    // 6. Normal top-level user thread has createdBy "user", creationSource "web", no launchedBy.
+    const topLevelShell = cardShell(parent, all)!;
+    expect(topLevelShell.source.createdBy).toBe("user");
+    expect(topLevelShell.source.creationSource).toBe("web");
+    expect(topLevelShell.lineage.parentThreadId).toBeNull();
+    expect(topLevelShell.lineage.relationshipToParent).toBeNull();
+    expect(topLevelShell.source.launchedBy).toBeUndefined();
 
     const unread = { ...parent, id: "x-unread", status: "idle", latestAnswerExcerpt: "Done.", unread: true };
     expect(hasUnseenCompletion(cardShell(unread, all)! as never)).toBe(true);

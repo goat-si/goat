@@ -37,6 +37,7 @@ pub fn initial(
         project_id: created.project_id.clone(),
         bot_id: created.bot_id.clone(),
         parent: created.parent.clone(),
+        launched_by: created.launched_by.clone(),
         side_chat_of: created.side_chat_of.clone(),
         engine: created.engine.clone(),
         engine_ref: created.engine_ref.clone(),

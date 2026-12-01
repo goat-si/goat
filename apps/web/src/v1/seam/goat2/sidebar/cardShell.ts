@@ -8,9 +8,14 @@
 //   pending "user_input" request (v1 Input; sign-in and resend wait on the person like a question, structure/71 O-2/O-3).
 // - unread: card.unread -> lastVisitedAt just before updatedAt (v1 shows the unseen completion); read -> lastVisitedAt =
 //   updatedAt.
-// - child: card.parent with kind "worker" -> a v1 launched thread (launchedBy via thread_launch, no subagent lineage)
-//   that folds under its parent in SidebarLaunchGroup (v1 foldLaunchedThreads); other children stay v1 task.create
-//   subagents (lineage subagent, creationSource mcp, no launchedBy) carried by their owner row (v1 buildSidebarSubagentIndex).
+// - child vs launched (matches GOAT 1 1:1 — Sidebar.logic.ts:686, launchFold.ts:74-95, threadLaunchState.ts:55-85):
+//   * card.parent !== null (local task.create / thread.start / bot worker subagent): createdBy "agent",
+//     creationSource "mcp", lineage { parentThreadId, relationshipToParent: "subagent", rootThreadId }, no launchedBy.
+//     Subagents never appear as rows or launch-fold items in the left sidebar.
+//   * card.parent === null && card.launchedBy != null (thread.launch, remote task.create, ssh.thread_launch, promotion):
+//     createdBy "agent", creationSource "mcp", lineage { parentThreadId: null, relationshipToParent: null, rootThreadId: card.id },
+//     launchedBy populated (with local launcher's live title when environmentId is null), so SidebarLaunchGroup folds it.
+//   * card.parent === null && card.launchedBy == null: normal top-level user thread (createdBy "user", creationSource "web").
 // - pin: card.pinnedAt / pinOrderKey (lane C step 3i).
 // - side chat: card.sideChatOf -> sideChatOf (P3-T wp5b), so v1's isSideChatThread keeps side chats out of the list
 //   (Sidebar.logic.ts:926, launchFold.ts:414) and the side chat tab reads v1's shell (sideChat.logic.ts).
@@ -34,6 +39,16 @@ export interface Goat2SidebarCard {
   readonly workspace?: { readonly preparation: string | null; readonly branch?: string | null } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
+  readonly launchedBy?: {
+    readonly kind: string;
+    readonly threadId: string;
+    readonly environmentId?: string | null | undefined;
+    readonly environmentLabel?: string | null | undefined;
+    readonly threadTitle?: string | null | undefined;
+    readonly via?: string | null | undefined;
+    readonly workKind?: string | null | undefined;
+    readonly runId?: string | null | undefined;
+  } | null | undefined;
   readonly sideChatOf?: string | undefined;
   readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string }; readonly runtimeMode: string; readonly cwd: string };
   readonly status: string;
@@ -63,6 +78,13 @@ export interface Goat2SidebarCard {
 
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ThreadShell));
 const RUN_STATUS: Record<string, string> = { queued: "queued", running: "running", needs_you: "waiting", failed: "failed" };
+const LAUNCHER_KINDS: ReadonlySet<string> = new Set(["launch", "promotion"]);
+const LAUNCHER_VIAS: ReadonlySet<string> = new Set(["thread_launch", "create_threads", "ssh_thread_launch", "delegate_task"]);
+const LAUNCHER_WORK_KINDS: ReadonlySet<string> = new Set(["coding", "chore"]);
+
+function nonEmptyTrimmed(value: string | null | undefined): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
 
 export function projectFolderOf(card: Pick<Goat2SidebarCard, "projectId" | "engine">): string {
   return card.projectId ?? card.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
@@ -80,20 +102,29 @@ function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2Side
   return at.id;
 }
 
-/**
- * Whether a child card folds under its parent in the Threads sidebar (`SidebarLaunchGroup`).
- * Only non-bot worker children fold in the Threads sidebar; bot-owned children (`botId != null`
- * or parent `kind === "bot"`, since bot threads are omitted from Threads) and non-worker children
- * remain on the subagent path so they never leak as orphan top-level thread rows.
- */
-export function isSidebarLaunchedWorker(
-  card: Pick<Goat2SidebarCard, "kind" | "parent" | "botId">,
-  cards: Readonly<Record<string, Pick<Goat2SidebarCard, "kind">>>,
-): boolean {
-  if (card.parent === null || card.kind !== "worker") return false;
-  if (card.botId !== undefined && card.botId !== null) return false;
-  if (cards[card.parent.threadId]?.kind === "bot") return false;
-  return true;
+function wireLaunchedBy(
+  card: Goat2SidebarCard,
+  cards: Readonly<Record<string, Goat2SidebarCard>>,
+): Record<string, unknown> | undefined {
+  // Subagents (card.parent !== null) never emit launchedBy.
+  if (card.parent !== null) return undefined;
+  const launcher = card.launchedBy;
+  if (launcher == null) return undefined;
+  // Guard against unknown future launcher kinds or empty thread IDs so v1 schema decode never fails on a card.
+  if (!LAUNCHER_KINDS.has(launcher.kind) || nonEmptyTrimmed(launcher.threadId) === null) return undefined;
+  const envId = nonEmptyTrimmed(launcher.environmentId);
+  const localLauncherTitle = envId === null ? cards[launcher.threadId]?.title : undefined;
+  const runId = nonEmptyTrimmed(launcher.runId);
+  return {
+    kind: launcher.kind,
+    threadId: launcher.threadId,
+    environmentId: envId,
+    environmentLabel: launcher.environmentLabel ?? null,
+    threadTitle: localLauncherTitle ?? launcher.threadTitle ?? null,
+    ...(typeof launcher.via === "string" && LAUNCHER_VIAS.has(launcher.via) ? { via: launcher.via } : {}),
+    ...(typeof launcher.workKind === "string" && LAUNCHER_WORK_KINDS.has(launcher.workKind) ? { workKind: launcher.workKind } : {}),
+    ...(runId !== null ? { runId } : {}),
+  };
 }
 
 /** The v1 wire shell for a card (exported for tests). */
@@ -112,10 +143,11 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
       ? null
       : { id: `goat2-request:${card.id}`, kind: kind === "approval" ? "command" : "user_input", createdAt: card.updatedAt, blocking: true };
   const opens = readLocalThreadOpens(card.id);
-  const isWorkerChild = isSidebarLaunchedWorker(card, cards);
+  const isSubagent = card.parent !== null;
+  const launchedBy = wireLaunchedBy(card, cards);
   return {
-    createdBy: card.parent ? "agent" : "user",
-    creationSource: card.parent ? "mcp" : "web",
+    createdBy: isSubagent || launchedBy !== undefined ? "agent" : "user",
+    creationSource: isSubagent || launchedBy !== undefined ? "mcp" : "web",
     id: card.id,
     projectId: projectFolderOf(card) || "goat2",
     title: card.title,
@@ -129,25 +161,21 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     // (SidebarThreadRow resolveLocalCheckoutBranchMismatch; cc-03 P3 on 91f31085).
     branch: card.workspace?.branch ?? null,
     worktreePath: null,
-    // Worker children fold under their parent as v1 launched threads (SidebarLaunchGroup); other children stay v1
-    // task.create subagents (Sidebar.logic.ts:686) carried by their owner row.
-    lineage: {
-      parentThreadId: card.parent?.threadId ?? null,
-      relationshipToParent: card.parent ? (isWorkerChild ? null : "subagent") : null,
-      rootThreadId: rootOf(card, cards),
-    },
-    ...(isWorkerChild && card.parent
+    // Matches GOAT 1 1:1 (Sidebar.logic.ts:686, launchFold.ts:74-95, threadLaunchState.ts:55-85):
+    // local parent children are task.create subagents (never rows/launch-fold items);
+    // launched threads (parent === null, launchedBy != null) fold under their launcher via SidebarLaunchGroup.
+    lineage: isSubagent
       ? {
-          launchedBy: {
-            kind: "launch",
-            threadId: card.parent.threadId,
-            environmentId: null,
-            environmentLabel: null,
-            threadTitle: cards[card.parent.threadId]?.title ?? null,
-            via: "thread_launch",
-          },
+          parentThreadId: card.parent.threadId,
+          relationshipToParent: "subagent",
+          rootThreadId: rootOf(card, cards),
         }
-      : {}),
+      : {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: card.id,
+        },
+    ...(launchedBy !== undefined ? { launchedBy } : {}),
     ...(card.latestAnswerExcerpt.length > 0 ? { latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160) } : {}),
     sideChatOf: card.sideChatOf ?? null,
     forkedFrom: null,
@@ -186,9 +214,10 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
   };
 }
 
-// Keyed also by the launcher's title and kind, lineage root, and persisted open stats (a grandparent that arrives,
-// leaves or is archived changes the root; a palette pick updates opens without changing the host card object).
-const shellCache = new WeakMap<object, { readonly parentTitle: string | undefined; readonly parentKind: string | undefined; readonly root: string; readonly opens: OrchestrationV2ThreadOpens | null; readonly shell: EnvironmentThreadShell | null }>();
+// Keyed also by the local launcher's live title, lineage root, and persisted open stats (a grandparent that arrives,
+// leaves or is archived changes the root; renaming a local launcher updates launchedBy.threadTitle; a palette pick
+// updates opens without changing the host card object).
+const shellCache = new WeakMap<object, { readonly launcherTitle: string | undefined; readonly root: string; readonly opens: OrchestrationV2ThreadOpens | null; readonly shell: EnvironmentThreadShell | null }>();
 /** Per thread: the last decoded shell and the wire shell it came from (as JSON). A card object the WeakMap has not seen
  * (a cards_reset or a cold full sync sends every card again as a new object) reuses its thread's shell when its wire
  * shell is unchanged, so only changed threads go through v1's schema decode (about 13 µs each with presentThreadShell;
@@ -200,18 +229,19 @@ const reported = new Set<string>();
 /** The v1 shell for a card, or null (logged once) when v1 cannot decode it. Cached per card object, and per thread by
  * the exact wire shell v1's schema would decode. */
 export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): EnvironmentThreadShell | null {
-  const parentCard = card.parent ? cards[card.parent.threadId] : undefined;
-  const parentTitle = parentCard?.title;
-  const parentKind = parentCard?.kind;
+  const launcherTitle =
+    card.parent === null && card.launchedBy != null && nonEmptyTrimmed(card.launchedBy.environmentId) === null
+      ? cards[card.launchedBy.threadId]?.title
+      : undefined;
   const root = rootOf(card, cards);
   const opens = readLocalThreadOpens(card.id);
   const hit = shellCache.get(card);
-  if (hit && hit.parentTitle === parentTitle && hit.parentKind === parentKind && hit.root === root && hit.opens === opens) return hit.shell;
+  if (hit && hit.launcherTitle === launcherTitle && hit.root === root && hit.opens === opens) return hit.shell;
   const wireShell = cardWireShell(card, cards);
   const wire = JSON.stringify(wireShell);
   const same = byId.get(card.id);
   if (same !== undefined && same.wire === wire) {
-    shellCache.set(card, { parentTitle, parentKind, root, opens, shell: same.shell });
+    shellCache.set(card, { launcherTitle, root, opens, shell: same.shell });
     return same.shell;
   }
   const exit = decode(wireShell);
@@ -221,7 +251,7 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
     reported.add(card.id);
     console.error("v1 sidebar: a thread card v1 cannot decode", { threadId: card.id, message: String(exit.cause) });
   }
-  shellCache.set(card, { parentTitle, parentKind, root, opens, shell });
+  shellCache.set(card, { launcherTitle, root, opens, shell });
   byId.delete(card.id);
   byId.set(card.id, { wire, shell });
   if (byId.size > BY_ID_LIMIT) {

@@ -168,6 +168,7 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
                     project_id: None,
                     bot_id: None,
                     parent: None,
+                    launched_by: None,
                     side_chat_of: None,
                     forked_from: None,
                     engine_ref: None,

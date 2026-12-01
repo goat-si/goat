@@ -23,6 +23,7 @@ fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
         project_id: None,
         bot_id: None,
         parent: None,
+        launched_by: None,
         engine: EngineConfig {
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
