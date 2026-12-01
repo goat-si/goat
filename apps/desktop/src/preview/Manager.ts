@@ -145,13 +145,18 @@ export const createPreviewManager = (
       },
     },
     renderer: {
+      // false: the deadline had passed, nothing went to the renderer (the port answers refused expired).
       open: ({ deadlineAt, ...request }) => {
         const deadline = rendererDeadline(deadlineAt);
-        if (deadline !== null) emitAgentTab({ action: "open", ...request, ...deadline });
+        if (deadline === null) return false;
+        emitAgentTab({ action: "open", ...request, ...deadline });
+        return true;
       },
       close: ({ deadlineAt, ...request }) => {
         const deadline = rendererDeadline(deadlineAt);
-        if (deadline !== null) emitAgentTab({ action: "close", ...request, ...deadline });
+        if (deadline === null) return false;
+        emitAgentTab({ action: "close", ...request, ...deadline });
+        return true;
       },
     },
   });

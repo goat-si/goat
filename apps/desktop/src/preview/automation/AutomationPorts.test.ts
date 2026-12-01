@@ -40,14 +40,21 @@ function harness(openWaitMs = 1000) {
   let sources: unknown = null;
   /** The tab source's navigate waits past the caller's deadline (a busy page) and does not act. */
   let navigateExpires = false;
+  /** Main drops the renderer request: its deadline passed before it could be sent (Manager.rendererDeadline). */
+  let rendererLate = false;
   let next = 0;
   const ports = createAutomationPorts({
     epoch: "0".repeat(32),
     newTabId: () => `tab${++next}`,
     openWaitMs,
     renderer: {
-      open: (request) => opens.push(request),
+      open: (request) => {
+        if (rendererLate) return false;
+        opens.push(request);
+        return true;
+      },
       close: ({ threadKey, tabId }) => {
+        if (rendererLate) return false;
         calls.push(`close ${tabId}`);
         remove(runtimeTabIdFor(threadKey, tabId) as string);
       },
@@ -109,6 +116,7 @@ function harness(openWaitMs = 1000) {
     setSendFails: (value: boolean) => (sendFails = value),
     setSources: (value: unknown) => (sources = value),
     setNavigateExpires: (value: boolean) => (navigateExpires = value),
+    setRendererLate: (value: boolean) => (rendererLate = value),
   };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -577,4 +585,21 @@ test("every desktop deadline shares deadlineClock; open and close carry it to th
   assert.equal((await port.closeAgentTab(id(3), ref, { deadlineAt: soon })).kind, "dispatched");
   const late = await port.openAgentTab({ requestId: id(4), url: "https://example.com/", deadlineAt: deadlineClock() - 1 });
   assert.equal((late as { reason?: string }).reason, "expired");
+});
+
+test("a renderer request main dropped as past its deadline answers refused expired, not unknown (lane G P3)", async () => {
+  const h = harness(1_000);
+  const port = h.ports.portFor(THREAD);
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  h.attach();
+  const ref = (await opening) as AgentTabRef;
+  h.setRendererLate(true);
+  const open = await port.openAgentTab({ requestId: id(2), url: "https://example.com/b", deadlineAt: deadlineClock() + 60_000 });
+  assert.deepEqual(open, { kind: "refused", reason: "expired", nothingSent: true, message: "The deadline passed before the browser acted." });
+  const again = await port.openAgentTab({ requestId: id(2), url: "https://example.com/b" });
+  assert.equal((again as { reason?: string }).reason, "expired", "the settled open answers the same on a repeat");
+  const close = await port.closeAgentTab(id(3), ref, { deadlineAt: deadlineClock() + 60_000 });
+  assert.deepEqual([close.kind, (close as { reason?: string }).reason], ["refused", "expired"]);
+  assert.equal(h.opens.length, 1, "only the first open reached the renderer");
 });

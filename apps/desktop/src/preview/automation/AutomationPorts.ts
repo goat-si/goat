@@ -67,9 +67,12 @@ import {
 
 /** Main -> renderer: open or close a thread's agent Browser tab (preview:agent-tab). */
 export interface AgentTabRenderer {
-  /** deadlineAt (deadlineClock, P3-S): the renderer must not act past it (Manager.ts stamps it for the renderer). */
-  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly deadlineAt?: number }): void;
-  close(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): void;
+  /**
+   * deadlineAt (deadlineClock, P3-S): the renderer must not act past it (Manager.ts stamps it for the renderer).
+   * false: the deadline had already passed, so nothing was sent to the renderer (the port answers refused expired).
+   */
+  open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly deadlineAt?: number }): boolean | void;
+  close(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;
 }
 
 /** A tab's debugger session (the shared ControlSession), as the lease sees it. */
@@ -447,7 +450,15 @@ export function createAutomationPorts(deps: {
           threadLedger().settleOpen(requestId, ref, !settled.closed);
           return settled;
         });
-        deps.renderer.open({ threadKey, tabId, url, ...(deadlineAt === undefined ? {} : { deadlineAt }) });
+        if (deps.renderer.open({ threadKey, tabId, url, ...(deadlineAt === undefined ? {} : { deadlineAt }) }) === false) {
+          // Main dropped it: the deadline passed before anything reached the renderer (lane G P3 on 9b56f62c).
+          tab.closed = true;
+          agentTabs.delete(runtimeTabId);
+          pendingOpens.delete(runtimeTabId);
+          const expired = refusal("expired", "The deadline passed before the browser acted.");
+          threadLedger().settleOpen(requestId, expired);
+          return expired;
+        }
         let timer: ReturnType<typeof setTimeout> | undefined;
         const waited = await Promise.race([
           opened,
@@ -478,7 +489,10 @@ export function createAutomationPorts(deps: {
           requestId,
           `close|${ref.tabId}`,
           ref,
-          async () => deps.renderer.close({ threadKey, tabId: checked.tab.tabId, ...(deadlineAt === undefined ? {} : { deadlineAt }) }),
+          async () => {
+            if (deps.renderer.close({ threadKey, tabId: checked.tab.tabId, ...(deadlineAt === undefined ? {} : { deadlineAt }) }) === false)
+              throw new DispatchExpiredError();
+          },
           deadlineAt,
         );
       },

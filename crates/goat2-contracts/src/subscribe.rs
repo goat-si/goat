@@ -3896,11 +3896,13 @@ pub enum HostFrame {
     /// [crate::screen_relay]). Sent only to the connection that attached with the relay
     /// credential. Live only: never logged, never in replay or resync. threadKey comes from the
     /// screen cell's run, never from cell input. budgetMs is the time the cell had left when the
-    /// host wrote the frame and deadlineAtMs that moment in Unix ms of the host's clock: the
-    /// desktop refuses (expired, nothing sent) a request it cannot start before the earlier of
-    /// its arrival plus budgetMs and deadlineAtMs, checked again right before the browser acts,
-    /// so a frame read late never gets a fresh budget and nothing lands after the cell gave up
-    /// (a skewed remote clock can only shorten it).
+    /// host wrote the frame and deadlineAtMs that moment in Unix ms of the host's wall clock. The
+    /// desktop's deadline runs on its own monotonic clock from the frame's arrival: arrival plus
+    /// the smaller of budgetMs and the wall-clock time left to deadlineAtMs, so deadlineAtMs can
+    /// only shorten it and a later wall-clock step changes nothing; a wall clock that disagrees by
+    /// more than the budget (more time left than budgetMs) fails closed. Past the deadline the
+    /// desktop refuses (expired, nothing sent), checked before dispatch and again right before the
+    /// browser or renderer acts, so nothing lands after the cell gave up.
     ScreenTabRequest {
         id: crate::screen_relay::ScreenRelayRequestId,
         thread_key: crate::screen_relay::ScreenRelayThreadKey,
