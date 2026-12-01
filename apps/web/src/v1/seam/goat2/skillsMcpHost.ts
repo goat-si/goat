@@ -10,6 +10,14 @@ import type {
 } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../host/client.ts";
 import { DEFAULT_HOST_SETTINGS, type HostGeneralSettingsStatus } from "./generalSettingsHost.ts";
+import {
+  ensureGlobalSkillsLoaded,
+  notifyGlobalSkillsSettingsChanged,
+  removeGlobalSkillFromFeed,
+  rescanGlobalSkillsFeed,
+  syncGlobalSkillsSettingsFromHost,
+  useGlobalSkillsFeed,
+} from "./globalSkillsFeed.ts";
 import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 
 export type SkillsMcpSettingsField =
@@ -53,31 +61,27 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
   const [externalMcpInjectionEnabled, setExternalMcpInjectionEnabled] = useState(false);
   const [saving, setSaving] = useState<Partial<Record<SkillsMcpSettingsField, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<SkillsMcpSettingsField, string>>>({});
-  const [skillsInventory, setSkillsInventory] = useState<GlobalSkillsInventory | null>(null);
-  const [skillsLoading, setSkillsLoading] = useState(false);
-  const [skillsError, setSkillsError] = useState<string | null>(null);
+  const [disconnectedSkillsError, setDisconnectedSkillsError] = useState<string | null>(null);
 
   const saveSeqRef = useRef<Partial<Record<SkillsMcpSettingsField, number>>>({});
-  const skillsSeqRef = useRef(0);
   const { client, liveSettings, setLiveSettings, status } = useHostSettingsFeed({
     onReset: () => {
       saveSeqRef.current = {};
-      skillsSeqRef.current += 1;
       setSaving({});
       setErrors({});
-      setSkillsInventory(null);
-      setSkillsError(null);
-      setSkillsLoading(false);
+      setDisconnectedSkillsError(null);
       setExternalMcpInjectionEnabled(false);
     },
-    onLiveFrame: (_next, activeClient) => {
+    onLiveFrame: (next, activeClient) => {
       setExternalMcpInjectionEnabled(activeClient.externalMcpInjectionEnabled());
       setErrors((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      syncGlobalSkillsSettingsFromHost(activeClient, next);
     },
     onRefused: () => {
       setExternalMcpInjectionEnabled(false);
     },
   });
+  const skillsFeed = useGlobalSkillsFeed(client);
   const mountedClientRef = useRef<HostClient | null>(client);
   mountedClientRef.current = client;
 
@@ -86,59 +90,30 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
   > => {
     if (!client) {
       const error = "Not connected to the GOAT host.";
-      setSkillsError(error);
+      setDisconnectedSkillsError(error);
       return { ok: false, error };
     }
-    const seq = ++skillsSeqRef.current;
-    setSkillsLoading(true);
-    setSkillsError(null);
-    const result = await client.rescanGlobalSkills();
-    if (mountedClientRef.current !== client || skillsSeqRef.current !== seq) {
-      return result.ok && result.value?.globalSkills
-        ? { ok: true, value: result.value.globalSkills }
-        : { ok: false, error: result.error?.message || "Failed to scan global skills." };
-    }
-    setSkillsLoading(false);
-    if (!result.ok || !result.value?.globalSkills) {
-      const error = result.error?.message || "Could not scan global skills on the host.";
-      setSkillsError(error);
-      return { ok: false, error };
-    }
-    setSkillsInventory(result.value.globalSkills);
-    return { ok: true, value: result.value.globalSkills };
+    setDisconnectedSkillsError(null);
+    return rescanGlobalSkillsFeed(client, { force: true });
   }, [client]);
 
-  // Automatically load the global skills inventory whenever the host settings feed becomes live.
+  // Automatically load the global skills inventory whenever the host settings feed becomes live,
+  // reusing any in-flight reconnect rescan instead of issuing a duplicate RPC.
   useEffect(() => {
     if (status === "live" && client) {
-      void rescanGlobalSkills();
+      void ensureGlobalSkillsLoaded(client);
     }
-  }, [status, client, rescanGlobalSkills]);
+  }, [status, client]);
 
   const removeGlobalSkill = useCallback(
     async (name: string): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
       if (!client) {
         const error = "Not connected to the GOAT host.";
-        setSkillsError(error);
+        setDisconnectedSkillsError(error);
         return { ok: false, error };
       }
-      const seq = ++skillsSeqRef.current;
-      setSkillsLoading(true);
-      setSkillsError(null);
-      const result = await client.removeGlobalSkill(name);
-      if (mountedClientRef.current !== client || skillsSeqRef.current !== seq) {
-        return result.ok && result.value?.globalSkills
-          ? { ok: true, value: result.value.globalSkills }
-          : { ok: false, error: result.error?.message || "Failed to remove global skill." };
-      }
-      setSkillsLoading(false);
-      if (!result.ok || !result.value?.globalSkills) {
-        const error = result.error?.message || "Could not remove global skill on the host.";
-        setSkillsError(error);
-        return { ok: false, error };
-      }
-      setSkillsInventory(result.value.globalSkills);
-      return { ok: true, value: result.value.globalSkills };
+      setDisconnectedSkillsError(null);
+      return removeGlobalSkillFromFeed(client, name);
     },
     [client],
   );
@@ -206,6 +181,19 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
             : {}),
         };
       });
+      if (
+        patch.disabledGlobalSkills !== undefined ||
+        patch.disabledBuiltInSkills !== undefined
+      ) {
+        notifyGlobalSkillsSettingsChanged(client, {
+          ...(patch.disabledGlobalSkills !== undefined
+            ? { disabledGlobalSkills: patch.disabledGlobalSkills }
+            : {}),
+          ...(patch.disabledBuiltInSkills !== undefined
+            ? { disabledBuiltInSkills: patch.disabledBuiltInSkills }
+            : {}),
+        });
+      }
       return { ok: true, value: undefined };
     },
     [client],
@@ -281,9 +269,9 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     externalMcpInjectionEnabled,
     saving,
     errors,
-    skillsInventory,
-    skillsLoading,
-    skillsError,
+    skillsInventory: status === "live" ? skillsFeed.inventory : null,
+    skillsLoading: client ? skillsFeed.loading : false,
+    skillsError: client ? skillsFeed.error : disconnectedSkillsError,
     saveSettings,
     upsertMcpServer,
     removeMcpServer,

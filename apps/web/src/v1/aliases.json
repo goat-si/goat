@@ -147,6 +147,7 @@
   "@goat/shared/hostClassification": "apps/web/src/v1/packages/shared/src/hostClassification.ts",
   "@goat/shared/htmlRender": "apps/web/src/v1/packages/shared/src/htmlRender.ts",
   "@goat/shared/image": "apps/web/src/v1/packages/shared/src/image.ts",
+  "@goat/shared/inlineSkills": "apps/web/src/v1/packages/shared/src/inlineSkills.ts",
   "@goat/shared/keybindings": "apps/web/src/v1/packages/shared/src/keybindings.ts",
   "@goat/shared/markdownFrontmatter": "apps/web/src/v1/packages/shared/src/markdownFrontmatter.ts",
   "@goat/shared/markdownLinks": "apps/web/src/v1/packages/shared/src/markdownLinks.ts",

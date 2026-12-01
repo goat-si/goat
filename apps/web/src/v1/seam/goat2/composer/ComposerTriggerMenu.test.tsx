@@ -878,8 +878,8 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       "slash:side",
       "skill:global:goat:style-lint",
       "skill:global:goat:deploy-app",
-      "skill:builtin:goat-discipline",
       "skill:builtin:goat-docs",
+      "skill:builtin:goat-discipline",
     ]);
 
     const duplicateKeyErrors = errorSpy.mock.calls.filter((args) =>

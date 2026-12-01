@@ -1,0 +1,2 @@
+# lane F (composer skills search parity): verbatim skill search ranking from GOAT v1 @916b5ccc1b2
+apps/web/src/providerSkillSearch.ts

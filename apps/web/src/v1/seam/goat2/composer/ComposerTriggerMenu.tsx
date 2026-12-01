@@ -1,11 +1,11 @@
-// Floating composer trigger popover (@ / # / $ / /, W5-S2).
+// Floating composer trigger popover (@ / # / $ / /, W5-S2 + Web-S3).
 // Portaled into the [data-v1][data-v1-portal] root (matching v1-lift.py portal convention) and anchored
 // cleanly above [data-chat-composer-form="true"].
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerCommandMenu.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import {
-  BoxIcon,
+  BlocksIcon,
   CpuIcon,
   FileIcon,
   FolderIcon,
@@ -14,13 +14,22 @@ import {
   GlobeIcon,
   LoaderCircleIcon,
   MessagesSquareIcon,
+  PackageIcon,
+  SettingsIcon,
   SparklesIcon,
+  StarIcon,
   TerminalIcon,
+  UserRoundIcon,
+  type IconComponent,
 } from "../../../components/solar";
+import { Badge } from "../../../components/ui/badge";
 import { cn } from "../../../lib/utils";
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
 import type { ComposerTriggerKind } from "./composerTriggerEngine.ts";
-import type { ComposerTriggerItem } from "./useComposerTriggerSources.ts";
+import type {
+  ComposerTriggerItem,
+  ProviderSkillSourceKind,
+} from "./useComposerTriggerSources.ts";
 
 export interface ComposerTriggerMenuProps {
   readonly open: boolean;
@@ -35,6 +44,28 @@ export interface ComposerTriggerMenuProps {
   /** Optional explicit anchor element; defaults to closest `[data-chat-composer-form="true"]`. */
   readonly anchorElement?: HTMLElement | null;
 }
+
+const SKILL_SOURCE_ICON_BY_KIND: Record<ProviderSkillSourceKind, IconComponent> = {
+  builtin: SparklesIcon,
+  goat: StarIcon,
+  app: BlocksIcon,
+  repo: FolderIcon,
+  project: FolderIcon,
+  personal: UserRoundIcon,
+  system: SettingsIcon,
+  other: PackageIcon,
+};
+
+const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string> = {
+  builtin: "Built in",
+  goat: "GOAT",
+  app: "App",
+  repo: "Repo",
+  project: "Project",
+  personal: "Personal",
+  system: "System",
+  other: "Provider",
+};
 
 function menuAriaLabel(kind: ComposerTriggerKind | null): string {
   switch (kind) {
@@ -66,12 +97,10 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       return <MessagesSquareIcon className={iconClass} aria-hidden="true" />;
     case "model":
       return <CpuIcon className={iconClass} aria-hidden="true" />;
-    case "skill":
-      return item.sourceKind === "builtin" ? (
-        <SparklesIcon className={iconClass} aria-hidden="true" />
-      ) : (
-        <BoxIcon className={iconClass} aria-hidden="true" />
-      );
+    case "skill": {
+      const SkillIcon = SKILL_SOURCE_ICON_BY_KIND[item.sourceKind];
+      return <SkillIcon className={iconClass} aria-hidden="true" />;
+    }
     case "slash-command":
       if (item.command === "side") {
         return <MessagesSquareIcon className={iconClass} aria-hidden="true" />;
@@ -80,9 +109,30 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
         return <GitForkIcon className={iconClass} aria-hidden="true" />;
       }
       return <TerminalIcon className={iconClass} aria-hidden="true" />;
+    case "provider-slash-command":
+      return <TerminalIcon className={iconClass} aria-hidden="true" />;
     case "pull-request":
       return <GitPullRequestArrowIcon className={iconClass} aria-hidden="true" />;
   }
+}
+
+function SkillSourceBadge(props: {
+  readonly kind: ProviderSkillSourceKind;
+  readonly showSkillSuffix: boolean;
+}) {
+  const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
+  return (
+    <Badge
+      className="ms-auto shrink-0"
+      size="sm"
+      variant="secondary"
+      data-skill-source-badge={props.kind}
+    >
+      <Icon aria-hidden="true" className="text-current" />
+      {SKILL_SOURCE_LABEL_BY_KIND[props.kind]}
+      {props.showSkillSuffix ? " Skill" : null}
+    </Badge>
+  );
 }
 
 interface ItemGroup {
@@ -96,7 +146,8 @@ function groupTriggerItems(items: ReadonlyArray<ComposerTriggerItem>): ReadonlyA
     entries: Array<{ item: ComposerTriggerItem; flatIndex: number }>;
   }> = [];
   for (let i = 0; i < items.length; i += 1) {
-    const item = items[i]!;
+    const item = items[i];
+    if (!item) continue;
     const last = groups.at(-1);
     if (last && last.category === item.category) {
       last.entries.push({ item, flatIndex: i });
@@ -186,7 +237,10 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
     const onPointerDown = (event: PointerEvent) => {
       const popup = popupRef.current;
       const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-      if (popup && (path.includes(popup) || (event.target instanceof Node && popup.contains(event.target)))) {
+      if (
+        popup &&
+        (path.includes(popup) || (event.target instanceof Node && popup.contains(event.target)))
+      ) {
         return;
       }
       if (
@@ -254,7 +308,12 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
         ) : (
           <>
             {groups.map((group) => (
-              <div key={group.category} role="group" aria-label={group.category} className="mb-1 last:mb-0">
+              <div
+                key={group.category}
+                role="group"
+                aria-label={group.category}
+                className="mb-1 last:mb-0"
+              >
                 <div
                   data-composer-trigger-group={group.category}
                   className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase"
@@ -263,6 +322,10 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                 </div>
                 {group.entries.map(({ item, flatIndex }) => {
                   const isHighlighted = flatIndex === highlightedIndex;
+                  const isSlashSkill = triggerKind === "slash-command" && item.kind === "skill";
+                  const showDescription = Boolean(
+                    item.description && item.description !== item.label,
+                  );
                   return (
                     <button
                       key={item.id}
@@ -295,11 +358,38 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                       onClick={() => onSelect(item)}
                     >
                       <ItemIcon item={item} />
-                      <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
-                      {item.description && item.description !== item.label ? (
-                        <span className="min-w-0 max-w-[55%] truncate text-[11px] text-muted-foreground">
+                      <span
+                        className={cn(
+                          "min-w-0 truncate font-medium",
+                          item.kind === "skill" && showDescription
+                            ? "max-w-[45%] shrink-0"
+                            : "flex-1",
+                        )}
+                      >
+                        {isSlashSkill ? (
+                          <>
+                            <span className="text-muted-foreground">/skill:</span>
+                            {item.name}
+                          </>
+                        ) : (
+                          item.label
+                        )}
+                      </span>
+                      {showDescription ? (
+                        <span
+                          className={cn(
+                            "min-w-0 truncate text-[11px] text-muted-foreground",
+                            item.kind === "skill" ? "flex-1" : "max-w-[55%]",
+                          )}
+                        >
                           {item.description}
                         </span>
+                      ) : null}
+                      {item.kind === "skill" ? (
+                        <SkillSourceBadge
+                          kind={item.sourceKind}
+                          showSkillSuffix={triggerKind === "skill"}
+                        />
                       ) : null}
                     </button>
                   );

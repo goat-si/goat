@@ -1,14 +1,12 @@
-// Live & client-local data sources for GOAT 2 composer triggers (@ / # / $ / /, W5-S2).
-// - @ Files & folders: pluggable WorkspacePathSearchPort with bounded per-cwd cached BFS over client.workspaceListEntries
+// Live & client-local data sources for GOAT 2 composer triggers (@ / # / $ / /, W5-S2 + Web-S1/S2/S3).
+// - @ Files & folders: pluggable WorkspacePathSearchPort with bounded per-cwd cached BFS + multi-token NFKD ranking
 // - @ Open browser tabs: client-local useGoat2BrowserTabsStore for the active thread key
 // - @ Threads: client-local HostClient cards (excluding active thread, bots, archived, side chats)
 // - @ Models: live provider entries (enabled && probe.status !== "disabled" && !m.isLegacy, >= 2 query chars)
-// - $ Skills: live GlobalSkills (client.rescanGlobalSkills() + HostSettings.disabledGlobalSkills) + message-invocable BUILTIN_SKILL_ITEMS
-// - / Slash commands: /side (existing P3-T handoff), /model (ModelChip picker), /fork (live fork_thread)
+// - $ Skills & / Slash commands: shared reactive globalSkillsFeed + composerSkillSlashSources.ts
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
-  BuiltInSkillName,
   GlobalSkillEntry,
   ServerProviderEntry,
   ServerProviderModel,
@@ -16,16 +14,61 @@ import type {
   WorkspaceEntry,
 } from "@goat2/contracts-rs";
 import { scopedThreadKey } from "@goat/client-runtime/environment";
-import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { resolveModelShortName } from "../../../packages/client-runtime/src/modelShortName.ts";
+import type { ProviderSkillSourceKind } from "../../../packages/client-runtime/src/providerSkills.ts";
+import type {
+  ServerProviderSkill,
+  ServerProviderSlashCommand,
+} from "../../../packages/contracts/src/server.ts";
 import { useGoat2BrowserTabsStore, type Goat2BrowserTab } from "../../previewStateStore.ts";
 import { useClientSettings } from "../../hooks/useSettings.ts";
+import {
+  __resetGlobalSkillsFeedForTests,
+  ensureGlobalSkillsLoaded,
+  syncGlobalSkillsSettingsFromHost,
+  useGlobalSkillsFeed,
+} from "../globalSkillsFeed.ts";
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
-import { BUILTIN_SKILL_ITEMS } from "../skillsMcpLogic.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
+import {
+  buildProviderSlashCommandItems,
+  buildSkillTriggerItems,
+  buildSlashCommandItems,
+  buildSlashMenuItems,
+  isTriggerAtPromptStart,
+  MESSAGE_INVOCABLE_BUILTIN_SKILLS,
+  type BuildSkillTriggerItemsInput,
+  type ComposerProviderSlashCommandTriggerItem,
+  type ComposerSkillCategory,
+  type ComposerSkillTriggerItem,
+  type ComposerSlashCommandName,
+  type ComposerSlashCommandTriggerItem,
+} from "./composerSkillSlashSources.ts";
 import type { ComposerTrigger, ComposerTriggerKind } from "./composerTriggerEngine.ts";
+import {
+  normalizeTriggerQuery,
+  scoreTriggerMatch,
+  scoreWeightedFields,
+  slashCommandItemsForPromptPosition,
+} from "./composerTriggerSearch.ts";
+
+export {
+  buildProviderSlashCommandItems,
+  buildSkillTriggerItems,
+  buildSlashCommandItems,
+  buildSlashMenuItems,
+  MESSAGE_INVOCABLE_BUILTIN_SKILLS,
+  scoreTriggerMatch,
+  slashCommandItemsForPromptPosition,
+};
+export type {
+  BuildSkillTriggerItemsInput,
+  ComposerSkillCategory,
+  ComposerSlashCommandName,
+  ProviderSkillSourceKind,
+};
 
 export interface WorkspacePathEntry {
   readonly path: string;
@@ -52,8 +95,6 @@ export interface ComposerPullRequestSuggestion {
   readonly url: string;
   readonly state?: "open" | "draft" | "merged" | "closed";
 }
-
-export type ComposerSlashCommandName = "side" | "model" | "fork";
 
 export type ComposerTriggerItem =
   | {
@@ -94,23 +135,9 @@ export type ComposerTriggerItem =
       readonly label: string;
       readonly description: string;
     }
-  | {
-      readonly id: string;
-      readonly kind: "skill";
-      readonly category: "Global skills" | "Built-in skills";
-      readonly name: string;
-      readonly sourceKind: "global" | "builtin";
-      readonly label: string;
-      readonly description: string;
-    }
-  | {
-      readonly id: string;
-      readonly kind: "slash-command";
-      readonly category: "Commands";
-      readonly command: ComposerSlashCommandName;
-      readonly label: string;
-      readonly description: string;
-    }
+  | ComposerSkillTriggerItem
+  | ComposerSlashCommandTriggerItem
+  | ComposerProviderSlashCommandTriggerItem
   | {
       readonly id: string;
       readonly kind: "pull-request";
@@ -133,12 +160,6 @@ const MAX_FILE_RESULTS = 20;
 const MAX_TAB_RESULTS = 6;
 const MAX_THREAD_RESULTS = 6;
 const MAX_MODEL_RESULTS = 8;
-
-/** Built-in skills that can be invoked directly in a composer message via `$<name>` (matching BUILTIN_SKILL_ITEMS). */
-export const MESSAGE_INVOCABLE_BUILTIN_SKILLS: ReadonlySet<BuiltInSkillName> = new Set([
-  "goat-discipline",
-  "goat-docs",
-]);
 
 export const BFS_SKIP_DIR_NAMES: ReadonlySet<string> = new Set([
   "node_modules",
@@ -164,13 +185,10 @@ interface CachedWorkspaceIndex {
 }
 
 const workspaceIndexCache = new Map<string, CachedWorkspaceIndex>();
-const globalSkillsCache = new WeakMap<
-  HostClient,
-  { readonly skills: ReadonlyArray<GlobalSkillEntry>; readonly fetchedAt: number }
->();
 
 export function __resetComposerTriggerCachesForTests(): void {
   workspaceIndexCache.clear();
+  __resetGlobalSkillsFeedForTests();
 }
 
 export type WorkspaceListDirFn = (
@@ -187,56 +205,12 @@ function isSkippedDirName(path: string): boolean {
   return BFS_SKIP_DIR_NAMES.has(base);
 }
 
-/**
- * Scores a candidate string against a lowercase query. Returns -1 when unmatched; higher is better.
- * Supports exact match, prefix, word/segment boundary, substring, and ordered fuzzy subsequence.
- */
-export function scoreTriggerMatch(queryRaw: string, primaryRaw: string, secondaryRaw = ""): number {
-  const query = queryRaw.trim().toLowerCase();
-  if (query.length === 0) return 1;
-  const primary = primaryRaw.toLowerCase();
-  const secondary = secondaryRaw.toLowerCase();
-
-  if (primary === query) return 1000;
-  if (primary.startsWith(query)) return 800 - (primary.length - query.length) * 0.1;
-  const primaryIdx = primary.indexOf(query);
-  if (primaryIdx >= 0) {
-    const atBoundary = primaryIdx === 0 || /[/\\._\-\s:]/.test(primary[primaryIdx - 1] ?? "");
-    return (atBoundary ? 650 : 500) - primaryIdx;
-  }
-  if (secondary.length > 0) {
-    if (secondary === query) return 450;
-    if (secondary.startsWith(query)) return 400;
-    const secondaryIdx = secondary.indexOf(query);
-    if (secondaryIdx >= 0) return 300 - secondaryIdx * 0.5;
-  }
-
-  // Fuzzy subsequence fallback across primary + secondary
-  const haystack = secondary.length > 0 ? `${primary} ${secondary}` : primary;
-  let qi = 0;
-  let consecutive = 0;
-  let maxConsecutive = 0;
-  for (let hi = 0; hi < haystack.length && qi < query.length; hi += 1) {
-    if (haystack[hi] === query[qi]) {
-      qi += 1;
-      consecutive += 1;
-      if (consecutive > maxConsecutive) maxConsecutive = consecutive;
-    } else {
-      consecutive = 0;
-    }
-  }
-  if (qi === query.length) {
-    return 100 + maxConsecutive * 10 - haystack.length * 0.05;
-  }
-  return -1;
-}
-
 export function rankWorkspaceEntries(
   entries: ReadonlyArray<WorkspacePathEntry>,
   query: string,
   limit = MAX_FILE_RESULTS,
 ): ReadonlyArray<WorkspacePathEntry> {
-  const q = query.trim();
+  const q = normalizeTriggerQuery(query);
   if (q.length === 0) {
     return [...entries]
       .sort((a, b) => {
@@ -250,12 +224,31 @@ export function rankWorkspaceEntries(
   const scored: Array<{ entry: WorkspacePathEntry; score: number }> = [];
   for (const entry of entries) {
     const base = basenameForChipPath(entry.path);
-    const score = scoreTriggerMatch(q, base, entry.path);
-    if (score >= 0) {
+    const score = scoreWeightedFields(q, [
+      {
+        value: base,
+        exactBase: 0,
+        prefixBase: 2,
+        boundaryBase: 4,
+        includesBase: 6,
+        fuzzyBase: 100,
+        boundaryMarkers: ["-", "_", ".", "/"],
+      },
+      {
+        value: entry.path,
+        exactBase: 1,
+        prefixBase: 3,
+        boundaryBase: 5,
+        includesBase: 7,
+        fuzzyBase: 110,
+        boundaryMarkers: ["/", "\\", "-", "_", "."],
+      },
+    ]);
+    if (score !== null) {
       scored.push({ entry, score });
     }
   }
-  scored.sort((a, b) => b.score - a.score || a.entry.path.localeCompare(b.entry.path));
+  scored.sort((a, b) => a.score - b.score || a.entry.path.localeCompare(b.entry.path));
   return scored.slice(0, limit).map((s) => s.entry);
 }
 
@@ -306,7 +299,8 @@ export function createBfsWorkspacePathSearchPort(
         if (signal?.aborted) {
           throw new DOMException("Aborted", "AbortError");
         }
-        const current = queue.shift()!;
+        const current = queue.shift();
+        if (!current) break;
         dirsVisited += 1;
         let res: Awaited<ReturnType<WorkspaceListDirFn>>;
         try {
@@ -377,7 +371,7 @@ export function buildModelMentionItems(
   providers: ReadonlyArray<ServerProviderEntry> | null | undefined,
   query: string,
 ): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "model" }>> {
-  const q = query.trim();
+  const q = normalizeTriggerQuery(query);
   if (!providers || q.length < MIN_MODEL_MENTION_QUERY_LENGTH) return [];
 
   const matches: Array<{
@@ -391,9 +385,54 @@ export function buildModelMentionItems(
     for (const model of entry.probe.models as ReadonlyArray<ServerProviderModel>) {
       if (model.isLegacy) continue;
       const shortName = resolveModelShortName(model, entry.driver) ?? model.name;
-      const haystack = `${model.name} ${model.slug} ${providerLabel} ${model.subProvider ?? ""}`;
-      const score = scoreTriggerMatch(q, shortName, haystack);
-      if (score < 0) continue;
+      const score = scoreWeightedFields(q, [
+        {
+          value: shortName,
+          exactBase: 0,
+          prefixBase: 2,
+          boundaryBase: 4,
+          includesBase: 6,
+          fuzzyBase: 100,
+          boundaryMarkers: [" ", "-", "_", ".", "/"],
+        },
+        {
+          value: model.name,
+          exactBase: 1,
+          prefixBase: 3,
+          boundaryBase: 5,
+          includesBase: 7,
+          fuzzyBase: 105,
+          boundaryMarkers: [" ", "-", "_", ".", "/"],
+        },
+        {
+          value: model.slug,
+          exactBase: 2,
+          prefixBase: 4,
+          boundaryBase: 6,
+          includesBase: 8,
+          fuzzyBase: 110,
+          boundaryMarkers: ["-", "_", ".", "/"],
+        },
+        {
+          value: providerLabel,
+          exactBase: 20,
+          prefixBase: 22,
+          boundaryBase: 24,
+          includesBase: 26,
+        },
+        ...(model.subProvider
+          ? [
+              {
+                value: model.subProvider,
+                exactBase: 24,
+                prefixBase: 26,
+                boundaryBase: 28,
+                includesBase: 30,
+              },
+            ]
+          : []),
+      ]);
+      if (score === null) continue;
       matches.push({
         score,
         item: {
@@ -410,7 +449,7 @@ export function buildModelMentionItems(
     }
   }
 
-  matches.sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label));
+  matches.sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label));
   return matches.slice(0, MAX_MODEL_RESULTS).map((m) => m.item);
 }
 
@@ -421,7 +460,7 @@ export function buildThreadMentionItems(
   query: string,
 ): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "thread" }>> {
   if (!cards) return [];
-  const q = query.trim();
+  const q = normalizeTriggerQuery(query);
   const candidates: Array<{
     item: Extract<ComposerTriggerItem, { kind: "thread" }>;
     score: number;
@@ -436,8 +475,36 @@ export function buildThreadMentionItems(
 
     const title = card.title?.trim() || card.id;
     const cwdBase = card.engine?.cwd ? basenameForChipPath(card.engine.cwd) : "";
-    const score = scoreTriggerMatch(q, title, `${cwdBase} ${card.id}`);
-    if (score < 0) continue;
+    const score = scoreWeightedFields(q, [
+      {
+        value: title,
+        exactBase: 0,
+        prefixBase: 2,
+        boundaryBase: 4,
+        includesBase: 6,
+        fuzzyBase: 100,
+        boundaryMarkers: [" ", "-", "_", "/", ":"],
+      },
+      ...(cwdBase
+        ? [
+            {
+              value: cwdBase,
+              exactBase: 20,
+              prefixBase: 22,
+              boundaryBase: 24,
+              includesBase: 26,
+              boundaryMarkers: ["-", "_", ".", "/"],
+            },
+          ]
+        : []),
+      {
+        value: card.id,
+        exactBase: 30,
+        prefixBase: 32,
+        includesBase: 36,
+      },
+    ]);
+    if (score === null) continue;
 
     candidates.push({
       score,
@@ -455,7 +522,7 @@ export function buildThreadMentionItems(
   }
 
   candidates.sort((a, b) => {
-    if (q.length > 0 && b.score !== a.score) return b.score - a.score;
+    if (q.length > 0 && a.score !== b.score) return a.score - b.score;
     return b.updatedAt.localeCompare(a.updatedAt);
   });
   return candidates.slice(0, MAX_THREAD_RESULTS).map((c) => c.item);
@@ -467,7 +534,7 @@ export function buildBrowserTabMentionItems(
   query: string,
 ): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "tab" }>> {
   if (!tabs) return [];
-  const q = query.trim();
+  const q = normalizeTriggerQuery(query);
   const matches: Array<{
     item: Extract<ComposerTriggerItem, { kind: "tab" }>;
     score: number;
@@ -477,8 +544,27 @@ export function buildBrowserTabMentionItems(
     const url = tab.url?.trim();
     if (!url) continue;
     const title = tab.title?.trim() || url;
-    const score = scoreTriggerMatch(q, title, url);
-    if (score < 0) continue;
+    const score = scoreWeightedFields(q, [
+      {
+        value: title,
+        exactBase: 0,
+        prefixBase: 2,
+        boundaryBase: 4,
+        includesBase: 6,
+        fuzzyBase: 100,
+        boundaryMarkers: [" ", "-", "_", "/", ":"],
+      },
+      {
+        value: url,
+        exactBase: 20,
+        prefixBase: 22,
+        boundaryBase: 24,
+        includesBase: 26,
+        fuzzyBase: 110,
+        boundaryMarkers: ["/", ".", "-", "_", "?", "&", "="],
+      },
+    ]);
+    if (score === null) continue;
     matches.push({
       score,
       item: {
@@ -494,197 +580,8 @@ export function buildBrowserTabMentionItems(
     });
   }
 
-  matches.sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label));
+  matches.sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label));
   return matches.slice(0, MAX_TAB_RESULTS).map((m) => m.item);
-}
-
-/** Filters and formats `$` skill suggestions (live GlobalSkills + message-invocable BUILTIN_SKILL_ITEMS). */
-export function buildSkillTriggerItems(input: {
-  readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
-  readonly disabledGlobalSkills: ReadonlyArray<string>;
-  readonly disabledBuiltInSkills: ReadonlyArray<string>;
-  readonly query: string;
-}): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "skill" }>> {
-  const { globalSkills, disabledGlobalSkills, disabledBuiltInSkills, query } = input;
-  const q = query.trim();
-  const disabledGlobal = new Set(disabledGlobalSkills);
-  const disabledBuiltIn = new Set(disabledBuiltInSkills);
-
-  const seenNames = new Set<string>();
-  const globalMatches: Array<{
-    item: Extract<ComposerTriggerItem, { kind: "skill" }>;
-    score: number;
-  }> = [];
-  for (const skill of globalSkills) {
-    if (!skill.enabled) continue;
-    if (disabledGlobal.has(skill.name)) continue;
-    if (skill.userInvocable === false) continue;
-    const normalizedName = skill.name.trim().toLowerCase();
-    if (seenNames.has(normalizedName)) continue;
-    seenNames.add(normalizedName);
-    const label = skill.displayName?.trim() || skill.name;
-    const desc = skill.description?.trim() || skill.name;
-    const score = scoreTriggerMatch(q, skill.name, `${label} ${desc}`);
-    if (score < 0) continue;
-    globalMatches.push({
-      score,
-      item: {
-        id: `skill:global:${skill.name}`,
-        kind: "skill",
-        category: "Global skills",
-        name: skill.name,
-        sourceKind: "global",
-        label,
-        description: desc,
-      },
-    });
-  }
-  globalMatches.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
-
-  const builtInMatches: Array<{
-    item: Extract<ComposerTriggerItem, { kind: "skill" }>;
-    score: number;
-  }> = [];
-  for (const skill of BUILTIN_SKILL_ITEMS) {
-    if (!MESSAGE_INVOCABLE_BUILTIN_SKILLS.has(skill.name)) continue;
-    if (disabledBuiltIn.has(skill.name)) continue;
-    const normalizedName = skill.name.trim().toLowerCase();
-    if (seenNames.has(normalizedName)) continue;
-    seenNames.add(normalizedName);
-    const score = scoreTriggerMatch(q, skill.name, `${skill.label} ${skill.description}`);
-    if (score < 0) continue;
-    builtInMatches.push({
-      score,
-      item: {
-        id: `skill:builtin:${skill.name}`,
-        kind: "skill",
-        category: "Built-in skills",
-        name: skill.name,
-        sourceKind: "builtin",
-        label: skill.label,
-        description: `$${skill.name} · ${skill.description}`,
-      },
-    });
-  }
-  builtInMatches.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
-
-  return [...globalMatches.map((m) => m.item), ...builtInMatches.map((m) => m.item)];
-}
-
-/**
- * Builds `/` slash menu items: built-in slash commands (`/side`, `/model`, `/fork`), plus
- * deduplicated user-invocable skills when `showSkillsInSlashMenu` is enabled (matching GOAT v1
- * `useComposerMenuItems.ts` + `composerSlashCommandSearch.ts` @916b5ccc1b2).
- */
-export function buildSlashMenuItems(input: {
-  readonly query: string;
-  readonly sideChatAvailable: boolean;
-  readonly canFork: boolean;
-  readonly showSkillsInSlashMenu: boolean;
-  readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
-  readonly disabledGlobalSkills: ReadonlyArray<string>;
-  readonly disabledBuiltInSkills: ReadonlyArray<string>;
-}): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "slash-command" | "skill" }>> {
-  const commandItems = buildSlashCommandItems({
-    query: input.query,
-    sideChatAvailable: input.sideChatAvailable,
-    canFork: input.canFork,
-  });
-  if (!input.showSkillsInSlashMenu) {
-    return commandItems;
-  }
-
-  const normalizedQuery = input.query.trim().toLowerCase();
-  const skillQuery =
-    normalizedQuery === "skill"
-      ? ""
-      : normalizedQuery.startsWith("skill:")
-        ? normalizedQuery.slice("skill:".length)
-        : normalizedQuery;
-
-  const matchedSkills = buildSkillTriggerItems({
-    globalSkills: input.globalSkills,
-    disabledGlobalSkills: input.disabledGlobalSkills,
-    disabledBuiltInSkills: input.disabledBuiltInSkills,
-    query: skillQuery,
-  });
-
-  // Match GOAT v1 composerSlashCommandSearch.ts: typing a prefix of "skill" (e.g. `/sk`) also surfaces skills.
-  if (
-    normalizedQuery.length > 0 &&
-    normalizedQuery !== "skill" &&
-    !normalizedQuery.startsWith("skill:") &&
-    "skill".startsWith(normalizedQuery)
-  ) {
-    const allSkills = buildSkillTriggerItems({
-      globalSkills: input.globalSkills,
-      disabledGlobalSkills: input.disabledGlobalSkills,
-      disabledBuiltInSkills: input.disabledBuiltInSkills,
-      query: "",
-    });
-    const matchedIds = new Set(matchedSkills.map((item) => item.id));
-    const fallbackSkills = allSkills.filter((item) => !matchedIds.has(item.id));
-    // Keep "Global skills" contiguous before "Built-in skills" so ComposerTriggerMenu never splits
-    // a category into two groups with duplicate React keys.
-    const matchedGlobal = matchedSkills.filter((item) => item.sourceKind === "global");
-    const fallbackGlobal = fallbackSkills.filter((item) => item.sourceKind === "global");
-    const matchedBuiltIn = matchedSkills.filter((item) => item.sourceKind === "builtin");
-    const fallbackBuiltIn = fallbackSkills.filter((item) => item.sourceKind === "builtin");
-    return [
-      ...commandItems,
-      ...matchedGlobal,
-      ...fallbackGlobal,
-      ...matchedBuiltIn,
-      ...fallbackBuiltIn,
-    ];
-  }
-
-  return [...commandItems, ...matchedSkills];
-}
-
-/** Builds `/` slash command suggestions (`/side`, `/model`, `/fork`). */
-export function buildSlashCommandItems(input: {
-  readonly query: string;
-  readonly sideChatAvailable: boolean;
-  readonly canFork: boolean;
-}): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "slash-command" }>> {
-  const all: Array<Extract<ComposerTriggerItem, { kind: "slash-command" }>> = [];
-  if (input.sideChatAvailable) {
-    all.push({
-      id: "slash:side",
-      kind: "slash-command",
-      category: "Commands",
-      command: "side",
-      label: "/side",
-      description: "Ask a quick question in a side chat",
-    });
-  }
-  all.push({
-    id: "slash:model",
-    kind: "slash-command",
-    category: "Commands",
-    command: "model",
-    label: "/model",
-    description: "Switch model, effort, or speed",
-  });
-  if (input.canFork) {
-    all.push({
-      id: "slash:fork",
-      kind: "slash-command",
-      category: "Commands",
-      command: "fork",
-      label: "/fork",
-      description: "Fork this thread into a new conversation",
-    });
-  }
-
-  const q = input.query.trim();
-  if (q.length === 0) return all;
-  const scored = all
-    .map((item) => ({ item, score: scoreTriggerMatch(q, item.command) }))
-    .filter((entry) => entry.score >= 0);
-  scored.sort((a, b) => b.score - a.score);
-  return scored.map((entry) => entry.item);
 }
 
 /** Builds `#` pull request suggestions when a pluggable source is supplied. */
@@ -693,14 +590,30 @@ export function buildPullRequestItems(
   query: string,
 ): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "pull-request" }>> {
   if (!pullRequests || pullRequests.length === 0) return [];
-  const q = query.trim();
+  const q = normalizeTriggerQuery(query);
   const scored: Array<{
     item: Extract<ComposerTriggerItem, { kind: "pull-request" }>;
     score: number;
   }> = [];
   for (const pr of pullRequests) {
-    const score = scoreTriggerMatch(q, String(pr.number), pr.title);
-    if (score < 0) continue;
+    const score = scoreWeightedFields(q, [
+      {
+        value: String(pr.number),
+        exactBase: 0,
+        prefixBase: 2,
+        includesBase: 6,
+      },
+      {
+        value: pr.title,
+        exactBase: 10,
+        prefixBase: 12,
+        boundaryBase: 14,
+        includesBase: 16,
+        fuzzyBase: 100,
+        boundaryMarkers: [" ", "-", "_", "/", ":"],
+      },
+    ]);
+    if (score === null) continue;
     scored.push({
       score,
       item: {
@@ -716,7 +629,7 @@ export function buildPullRequestItems(
       },
     });
   }
-  scored.sort((a, b) => b.score - a.score || b.item.number - a.item.number);
+  scored.sort((a, b) => a.score - b.score || b.item.number - a.item.number);
   return scored.map((entry) => entry.item);
 }
 
@@ -746,6 +659,16 @@ export interface UseComposerTriggerSourcesInput {
   readonly providers?: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly sideChatAvailable: boolean;
   readonly canFork: boolean;
+  /** Optional interaction-mode toggle flag; enables `/plan` & `/default` only when wired by the caller. */
+  readonly planModeUiEnabled?: boolean | undefined;
+  /** Optional active provider driver for `BUILTIN_SKILL_PROVIDER_DRIVERS` gating (Web-S2). */
+  readonly providerDriver?: string | null | undefined;
+  /** Optional provider-discovered skills (Web-S2, forward-compatible before Lane C/E wires `ProviderProbeResult.skills`). */
+  readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
+  /** Optional provider-discovered slash commands (Web-S2, deduplicated against visible skills & gated to rangeStart === 0). */
+  readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
+  /** Optional host-advertised delivered built-in skills (Web-S2). */
+  readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
   /** Optional pluggable workspace path search port (defaults to bounded BFS over client.workspaceListEntries). */
   readonly pathSearchPort?: WorkspacePathSearchPort | undefined;
   /** Optional pluggable pull request suggestions slot (ready for P3-G WS frames). */
@@ -788,7 +711,9 @@ function defaultEmptyMessage(
     case "skill":
       return query.trim() ? `No skills matching "$${query.trim()}"` : "No skills available";
     case "path":
-      return query.trim() ? `No files, tabs, threads, or models matching "@${query.trim()}"` : "Type to search files, tabs, threads, or models";
+      return query.trim()
+        ? `No files, tabs, threads, or models matching "@${query.trim()}"`
+        : "Type to search files, tabs, threads, or models";
     default:
       return "No suggestions";
   }
@@ -804,6 +729,11 @@ export function useComposerTriggerSources(
     providers,
     sideChatAvailable,
     canFork,
+    planModeUiEnabled = false,
+    providerDriver,
+    providerSkills,
+    providerSlashCommands,
+    deliveredBuiltInSkills,
     pathSearchPort,
     pullRequests,
     cardsOverride,
@@ -815,7 +745,12 @@ export function useComposerTriggerSources(
 
   const client = useOptionalHostClient();
   const cards = useOptionalHostCards(cardsOverride);
-  const { liveSettings } = useHostSettingsFeed();
+  const { liveSettings } = useHostSettingsFeed({
+    onLiveFrame: (next, activeClient) => {
+      syncGlobalSkillsSettingsFromHost(activeClient, next);
+    },
+  });
+  const globalSkillsFeed = useGlobalSkillsFeed(client);
   const storedShowSkillsInSlashMenu = useClientSettings((s) => s.showSkillsInSlashMenu);
   const showSkillsInSlashMenu = showSkillsInSlashMenuOverride ?? storedShowSkillsInSlashMenu;
 
@@ -884,57 +819,31 @@ export function useComposerTriggerSources(
     };
   }, [isPathTrigger, cwd, pathQuery, activePort]);
 
-  // `$` live GlobalSkills inventory fetched from client.rescanGlobalSkills() with per-client cache.
-  const [globalSkills, setGlobalSkills] = useState<ReadonlyArray<GlobalSkillEntry>>(
-    () => globalSkillsOverride ?? (client ? globalSkillsCache.get(client)?.skills ?? [] : []),
-  );
-  const [skillsLoading, setSkillsLoading] = useState(false);
-  const skillsReqRef = useRef(0);
-
   const needsSkills =
     trigger?.kind === "skill" || (trigger?.kind === "slash-command" && showSkillsInSlashMenu);
 
+  // Trigger a lazy rescan via the shared reactive globalSkillsFeed when a skill menu opens.
   useEffect(() => {
     if (globalSkillsOverride !== undefined && globalSkillsOverride !== null) {
-      setGlobalSkills(globalSkillsOverride);
-      setSkillsLoading(false);
       return;
     }
     if (!needsSkills || !client) {
-      setSkillsLoading(false);
       return;
     }
-    const cached = globalSkillsCache.get(client);
-    if (cached && Date.now() - cached.fetchedAt < WORKSPACE_CACHE_TTL_MS) {
-      setGlobalSkills(cached.skills);
-      setSkillsLoading(false);
-      return;
-    }
-
-    const reqId = ++skillsReqRef.current;
-    setSkillsLoading(true);
-    void client
-      .rescanGlobalSkills()
-      .then((res) => {
-        if (reqId !== skillsReqRef.current) return;
-        // Only cache and publish global skills on a successful rescan; never poison cache on failure/disconnect.
-        if (res.ok) {
-          const list = res.value?.globalSkills?.skills ?? [];
-          globalSkillsCache.set(client, { skills: list, fetchedAt: Date.now() });
-          setGlobalSkills(list);
-        }
-        setSkillsLoading(false);
-      })
-      .catch(() => {
-        if (reqId !== skillsReqRef.current) return;
-        setSkillsLoading(false);
-      });
+    void ensureGlobalSkillsLoaded(client, { maxAgeMs: WORKSPACE_CACHE_TTL_MS });
   }, [needsSkills, client, globalSkillsOverride]);
 
+  const effectiveGlobalSkills = globalSkillsOverride ?? globalSkillsFeed.skills;
   const disabledGlobalSkills =
-    disabledGlobalSkillsOverride ?? liveSettings?.disabledGlobalSkills ?? [];
+    disabledGlobalSkillsOverride ??
+    globalSkillsFeed.disabledGlobalSkillsPatch ??
+    liveSettings?.disabledGlobalSkills ??
+    [];
   const disabledBuiltInSkills =
-    disabledBuiltInSkillsOverride ?? liveSettings?.disabledBuiltInSkills ?? [];
+    disabledBuiltInSkillsOverride ??
+    globalSkillsFeed.disabledBuiltInSkillsPatch ??
+    liveSettings?.disabledBuiltInSkills ??
+    [];
 
   const items = useMemo<ReadonlyArray<ComposerTriggerItem>>(() => {
     if (!trigger) return [];
@@ -958,20 +867,30 @@ export function useComposerTriggerSources(
       }
       case "skill":
         return buildSkillTriggerItems({
-          globalSkills: globalSkillsOverride ?? globalSkills,
+          globalSkills: effectiveGlobalSkills,
           disabledGlobalSkills,
           disabledBuiltInSkills,
+          providerDriver,
+          providerSkills,
+          deliveredBuiltInSkills,
           query: trigger.query,
         });
       case "slash-command":
         return buildSlashMenuItems({
           query: trigger.query,
+          rangeStart: trigger.rangeStart,
+          isAtPromptStart: isTriggerAtPromptStart(trigger),
           sideChatAvailable,
           canFork,
+          planModeUiEnabled,
           showSkillsInSlashMenu,
-          globalSkills: globalSkillsOverride ?? globalSkills,
+          globalSkills: effectiveGlobalSkills,
           disabledGlobalSkills,
           disabledBuiltInSkills,
+          providerDriver,
+          providerSkills,
+          providerSlashCommands,
+          deliveredBuiltInSkills,
         });
       case "pull-request":
         return buildPullRequestItems(pullRequests, trigger.query);
@@ -983,19 +902,27 @@ export function useComposerTriggerSources(
     cards,
     threadId,
     providers,
-    globalSkillsOverride,
-    globalSkills,
+    effectiveGlobalSkills,
     disabledGlobalSkills,
     disabledBuiltInSkills,
+    providerDriver,
+    providerSkills,
+    providerSlashCommands,
+    deliveredBuiltInSkills,
     sideChatAvailable,
     canFork,
+    planModeUiEnabled,
     showSkillsInSlashMenu,
     pullRequests,
   ]);
 
+  const skillsLoading =
+    globalSkillsOverride === undefined || globalSkillsOverride === null
+      ? globalSkillsFeed.loading
+      : false;
+
   const isLoading =
-    (trigger?.kind === "path" && pathLoading) ||
-    (needsSkills && skillsLoading);
+    (trigger?.kind === "path" && pathLoading) || (needsSkills && skillsLoading);
 
   const emptyMessage = defaultEmptyMessage(
     trigger?.kind ?? null,
