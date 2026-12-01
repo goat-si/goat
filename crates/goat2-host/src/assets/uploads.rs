@@ -117,6 +117,12 @@ struct Upload {
     /// line references.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent_at: Option<u64>,
+    /// The input (its clientRequestId) whose send set `sent_at`, while that mark is still only
+    /// that input's: a send refused before its line was written undoes its own marks with it
+    /// ([AttachmentUploads::undo_sent]). Cleared when another input names the upload too, so the
+    /// mark then stays for good (never cleared under a line that may name it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_by_request: Option<String>,
     /// Swept unsent after [PENDING_ATTACHMENT_MAX_AGE_MS]: the bytes are gone, the key and its
     /// answer stay, so a resend still replays (an expired URL) or conflicts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +328,11 @@ pub struct Resolved {
     pub bound: Vec<String>,
     /// The binding attempt of `bound` (0 when nothing was bound).
     pub attempt: u64,
+    /// The thread's own uploads this resolve newly marked sent (none was sent before), for the
+    /// input's key, at `marked_at`: undone with [AttachmentUploads::undo_sent] when the input is
+    /// refused before its line is written.
+    pub marked: Vec<String>,
+    pub marked_at: u64,
 }
 
 /// What one sweep removed.
@@ -363,6 +374,9 @@ pub struct AttachmentUploads {
     settle_hold: Mutex<[Option<SettleHold>; 2]>,
     /// Tests: refuse the next input once its drafts are bound ([Self::refuse_next_bound_input_for_tests]).
     refuse_next: std::sync::atomic::AtomicBool,
+    /// Tests: runs once after the next send marked uploads sent, before its input goes to the
+    /// thread ([Self::after_next_mark_for_tests]).
+    after_mark: Mutex<Option<AfterMark>>,
     /// Tests: where a binding stops ([Self::fail_binding_for_tests]).
     bind_failpoint: Mutex<Option<(BindStep, bool)>>,
     /// Tests: publish by copy as on a file system without hard links.
@@ -373,6 +387,7 @@ pub struct AttachmentUploads {
 
 /// Tests: how many copies reached the move, and a wake for the ones waiting there.
 type Rendezvous = (Mutex<usize>, std::sync::Condvar);
+type AfterMark = Box<dyn FnOnce() + Send>;
 
 /// Tests: a gate refused settles wait at ([AttachmentUploads::hold_settles_for_tests]).
 #[doc(hidden)]
@@ -557,6 +572,7 @@ impl AttachmentUploads {
             ),
             settle_hold: Mutex::new([None, None]),
             refuse_next: std::sync::atomic::AtomicBool::new(false),
+            after_mark: Mutex::new(None),
             bind_failpoint: Mutex::new(None),
             copy_rendezvous: Mutex::new(None),
         }
@@ -781,6 +797,7 @@ impl AttachmentUploads {
             sha256: None,
             uploaded_at: None,
             sent_at: None,
+            sent_by_request: None,
             swept_at: None,
             bound_to: None,
             bound_at: None,
@@ -1359,11 +1376,24 @@ impl AttachmentUploads {
             }
         }
         let mut changed = false;
+        let mut marked = Vec::new();
         for given in sent {
-            if let Some(upload) = record.uploads.get_mut(&given.id)
-                && upload.sent_at.is_none()
-            {
+            let Some(upload) = record.uploads.get_mut(&given.id) else {
+                continue;
+            };
+            if upload.sent_at.is_none() {
                 upload.sent_at = Some(now);
+                upload.sent_by_request = Some(key.to_string());
+                marked.push(given.id.clone());
+                changed = true;
+            } else if upload
+                .sent_by_request
+                .as_deref()
+                .is_some_and(|by| by != key)
+            {
+                // A second input names it while the first's mark is still undoable: either may
+                // be the one whose line is written, so the mark stays for good.
+                upload.sent_by_request = None;
                 changed = true;
             }
         }
@@ -1374,7 +1404,43 @@ impl AttachmentUploads {
             attachments: out,
             bound: to_bind,
             attempt,
+            marked,
+            marked_at: now,
         })
+    }
+
+    /// Undo the sent marks [Self::resolve_for_send] made for the input `key` (`ids` and `at`
+    /// from its [Resolved]), once that input was refused before its line was written: each upload
+    /// whose mark is still exactly that input's (same time, same key, no other input named it
+    /// since) is pending again, so it is listed, discardable and swept as before. Any other mark
+    /// stays. The thread's upload lock only (lock order unchanged).
+    pub fn undo_sent(&self, thread_id: &ThreadId, ids: &[String], key: &str, at: u64) {
+        if ids.is_empty() {
+            return;
+        }
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock.lock().expect("upload record");
+        let Some(dir) = self.thread_dir(thread_id) else {
+            return;
+        };
+        let Ok(mut record) = Self::read_record(&dir) else {
+            tracing::warn!(thread = %thread_id, "refused send kept its sent marks: record unreadable");
+            return;
+        };
+        let mut changed = false;
+        for id in ids {
+            if let Some(upload) = record.uploads.get_mut(id)
+                && upload.sent_at == Some(at)
+                && upload.sent_by_request.as_deref() == Some(key)
+            {
+                upload.sent_at = None;
+                upload.sent_by_request = None;
+                changed = true;
+            }
+        }
+        if changed && Self::write_record(&dir, &record).is_err() {
+            tracing::warn!(thread = %thread_id, "refused send kept its sent marks: record not written");
+        }
     }
 
     /// Steps of a binding, for [Self::fail_binding_for_tests].
@@ -1668,6 +1734,21 @@ impl AttachmentUploads {
     pub(crate) fn take_refusal_for_tests(&self) -> bool {
         self.refuse_next
             .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Tests only: run `f` once, after the next send marked this thread's uploads sent and
+    /// before its input reaches the thread's actor (to end the calling run in between, or to make
+    /// the input's write fail).
+    #[doc(hidden)]
+    pub fn after_next_mark_for_tests(&self, f: impl FnOnce() + Send + 'static) {
+        *self.after_mark.lock().expect("after mark") = Some(Box::new(f));
+    }
+
+    pub(crate) fn run_after_mark_for_tests(&self) {
+        let f = self.after_mark.lock().expect("after mark").take();
+        if let Some(f) = f {
+            f();
+        }
     }
 
     /// Tests only: make the next bindings stop at `step`, as a crash would there (`crash`: nothing
@@ -2036,6 +2117,87 @@ mod tests {
                 .attachment_id,
             url.attachment_id
         );
+    }
+
+    /// The sent marks one send makes are its own: it reports them, and only they are undone,
+    /// only while still that send's (same key, same time, no other input named the upload since).
+    #[tokio::test]
+    async fn a_refused_send_undoes_only_its_own_sent_marks() {
+        let (_dir, service, thread, caller) = fixture();
+        let mut ids = Vec::new();
+        let mut sent = Vec::new();
+        for key in ["k1", "k2", "k3"] {
+            let url = service
+                .create_for_caller(&thread, &caller, key, request())
+                .unwrap();
+            let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+            sent.push(
+                service
+                    .clone()
+                    .put(token, Some(3), axum::body::Body::from("abc"))
+                    .await
+                    .unwrap(),
+            );
+            ids.push(url.attachment_id);
+        }
+        let pending = |s: &AttachmentUploads| {
+            let mut p: Vec<String> = s
+                .pending(&thread, &caller)
+                .into_iter()
+                .map(|p| p.attachment_id)
+                .collect();
+            p.sort();
+            p
+        };
+        let mut all = ids.clone();
+        all.sort();
+        // A refused send: its mark is reported and undone.
+        let first = service
+            .resolve_for_send(Some(&thread), &sent[..1], true, Some("a"))
+            .unwrap();
+        assert_eq!(first.marked, vec![ids[0].clone()]);
+        assert_eq!(pending(&service).len(), 2);
+        // Another key or another time leaves it.
+        service.undo_sent(&thread, &first.marked, "b", first.marked_at);
+        service.undo_sent(&thread, &first.marked, "a", first.marked_at + 1);
+        assert_eq!(pending(&service).len(), 2);
+        service.undo_sent(&thread, &first.marked, "a", first.marked_at);
+        assert_eq!(pending(&service), all);
+        assert_eq!(service.discard(&thread, &caller, &ids[2]), Ok(()));
+        // An accepted send keeps its mark; a refused retry with the same key marks nothing new,
+        // so it undoes nothing (a replay never undoes an earlier success).
+        let accepted = service
+            .resolve_for_send(Some(&thread), &sent[..1], true, Some("a"))
+            .unwrap();
+        assert_eq!(accepted.marked, vec![ids[0].clone()]);
+        let retry = service
+            .resolve_for_send(Some(&thread), &sent[..1], true, Some("a"))
+            .unwrap();
+        assert!(retry.marked.is_empty());
+        service.undo_sent(&thread, &retry.marked, "a", retry.marked_at);
+        assert_eq!(pending(&service), vec![ids[1].clone()]);
+        // A re-send of a sent upload with a new one: only the new one is this send's mark.
+        let resend = service
+            .resolve_for_send(Some(&thread), &sent[..2], true, Some("c"))
+            .unwrap();
+        assert_eq!(resend.marked, vec![ids[1].clone()]);
+        service.undo_sent(&thread, &resend.marked, "c", resend.marked_at);
+        assert_eq!(pending(&service), vec![ids[1].clone()]);
+        assert_eq!(
+            service.discard(&thread, &caller, &ids[0]),
+            Err(DiscardError::Sent)
+        );
+        // Two sends name one unsent upload before either answers: the mark is shared, so the
+        // first one's refusal keeps it (the second's line may name it).
+        let one = service
+            .resolve_for_send(Some(&thread), &sent[1..2], true, Some("d"))
+            .unwrap();
+        let two = service
+            .resolve_for_send(Some(&thread), &sent[1..2], true, Some("e"))
+            .unwrap();
+        assert!(two.marked.is_empty());
+        service.undo_sent(&thread, &one.marked, "d", one.marked_at);
+        assert!(pending(&service).is_empty());
     }
 
     #[tokio::test]

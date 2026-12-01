@@ -470,6 +470,7 @@ fn resolve_attachments_in_place(
     thread_id: &ThreadId,
     attachments: &mut Vec<ChatAttachment>,
     bound: &mut (Vec<String>, u64),
+    marked: &mut (Vec<String>, u64),
     key: &str,
 ) -> Option<Box<Refused>> {
     match resolve_attachments(
@@ -482,6 +483,10 @@ fn resolve_attachments_in_place(
         Ok(resolved) => {
             *attachments = resolved.attachments;
             *bound = (resolved.bound, resolved.attempt);
+            *marked = (resolved.marked, resolved.marked_at);
+            if !marked.0.is_empty() {
+                host.inner.uploads.run_after_mark_for_tests();
+            }
             // Tests: an input refused (passing) right after its drafts were bound.
             if !bound.0.is_empty() && host.inner.uploads.take_refusal_for_tests() {
                 settle_binding(host, thread_id, bound, key, false);
@@ -862,6 +867,21 @@ pub(crate) struct CallerRun {
     pub thread_id: ThreadId,
     pub run_id: goat2_contracts::RunId,
     pub process_generation: u64,
+}
+
+impl CallerRun {
+    /// Whether the thread's published runtime still names this run as live: its active run, the
+    /// same process generation, not stopping, not fenced. The actor's `caller_live` check for a
+    /// caller on another thread, and the pre-check of [send_with_attachments]; for its own
+    /// thread's caller the actor also checks its phase and its own fence flag.
+    pub(super) fn published_live(&self, runtime: Option<&super::Runtime>) -> bool {
+        runtime.is_some_and(|rt| {
+            rt.active_run.as_ref() == Some(&self.run_id)
+                && rt.process_generation == self.process_generation
+                && !rt.stopping
+                && rt.fenced.is_none()
+        })
+    }
 }
 
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
@@ -1622,32 +1642,37 @@ async fn send_with_attachments(
     client_request_id: String,
     caller_run: Option<CallerRun>,
 ) -> Executed {
-    // Before anything is marked sent: a run that already ended writes nothing (the actor's check
-    // below is the one that holds; this one only keeps an ended run from marking uploads sent).
+    // Before anything is marked sent: a run that already ended, was stopped, fenced or belongs to
+    // an earlier engine process writes nothing (the actor's check below is the one that holds;
+    // this one keeps such a run from marking uploads sent at all). The same published-runtime
+    // test as the actor's check for a caller on another thread (CallerRun::published_live).
     if let Some(caller) = &caller_run
-        && host
-            .runtime_of(&caller.thread_id)
-            .and_then(|rt| rt.active_run)
-            .as_ref()
-            != Some(&caller.run_id)
+        && !caller.published_live(host.runtime_of(&caller.thread_id).as_ref())
     {
         return Err(Refused::passing(
             Reason::NoActiveRun,
             "the calling run is no longer active, so nothing was written",
         ));
     }
+    // send_input's own size check, before anything is marked sent.
+    if text.len() > BLOB_THRESHOLD_BYTES {
+        return Err(command_error(Reason::PayloadTooLarge, "message is larger than 64 KB").into());
+    }
     let mut attachments = attachments;
     let mut bound = (Vec::new(), 0);
+    let mut marked = (Vec::new(), 0);
     if let Some(refused) = resolve_attachments_in_place(
         host,
         &thread_id,
         &mut attachments,
         &mut bound,
+        &mut marked,
         &client_request_id,
     ) {
         return Err(*refused);
     }
     let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
+    let mark_key = (!marked.0.is_empty()).then(|| client_request_id.clone());
     let from = if caller_run.is_some() {
         InputSource::System
     } else {
@@ -1673,6 +1698,17 @@ async fn send_with_attachments(
     // Drafts this input bound are settled with it (C5-36 review r1 P1 on f4a969b03e).
     if let Some(key) = key {
         settle_binding(host, &thread_id, &bound, &key, reply.is_ok());
+    }
+    // Own uploads this call marked sent are pending again when the input was refused before its
+    // line was written: only a passing refusal proves that ([Refused::passing]; the caller check,
+    // the terminal UI hold). Any other refusal (unknown outcome, a failed or fenced write) keeps
+    // them marked, as does a mark another input shares (AttachmentUploads::undo_sent).
+    if let (Some(key), Err(refused)) = (mark_key, &reply)
+        && refused.passing
+    {
+        host.inner
+            .uploads
+            .undo_sent(&thread_id, &marked.0, &key, marked.1);
     }
     reply
 }
@@ -2445,12 +2481,15 @@ async fn execute_1(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 _ => None,
             };
             let mut bound = (Vec::new(), 0);
+            // A new thread has no uploads of its own to mark, only drafts to bind.
+            let mut marked = (Vec::new(), 0);
             if text.is_some()
                 && let Some(refused) = resolve_attachments_in_place(
                     host,
                     &card.id,
                     &mut attachments,
                     &mut bound,
+                    &mut marked,
                     &client_request_id,
                 )
             {

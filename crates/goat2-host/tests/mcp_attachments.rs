@@ -3,28 +3,178 @@
 //! host's own upload record (assets/uploads.rs) and the person's send_input path.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ClientFrame, EngineConfig, FollowUpMode, InputSource, ItemId, LogEvent, ModelSelection,
-    ParentRef, ThreadCreated, ThreadId, ThreadKind,
+    BlobRef, CardCursor, ClientFrame, EngineConfig, Epoch, Fold, FollowUpMode, InputSource, ItemId,
+    LogEvent, LogLine, ModelSelection, ParentRef, RunId, ThreadCard, ThreadCreated, ThreadCursor,
+    ThreadId, ThreadKind,
 };
 use goat2_host::api::{
     AttachmentDiscardArgs, AttachmentPendingListArgs, AttachmentPrepareUploadArgs, Caller, McpHost,
     SurfaceResult, ThreadSendAttachmentsArgs, WsHost,
 };
+use goat2_host::assets::uploads::DiscardError;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
+use goat2_host::store::{
+    Appended, CardsAfter, LaneAStore, StoreCardUpdate, StoreError, StoreResult, ThreadStore,
+};
 use serde_json::{Value, json};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-a-png";
+
+/// Lane A's store with one injected failure: while `fail_decided` is set, the next decided
+/// append (an input's write) fails with a store error, so the actor fences the thread and the
+/// input's outcome is not a passing refusal.
+struct FailingStore {
+    inner: LaneAStore,
+    fail_decided: Arc<AtomicBool>,
+}
+
+impl ThreadStore for FailingStore {
+    fn append_recovery_decided(
+        &self,
+        id: &ThreadId,
+        boundary: &ThreadCursor,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        self.inner.append_recovery_decided(id, boundary, build)
+    }
+    fn recovery_boundary(&self, id: &ThreadId) -> StoreResult<ThreadCursor> {
+        self.inner.recovery_boundary(id)
+    }
+    fn recovery_scan(
+        &self,
+        id: &ThreadId,
+        lower: &ThreadCursor,
+    ) -> StoreResult<(ThreadCursor, Vec<Vec<u8>>)> {
+        self.inner.recovery_scan(id, lower)
+    }
+    fn append_recovery_checked(
+        &self,
+        id: &ThreadId,
+        boundary: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.inner.append_recovery_checked(id, boundary, events)
+    }
+    fn index_epoch(&self) -> Epoch {
+        self.inner.index_epoch()
+    }
+    fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
+        self.inner.create(id, created)
+    }
+    fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        self.inner.append(id, events)
+    }
+    fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        self.inner.append_if(id, expected, events)
+    }
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        if self.fail_decided.swap(false, Ordering::SeqCst) {
+            return Err(StoreError::ThreadMissing(format!(
+                "{id} (injected write failure)"
+            )));
+        }
+        self.inner.append_decided(id, build)
+    }
+    fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+        self.inner.card(id)
+    }
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        self.inner.card_checked(id)
+    }
+    fn fold(&self, id: &ThreadId) -> Option<Fold> {
+        self.inner.fold(id)
+    }
+    fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
+        self.inner.fold_checked(id)
+    }
+    fn cards(&self) -> Vec<ThreadCard> {
+        self.inner.cards()
+    }
+    fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
+        self.inner.cards_after(after)
+    }
+    fn subscribe_cards(
+        &self,
+        after: Option<&CardCursor>,
+    ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
+        self.inner.subscribe_cards(after)
+    }
+    fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.inner.delete(id)
+    }
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        self.inner.delete_seq(id)
+    }
+    fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+        self.inner.thread_epoch(id)
+    }
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.last_seq(id)
+    }
+    fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+        self.inner.read_after(id, after)
+    }
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool)> {
+        self.inner.read_page(id, before, limit)
+    }
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        self.inner.read_page_cursor(id, before, limit)
+    }
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
+    }
+    fn read_blob_bounded(
+        &self,
+        id: &ThreadId,
+        blob: &BlobRef,
+        max_bytes: usize,
+    ) -> StoreResult<Vec<u8>> {
+        self.inner.read_blob_bounded(id, blob, max_bytes)
+    }
+    fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
+        self.inner.put_blob(id, name_hint, bytes)
+    }
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
+        self.inner.latest_checkpoint_seq(id)
+    }
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
+        self.inner.latest_run_started(id)
+    }
+    fn flush(&self) -> StoreResult<()> {
+        self.inner.flush()
+    }
+}
 
 struct T {
     host: Host,
     fake: FakeEngine,
     base: String,
+    fail_decided: Arc<AtomicBool>,
     _server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
@@ -33,13 +183,17 @@ async fn setup() -> T {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let (store, _) = LaneAStore::open(&path).unwrap();
+    let fail_decided = Arc::new(AtomicBool::new(false));
     let fake = FakeEngine::new(FakeScript {
         auto_finish: false,
         ..FakeScript::default()
     });
     let host = Host::open(
         HostOptions::new(path.clone(), 1, "token".into(), "/tmp".into()),
-        Arc::new(store),
+        Arc::new(FailingStore {
+            inner: store,
+            fail_decided: fail_decided.clone(),
+        }),
         Arc::new(fake.clone()),
         StallRecorder::open(&path).unwrap(),
     )
@@ -54,6 +208,7 @@ async fn setup() -> T {
         host,
         fake,
         base: format!("http://{addr}"),
+        fail_decided,
         _server: server,
         _dir: dir,
     }
@@ -157,13 +312,17 @@ impl T {
         id: &str,
         key: &str,
     ) -> SurfaceResult {
-        let args: ThreadSendAttachmentsArgs = serde_json::from_value(json!({
-            "threadId": target,
-            "message": "see attached",
-            "attachments": [{"type":"image","id":id,"name":"shot.png","mimeType":"image/png","sizeBytes":PNG.len()}],
-            "clientRequestId": key,
-        }))
-        .unwrap();
+        self.send_many(caller, target, &[id], key).await
+    }
+
+    async fn send_many(
+        &self,
+        caller: &Caller,
+        target: Option<&ThreadId>,
+        ids: &[&str],
+        key: &str,
+    ) -> SurfaceResult {
+        let args = send_args(target, ids, key);
         if let Err(error) = self
             .host
             .authorize_thread_send_attachments(caller, &args)
@@ -197,6 +356,46 @@ impl T {
             })
             .collect()
     }
+
+    /// An uploaded upload of the caller's own thread: its attachmentId.
+    async fn uploaded(&self, caller: &Caller, key: &str) -> String {
+        let up = ok(self.prepare(caller, key, PNG.len()).await);
+        assert_eq!(
+            self.put(up["relativeUrl"].as_str().unwrap(), PNG).await,
+            200
+        );
+        up["attachmentId"].as_str().unwrap().to_string()
+    }
+
+    /// The upload's state in the host's record, read directly (the MCP discard needs a live run):
+    /// whether it is pending, and what a discard answers (it discards a pending one).
+    fn pending_ids(&self, thread: &ThreadId) -> Vec<String> {
+        self.host
+            .attachment_uploads()
+            .pending(thread, thread)
+            .into_iter()
+            .map(|p| p.attachment_id)
+            .collect()
+    }
+
+    /// End the thread's running turn and wait for its run.finished line.
+    async fn finish_run(&self, thread: &ThreadId) {
+        assert!(self.fake.finish_turn(thread, "done"));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self
+                .host
+                .store()
+                .read_after(thread, 0)
+                .unwrap()
+                .iter()
+                .all(|l| !matches!(l.event, LogEvent::RunFinished(_)))
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 }
 
 fn ok(result: SurfaceResult) -> Value {
@@ -204,6 +403,20 @@ fn ok(result: SurfaceResult) -> Value {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("expected success: {other:?}"),
     }
+}
+
+fn send_args(target: Option<&ThreadId>, ids: &[&str], key: &str) -> ThreadSendAttachmentsArgs {
+    let attachments: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"type":"image","id":id,"name":"shot.png","mimeType":"image/png","sizeBytes":PNG.len()}))
+        .collect();
+    serde_json::from_value(json!({
+        "threadId": target,
+        "message": "see attached",
+        "attachments": attachments,
+        "clientRequestId": key,
+    }))
+    .unwrap()
 }
 
 fn reason(result: SurfaceResult) -> String {
@@ -373,10 +586,9 @@ async fn other_targets_and_ended_runs_change_nothing() {
     assert!(t.inputs(&child).is_empty());
     assert_eq!(t.pending(&caller).await.len(), 1, "still pending");
     let inputs = t.inputs(&thread).len();
-    // A caller the fence still takes for live (its run id is the active one) but the actor does
-    // not (another process generation): the actor's own admission check refuses the input. The
-    // upload was already marked sent by the shared send path, so it leaves the pending list and
-    // stays sendable (assets/uploads.rs: a send refused after the mark keeps the upload).
+    // A caller the fence still takes for live (its run id is the active one) but of another
+    // process generation: the send's pre-check refuses it before anything is marked sent, so the
+    // upload stays pending (and discardable) with the first one.
     let other = ok(t.prepare(&caller, "k5", PNG.len()).await);
     let other_id = other["attachmentId"].as_str().unwrap().to_string();
     assert_eq!(
@@ -392,7 +604,7 @@ async fn other_targets_and_ended_runs_change_nothing() {
         "no_active_run"
     );
     assert_eq!(t.inputs(&thread).len(), inputs, "the actor wrote nothing");
-    assert_eq!(t.pending(&caller).await.len(), 1);
+    assert_eq!(t.pending(&caller).await.len(), 2, "nothing was marked sent");
     // End the caller's run.
     assert!(t.fake.finish_turn(&thread, "done"));
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -419,8 +631,86 @@ async fn other_targets_and_ended_runs_change_nothing() {
     );
     assert_eq!(reason(t.discard(&caller, &id).await), "no_active_run");
     assert_eq!(t.inputs(&thread).len(), inputs, "no input was written");
-    let listed = t.pending(&caller).await;
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!(listed[0]["attachmentId"], json!(id));
+    let mut listed: Vec<Value> = t
+        .pending(&caller)
+        .await
+        .into_iter()
+        .map(|u| u["attachmentId"].clone())
+        .collect();
+    listed.sort_by_key(|v| v.to_string());
+    let mut both = vec![json!(id), json!(other_id)];
+    both.sort_by_key(|v| v.to_string());
+    assert_eq!(listed, both);
+    t.host.shutdown().await;
+}
+
+/// The actor refuses the input after the send marked its uploads (the caller's run ended in
+/// between): a passing refusal, nothing written, so the upload this send marked is pending and
+/// discardable again; one an earlier input already sent (named in the log) stays sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_refused_after_the_mark_leaves_its_uploads_pending() {
+    let t = setup().await;
+    let (thread, caller) = t.running("a").await;
+    let earlier = t.uploaded(&caller, "k1").await;
+    ok(t.send(&caller, None, &earlier, "s1").await);
+    let fresh = t.uploaded(&caller, "k2").await;
+    assert_eq!(t.pending_ids(&thread), vec![fresh.clone()]);
+    let inputs = t.inputs(&thread).len();
+    let (marked_tx, marked_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    t.host
+        .attachment_uploads()
+        .after_next_mark_for_tests(move || {
+            marked_tx.send(()).unwrap();
+            go_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        });
+    let send = {
+        let (host, caller) = (t.host.clone(), caller.clone());
+        let args = send_args(None, &[&earlier, &fresh], "s2");
+        tokio::spawn(async move { host.thread_send_attachments(&caller, args).await })
+    };
+    tokio::task::spawn_blocking(move || marked_rx.recv_timeout(Duration::from_secs(20)).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        t.pending_ids(&thread).is_empty(),
+        "marked sent while the send runs"
+    );
+    t.finish_run(&thread).await;
+    go_tx.send(()).unwrap();
+    assert_eq!(reason(send.await.unwrap()), "no_active_run");
+    assert_eq!(t.inputs(&thread).len(), inputs, "the actor wrote nothing");
+    assert_eq!(t.pending_ids(&thread), vec![fresh.clone()]);
+    let uploads = t.host.attachment_uploads();
+    assert_eq!(
+        uploads.discard(&thread, &thread, &earlier),
+        Err(DiscardError::Sent)
+    );
+    assert_eq!(uploads.discard(&thread, &thread, &fresh), Ok(()));
+    t.host.shutdown().await;
+}
+
+/// The input's write fails after the mark (a store error: the thread is fenced, the outcome is
+/// not a passing refusal), so the upload stays marked sent: never listed, discarded or swept.
+#[tokio::test]
+async fn a_send_whose_write_fails_keeps_its_uploads_sent() {
+    let t = setup().await;
+    let (thread, caller) = t.running("a").await;
+    let id = t.uploaded(&caller, "k1").await;
+    let fail = t.fail_decided.clone();
+    t.host
+        .attachment_uploads()
+        .after_next_mark_for_tests(move || fail.store(true, Ordering::SeqCst));
+    let refused = reason(t.send(&caller, None, &id, "s1").await);
+    assert!(
+        !t.fail_decided.load(Ordering::SeqCst),
+        "the input's write failed ({refused})"
+    );
+    assert_ne!(refused, "no_active_run");
+    assert!(t.pending_ids(&thread).is_empty());
+    assert_eq!(
+        t.host.attachment_uploads().discard(&thread, &thread, &id),
+        Err(DiscardError::Sent)
+    );
     t.host.shutdown().await;
 }

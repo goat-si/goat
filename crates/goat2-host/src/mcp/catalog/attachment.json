@@ -190,7 +190,7 @@
     "name": "goat_thread_send_attachments",
     "summary": "Send uploaded attachments to this thread.",
     "description": "Send uploaded attachments in a new message to this thread. Retry with the same clientRequestId to avoid a second message. Acceptance does not confirm provider support or turn completion. Uncertain dispatch retains claimed files.",
-    "guide": "Omit threadId to send to this thread; another thread, a child included, answers not_available. Each attachment is an upload this thread prepared, named as goat_attachment_prepare_upload answered it (type, attachmentId as id, name, mimeType, sizeBytes) after its bytes arrived. Retry with the same clientRequestId and arguments to reuse the first message; use a new key for a new message. Acceptance confirms message intake, not provider support for the attachment or turn completion. If dispatch outcome is uncertain, retain the claimed files.",
+    "guide": "Omit threadId to send to this thread; another thread, a child included, answers not_available. Each attachment is an upload this thread prepared, named as goat_attachment_prepare_upload answered it (type, attachmentId as id, name, mimeType, sizeBytes) after its bytes arrived. Retry with the same clientRequestId and arguments to reuse the first message; use a new key for a new message. A refusal such as no_active_run completes the key with that answer, so retry with a new clientRequestId; the uploads that send would have marked stay pending. Acceptance confirms message intake, not provider support for the attachment or turn completion. If dispatch outcome is uncertain, retain the claimed files.",
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "thread.read",

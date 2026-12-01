@@ -2138,12 +2138,7 @@ impl Actor {
                     rt.process_generation == caller.process_generation && rt.fenced.is_none()
                 })
         } else {
-            runtime.is_some_and(|rt| {
-                rt.active_run.as_ref() == Some(&caller.run_id)
-                    && rt.process_generation == caller.process_generation
-                    && !rt.stopping
-                    && rt.fenced.is_none()
-            })
+            caller.published_live(runtime.as_ref())
         }
     }
 
