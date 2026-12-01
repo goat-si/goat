@@ -16,7 +16,7 @@ it.effect("parks an unsupported durable subscription without triggering reload",
   const { activeSession, supervisor } = yield* makeHarness();
   const reload = yield* Queue.unbounded<void>();
   let attempts = 0, defects = 0;
-  const tag = ORCHESTRATION_V2_WS_METHODS.subscribeThread;
+  const tag = ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput;
   const subscription = subscribeDynamic(tag, () => Effect.sync(() => { attempts++; return {} as never; }), {
     onDefect: () => Effect.sync(() => { defects++; Queue.offerUnsafe(reload, undefined); }),
     resubscribe: Stream.fromQueue(reload),

@@ -1,0 +1,391 @@
+import {
+  OrchestrationV2DispatchCommandError,
+  OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2ThreadForkError,
+  ThreadId,
+  type OrchestrationV2Command,
+  type OrchestrationV2DispatchCommandResult,
+  type OrchestrationV2GetTurnItemInput,
+  type OrchestrationV2GetTurnItemResult,
+  type OrchestrationV2ThreadForkInput,
+  type OrchestrationV2ThreadForkRefusal,
+  type OrchestrationV2ThreadForkResult,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "@goat/contracts";
+import type {
+  ChatAttachmentInput,
+  ForkWorktreeOptions,
+  InputModeKnown,
+  JsonValue,
+  WorkspaceStrategy,
+} from "@goat2/contracts-rs";
+import { Effect } from "effect";
+import type { CommandBody } from "./frames.ts";
+import {
+  decodeScopedTurnItemId,
+  GOAT2_DECISION_QUESTION_ID,
+  projectTurnItem,
+} from "./threadProjection.ts";
+import {
+  Goat2CommandError,
+  Goat2ResultUnknownError,
+  Goat2WireClosedError,
+  Goat2WireError,
+  type makeGoat2Wire,
+} from "./wire.ts";
+
+type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+type DispatchMessageCommand = Extract<OrchestrationV2Command, { type: "message.dispatch" }>;
+type ForkWorkspaceInput =
+  | OrchestrationV2ThreadForkInput["workspace"]
+  | Extract<OrchestrationV2Command, { type: "thread.fork" }>["workspace"];
+
+let localSequence = 0;
+const nextSequence = (): number => ++localSequence;
+
+export const isGoat2SendOutcomeUnknown = (error: unknown): error is Goat2ResultUnknownError =>
+  error instanceof Goat2ResultUnknownError;
+
+const dispatchError = (input: OrchestrationV2Command, message: string, detail?: string, cause?: unknown) =>
+  new OrchestrationV2DispatchCommandError({
+    commandId: input.commandId,
+    commandType: input.type,
+    message,
+    ...(detail !== undefined ? { detail } : {}),
+    ...(cause !== undefined ? { cause } : {}),
+  });
+
+function mapSendInputMode(input: DispatchMessageCommand): InputModeKnown {
+  if (input.dispatchMode.type === "steer_active") return "steer";
+  if (input.dispatchMode.type === "restart_active") return "interrupt";
+  if (input.deliveryIntent === "steer") return "steer";
+  if (input.deliveryIntent === "restart") return "interrupt";
+  return "followup";
+}
+
+function mapAttachments(
+  input: DispatchMessageCommand,
+): Effect.Effect<Array<ChatAttachmentInput> | undefined, OrchestrationV2DispatchCommandError> {
+  if (input.attachments.length === 0) return Effect.succeed(undefined);
+  const mapped: Array<ChatAttachmentInput> = [];
+  for (const attachment of input.attachments) {
+    if (attachment.type !== "image" && attachment.type !== "file") {
+      return Effect.fail(dispatchError(input, `Attachment type "${attachment.type}" is not supported on GOAT 2`));
+    }
+    mapped.push({
+      type: attachment.type,
+      id: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    });
+  }
+  return Effect.succeed(mapped);
+}
+
+function mapWorkspaceStrategy(strategy: OrchestrationV2ThreadLaunchWorkspaceStrategy): WorkspaceStrategy {
+  switch (strategy.type) {
+    case "root":
+      return { type: "root", ...(strategy.branch !== undefined ? { branch: strategy.branch } : {}) };
+    case "existing_worktree":
+      return {
+        type: "existing_worktree",
+        worktreePath: strategy.worktreePath,
+        ...(strategy.branch !== undefined ? { branch: strategy.branch } : {}),
+      };
+    case "worktree":
+      return {
+        type: "worktree",
+        baseRef: strategy.baseRef,
+        ...(strategy.branch !== undefined ? { branch: strategy.branch } : {}),
+        ...(strategy.startFromOrigin !== undefined ? { startFromOrigin: strategy.startFromOrigin } : {}),
+      };
+  }
+}
+
+function mapForkWorktree(workspace: ForkWorkspaceInput): ForkWorktreeOptions | undefined {
+  if (!workspace) return undefined;
+  if ("type" in workspace) {
+    if (workspace.type !== "worktree") return undefined;
+    return workspace.includeUncommitted === undefined ? {} : { includeUncommitted: workspace.includeUncommitted };
+  }
+  return {};
+}
+
+function buildCommandBody(
+  input: OrchestrationV2Command,
+): Effect.Effect<CommandBody, OrchestrationV2DispatchCommandError> {
+  switch (input.type) {
+    case "message.dispatch":
+      return mapAttachments(input).pipe(
+        Effect.map((attachments): CommandBody => {
+          const workspaceStrategy =
+            input.dispatchMode.type === "defer_start" && input.dispatchMode.workspaceStrategy !== undefined
+              ? mapWorkspaceStrategy(input.dispatchMode.workspaceStrategy)
+              : undefined;
+          return {
+            type: "send_input",
+            threadId: input.threadId,
+            text: input.text,
+            mode: mapSendInputMode(input),
+            ...(attachments !== undefined ? { attachments } : {}),
+            ...(workspaceStrategy !== undefined ? { workspaceStrategy } : {}),
+          };
+        }),
+      );
+    case "thread.stop":
+    case "run.interrupt":
+      return Effect.succeed<CommandBody>({ type: "stop_thread", threadId: input.threadId });
+    case "thread.archive":
+    case "thread.unarchive":
+      return Effect.succeed<CommandBody>({
+        type: "archive_thread",
+        threadId: input.threadId,
+        archived: input.type === "thread.archive",
+      });
+    case "runtime-request.respond": {
+      if (input.decision !== undefined) {
+        return Effect.succeed<CommandBody>({
+          type: "resolve_request",
+          threadId: input.threadId,
+          requestId: input.requestId,
+          outcome: input.decision,
+          ...(input.feedback !== undefined ? { text: input.feedback } : {}),
+        });
+      }
+      if (input.answers !== undefined) {
+        const answerEntries = Object.entries(input.answers);
+        if (answerEntries.length === 1 && answerEntries[0]?.[0] === GOAT2_DECISION_QUESTION_ID) {
+          const rawChoice = answerEntries[0][1];
+          const optionId =
+            typeof rawChoice === "string"
+              ? rawChoice.trim()
+              : Array.isArray(rawChoice) && rawChoice.length === 1 && typeof rawChoice[0] === "string"
+                ? rawChoice[0].trim()
+                : "";
+          if (optionId.length === 0) {
+            return Effect.fail(dispatchError(input, "Decision answer requires a non-empty optionId"));
+          }
+          return Effect.succeed<CommandBody>({
+            type: "resolve_request",
+            threadId: input.threadId,
+            requestId: input.requestId,
+            outcome: "decided",
+            optionId,
+            ...(input.feedback !== undefined ? { text: input.feedback } : {}),
+          });
+        }
+        return Effect.succeed<CommandBody>({
+          type: "resolve_request",
+          threadId: input.threadId,
+          requestId: input.requestId,
+          outcome: "answered",
+          answers: input.answers as Record<string, JsonValue>,
+          ...(input.feedback !== undefined ? { text: input.feedback } : {}),
+        });
+      }
+      return Effect.fail(dispatchError(input, "runtime-request.respond requires decision or answers"));
+    }
+    case "thread.user-input.dismiss":
+      return Effect.succeed<CommandBody>({
+        type: "resolve_request",
+        threadId: input.threadId,
+        requestId: input.requestId,
+        outcome: "cancel",
+      });
+    case "thread.fork": {
+      if (input.sideChat === true) {
+        return Effect.fail(dispatchError(input, "sideChat fork is not on GOAT 2 yet"));
+      }
+      if (input.sourcePoint.type === "checkpoint") {
+        return Effect.fail(dispatchError(input, "checkpoint fork is not on GOAT 2 yet"));
+      }
+      const runId = input.sourcePoint.type === "run" ? input.sourcePoint.runId : undefined;
+      const worktree = mapForkWorktree(input.workspace);
+      return Effect.succeed<CommandBody>({
+        type: "fork_thread",
+        threadId: input.sourceThreadId,
+        ...(runId !== undefined ? { runId } : {}),
+        ...(input.title ? { title: input.title } : {}),
+        ...(worktree !== undefined ? { worktree } : {}),
+      });
+    }
+    default:
+      return Effect.fail(dispatchError(input, `${input.type} is not on GOAT 2 yet`));
+  }
+}
+
+function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknown {
+  // Preserve unknown-outcome failures directly so callers never auto-resend a command whose
+  // effect on the host is uncertain (operations/dispatch.ts and thread-outbox-model.ts).
+  if (error instanceof Goat2ResultUnknownError) return error;
+  if (error instanceof Goat2CommandError) {
+    if (error.code === "unknown_outcome") {
+      return new Goat2ResultUnknownError({ code: 0, reason: error.reason });
+    }
+    return dispatchError(input, error.message, error.reason, error);
+  }
+  if (error instanceof Goat2WireClosedError) {
+    return dispatchError(
+      input,
+      "GOAT 2 wire is closed before command could be sent",
+      error.reason || undefined,
+      error,
+    );
+  }
+  return dispatchError(input, error instanceof Goat2WireError ? error.message : String(error), undefined, error);
+}
+
+export function dispatchGoat2Command(
+  wire: Wire,
+  input: OrchestrationV2Command,
+): Effect.Effect<OrchestrationV2DispatchCommandResult, unknown> {
+  return buildCommandBody(input).pipe(
+    Effect.flatMap((body) =>
+      wire.command(body, { clientRequestId: input.commandId }).pipe(
+        Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
+        Effect.mapError((error) => mapDispatchError(input, error)),
+      ),
+    ),
+  );
+}
+
+const KNOWN_FORK_REFUSALS: ReadonlySet<string> = new Set<OrchestrationV2ThreadForkRefusal>([
+  "side_chat",
+  "scratch_project",
+  "cloud_provider",
+  "checkout_missing",
+  "not_git_repository",
+  "branch_exists",
+  "uncommitted_unsupported",
+  "worktree_failed",
+  "fork_failed",
+  "unsupported",
+]);
+
+function isKnownForkRefusal(reason: string): reason is OrchestrationV2ThreadForkRefusal {
+  return KNOWN_FORK_REFUSALS.has(reason);
+}
+
+function mapForkRefusal(error: Goat2CommandError): OrchestrationV2ThreadForkRefusal {
+  if (isKnownForkRefusal(error.reason)) return error.reason;
+  if (
+    error.reason === "not_allowed" ||
+    error.reason === "not_available" ||
+    error.code === "unsupported" ||
+    error.code === "not_implemented" ||
+    error.code === "unavailable"
+  ) {
+    return "unsupported";
+  }
+  if (error.reason.includes("not_git_repository") || error.reason.includes("not_a_git_repo")) {
+    return "not_git_repository";
+  }
+  if (error.reason.includes("side_chat")) return "side_chat";
+  if (error.reason.includes("branch_exists")) return "branch_exists";
+  if (error.reason.includes("checkout_missing")) return "checkout_missing";
+  if (error.reason.includes("scratch_project")) return "scratch_project";
+  if (error.reason.includes("cloud_provider")) return "cloud_provider";
+  if (error.reason.includes("uncommitted")) return "uncommitted_unsupported";
+  if (error.reason.includes("worktree")) return "worktree_failed";
+  return "fork_failed";
+}
+
+function wireErrorMessage(error: unknown, unknownFallback: string, closedFallback: string): string {
+  if (error instanceof Goat2CommandError || error instanceof Goat2WireError) return error.message;
+  if (error instanceof Goat2ResultUnknownError) return error.reason ? `${unknownFallback}: ${error.reason}` : unknownFallback;
+  if (error instanceof Goat2WireClosedError) return error.reason || closedFallback;
+  return String(error);
+}
+
+function mapForkError(input: OrchestrationV2ThreadForkInput, error: unknown): OrchestrationV2ThreadForkError {
+  if (error instanceof OrchestrationV2ThreadForkError) return error;
+  return new OrchestrationV2ThreadForkError({
+    commandId: input.commandId,
+    sourceThreadId: input.sourceThreadId,
+    reason: error instanceof Goat2CommandError ? mapForkRefusal(error) : "fork_failed",
+    message: wireErrorMessage(error, "Thread fork outcome unknown", "GOAT 2 wire closed during thread fork"),
+    cause: error,
+  });
+}
+
+export function forkGoat2Thread(
+  wire: Wire,
+  input: OrchestrationV2ThreadForkInput,
+): Effect.Effect<OrchestrationV2ThreadForkResult, unknown> {
+  if (input.sourcePoint.type === "checkpoint") {
+    return Effect.fail(
+      new OrchestrationV2ThreadForkError({
+        commandId: input.commandId,
+        sourceThreadId: input.sourceThreadId,
+        reason: "unsupported",
+        message: "checkpoint fork is not on GOAT 2 yet",
+      }),
+    );
+  }
+  const runId = input.sourcePoint.type === "run" ? input.sourcePoint.runId : undefined;
+  const worktree = mapForkWorktree(input.workspace);
+  const body: CommandBody = {
+    type: "fork_thread",
+    threadId: input.sourceThreadId,
+    ...(runId !== undefined ? { runId } : {}),
+    ...(input.title ? { title: input.title } : {}),
+    ...(worktree !== undefined ? { worktree } : {}),
+  };
+  return wire.command(body, { clientRequestId: input.commandId }).pipe(
+    Effect.flatMap((value) => {
+      if (!value?.threadId) {
+        return Effect.fail(
+          new OrchestrationV2ThreadForkError({
+            commandId: input.commandId,
+            sourceThreadId: input.sourceThreadId,
+            reason: "fork_failed",
+            message: "Host did not return a forked threadId",
+          }),
+        );
+      }
+      return Effect.succeed<OrchestrationV2ThreadForkResult>({
+        sequence: nextSequence(),
+        targetThreadId: ThreadId.make(value.threadId),
+      });
+    }),
+    Effect.mapError((error) => mapForkError(input, error)),
+  );
+}
+
+export function getGoat2TurnItem(
+  wire: Wire,
+  input: OrchestrationV2GetTurnItemInput,
+): Effect.Effect<OrchestrationV2GetTurnItemResult, unknown> {
+  const scoped = decodeScopedTurnItemId(input.itemId);
+  const body: CommandBody = scoped
+    ? { type: "get_turn_item", threadId: input.threadId, itemId: scoped.itemId, runId: scoped.runId }
+    : { type: "get_turn_item", threadId: input.threadId, itemId: input.itemId };
+  return wire.command(body).pipe(
+    Effect.map((value): OrchestrationV2GetTurnItemResult => {
+      if (!value?.turnItem) return { item: null };
+      const rawItem = scoped ? { ...value.turnItem, id: input.itemId } : value.turnItem;
+      return { item: projectTurnItem(rawItem) };
+    }),
+    Effect.catch((error) => {
+      if (
+        error instanceof Goat2CommandError &&
+        error.code === "not_found" &&
+        error.reason !== "thread_not_found"
+      ) {
+        return Effect.succeed<OrchestrationV2GetTurnItemResult>({ item: null });
+      }
+      return Effect.fail(
+        new OrchestrationV2GetThreadProjectionError({
+          threadId: input.threadId,
+          message: wireErrorMessage(
+            error,
+            "Turn item request outcome unknown",
+            "GOAT 2 wire closed while loading turn item",
+          ),
+          cause: error,
+        }),
+      );
+    }),
+  );
+}

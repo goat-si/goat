@@ -1,0 +1,506 @@
+import { describe, expect, it } from "@effect/vitest";
+import { COMMAND_OUTPUT_TAIL_UTF16, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
+import * as DateTime from "effect/DateTime";
+import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
+import {
+  appendStream,
+  applyItemStarted,
+  applyTextAppend,
+  applyThreadCaughtUp,
+  applyThreadEvent,
+  applyThreadPage,
+  applyThreadReset,
+  applyThreadUsage,
+  emptyThreadState,
+  keepTail,
+  projectGoat2Thread,
+  projectTurnItem,
+} from "./threadProjection.ts";
+
+const AT = "2026-11-01T00:00:00.000Z";
+const AT2 = "2026-11-01T00:01:00.000Z";
+
+const baseItem = (id: string, ordinal = 0, runId: string | null = "run-1") => ({
+  id,
+  threadId: "t-1",
+  runId,
+  providerThreadId: null,
+  providerTurnId: null,
+  nativeItemRef: null,
+  parentItemId: null,
+  ordinal,
+  status: "completed",
+  title: null,
+  startedAt: AT,
+  completedAt: AT,
+  updatedAt: AT,
+});
+
+const makeCard = (overrides: Partial<ThreadCard> = {}): ThreadCard => ({
+  id: "t-1",
+  kind: "human",
+  title: "Checkpoint Title",
+  projectId: null,
+  botId: null,
+  parent: null,
+  engine: {
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-5" },
+    runtimeMode: "full-access",
+    cwd: "/workspace/app",
+  },
+  engineRef: null,
+  status: "idle",
+  needsYou: null,
+  latestAnswerExcerpt: "Latest excerpt",
+  children: { total: 0, running: 0, needsYou: 0 },
+  followUpMode: "steer",
+  archivedAt: null,
+  updatedAt: AT,
+  epoch: "ep-1",
+  appliedSeq: 5,
+  cardSeq: 1,
+  ...overrides,
+});
+
+const makeLine = <T extends LogLine["type"]>(
+  seq: number,
+  body: Extract<LogLine, { type: T }>,
+): LogLine => ({ ...body, v: 1, seq, at: body.at ?? AT });
+
+describe("projectTurnItem", () => {
+  it("projects all 19 known v1-compatible TurnItem variants with DateTime and nodeId: null", () => {
+    const items: Array<TurnItem> = [
+      { ...baseItem("i-1", 0), type: "user_message", createdBy: "user", creationSource: "web", messageId: "m-1", inputIntent: "turn_start", text: "Hello", attachments: [] },
+      { ...baseItem("i-2", 1), type: "assistant_message", messageId: "m-2", text: "Hi there", streaming: false },
+      { ...baseItem("i-3", 2), type: "reasoning", text: "Thinking...", streaming: false },
+      { ...baseItem("i-4", 3), type: "proposed_plan", planId: "p-1", markdown: "# Plan", streaming: false },
+      { ...baseItem("i-5", 4), type: "todo_list", planId: "p-2", steps: [{ id: "s-1", text: "Do thing", status: "completed" }], explanation: "Notes" },
+      { ...baseItem("i-6", 5), type: "user_input_request", requestId: "req-q", questions: [{ id: "q1", header: "Choice", question: "Pick one?", options: [{ label: "A", description: "Option A" }] }] },
+      { ...baseItem("i-7", 6), type: "approval_request", requestId: "req-a", requestKind: "command", prompt: "Run ls?", reason: "Inspect files", options: [{ decision: "accept", label: "Allow" }] },
+      { ...baseItem("i-8", 7), type: "file_change", fileName: "src/a.ts", additions: 3, deletions: 1, diffStr: "+x", changes: [{ operation: "modify", path: "src/a.ts" }] },
+      { ...baseItem("i-9", 8), type: "command_execution", input: "echo hi", commandActions: [{ type: "read", path: "README.md" }], output: "hi\n", exitCode: 0 },
+      { ...baseItem("i-10", 9), type: "web_search", patterns: ["goat"], results: [{ title: "GOAT", url: "https://example.com", snippet: "docs" }] },
+      { ...baseItem("i-11", 10), type: "file_search", pattern: "*.ts", results: [{ fileName: "index.ts", line: 1, column: 2, preview: "export" }] },
+      { ...baseItem("i-12", 11), type: "checkpoint", checkpointId: "cp-1", scopeId: "sc-1", files: [{ path: "a.ts", kind: "modified", additions: 1, deletions: 0 }] },
+      { ...baseItem("i-13", 12), type: "thread_created", targetThreadId: "child-1", targetRunId: "run-c", targetProviderInstanceId: "codex", targetModel: "gpt-5" },
+      { ...baseItem("i-14", 13), type: "dynamic_tool", toolName: "custom_tool", input: { a: 1 }, output: { ok: true }, toolSummary: "ran" },
+      { ...baseItem("i-15", 14), type: "compaction", driver: "codex", summary: "Compacted", beforeTokenCount: 1000, afterTokenCount: 200 },
+      { ...baseItem("i-16", 15), type: "handoff", contextHandoffId: "h-1", fromProviderInstanceIds: ["codex"], toProviderInstanceId: "claude", strategy: "full_thread_summary", summary: "Moved", handoffStatus: "ready" },
+      { ...baseItem("i-17", 16), type: "system_notice", message: "Notice", severity: "info" },
+      { ...baseItem("i-18", 17), type: "error", failure: { class: "provider_error", message: "Boom", code: "E_BOOM", retryable: true }, retry: { attempt: 1, maxAttempts: 3, retryDelayMs: 500 } },
+      { ...baseItem("i-19", 18), type: "subagent", subagentId: "sub-1", origin: "app_owned", driver: "codex", providerInstanceId: "codex", childThreadId: "t-child", prompt: "Inspect", result: "Done" },
+    ];
+
+    for (const item of items) {
+      const projected = projectTurnItem(item);
+      expect(projected).not.toBeNull();
+      expect(projected?.type).toBe(item.type);
+      expect(projected?.nodeId).toBeNull();
+      expect(DateTime.isDateTime(projected?.updatedAt)).toBe(true);
+    }
+  });
+
+  it("sanitizes blank strings, clamps unknown statuses/requestKinds, and drops invalid attachments", () => {
+    const user = projectTurnItem({
+      ...baseItem("u-1"),
+      status: "future_status",
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "web",
+      messageId: "m-1",
+      inputIntent: "turn_start",
+      text: "Check files",
+      attachments: [
+        { type: "image", id: "img_1", name: "ok.png", mimeType: "image/png", sizeBytes: 120 },
+        { type: "image", id: "bad id with spaces!", name: "", mimeType: "not-image", sizeBytes: -5 } as never,
+      ],
+    });
+    expect(user?.status).toBe("completed");
+    expect(user?.type === "user_message" ? user.attachments.length : -1).toBe(1);
+
+    const approval = projectTurnItem({
+      ...baseItem("a-1"),
+      type: "approval_request",
+      requestId: "r-1",
+      requestKind: "unknown_future_kind",
+      prompt: "Allow?",
+    });
+    expect(approval?.type === "approval_request" ? approval.requestKind : null).toBe("permission");
+
+    const fileChange = projectTurnItem({ ...baseItem("fc-1"), type: "file_change", fileName: "   " });
+    expect(fileChange?.type === "file_change" ? fileChange.fileName : null).toBe("file");
+
+    const created = projectTurnItem({
+      ...baseItem("tc-1"),
+      type: "thread_created",
+      targetThreadId: "t-2",
+      targetRunId: null,
+      targetProviderInstanceId: "codex",
+      targetModel: "   ",
+    });
+    expect(created?.type === "thread_created" ? created.targetModel : null).toBe("unknown");
+
+    const err = projectTurnItem({
+      ...baseItem("e-1"),
+      type: "error",
+      failure: { class: "unknown", message: "  ", code: "   ", retryable: null },
+    });
+    expect(err?.type === "error" ? err.failure : null).toMatchObject({ message: "Unknown error", code: null });
+
+    const q = projectTurnItem({
+      ...baseItem("q-1"),
+      type: "user_input_request",
+      requestId: "rq-1",
+      questions: [{ id: " ", header: " ", question: " ", options: [{ label: " ", description: " " }] }],
+    });
+    expect(q?.type === "user_input_request" ? q.questions[0] : null).toMatchObject({
+      id: "q-1",
+      header: "Question",
+      question: "Please respond",
+      options: [{ label: "Option 1", description: "Option 1" }],
+    });
+  });
+
+  it("returns null cleanly for GOAT 2-only, unknown, or invalid-date items", () => {
+    expect(projectTurnItem({
+      ...baseItem("sc-1"),
+      type: "screen_cell",
+      cellStatus: "completed",
+      action: "click",
+      durationMs: 10,
+      images: [],
+    })).toBeNull();
+    expect(projectTurnItem({
+      ...baseItem("wp-1"),
+      type: "workspace_preparation",
+      error: "git failed",
+      canRetry: true,
+      log: null,
+    })).toBeNull();
+    expect(projectTurnItem({
+      ...baseItem("unk-1"),
+      type: "future_widget" as never,
+    } as TurnItem)).toBeNull();
+    expect(projectTurnItem({
+      ...baseItem("bad-date"),
+      updatedAt: "not-a-timestamp",
+      type: "reasoning",
+      text: "x",
+      streaming: false,
+    })).toBeNull();
+  });
+});
+
+describe("appendStream and keepTail", () => {
+  it("handles replace, offset-0 duplicate guard, overlap, append, gap, and divergence", () => {
+    expect(appendStream(null, { offset: 0, text: "hello" })).toEqual({ base: 0, text: "hello" });
+    expect(appendStream({ base: 0, text: "hello world" }, { offset: 0, text: "hello" })).toBe("same");
+    expect(appendStream({ base: 5, text: " world" }, { offset: 0, text: "hello" })).toBe("same");
+    expect(appendStream({ base: 5, text: " world" }, { offset: 0, text: "hello wo" })).toBe("same");
+    expect(appendStream({ base: 0, text: "hello" }, { offset: 5, text: " world" })).toEqual({ base: 0, text: "hello world" });
+    expect(appendStream({ base: 0, text: "hello world" }, { offset: 6, text: "world!" })).toEqual({ base: 0, text: "hello world!" });
+    expect(appendStream({ base: 0, text: "hello world" }, { offset: 2, text: "llo" })).toBe("same");
+    expect(appendStream({ base: 0, text: "hello" }, { offset: 10, text: "gap" })).toBe("resync");
+    expect(appendStream({ base: 0, text: "hello" }, { offset: 2, text: "XX" })).toBe("resync");
+    expect(appendStream({ base: 0, text: "hello" }, { offset: 12, text: "tail", replace: true })).toEqual({ base: 12, text: "tail" });
+  });
+
+  it("trims UTF-16 tail without splitting surrogate pairs", () => {
+    // "a😀b" has UTF-16 units: [a, high, low, b] (length 4).
+    const trimmed = keepTail({ base: 0, text: "a😀b" }, 2);
+    // cut = 2 lands on low surrogate (0xdc00..0xdfff), so cut advances to 3.
+    expect(trimmed).toEqual({ base: 3, text: "b" });
+    expect(keepTail({ base: 0, text: "a😀b" }, 3)).toEqual({ base: 1, text: "😀b" });
+    expect(keepTail({ base: 2, text: "short" }, 10)).toEqual({ base: 2, text: "short" });
+  });
+});
+
+describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
+  it("projects an empty state with safe stand-in defaults", () => {
+    const proj = projectGoat2Thread(emptyThreadState("t-empty"));
+    expect(proj.thread.id).toBe("t-empty");
+    expect(proj.thread.title).toBe("Untitled");
+    expect(proj.thread.projectId).toBe("goat2-folder:");
+    expect(proj.runs).toEqual([]);
+    expect(proj.turnItems).toEqual([]);
+    expect(hasMissingPendingRequestCard(proj)).toBe(false);
+  });
+
+  it("merges out-of-order and duplicate seq lines, handles (runId, itemId) reuse and late run.finished", () => {
+    let state = emptyThreadState("t-1");
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(3, { type: "item.completed", runId: "run-1", item: { ...baseItem("shared-id", 1, "run-1"), type: "assistant_message", messageId: "m-1", text: "Run 1 answer", streaming: false }, engineLocator: null, v: 1, seq: 3, at: AT }),
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(1, { type: "thread.created", kind: "human", title: "My Thread", projectId: null, botId: null, parent: null, engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-5" }, runtimeMode: "full-access", cwd: "/repo" }, followUpMode: "steer", v: 1, seq: 1, at: AT }),
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(2, { type: "run.started", runId: "run-1", inputIds: ["in-1"], generation: 1, engineRef: null, v: 1, seq: 2, at: AT }),
+    });
+    // Duplicate seq 3 should not duplicate lines.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(3, { type: "item.completed", runId: "run-1", item: { ...baseItem("shared-id", 1, "run-1"), type: "assistant_message", messageId: "m-1", text: "Run 1 answer", streaming: false }, engineLocator: null, v: 1, seq: 3, at: AT }),
+    });
+    // Run 2 starts and reuses itemId "shared-id" for live streaming.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(4, { type: "run.started", runId: "run-2", inputIds: ["in-2"], generation: 1, engineRef: null, v: 1, seq: 4, at: AT2 }),
+    });
+    const appendRes = applyTextAppend(state, {
+      type: "text_append",
+      subId: "s",
+      threadId: "t-1",
+      itemId: "shared-id",
+      offset: 0,
+      text: "Run 2 streaming",
+    });
+    expect(appendRes.changed).toBe(true);
+    expect(appendRes.needsResync).toBe(false);
+    state = appendRes.state;
+
+    // Late run.finished for run-1 must NOT clear run-2's live streaming text.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(5, { type: "run.finished", runId: "run-1", outcome: "completed", v: 1, seq: 5, at: AT2 }),
+    });
+    expect(state.streaming["shared-id"]).toBe("Run 2 streaming");
+
+    const proj = projectGoat2Thread(state);
+    expect(proj.thread.title).toBe("My Thread");
+    expect(proj.thread.projectId).toBe("goat2-folder:/repo");
+    expect(proj.runs.map((r) => ({ id: r.id, ordinal: r.ordinal, status: r.status }))).toEqual([
+      { id: "run-1", ordinal: 1, status: "completed" },
+      { id: "run-2", ordinal: 2, status: "running" },
+    ]);
+    const assistantItems = proj.turnItems.filter((i) => i.type === "assistant_message");
+    expect(assistantItems).toHaveLength(2);
+    expect(assistantItems[0]).toMatchObject({ id: "shared-id", text: "Run 1 answer", streaming: false });
+    expect(assistantItems[1]).toMatchObject({ id: "goat2-run:run-2:shared-id", text: "Run 2 streaming", streaming: true });
+    expect(proj.messages.map((m) => ({ text: m.text, streaming: m.streaming }))).toEqual([
+      { text: "Run 1 answer", streaming: false },
+      { text: "Run 2 streaming", streaming: true },
+    ]);
+  });
+
+  it("enforces the pending request card invariant for checkpoint and live open requests", () => {
+    let state = emptyThreadState("t-1");
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(10, {
+        type: "checkpoint",
+        card: makeCard(),
+        fold: {
+          activeRunId: "run-1",
+          activeRunStartedAt: AT,
+          activeRunInputIds: ["in-1"],
+          activeRunReachedEngine: true,
+          queuedInputs: [],
+          heldInputs: [],
+          openRequests: [
+            { requestId: "req-cp", runId: "run-1", itemId: null, kind: "approval", summary: "Run rm -rf?", openedAt: AT },
+          ],
+          runningChildIds: [],
+          lastRunOutcome: null,
+          counters: { runs: 1, items: 0, inputs: 1 },
+        },
+        v: 1,
+        seq: 10,
+        at: AT,
+      }),
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(11, {
+        type: "request.opened",
+        requestId: "req-q",
+        runId: "run-1",
+        itemId: null,
+        kind: "decision",
+        summary: "Deploy?",
+        context: "Choose target",
+        options: [{ id: "prod", label: "Production", consequence: "Live deploy" }],
+        v: 1,
+        seq: 11,
+        at: AT2,
+      }),
+    });
+
+    const pendingProj = projectGoat2Thread(state);
+    expect(state.hasOlder).toBe(true);
+    expect(pendingProj.runtimeRequests).toHaveLength(2);
+    expect(pendingProj.runs[0]?.status).toBe("waiting");
+    expect(hasMissingPendingRequestCard(pendingProj)).toBe(false);
+    expect(pendingProj.visibleTurnItems.some((r) => r.item.type === "approval_request" && r.item.requestId === "req-cp")).toBe(true);
+    expect(pendingProj.visibleTurnItems.some((r) => r.item.type === "user_input_request" && r.item.requestId === "req-q")).toBe(true);
+
+    // Resolving both clears pending status.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(12, { type: "request.resolved", requestId: "req-cp", outcome: "accept", v: 1, seq: 12, at: AT2 }),
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(13, { type: "request.resolved", requestId: "req-q", outcome: "decided", optionId: "prod", v: 1, seq: 13, at: AT2 }),
+    });
+    const resolvedProj = projectGoat2Thread(state);
+    expect(resolvedProj.runtimeRequests.every((r) => r.status === "resolved")).toBe(true);
+    expect(hasMissingPendingRequestCard(resolvedProj)).toBe(false);
+  });
+
+  it("overlays command_output tail onto running and unpersisted completed commands, ignores post-completion appends, and applies usage/page/reset", () => {
+    let state = emptyThreadState("t-1");
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(1, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null, v: 1, seq: 1, at: AT }),
+    });
+    state = applyItemStarted(state, {
+      type: "item_started",
+      subId: "s",
+      threadId: "t-1",
+      item: { ...baseItem("cmd-1", 0, "run-1"), status: "running", type: "command_execution", input: "npm test" },
+    });
+    const bigChunk = "x".repeat(COMMAND_OUTPUT_TAIL_UTF16 + 50);
+    const r1 = applyTextAppend(state, {
+      type: "text_append",
+      subId: "s",
+      threadId: "t-1",
+      itemId: "cmd-1",
+      streamKind: "command_output",
+      offset: 0,
+      text: bigChunk,
+    });
+    state = r1.state;
+    expect(state.toolOutput["cmd-1"]?.text.length).toBe(COMMAND_OUTPUT_TAIL_UTF16);
+    expect(state.toolOutput["cmd-1"]?.base).toBe(50);
+
+    // Complete command without persisted output or blob -> live output kept and overlaid.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(2, {
+        type: "item.completed",
+        runId: "run-1",
+        item: { ...baseItem("cmd-1", 0, "run-1"), type: "command_execution", input: "npm test", outputOmitted: true, exitCode: 0 },
+        engineLocator: null,
+        v: 1,
+        seq: 2,
+        at: AT2,
+      }),
+    });
+    expect(state.running["cmd-1"]).toBeUndefined();
+    const afterComplete = applyTextAppend(state, {
+      type: "text_append",
+      subId: "s",
+      threadId: "t-1",
+      itemId: "cmd-1",
+      streamKind: "command_output",
+      offset: COMMAND_OUTPUT_TAIL_UTF16 + 50,
+      text: "late",
+    });
+    expect(afterComplete.changed).toBe(false);
+
+    state = applyThreadUsage(state, {
+      type: "thread_usage",
+      subId: "s",
+      threadId: "t-1",
+      usage: { usedTokens: 4200, maxTokens: 100000 },
+      updatedAt: AT2,
+    });
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-1",
+      cursor: { epoch: "ep-1", seq: 2 },
+    });
+    state = applyThreadPage(state, {
+      type: "page",
+      reqId: "req-1",
+      threadId: "t-1",
+      lines: [makeLine(1, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null, v: 1, seq: 1, at: AT })],
+      hasMore: false,
+    });
+    expect(state.caughtUp).toBe(true);
+    expect(state.hasOlder).toBe(false);
+
+    const proj = projectGoat2Thread(state);
+    expect(proj.turnItems[0]).toMatchObject({ type: "command_execution", output: "x".repeat(COMMAND_OUTPUT_TAIL_UTF16) });
+    expect(proj.providerThreads[0]?.contextUsage?.usedTokens).toBe(4200);
+
+    const reset = applyThreadReset(state, { type: "thread_reset", subId: "s", threadId: "t-1", reason: "epoch_changed", epoch: "ep-2" });
+    expect(reset.lines).toEqual([]);
+    expect(reset.toolOutput).toEqual({});
+    expect(reset.resetCount).toBe(1);
+  });
+
+  it("marks synthesized GOAT 2 decision cards with the sentinel question id and disallows custom answers", async () => {
+    const { GOAT2_DECISION_QUESTION_ID } = await import("./threadProjection.ts");
+    let state = emptyThreadState("t-dec");
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-dec",
+      line: makeLine(1, {
+        v: 1,
+        seq: 1,
+        at: AT,
+        type: "request.opened",
+        requestId: "req-dec-1",
+        runId: null,
+        itemId: null,
+        kind: "decision",
+        summary: "Pick rollout",
+        context: "Choose canary or full",
+        options: [
+          { id: "opt_canary", label: "Canary", consequence: "10% traffic" },
+          { id: "opt_full", label: "Full", consequence: "100% traffic" },
+        ],
+        recommended: "opt_canary",
+      }),
+    });
+    const proj = projectGoat2Thread(state);
+    const card = proj.turnItems.find((item) => item.type === "user_input_request");
+    expect(card).toBeDefined();
+    expect(card).toMatchObject({
+      type: "user_input_request",
+      requestId: "req-dec-1",
+      questions: [
+        {
+          id: GOAT2_DECISION_QUESTION_ID,
+          allowCustomAnswer: false,
+          options: [
+            { label: "Canary", description: "10% traffic", value: "opt_canary" },
+            { label: "Full", description: "100% traffic", value: "opt_full" },
+          ],
+        },
+      ],
+    });
+  });
+});

@@ -8,6 +8,7 @@ type Options = {
   command?: (frame: Extract<ClientFrame, { clientRequestId: string }>) => Omit<Result, "reqId"> | undefined;
   subscriptions?: Partial<Record<"subscribe_cards" | "subscribe_thread" | "subscribe_projects" | "subscribe_inbox", Array<WithoutSubId<HostFrame>>>>;
   read?: (frame: ClientFrame) => HostFrame | undefined;
+  onSend?: (frame: ClientFrame, helpers: { push: (frame: unknown) => void; drop: (code?: number, reason?: string) => void }) => void;
 };
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => {
   if (!v || typeof v !== "object" || Array.isArray(v)) return v;
@@ -31,6 +32,7 @@ export function makeHostDouble(options: Options = {}) {
       if (state !== 1) return;
       const frame = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)) as ClientFrame;
       sent.push(frame);
+      options.onSend?.(frame, { push, drop });
       if ("clientRequestId" in frame) {
         const { reqId, clientRequestId, ...body } = frame;
         const key = canonical(body);

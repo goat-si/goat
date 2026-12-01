@@ -1,8 +1,21 @@
-import { ORCHESTRATION_V2_WS_METHODS, type OrchestrationProjectShell, type OrchestrationV2ShellStreamItem, type OrchestrationV2SubscribeShellInput, type OrchestrationV2ThreadShell } from "@goat/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationProjectShell,
+  type OrchestrationV2Command,
+  type OrchestrationV2GetTurnItemInput,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2SubscribeShellInput,
+  type OrchestrationV2SubscribeThreadInput,
+  type OrchestrationV2ThreadForkInput,
+  type OrchestrationV2ThreadShell,
+} from "@goat/contracts";
 import type { DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
 import { Effect, Stream } from "effect";
+import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem } from "./commandMethod.ts";
+import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { folderProjectIdOf, folderProjectShell, projectThreadShell, realProjectShells } from "./shellProjection.ts";
+import { subscribeGoat2Thread } from "./threadMethod.ts";
 import { Goat2SubscriptionError, type makeGoat2Wire } from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
@@ -155,4 +168,16 @@ export function subscribeGoat2Shell(wire: Wire, _input: OrchestrationV2Subscribe
   }));
 }
 
-export const registerGoat2Methods = () => ({ [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (wire: Wire, input: unknown) => subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput) });
+export const registerGoat2Methods = () => ({
+  [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (wire: Wire, input: unknown) =>
+    subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput),
+  [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (wire: Wire, input: unknown) =>
+    subscribeGoat2Thread(wire, input as OrchestrationV2SubscribeThreadInput),
+  [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (wire: Wire, input: unknown) =>
+    dispatchGoat2Command(wire, input as OrchestrationV2Command),
+  [ORCHESTRATION_V2_WS_METHODS.forkThread]: (wire: Wire, input: unknown) =>
+    forkGoat2Thread(wire, input as OrchestrationV2ThreadForkInput),
+  [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (wire: Wire, input: unknown) =>
+    getGoat2TurnItem(wire, input as OrchestrationV2GetTurnItemInput),
+  ...registerGoat2DecisionMethods(),
+});

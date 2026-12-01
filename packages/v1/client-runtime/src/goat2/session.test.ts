@@ -424,3 +424,348 @@ it("does not record identity for a probe-only session", async () => {
   );
   expect(calls).toBe(0);
 });
+
+it("wires live thread, command, fork, turn-item, and decision methods through session.client", async () => {
+  const { CommandId, MessageId, ORCHESTRATION_V2_WS_METHODS, ThreadId, TurnItemId, WS_METHODS } =
+    await import("@goat/contracts");
+  const { Fiber, Stream } = await import("effect");
+  const { Goat2ResultUnknownError } = await import("./wire.ts");
+  const at = "2026-11-01T00:00:00.000Z";
+  const threadId = ThreadId.make("thr_live");
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+
+  const host = makeHostDouble({
+    subscriptions: {
+      subscribe_thread: [
+        {
+          type: "thread_event",
+          threadId,
+          line: {
+            v: 1,
+            seq: 1,
+            at,
+            type: "thread.created",
+            kind: "human",
+            title: "Live Thread",
+            projectId: null,
+            botId: null,
+            parent: null,
+            engine: {
+              providerInstanceId: "codex",
+              modelSelection: { instanceId: "codex", model: "gpt-5" },
+              runtimeMode: "full-access",
+              cwd: "/repo",
+            },
+            followUpMode: "steer",
+          },
+        },
+        {
+          type: "thread_caught_up",
+          threadId,
+          cursor: { epoch: "ep1", seq: 1 },
+        },
+      ],
+      subscribe_inbox: [
+        {
+          type: "inbox",
+          items: [
+            {
+              id: "decision:thr_live:req_1",
+              source: "decision",
+              kind: "decision",
+              counted: true,
+              dock: { threadId, requestId: "req_1" },
+              from: { threadId, threadTitle: "Live Thread" },
+              title: "Ship it?",
+              context: "Ready to deploy",
+              options: [{ id: "yes", label: "Yes", consequence: "Deploys now" }],
+              recommended: "yes",
+              expiresAt: null,
+              status: "open",
+              answer: null,
+              answeredBy: null,
+              createdAt: at,
+              updatedAt: at,
+              humanRequired: true,
+              routedTo: "person",
+            },
+          ],
+        },
+      ],
+    },
+    command: (frame) => {
+      if (frame.type === "fork_thread") {
+        return { type: "command_result", ok: true, value: { threadId: "thr_fork_99" } };
+      }
+      if (frame.type === "get_turn_item") {
+        return {
+          type: "command_result",
+          ok: true,
+          value: {
+            turnItem: {
+              id: "item_1",
+              threadId,
+              runId: "run_1",
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed",
+              title: "Command",
+              startedAt: at,
+              completedAt: at,
+              updatedAt: at,
+              type: "command_execution",
+              input: "echo hi",
+              output: "hi\n",
+              exitCode: 0,
+            },
+          },
+        };
+      }
+      return { type: "command_result", ok: true, value: { threadId, requestId: "req_1" } };
+    },
+  });
+
+  const outcome = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+        const config = yield* session.initialConfig;
+
+        const threadFrames = Array.from(
+          yield* Stream.runCollect(
+            session.client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({ threadId }).pipe(
+              Stream.take(2),
+            ),
+          ),
+        );
+
+        const dispatchRes = yield* session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+          type: "message.dispatch",
+          commandId: CommandId.make("cmd_send_1"),
+          threadId,
+          messageId: MessageId.make("msg_1"),
+          text: "hello goat2",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "mobile",
+        });
+
+        const forkRes = yield* session.client[ORCHESTRATION_V2_WS_METHODS.forkThread]({
+          commandId: CommandId.make("cmd_fork_1"),
+          sourceThreadId: threadId,
+          targetThreadId: ThreadId.make("thr_client_ignored"),
+          sourcePoint: { type: "latest_stable" },
+          workspace: { type: "current" },
+        });
+
+        const turnItemRes = yield* session.client[ORCHESTRATION_V2_WS_METHODS.getTurnItem]({
+          threadId,
+          itemId: TurnItemId.make("item_1"),
+        });
+
+        const feedItems = Array.from(
+          yield* Stream.runCollect(
+            session.client[WS_METHODS.decisionSubscribe]({}).pipe(Stream.take(1)),
+          ),
+        );
+        const listRes = yield* session.client[WS_METHODS.decisionList]({});
+        const getRes = yield* session.client[WS_METHODS.decisionGet]({
+          id: "decision:thr_live:req_1",
+        });
+        const answerRes = yield* session.client[WS_METHODS.decisionAnswer]({
+          id: "decision:thr_live:req_1",
+          optionId: "yes",
+          reason: "Ship it",
+        });
+
+        return {
+          config,
+          threadFrames,
+          dispatchRes,
+          forkRes,
+          turnItemRes,
+          feedItems,
+          listRes,
+          getRes,
+          answerRes,
+        };
+      }),
+    ),
+  );
+
+  expect(outcome.config.environment.capabilities).toMatchObject({
+    serverResolvedCommandContext: true,
+    threadStop: true,
+    threadForkWorkspace: true,
+  });
+  expect(outcome.threadFrames[0]).toMatchObject({
+    kind: "snapshot",
+    projection: { thread: { id: "thr_live", title: "Live Thread" } },
+  });
+  expect(outcome.threadFrames[1]).toEqual({ kind: "synchronized" });
+  expect(outcome.dispatchRes.sequence).toBeGreaterThan(0);
+  expect(outcome.forkRes.targetThreadId).toBe("thr_fork_99");
+  expect(outcome.turnItemRes.item).toMatchObject({
+    id: "item_1",
+    type: "command_execution",
+    output: "hi\n",
+  });
+  expect(outcome.feedItems[0]?.items).toHaveLength(1);
+  expect(outcome.listRes.items[0]?.id).toBe("decision:thr_live:req_1");
+  expect(outcome.getRes.from.environmentId).toBe("machine");
+  expect(outcome.answerRes).toMatchObject({
+    id: "decision:thr_live:req_1",
+    status: "answered",
+    answer: "yes",
+  });
+
+  // Fail-closed send_input over session.client: disconnect yields Goat2ResultUnknownError with 1 send.
+  const dropHost = makeHostDouble({ command: () => undefined });
+  const unknownOutcome = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, dropHost.socket, {
+          recordIdentity: false,
+        });
+        yield* session.ready;
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(
+            session.client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+              type: "message.dispatch",
+              commandId: CommandId.make("cmd_drop_1"),
+              threadId,
+              messageId: MessageId.make("msg_drop_1"),
+              text: "do not resend automatically",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "mobile",
+            }),
+          ),
+        );
+        yield* Effect.yieldNow;
+        dropHost.drop(1006, "network lost");
+        return yield* Fiber.join(fiber);
+      }),
+    ),
+  );
+  expect(unknownOutcome).toBeInstanceOf(Goat2ResultUnknownError);
+  expect(dropHost.sent.filter((f) => f.type === "send_input")).toHaveLength(1);
+});
+
+it("routes startThreadTurn steer and queue modes directly to send_input without getThreadProjection", async () => {
+  const { CommandId, MessageId, ThreadId } = await import("@goat/contracts");
+  const { Option, SubscriptionRef } = await import("effect");
+  const SecureRandom = await import("effect/crypto/SecureRandom");
+  const { AVAILABLE_CONNECTION_STATE } = await import("../connection/model.ts");
+  type PreparedConnection = import("../connection/model.ts").PreparedConnection;
+  const Supervisor = await import("../connection/supervisor.ts");
+  const { startThreadTurn } = await import("../operations/commands.ts");
+
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared: PreparedConnection = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+  const host = makeHostDouble({
+    command: () => ({ type: "command_result", ok: true, value: { threadId: "thr_steer", inputId: "in_1" } }),
+  });
+
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+        const supervisor = Supervisor.EnvironmentSupervisor.of({
+          target,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: yield* SubscriptionRef.make(Option.some(session)),
+          prepared: yield* SubscriptionRef.make(Option.some(prepared)),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        });
+        yield* startThreadTurn({
+          threadId: ThreadId.make("thr_steer"),
+          commandId: CommandId.make("cmd_steer_1"),
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          message: {
+            messageId: MessageId.make("msg_steer"),
+            role: "user",
+            text: "steer this run",
+            attachments: [],
+          },
+          dispatchMode: "steer",
+        }).pipe(Effect.provideService(Supervisor.EnvironmentSupervisor, supervisor));
+
+        yield* startThreadTurn({
+          threadId: ThreadId.make("thr_steer"),
+          commandId: CommandId.make("cmd_queue_1"),
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          message: {
+            messageId: MessageId.make("msg_queue"),
+            role: "user",
+            text: "queue next turn",
+            attachments: [],
+          },
+          dispatchMode: "queue",
+        }).pipe(Effect.provideService(Supervisor.EnvironmentSupervisor, supervisor));
+      }),
+    ).pipe(
+      Effect.provideService(
+        SecureRandom.SecureRandom,
+        SecureRandom.make((size) => new Uint8Array(size)),
+      ),
+    ),
+  );
+
+  expect(host.sent.filter((f) => f.type === "send_input")).toEqual([
+    expect.objectContaining({
+      type: "send_input",
+      threadId: "thr_steer",
+      text: "steer this run",
+      mode: "steer",
+      clientRequestId: "cmd_steer_1",
+    }),
+    expect.objectContaining({
+      type: "send_input",
+      threadId: "thr_steer",
+      text: "queue next turn",
+      mode: "followup",
+      clientRequestId: "cmd_queue_1",
+    }),
+  ]);
+});

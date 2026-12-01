@@ -108,7 +108,11 @@ export const makeGoat2RpcSession = (
             label: h.label,
             platform: { os: "linux", arch: "x64" },
             serverVersion: h.hello.hostVersion,
-            capabilities: {},
+            capabilities: {
+              serverResolvedCommandContext: true,
+              threadStop: true,
+              threadForkWorkspace: true,
+            },
           },
           auth: {
             policy: "loopback-browser",

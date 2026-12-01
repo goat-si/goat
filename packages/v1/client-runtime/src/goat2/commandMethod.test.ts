@@ -1,0 +1,648 @@
+import { describe, expect, it } from "@effect/vitest";
+import {
+  ChatAttachmentId,
+  CheckpointId,
+  CommandId,
+  MessageId,
+  OrchestrationV2DispatchCommandError,
+  OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2ThreadForkError,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2Command,
+  type OrchestrationV2ThreadForkInput,
+} from "@goat/contracts";
+import type { TurnItem } from "@goat2/contracts-rs";
+import { Effect, Fiber } from "effect";
+import { isTransportConnectionErrorMessage } from "../errors/transport.ts";
+import { isRpcClientError } from "../rpc/client.ts";
+import {
+  dispatchGoat2Command,
+  forkGoat2Thread,
+  getGoat2TurnItem,
+  isGoat2SendOutcomeUnknown,
+} from "./commandMethod.ts";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+import { Goat2ResultUnknownError, makeGoat2Wire } from "./wire.ts";
+
+type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+type DispatchMessageCommand = Extract<OrchestrationV2Command, { type: "message.dispatch" }>;
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+const scoped = <A, E>(
+  fn: (host: ReturnType<typeof makeHostDouble>, wire: Wire) => Effect.Effect<A, E>,
+  host = makeHostDouble(),
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* fn(host, wire);
+    }),
+  );
+
+const tid = (id = "thread-1") => ThreadId.make(id);
+const cid = (id = "cmd-1") => CommandId.make(id);
+const rid = (id = "run-1") => RunId.make(id);
+const reqId = (id = "req-1") => RuntimeRequestId.make(id);
+const created = { createdBy: "user", creationSource: "mobile" } as const;
+
+function makeDispatchMessage(
+  overrides: {
+    commandId?: CommandId;
+    threadId?: ThreadId;
+    text?: string;
+    attachments?: DispatchMessageCommand["attachments"];
+    deliveryIntent?: NonNullable<DispatchMessageCommand["deliveryIntent"]>;
+    dispatchMode?: DispatchMessageCommand["dispatchMode"];
+  } = {},
+): DispatchMessageCommand {
+  return {
+    ...created,
+    type: "message.dispatch",
+    commandId: overrides.commandId ?? cid(),
+    threadId: overrides.threadId ?? tid(),
+    messageId: MessageId.make("msg-1"),
+    text: overrides.text ?? "hello world",
+    attachments: overrides.attachments ?? [],
+    dispatchMode: overrides.dispatchMode ?? { type: "start_immediately" },
+    ...(overrides.deliveryIntent !== undefined ? { deliveryIntent: overrides.deliveryIntent } : {}),
+  };
+}
+
+function makeTurnItem(body: Record<string, unknown>): TurnItem {
+  return {
+    id: "item-1",
+    threadId: "thread-1",
+    runId: "run-1",
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: "Run tests",
+    startedAt: "2026-12-01T10:00:00.000Z",
+    completedAt: "2026-12-01T10:00:01.000Z",
+    updatedAt: "2026-12-01T10:00:01.000Z",
+    ...body,
+  } as unknown as TurnItem;
+}
+
+describe("GOAT 2 command methods", () => {
+  it("maps message.dispatch modes, deliveryIntent overrides, attachments, and defer_start workspaceStrategy", async () => {
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          const r1 = yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({ commandId: cid("c-start"), dispatchMode: { type: "start_immediately" } }),
+          );
+          const r2 = yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({
+              commandId: cid("c-queue"),
+              dispatchMode: { type: "queue_after_active", behindRunId: rid() },
+            }),
+          );
+          yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({ commandId: cid("c-steer"), dispatchMode: { type: "steer_active", targetRunId: rid() } }),
+          );
+          yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({
+              commandId: cid("c-restart"),
+              dispatchMode: { type: "restart_active", targetRunId: rid() },
+            }),
+          );
+          yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({
+              commandId: cid("c-intent-steer"),
+              dispatchMode: { type: "start_immediately" },
+              deliveryIntent: "steer",
+            }),
+          );
+          yield* dispatchGoat2Command(
+            wire,
+            makeDispatchMessage({
+              commandId: cid("c-defer"),
+              deliveryIntent: "restart",
+              dispatchMode: {
+                type: "defer_start",
+                workspaceStrategy: { type: "worktree", baseRef: "main", branch: "feat/mobile", startFromOrigin: true },
+              },
+              attachments: [
+                { type: "image", id: ChatAttachmentId.make("att_img"), name: "shot.png", mimeType: "image/png", sizeBytes: 128 },
+                {
+                  type: "file",
+                  id: ChatAttachmentId.make("att_file"),
+                  name: "notes.txt",
+                  mimeType: "text/plain",
+                  sizeBytes: 64,
+                  source: { _tag: "pasted-text" },
+                },
+              ],
+            }),
+          );
+          return { r1, r2, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(result.r2.sequence).toBeGreaterThan(result.r1.sequence);
+    expect(result.sent.map((f) => (f.type === "send_input" ? [f.clientRequestId, f.mode] : null))).toEqual([
+      ["c-start", "followup"],
+      ["c-queue", "followup"],
+      ["c-steer", "steer"],
+      ["c-restart", "interrupt"],
+      ["c-intent-steer", "steer"],
+      ["c-defer", "interrupt"],
+    ]);
+    expect(result.sent[0] && "attachments" in result.sent[0]).toBe(false);
+    expect(result.sent[5]).toMatchObject({
+      type: "send_input",
+      clientRequestId: "c-defer",
+      mode: "interrupt",
+      workspaceStrategy: { type: "worktree", baseRef: "main", branch: "feat/mobile", startFromOrigin: true },
+      attachments: [
+        { type: "image", id: "att_img", name: "shot.png", mimeType: "image/png", sizeBytes: 128 },
+        { type: "file", id: "att_file", name: "notes.txt", mimeType: "text/plain", sizeBytes: 64 },
+      ],
+    });
+  });
+
+  it("refuses unknown attachment types without sending a frame and preserves clientRequestId across explicit resends", async () => {
+    const unknownAtt = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          const err = yield* Effect.flip(
+            dispatchGoat2Command(
+              wire,
+              makeDispatchMessage({
+                attachments: [
+                  { type: "audio", id: ChatAttachmentId.make("att_audio"), name: "clip.wav", mimeType: "audio/wav", sizeBytes: 512 },
+                ],
+              }),
+            ),
+          );
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(unknownAtt.err).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(unknownAtt.sent).toHaveLength(0);
+
+    const resent = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          const cmd = makeDispatchMessage({ commandId: cid("same-cmd-id") });
+          yield* dispatchGoat2Command(wire, cmd);
+          yield* dispatchGoat2Command(wire, cmd);
+          return host.sent;
+        }),
+      ),
+    );
+    expect(resent).toHaveLength(2);
+    const [first, second] = resent;
+    if (first?.type !== "send_input" || second?.type !== "send_input") throw new Error("expected send_input");
+    expect(first.clientRequestId).toBe("same-cmd-id");
+    expect(second.clientRequestId).toBe("same-cmd-id");
+    expect(first.reqId).not.toBe(second.reqId);
+  });
+
+  it("fails closed on mid-flight disconnect and unknown_outcome without auto-resending", async () => {
+    const disconnect = await run(
+      scoped(
+        (host, wire) =>
+          Effect.gen(function* () {
+            yield* wire.hello;
+            const fiber = yield* Effect.forkChild(
+              Effect.flip(dispatchGoat2Command(wire, makeDispatchMessage({ commandId: cid("inflight") }))),
+            );
+            yield* Effect.yieldNow;
+            host.drop(1006, "network dropped");
+            return { err: yield* Fiber.join(fiber), sent: host.sent };
+          }),
+        makeHostDouble({ command: () => undefined }),
+      ),
+    );
+    expect(disconnect.sent).toHaveLength(1);
+    expect(disconnect.err).toBeInstanceOf(Goat2ResultUnknownError);
+    expect(isGoat2SendOutcomeUnknown(disconnect.err)).toBe(true);
+    expect(isRpcClientError(disconnect.err)).toBe(false);
+    expect(isTransportConnectionErrorMessage(disconnect.err instanceof Error ? disconnect.err.message : null)).toBe(false);
+
+    const unknownOutcome = await run(
+      scoped(
+        (host, wire) =>
+          Effect.gen(function* () {
+            const err = yield* Effect.flip(
+              dispatchGoat2Command(wire, makeDispatchMessage({ commandId: cid("unknown-ack") })),
+            );
+            return { err, sent: host.sent };
+          }),
+        makeHostDouble({
+          command: () => ({
+            type: "command_result",
+            ok: false,
+            error: { code: "unknown_outcome", reason: "engine_ack_lost", message: "Lost ack", retryable: false },
+          }),
+        }),
+      ),
+    );
+    expect(unknownOutcome.sent).toHaveLength(1);
+    expect(unknownOutcome.err).toBeInstanceOf(Goat2ResultUnknownError);
+    expect(isGoat2SendOutcomeUnknown(unknownOutcome.err)).toBe(true);
+    expect(isRpcClientError(unknownOutcome.err)).toBe(false);
+    expect(unknownOutcome.err).toMatchObject({ code: 0, reason: "engine_ack_lost" });
+
+    const rejected = await run(
+      scoped(
+        (_host, wire) =>
+          Effect.flip(dispatchGoat2Command(wire, makeDispatchMessage({ commandId: cid("archived-cmd") }))),
+        makeHostDouble({
+          command: () => ({
+            type: "command_result",
+            ok: false,
+            error: { code: "failed_precondition", reason: "thread_archived", message: "Thread is archived", retryable: false },
+          }),
+        }),
+      ),
+    );
+    expect(rejected).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(rejected).toMatchObject({ commandId: "archived-cmd", detail: "thread_archived", message: "Thread is archived" });
+  });
+
+  it("maps stop, interrupt, archive, unarchive, runtime-request.respond, and user-input.dismiss", async () => {
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* dispatchGoat2Command(wire, { type: "thread.stop", commandId: cid("c-stop"), threadId: tid("t-1") });
+          yield* dispatchGoat2Command(wire, {
+            type: "run.interrupt",
+            commandId: cid("c-int"),
+            threadId: tid("t-2"),
+            runId: rid("r-1"),
+          });
+          yield* dispatchGoat2Command(wire, { type: "thread.archive", commandId: cid("c-arch"), threadId: tid("t-3") });
+          yield* dispatchGoat2Command(wire, { type: "thread.unarchive", commandId: cid("c-unarch"), threadId: tid("t-3") });
+          yield* dispatchGoat2Command(wire, {
+            type: "runtime-request.respond",
+            commandId: cid("c-approve"),
+            threadId: tid("t-1"),
+            requestId: reqId("r-approve"),
+            decision: "acceptForSession",
+            feedback: "looks good",
+          });
+          yield* dispatchGoat2Command(wire, {
+            type: "runtime-request.respond",
+            commandId: cid("c-answer"),
+            threadId: tid("t-1"),
+            requestId: reqId("r-answer"),
+            answers: { q1: "yes", q2: ["a", "b"] },
+            feedback: "extra note",
+          });
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.user-input.dismiss",
+            commandId: cid("c-dismiss"),
+            threadId: tid("t-1"),
+            requestId: reqId("r-dismiss"),
+          });
+          const missingPayload = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "runtime-request.respond",
+              commandId: cid("c-empty"),
+              threadId: tid("t-1"),
+              requestId: reqId("r-empty"),
+            }),
+          );
+          return { sent: host.sent, missingPayload };
+        }),
+      ),
+    );
+    expect(result.sent).toMatchObject([
+      { type: "stop_thread", clientRequestId: "c-stop", threadId: "t-1" },
+      { type: "stop_thread", clientRequestId: "c-int", threadId: "t-2" },
+      { type: "archive_thread", clientRequestId: "c-arch", threadId: "t-3", archived: true },
+      { type: "archive_thread", clientRequestId: "c-unarch", threadId: "t-3", archived: false },
+      { type: "resolve_request", clientRequestId: "c-approve", requestId: "r-approve", outcome: "acceptForSession", text: "looks good" },
+      { type: "resolve_request", clientRequestId: "c-answer", requestId: "r-answer", outcome: "answered", answers: { q1: "yes", q2: ["a", "b"] }, text: "extra note" },
+      { type: "resolve_request", clientRequestId: "c-dismiss", requestId: "r-dismiss", outcome: "cancel" },
+    ]);
+    expect(result.missingPayload).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(result.sent).toHaveLength(7);
+  });
+
+  it("maps thread.fork and forkGoat2Thread, refuses checkpoint/sideChat, and maps refusal reasons", async () => {
+    const okHost = makeHostDouble({
+      command: (frame) =>
+        frame.type === "fork_thread"
+          ? { type: "command_result", ok: true, value: { threadId: "host-assigned-thread" } }
+          : { type: "command_result", ok: true },
+    });
+    const ok = await run(
+      scoped(
+        (host, wire) =>
+          Effect.gen(function* () {
+            yield* dispatchGoat2Command(wire, {
+              ...created,
+              type: "thread.fork",
+              commandId: cid("c-fork-cmd"),
+              sourceThreadId: tid("src-1"),
+              targetThreadId: tid("ignored"),
+              sourcePoint: { type: "latest_stable" },
+              title: "Forked Title",
+            });
+            const sideChatErr = yield* Effect.flip(
+              dispatchGoat2Command(wire, {
+                ...created,
+                type: "thread.fork",
+                commandId: cid("c-fork-side"),
+                sourceThreadId: tid("src-1"),
+                targetThreadId: tid("t-side"),
+                sourcePoint: { type: "latest_stable" },
+                sideChat: true,
+              }),
+            );
+            const checkpointCmdErr = yield* Effect.flip(
+              dispatchGoat2Command(wire, {
+                ...created,
+                type: "thread.fork",
+                commandId: cid("c-fork-cp"),
+                sourceThreadId: tid("src-1"),
+                targetThreadId: tid("t-cp"),
+                sourcePoint: { type: "checkpoint", checkpointId: CheckpointId.make("cp-1") },
+              }),
+            );
+            const forkInput: OrchestrationV2ThreadForkInput = {
+              commandId: cid("c-fork-rpc"),
+              sourceThreadId: tid("src-2"),
+              targetThreadId: tid("placeholder"),
+              sourcePoint: { type: "run", runId: rid("run-42") },
+              title: "Worktree Fork",
+              workspace: { type: "worktree", includeUncommitted: false },
+            };
+            const forkRes = yield* forkGoat2Thread(wire, forkInput);
+            const forkCurrent = yield* forkGoat2Thread(wire, {
+              commandId: cid("c-fork-current"),
+              sourceThreadId: tid("src-2"),
+              targetThreadId: tid("placeholder-2"),
+              sourcePoint: { type: "latest_stable" },
+              workspace: { type: "current" },
+            });
+            yield* forkGoat2Thread(wire, {
+              commandId: cid("c-fork-wt"),
+              sourceThreadId: tid("src-2"),
+              targetThreadId: tid("placeholder-3"),
+              sourcePoint: { type: "latest_stable" },
+              workspace: { type: "worktree" },
+            });
+            const checkpointRpcErr = yield* Effect.flip(
+              forkGoat2Thread(wire, {
+                commandId: cid("c-fork-rpc-cp"),
+                sourceThreadId: tid("src-2"),
+                targetThreadId: tid("placeholder-4"),
+                sourcePoint: { type: "checkpoint", checkpointId: CheckpointId.make("cp-2") },
+                workspace: { type: "current" },
+              }),
+            );
+            return { sent: host.sent, sideChatErr, checkpointCmdErr, forkRes, forkCurrent, checkpointRpcErr };
+          }),
+        okHost,
+      ),
+    );
+
+    expect(ok.sideChatErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(ok.checkpointCmdErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(ok.checkpointRpcErr).toBeInstanceOf(OrchestrationV2ThreadForkError);
+    expect(ok.checkpointRpcErr).toMatchObject({ reason: "unsupported" });
+    expect(ok.forkRes.targetThreadId).toBe("host-assigned-thread");
+    expect(ok.forkCurrent.sequence).toBeGreaterThan(ok.forkRes.sequence);
+    expect(ok.sent).toHaveLength(4);
+    expect(ok.sent[0]).toMatchObject({ type: "fork_thread", threadId: "src-1", title: "Forked Title" });
+    expect("runId" in (ok.sent[0] ?? {})).toBe(false);
+    expect(ok.sent[1]).toMatchObject({
+      type: "fork_thread",
+      threadId: "src-2",
+      runId: "run-42",
+      title: "Worktree Fork",
+      worktree: { includeUncommitted: false },
+    });
+    expect("worktree" in (ok.sent[2] ?? {})).toBe(false);
+    expect(ok.sent[3]).toMatchObject({ type: "fork_thread", threadId: "src-2", worktree: {} });
+
+    const missingId = await run(
+      scoped(
+        (_h, wire) =>
+          Effect.flip(
+            forkGoat2Thread(wire, {
+              commandId: cid("c-no-id"),
+              sourceThreadId: tid("src-err"),
+              targetThreadId: tid("dst-err"),
+              sourcePoint: { type: "latest_stable" },
+              workspace: { type: "current" },
+            }),
+          ),
+        makeHostDouble({ command: () => ({ type: "command_result", ok: true }) }),
+      ),
+    );
+    expect(missingId).toBeInstanceOf(OrchestrationV2ThreadForkError);
+    expect(missingId).toMatchObject({ reason: "fork_failed" });
+
+    for (const [code, reason, expected] of [
+      ["failed_precondition", "not_git_repository", "not_git_repository"],
+      ["failed_precondition", "side_chat_forbidden", "side_chat"],
+      ["unavailable", "not_available", "unsupported"],
+      ["internal", "unexpected", "fork_failed"],
+    ] as const) {
+      const err = await run(
+        scoped(
+          (_h, wire) =>
+            Effect.flip(
+              forkGoat2Thread(wire, {
+                commandId: cid(`c-ref-${reason}`),
+                sourceThreadId: tid("src-err"),
+                targetThreadId: tid("dst-err"),
+                sourcePoint: { type: "latest_stable" },
+                workspace: { type: "current" },
+              }),
+            ),
+          makeHostDouble({
+            command: () => ({
+              type: "command_result",
+              ok: false,
+              error: { code, reason, message: reason, retryable: false },
+            }),
+          }),
+        ),
+      );
+      expect(err).toBeInstanceOf(OrchestrationV2ThreadForkError);
+      expect(err).toMatchObject({ reason: expected });
+    }
+  });
+
+  it("handles getGoat2TurnItem projection, item not_found, unknown body, empty value, and thread_not_found", async () => {
+    const commandItem = makeTurnItem({ type: "command_execution", input: "pnpm test", output: "ok\n", exitCode: 0 });
+    const unknownItem = makeTurnItem({ type: "future_goat2_only_item", payload: { hello: true } });
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type !== "get_turn_item") return { type: "command_result", ok: true };
+        if (frame.itemId === "item-ok") return { type: "command_result", ok: true, value: { turnItem: commandItem } };
+        if (frame.itemId === "item-unknown") return { type: "command_result", ok: true, value: { turnItem: unknownItem } };
+        if (frame.itemId === "item-empty") return { type: "command_result", ok: true };
+        if (frame.itemId === "item-missing") {
+          return {
+            type: "command_result",
+            ok: false,
+            error: { code: "not_found", reason: "item_not_found", message: "No item", retryable: false },
+          };
+        }
+        return {
+          type: "command_result",
+          ok: false,
+          error: { code: "not_found", reason: "thread_not_found", message: "No thread", retryable: false },
+        };
+      },
+    });
+    const outcome = await run(
+      scoped(
+        (_h, wire) =>
+          Effect.gen(function* () {
+            const ok = yield* getGoat2TurnItem(wire, { threadId: tid("thread-1"), itemId: TurnItemId.make("item-ok") });
+            const unknown = yield* getGoat2TurnItem(wire, { threadId: tid("thread-1"), itemId: TurnItemId.make("item-unknown") });
+            const empty = yield* getGoat2TurnItem(wire, { threadId: tid("thread-1"), itemId: TurnItemId.make("item-empty") });
+            const missing = yield* getGoat2TurnItem(wire, { threadId: tid("thread-1"), itemId: TurnItemId.make("item-missing") });
+            const threadErr = yield* Effect.flip(
+              getGoat2TurnItem(wire, { threadId: tid("thread-missing"), itemId: TurnItemId.make("item-other") }),
+            );
+            return { ok, unknown, empty, missing, threadErr };
+          }),
+        host,
+      ),
+    );
+    expect(outcome.ok.item).toMatchObject({ type: "command_execution", input: "pnpm test", output: "ok\n", exitCode: 0 });
+    expect(outcome.unknown).toEqual({ item: null });
+    expect(outcome.empty).toEqual({ item: null });
+    expect(outcome.missing).toEqual({ item: null });
+    expect(outcome.threadErr).toBeInstanceOf(OrchestrationV2GetThreadProjectionError);
+    expect(outcome.threadErr).toMatchObject({ threadId: "thread-missing", message: "No thread" });
+  });
+
+  it("refuses unmapped dispatchCommand variants explicitly without sending any frame", async () => {
+    const { err, sent } = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          const err = yield* Effect.flip(
+            dispatchGoat2Command(wire, { type: "thread.pin", commandId: cid("c-pin"), threadId: tid("t-1") }),
+          );
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(err).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(err).toMatchObject({ commandId: "c-pin", commandType: "thread.pin", message: "thread.pin is not on GOAT 2 yet" });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("maps in-thread GOAT 2 decision sentinel answers to resolve_request outcome decided with optionId", async () => {
+    const { GOAT2_DECISION_QUESTION_ID } = await import("./threadProjection.ts");
+    const { sent, blankErr } = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* dispatchGoat2Command(wire, {
+            type: "runtime-request.respond",
+            commandId: cid("c-dec-opt"),
+            threadId: tid("t-dec"),
+            requestId: RuntimeRequestId.make("req-dec-1"),
+            answers: { [GOAT2_DECISION_QUESTION_ID]: "opt_canary" },
+            feedback: "Ship 10% first",
+          });
+          const blankErr = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "runtime-request.respond",
+              commandId: cid("c-dec-blank"),
+              threadId: tid("t-dec"),
+              requestId: RuntimeRequestId.make("req-dec-1"),
+              answers: { [GOAT2_DECISION_QUESTION_ID]: "   " },
+            }),
+          );
+          return { sent: host.sent, blankErr };
+        }),
+      ),
+    );
+    expect(sent).toEqual([
+      expect.objectContaining({
+        type: "resolve_request",
+        clientRequestId: "c-dec-opt",
+        threadId: "t-dec",
+        requestId: "req-dec-1",
+        outcome: "decided",
+        optionId: "opt_canary",
+        text: "Ship 10% first",
+      }),
+    ]);
+    expect(blankErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+  });
+
+  it("decodes scoped reused TurnItemIds into runId + itemId for get_turn_item", async () => {
+    const { encodeScopedTurnItemId } = await import("./threadProjection.ts");
+    const scopedId = TurnItemId.make(encodeScopedTurnItemId("run-2", "shared-item"));
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type !== "get_turn_item") return { type: "command_result", ok: true };
+        return {
+          type: "command_result",
+          ok: true,
+          value: {
+            turnItem: {
+              id: frame.itemId,
+              threadId: frame.threadId,
+              runId: frame.runId ?? null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "completed",
+              title: "Run 2 command",
+              startedAt: "2026-11-01T00:00:00.000Z",
+              completedAt: "2026-11-01T00:00:01.000Z",
+              updatedAt: "2026-11-01T00:00:01.000Z",
+              type: "command_execution",
+              input: "echo run2",
+              output: "run2\n",
+              exitCode: 0,
+            },
+          },
+        };
+      },
+    });
+    const { res, sent } = await run(
+      scoped(
+        (h, wire) =>
+          Effect.map(getGoat2TurnItem(wire, { threadId: tid("t-1"), itemId: scopedId }), (res) => ({
+            res,
+            sent: h.sent,
+          })),
+        host,
+      ),
+    );
+    expect(sent).toEqual([
+      expect.objectContaining({
+        type: "get_turn_item",
+        threadId: "t-1",
+        itemId: "shared-item",
+        runId: "run-2",
+      }),
+    ]);
+    expect(res.item).toMatchObject({
+      id: scopedId,
+      runId: "run-2",
+      type: "command_execution",
+      output: "run2\n",
+    });
+  });
+});
