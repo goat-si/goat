@@ -102,6 +102,16 @@ pub async fn host_remove_worktree(
     host: &crate::core::Host,
     request: &RemoveRequest,
 ) -> Result<WorktreeRemoval, RemoveRefusal> {
+    host_remove_worktree_with_path(host, request)
+        .await
+        .map(|(_, removal)| removal)
+}
+
+/// Remove and return the exact inventory path selected for the operation.
+pub async fn host_remove_worktree_with_path(
+    host: &crate::core::Host,
+    request: &RemoveRequest,
+) -> Result<(String, WorktreeRemoval), RemoveRefusal> {
     let git = Git::default();
     let target = match (&request.path, &request.thread_id) {
         (Some(path), None) => path.clone(),
@@ -319,13 +329,17 @@ pub async fn host_remove_worktree(
             Err(e) => notes.push(note(format!("Branch {b} was kept: {}", e.detail))),
         }
     }
-    Ok(WorktreeRemoval {
-        removed: true,
-        branch: branch.as_deref().and_then(|b| ProjectText::parse(b).ok()),
-        branch_deleted,
-        notes,
-        recoverable_path: recoverable.and_then(|p| ProjectText::parse(&p.to_string_lossy()).ok()),
-    })
+    Ok((
+        shown,
+        WorktreeRemoval {
+            removed: true,
+            branch: branch.as_deref().and_then(|b| ProjectText::parse(b).ok()),
+            branch_deleted,
+            notes,
+            recoverable_path: recoverable
+                .and_then(|p| ProjectText::parse(&p.to_string_lossy()).ok()),
+        },
+    ))
 }
 
 /// One line of `git` output, or None.

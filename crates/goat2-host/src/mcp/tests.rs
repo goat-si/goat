@@ -12,6 +12,7 @@ struct Fake {
     screen_calls: std::sync::Mutex<Vec<(api::Caller, goat2_contracts::ScreenRunRequest)>>,
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
+    remove_outcome: std::sync::atomic::AtomicUsize,
     merge_source: std::sync::Mutex<Option<ThreadId>>,
     /// queued_run.start calls that reached the host.
     starts: AtomicUsize,
@@ -38,6 +39,38 @@ impl McpHost for Fake {
         _: api::WorktreeInventoryArgs,
     ) -> SurfaceResult {
         self.routes.lock().unwrap().push("worktree.inventory");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_worktree_remove(
+        &self,
+        _: &api::Caller,
+        _: &api::WorktreeRemoveArgs,
+    ) -> Result<(), api::SurfaceError> {
+        if self.deny_workspace_write.load(Ordering::SeqCst) {
+            Err(api::SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "full access required",
+                false,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    async fn worktree_remove(&self, _: &api::Caller, _: api::WorktreeRemoveArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("worktree.remove");
+        match self.remove_outcome.load(Ordering::SeqCst) {
+            1 => return SurfaceResult::err(ErrorCode::FailedPrecondition, "busy", "busy", false),
+            2 => {
+                return SurfaceResult::err(
+                    ErrorCode::UnknownOutcome,
+                    "unknown_outcome",
+                    "unknown",
+                    false,
+                );
+            }
+            _ => {}
+        }
         SurfaceResult::ok(json!({}))
     }
     async fn authorize_worktree_cleanup(
@@ -554,6 +587,35 @@ impl McpHost for Fake {
             json!({"accepted":true,"threadId":a.thread_id,"queuedRunId":a.queued_run_id,"runId":format!("run-{n}")}),
         )
     }
+}
+
+#[tokio::test]
+async fn worktree_remove_refusal_releases_and_unknown_retains_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let invoke = |key: &str| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"worktree.remove", "args":{"clientRequestId":key, "path":"/a"}}),
+        )
+    };
+    host.remove_outcome.store(1, Ordering::SeqCst);
+    assert_eq!(invoke("refusal").await["error"]["reason"], "busy");
+    host.remove_outcome.store(0, Ordering::SeqCst);
+    assert_eq!(invoke("refusal").await["status"], "ok");
+    host.remove_outcome.store(2, Ordering::SeqCst);
+    assert_eq!(
+        invoke("unknown").await["error"]["reason"],
+        "unknown_outcome"
+    );
+    host.remove_outcome.store(0, Ordering::SeqCst);
+    assert_eq!(
+        invoke("unknown").await["error"]["reason"],
+        "outcome_unknown"
+    );
+    assert_eq!(host.routes.lock().unwrap().len(), 3);
 }
 impl Fake {
     /// thread.start as a domain that settles its own key: the first call is refused and
@@ -1111,6 +1173,9 @@ fn registry_examples_decode() {
                 "worktree.inventory" => {
                     serde_json::from_value::<api::WorktreeInventoryArgs>(a).map(|_| ())
                 }
+                "worktree.remove" => {
+                    serde_json::from_value::<api::WorktreeRemoveArgs>(a).map(|_| ())
+                }
                 "worktree.cleanup" => {
                     serde_json::from_value::<api::WorktreeCleanupArgs>(a).map(|_| ())
                 }
@@ -1292,6 +1357,7 @@ fn registry_schema_fields_match_structs() {
             "thread.send" => fields::<api::ThreadSendArgs>(e),
             "worktree.inventory" => fields::<api::WorktreeInventoryArgs>(e),
             "worktree.cleanup" => fields::<api::WorktreeCleanupArgs>(e),
+            "worktree.remove" => fields::<api::WorktreeRemoveArgs>(e),
             "workspace.list" => fields::<api::WorkspaceListArgs>(e),
             "workspace.write" => fields::<api::WorkspaceWriteArgs>(e),
             "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
@@ -1451,6 +1517,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "decision.escalate"
                 | "worktree.inventory"
                 | "worktree.cleanup"
+                | "worktree.remove"
                 | "workspace.list"
                 | "workspace.read"
                 | "workspace.search"
@@ -2587,4 +2654,43 @@ async fn worktree_cleanup_validates_and_replays() {
         host.routes.lock().unwrap().as_slice(),
         &["worktree.cleanup"]
     );
+}
+
+#[tokio::test]
+async fn worktree_remove_validates_authorizes_and_replays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let invoke = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"worktree.remove", "args":args}),
+        )
+    };
+    for bad in [
+        json!({"path":"/a"}),
+        json!({"clientRequestId":"", "path":"/a"}),
+        json!({"clientRequestId":"k"}),
+        json!({"clientRequestId":"k", "path":"/a", "threadId":"t"}),
+        json!({"clientRequestId":"k", "path":"/a", "host":"remote"}),
+        json!({"clientRequestId":"k", "path":"/a", "extra":true}),
+    ] {
+        assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let args = json!({"clientRequestId":"k", "path":"/a"});
+    let first = invoke(args.clone()).await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(invoke(args.clone()).await, first);
+    assert_eq!(
+        invoke(json!({"clientRequestId":"k", "path":"/b"})).await["error"]["reason"],
+        "idempotency_mismatch"
+    );
+    host.deny_workspace_write.store(true, Ordering::SeqCst);
+    let used = invoke(args).await;
+    let unused = invoke(json!({"clientRequestId":"new", "path":"/a"})).await;
+    assert_eq!(used, unused);
+    assert_eq!(used["error"]["reason"], "not_allowed");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["worktree.remove"]);
 }

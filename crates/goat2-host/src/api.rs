@@ -81,6 +81,18 @@ fn default_true() -> bool {
     true
 }
 
+/// Local worktree removal arguments.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeRemoveArgs {
+    pub path: Option<String>,
+    pub thread_id: Option<String>,
+    pub force: Option<bool>,
+    pub delete_branch: Option<bool>,
+    pub delete_unsaved_branch: Option<bool>,
+    pub client_request_id: String,
+}
+
 /// Local cleanup preview arguments.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -923,6 +935,12 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: WorktreeInventoryArgs,
     ) -> SurfaceResult;
+    async fn authorize_worktree_remove(
+        &self,
+        caller: &Caller,
+        args: &WorktreeRemoveArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn worktree_remove(&self, caller: &Caller, args: WorktreeRemoveArgs) -> SurfaceResult;
     async fn authorize_worktree_cleanup(
         &self,
         caller: &Caller,

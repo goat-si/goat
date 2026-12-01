@@ -127,6 +127,106 @@
     "requires": "either",
     "hostRoutable": false,
     "annotations": {
+      "title": "Remove a worktree",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "effect": "destructive",
+    "path": "worktree.remove",
+    "name": "goat_worktree_remove",
+    "summary": "Remove a worktree",
+    "description": "Remove a registered project's git worktree by path or bound threadId. force bypasses unsaved work checks and keeps a restorable snapshot. deleteBranch also requests deletion of its local branch.",
+    "guide": "Pass exactly one of path or bound threadId. A threadId must name a managed worktree. Busy worktrees, main checkouts and project folders are refused. Without force, uncommitted or unpreserved work is refused. A forced removal keeps a restorable snapshot. Branches are kept unless deleteBranch is true. The default branch is always protected; branches with unsaved commits require deleteUnsavedBranch, separately from force. Check branchDeleted and notes. The caller must be in full-access runtime mode.",
+    "capability": "worktree.create",
+    "dryRun": "unsupported",
+    "humanSteps": [],
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "worktree.inventory",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "deleteBranch": {
+          "type": "boolean"
+        },
+        "deleteUnsavedBranch": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "removed": {
+          "type": "boolean"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branchDeleted": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "recoverablePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "removed",
+        "branch",
+        "branchDeleted",
+        "notes",
+        "recoverablePath"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Remove a worktree",
+        "args": {
+          "path": "/example/worktree",
+          "force": false,
+          "deleteBranch": false,
+          "clientRequestId": "example"
+        }
+      }
+    ]
+  },
+  {
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
       "idempotentHint": false,
       "openWorldHint": false
     },

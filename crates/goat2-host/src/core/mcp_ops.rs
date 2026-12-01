@@ -171,6 +171,29 @@ impl Host {
         Ok(guard)
     }
 
+    fn authorize_worktree_remover(&self, caller: &Caller) -> Result<(), Box<SurfaceError>> {
+        let card = self.inner.store.card(&caller.thread_id).ok_or_else(|| {
+            Box::new(SurfaceError::new(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                "calling thread not found",
+                false,
+            ))
+        })?;
+        if !matches!(
+            card.engine.runtime_mode,
+            goat2_contracts::RuntimeMode::FullAccess
+        ) {
+            return Err(Box::new(SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "not_allowed",
+                "Worktree removal requires full-access runtime mode",
+                false,
+            )));
+        }
+        Ok(())
+    }
+
     /// Lend the caller run's slot while it waits on a child (see sched::RunSlot::park).
     fn park_caller(&self, caller: &Caller) -> Option<super::sched::Parked> {
         let rt = self.runtime_of(&caller.thread_id)?;
@@ -869,6 +892,120 @@ impl McpHost for Host {
                 SurfaceResult::ok(json!({"worktrees": entries}))
             }
             Err(error) => inventory_error(error),
+        }
+    }
+    async fn authorize_worktree_remove(
+        &self,
+        caller: &Caller,
+        _: &crate::api::WorktreeRemoveArgs,
+    ) -> Result<(), SurfaceError> {
+        self.authorize_worktree_remover(caller)
+            .map_err(|error| *error)
+    }
+    async fn worktree_remove(
+        &self,
+        caller: &Caller,
+        args: crate::api::WorktreeRemoveArgs,
+    ) -> SurfaceResult {
+        use crate::worktree::remove_host::{
+            RemoveRefusal, RemoveRequest, host_remove_worktree_with_path,
+        };
+        let _guard = match self.fence(caller).await {
+            Ok(g) => g,
+            Err(e) => return *e,
+        };
+        if let Err(e) = self.authorize_worktree_remover(caller) {
+            return (*e).into();
+        }
+        if args
+            .path
+            .as_ref()
+            .is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
+        {
+            return err(
+                ErrorCode::NotFound,
+                "not_a_worktree",
+                "A symlink is not a worktree",
+            );
+        }
+        let mut selected_path = args.path;
+        if let Some(id) = &args.thread_id {
+            let target = self
+                .inner
+                .store
+                .card(&ThreadId::from(id.as_str()))
+                .and_then(|card| card.workspace)
+                .and_then(|workspace| workspace.worktree_path);
+            let Some(target) = target else {
+                return err(
+                    ErrorCode::NotFound,
+                    "not_a_worktree",
+                    "Thread has no worktree",
+                );
+            };
+            let ctx = match crate::worktree::inventory::host_context(self) {
+                Ok(ctx) => ctx,
+                Err(error) => {
+                    return err(
+                        ErrorCode::Unavailable,
+                        "not_available",
+                        format!("{error:?}"),
+                    );
+                }
+            };
+            if !crate::worktree::directory::is_managed_worktree_path(
+                std::path::Path::new(&target),
+                &ctx.managed_roots,
+            ) {
+                return err(
+                    ErrorCode::NotFound,
+                    "not_a_worktree",
+                    "Thread worktree is outside managed worktrees",
+                );
+            }
+            selected_path = Some(target);
+        }
+        let request = RemoveRequest {
+            path: selected_path.map(std::path::PathBuf::from),
+            thread_id: None,
+            force: args.force.unwrap_or(false),
+            delete_branch: args.delete_branch.unwrap_or(false),
+            delete_unsaved_branch: args.delete_unsaved_branch.unwrap_or(false),
+            // P5-W's host receipt is for the UI's keyed command; MCP settles through its own
+            // durable router key (a removal stopped mid-way replays as unknown from that row).
+            pending: None,
+        };
+        match host_remove_worktree_with_path(self, &request).await {
+            Ok((path, result)) => {
+                let mut value = json!(result);
+                value["path"] = json!(path);
+                SurfaceResult::ok(value)
+            }
+            Err(e) => {
+                let (code, reason, message) = match e {
+                    RemoveRefusal::Busy(m) => (ErrorCode::FailedPrecondition, "busy", m),
+                    RemoveRefusal::MainCheckout(m) => {
+                        (ErrorCode::FailedPrecondition, "main_checkout", m)
+                    }
+                    RemoveRefusal::ProjectFolder(m) => {
+                        (ErrorCode::FailedPrecondition, "project_folder", m)
+                    }
+                    RemoveRefusal::UnsavedWork(m) => {
+                        (ErrorCode::FailedPrecondition, "unsaved_work", m)
+                    }
+                    RemoveRefusal::InUse(m) => (ErrorCode::Conflict, "in_use", m),
+                    RemoveRefusal::NotAWorktree(m) => (ErrorCode::NotFound, "not_a_worktree", m),
+                    RemoveRefusal::Unavailable(m) => (ErrorCode::Unavailable, "not_available", m),
+                    RemoveRefusal::DefaultBranch(m) => {
+                        (ErrorCode::FailedPrecondition, "default_branch", m)
+                    }
+                    // Only P5-W's keyed host receipt raises this (a reused receipt key with other
+                    // arguments); the MCP path is unkeyed there, so it is mapped as the UI maps it.
+                    RemoveRefusal::Conflict(m) => (ErrorCode::Conflict, "idempotency_conflict", m),
+                    RemoveRefusal::Unknown(m) => (ErrorCode::UnknownOutcome, "unknown_outcome", m),
+                };
+                err(code, reason, message)
+            }
         }
     }
     async fn authorize_worktree_cleanup(

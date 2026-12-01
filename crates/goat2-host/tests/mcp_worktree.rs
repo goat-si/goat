@@ -3,9 +3,12 @@ use goat2_contracts::{
     ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
 };
 use goat2_host::{
-    api::{Caller, McpHost, SurfaceResult, WorktreeCleanupArgs, WorktreeInventoryArgs},
+    api::{
+        Caller, McpHost, SurfaceResult, WorktreeCleanupArgs, WorktreeInventoryArgs,
+        WorktreeRemoveArgs, WsHost,
+    },
     core::{Host, HostOptions},
-    engine::fake::{FakeEngine, FakeScript},
+    engine::fake::{FakeCall, FakeEngine, FakeScript},
     projects::{ProjectCreate, Projects, ProjectsOptions},
     stall::StallRecorder,
     store::{LaneAStore, ThreadStore},
@@ -53,6 +56,12 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     let dirty = managed.join("dirty");
     // A real checkout path may end in a space; MCP must return it unchanged (review P2).
     let spaced = managed.join("spaced ");
+    let busy = managed.join("busy");
+    let default = managed.join("default");
+    git(
+        &root,
+        &["worktree", "add", "-qb", "busy", busy.to_str().unwrap()],
+    );
     git(
         &root,
         &["worktree", "add", "-qb", "clean", clean.to_str().unwrap()],
@@ -65,6 +74,14 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         &root,
         &["worktree", "add", "-qb", "spaced", spaced.to_str().unwrap()],
     );
+    git(&root, &["checkout", "-qb", "keeper"]);
+    git(
+        &root,
+        &["worktree", "add", "-q", default.to_str().unwrap(), "main"],
+    );
+    std::fs::write(spaced.join("unique"), "unsaved commit").unwrap();
+    git(&spaced, &["add", "unique"]);
+    git(&spaced, &["commit", "-qm", "unique"]);
     std::fs::write(dirty.join("draft"), "draft").unwrap();
     let projects = Projects::open(ProjectsOptions::for_data_dir(&data)).unwrap();
     projects
@@ -96,7 +113,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                 workspace: None,
                 client_request_id: None,
                 request_hash: None,
-                engine,
+                engine: engine.clone(),
                 follow_up_mode: FollowUpMode::Steer,
             },
         )
@@ -131,10 +148,45 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
             ],
         )
         .unwrap();
+    let caller_id = ThreadId::from("live-caller");
+    store
+        .create(
+            &caller_id,
+            ThreadCreated {
+                kind: ThreadKind::Bot,
+                title: "caller".into(),
+                project_id: Some(ProjectId::new("project")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    let caller_workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":busy, "branch":"busy", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    store
+        .append(
+            &caller_id,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                workspace: Some(Some(caller_workspace)),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
     let host = Host::open(
         HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
         Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
+        Arc::new(fake.clone()),
         StallRecorder::open(&data).unwrap(),
     )
     .unwrap();
@@ -198,4 +250,117 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
                 && e["reason"].as_str().unwrap().contains("uncommitted"))
     );
     assert!(clean.exists() && dirty.exists());
+    host.start(&[]).await.unwrap();
+    host.command(serde_json::from_value(json!({"type":"send_input", "reqId":"r", "clientRequestId":"live", "threadId":caller_id, "text":"go", "mode":"followup"})).unwrap()).await.unwrap();
+    let live = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let token = fake.calls().into_iter().find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == caller_id => Some(mcp_token),
+                _ => None,
+            });
+            if let Some(grant) = token.as_deref().and_then(|t| host.grant(t))
+                && let Ok(caller) = host.caller(&grant).await
+            {
+                break caller;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let input = |path: &Path, force| WorktreeRemoveArgs {
+        path: Some(path.display().to_string()),
+        thread_id: None,
+        force: Some(force),
+        delete_branch: None,
+        delete_unsaved_branch: None,
+        client_request_id: "remove".into(),
+    };
+    let reason = |r: SurfaceResult| serde_json::to_value(r).unwrap()["error"]["reason"].clone();
+    let ended = Caller {
+        run_id: RunId::from("ended"),
+        ..live.clone()
+    };
+    assert_eq!(
+        reason(host.worktree_remove(&ended, input(&clean, false)).await),
+        "no_active_run"
+    );
+    assert!(clean.exists());
+    assert_eq!(
+        reason(host.worktree_remove(&live, input(&root, false)).await),
+        "main_checkout"
+    );
+    assert_eq!(
+        reason(host.worktree_remove(&live, input(&busy, false)).await),
+        "busy"
+    );
+    assert_eq!(
+        reason(host.worktree_remove(&live, input(&dirty, false)).await),
+        "unsaved_work"
+    );
+    assert!(dirty.join("draft").exists());
+    let delete = |path: &Path| WorktreeRemoveArgs {
+        delete_branch: Some(true),
+        force: Some(true),
+        ..input(path, true)
+    };
+    assert_eq!(
+        reason(host.worktree_remove(&live, delete(&default)).await),
+        "default_branch"
+    );
+    assert_eq!(
+        reason(host.worktree_remove(&live, delete(&spaced)).await),
+        "unsaved_work"
+    );
+    assert!(default.exists() && spaced.exists());
+    let removed = value(
+        host.worktree_remove(
+            &live,
+            WorktreeRemoveArgs {
+                path: None,
+                thread_id: Some("finished".into()),
+                delete_branch: Some(true),
+                ..input(&clean, false)
+            },
+        )
+        .await,
+    );
+    assert_eq!(removed["removed"], true);
+    assert_eq!(removed["branchDeleted"], true);
+    assert!(
+        !Command::new("git")
+            .current_dir(&root)
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/clean"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(removed["path"], clean.to_str().unwrap());
+    assert!(!clean.exists());
+    let inventory = value(
+        host.worktree_inventory(
+            &live,
+            WorktreeInventoryArgs {
+                repo: Some(root.display().to_string()),
+            },
+        )
+        .await,
+    );
+    assert!(
+        !inventory["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == clean.to_str().unwrap())
+    );
+    assert_eq!(
+        value(host.worktree_remove(&live, input(&dirty, true)).await)["removed"],
+        true
+    );
+    assert!(!dirty.exists());
+    host.shutdown().await;
 }

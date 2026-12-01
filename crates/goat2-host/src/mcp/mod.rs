@@ -538,6 +538,10 @@ async fn dispatch(
             host.worktree_inventory(caller, decode!(args, e, api::WorktreeInventoryArgs))
                 .await
         }
+        "worktree.remove" => {
+            host.worktree_remove(caller, decode!(args, e, api::WorktreeRemoveArgs))
+                .await
+        }
         "worktree.cleanup" => {
             host.worktree_cleanup(caller, decode!(args, e, api::WorktreeCleanupArgs))
                 .await
@@ -786,6 +790,9 @@ impl Service {
             "worktree.inventory" => {
                 serde_json::from_value::<api::WorktreeInventoryArgs>(args.clone()).map(|_| ())
             }
+            "worktree.remove" => {
+                serde_json::from_value::<api::WorktreeRemoveArgs>(args.clone()).map(|_| ())
+            }
             "worktree.cleanup" => {
                 serde_json::from_value::<api::WorktreeCleanupArgs>(args.clone()).map(|_| ())
             }
@@ -975,6 +982,23 @@ impl Service {
                 return invalid(e, "invalid fork or merge arguments".into());
             }
         }
+        if path == "worktree.remove" {
+            let decoded: api::WorktreeRemoveArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if decoded.client_request_id.trim().is_empty()
+                || decoded.path.is_some() == decoded.thread_id.is_some()
+                || decoded
+                    .path
+                    .as_ref()
+                    .is_some_and(|v| v.trim().is_empty() || !std::path::Path::new(v).is_absolute())
+                || decoded
+                    .thread_id
+                    .as_ref()
+                    .is_some_and(|v| v.trim().is_empty())
+            {
+                return invalid(e, "provide a key and exactly one target".into());
+            }
+        }
         if path == "worktree.cleanup" {
             let decoded: api::WorktreeCleanupArgs =
                 serde_json::from_value(args.clone()).expect("decoded");
@@ -1151,6 +1175,12 @@ impl Service {
                 return error.into();
             }
         }
+        if path == "worktree.remove" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self.host.authorize_worktree_remove(&caller, &decoded).await {
+                return error.into();
+            }
+        }
         if path == "project.create" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_project_create(&caller, &decoded).await {
@@ -1311,7 +1341,13 @@ impl Service {
                         }
                     }
                 } else {
-                    settlement(&result)
+                    if path == "worktree.remove"
+                        && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found"))
+                    {
+                        Settle::Release
+                    } else {
+                        settlement(&result)
+                    }
                 };
                 let release = settle == Settle::Release;
                 // A domain that settles its own key does so in its own transaction with its
