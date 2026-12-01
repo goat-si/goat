@@ -696,6 +696,14 @@
       "properties": {
         "includeFinished": {
           "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string"
         }
       },
       "required": [],
@@ -707,7 +715,7 @@
         "args": {}
       }
     ],
-    "guide": "Use includeFinished to include finished child threads.",
+    "guide": "Use includeFinished to include finished child threads. Pass limit (default 20, max 100) and nextCursor from a truncated response to paginate.",
     "annotations": {
       "title": "List GOAT threads",
       "idempotentHint": true,
@@ -1484,6 +1492,14 @@
             "expired",
             "withdrawn"
           ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -1496,7 +1512,7 @@
         }
       }
     ],
-    "guide": "Listing does not answer an item. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it. When the answer has unreadable, it names threads whose decisions could not be read (a damaged log): their items are missing, so the list is not complete.",
+    "guide": "Listing does not answer an item. Pass limit (default 20, max 100) and nextCursor from a truncated response to paginate. A worker's question is also in the person's inbox; answer it here only when the person's earlier instructions already settle it. When the answer has unreadable, it names threads whose decisions could not be read (a damaged log): their items are missing, so the list is not complete.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false

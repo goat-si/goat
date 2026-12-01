@@ -522,6 +522,9 @@ pub struct McpGrant {
     pub host_generation: u64,
     /// Bound when this process starts; only drivers with trustworthy approval identity may run cells.
     pub screen_capable: bool,
+    /// Provider driver slug when known (e.g. `"antigravity"`, `"acpRegistry"`, `"codex"`),
+    /// used to apply tighter outbound MCP payload caps for ACP/Antigravity callers.
+    pub driver_kind: Option<String>,
 }
 
 /// The caller of an MCP tool: the run active in the token's thread at call time.
@@ -597,6 +600,10 @@ pub struct ThreadReadArgs {
 pub struct ThreadListArgs {
     #[serde(default)]
     pub include_finished: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// `thread.wait`.

@@ -2536,6 +2536,17 @@ impl Host {
         process_generation: u64,
         screen_capable: bool,
     ) -> String {
+        let driver_kind = self.inner.store.card(id).and_then(|card| {
+            let instance_id = card.engine.provider_instance_id.as_str();
+            self.inner
+                .providers
+                .instance(instance_id)
+                .map(|inst| inst.driver)
+                .or_else(|| {
+                    matches!(instance_id, "antigravity" | "acpRegistry" | "grok" | "fx")
+                        .then(|| instance_id.to_owned())
+                })
+        });
         let token = crate::util::new_token();
         let mut tokens = self.inner.tokens.lock().expect("tokens");
         tokens.retain(|_, g| &g.thread_id != id);
@@ -2546,6 +2557,7 @@ impl Host {
                 process_generation,
                 host_generation: self.inner.opts.host_generation,
                 screen_capable,
+                driver_kind,
             },
         );
         token

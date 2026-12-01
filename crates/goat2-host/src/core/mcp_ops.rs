@@ -3100,7 +3100,10 @@ impl McpHost for Host {
         let id = card.id.clone();
         let page = tokio::task::spawn_blocking(move || store.read_page(&id, before, limit)).await;
         match page {
-            Ok(Ok((lines, has_more))) => {
+            Ok(Ok((lines, store_has_more))) => {
+                let (lines, trimmed_by_bytes) =
+                    cap_thread_read_lines(lines, THREAD_READ_PAGE_MAX_BYTES);
+                let has_more = store_has_more || trimmed_by_bytes;
                 let next_before = lines.first().map(|l| l.seq);
                 SurfaceResult::ok(json!({
                     "card": card_json(&self.with_fence(card)),
@@ -3116,18 +3119,42 @@ impl McpHost for Host {
 
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult {
         let include_finished = args.include_finished.unwrap_or(true);
-        let children: Vec<_> = self
+        let limit = args
+            .limit
+            .unwrap_or(THREAD_LIST_DEFAULT_LIMIT)
+            .clamp(1, THREAD_LIST_MAX_LIMIT) as usize;
+        let after = match args.cursor.as_deref() {
+            Some(raw) => match serde_json::from_str::<ThreadListCursor>(raw) {
+                Ok(cursor) if !cursor.id.is_empty() => Some(cursor),
+                _ => {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "Invalid cursor",
+                    );
+                }
+            },
+            None => None,
+        };
+        let matching: Vec<_> = self
             .inner
             .store
             .cards()
             .into_iter()
             .filter(|c| c.parent.as_ref().map(|p| &p.thread_id) == Some(&caller.thread_id))
             .filter(|c| include_finished || self.runtime_of(&c.id).is_some_and(|rt| rt.busy))
+            .collect();
+        let (page, truncated, next_cursor) = paginate_thread_cards(matching, limit, after.as_ref());
+        let children: Vec<_> = page
+            .into_iter()
             .map(|c| card_json(&self.with_fence(c)))
             .collect();
-        SurfaceResult::ok(
-            json!({ "children": children, "running": self.busy_children(&caller.thread_id) }),
-        )
+        SurfaceResult::ok(json!({
+            "children": children,
+            "running": self.busy_children(&caller.thread_id),
+            "truncated": truncated,
+            "nextCursor": next_cursor,
+        }))
     }
 
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
@@ -6246,4 +6273,232 @@ fn override_options(
         }
     }
     Some(out)
+}
+
+const THREAD_LIST_DEFAULT_LIMIT: u32 = 20;
+const THREAD_LIST_MAX_LIMIT: u32 = 100;
+/// Per-page serialized JSON budget for `thread.read` lines so one page of large messages
+/// paginates cleanly instead of hitting the outbound MCP byte cap.
+const THREAD_READ_PAGE_MAX_BYTES: usize = 24 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThreadListCursor {
+    updated_at: String,
+    id: String,
+}
+
+fn thread_card_order(
+    updated_at: &str,
+    id: &str,
+    other_updated_at: &str,
+    other_id: &str,
+) -> std::cmp::Ordering {
+    other_updated_at
+        .cmp(updated_at)
+        .then_with(|| id.cmp(other_id))
+}
+
+fn paginate_thread_cards(
+    mut cards: Vec<ThreadCard>,
+    limit: usize,
+    after: Option<&ThreadListCursor>,
+) -> (Vec<ThreadCard>, bool, Option<String>) {
+    cards.sort_by(|a, b| {
+        thread_card_order(&a.updated_at, a.id.as_str(), &b.updated_at, b.id.as_str())
+    });
+    if let Some(cursor) = after {
+        cards.retain(|card| {
+            thread_card_order(
+                &cursor.updated_at,
+                &cursor.id,
+                &card.updated_at,
+                card.id.as_str(),
+            ) == std::cmp::Ordering::Less
+        });
+    }
+    let truncated = cards.len() > limit;
+    cards.truncate(limit);
+    let next_cursor = truncated
+        .then(|| {
+            cards.last().map(|card| {
+                serde_json::to_string(&ThreadListCursor {
+                    updated_at: card.updated_at.clone(),
+                    id: card.id.as_str().to_owned(),
+                })
+                .expect("thread list cursor serialization")
+            })
+        })
+        .flatten();
+    (cards, truncated, next_cursor)
+}
+
+/// Trim oldest lines from the front of an ascending `thread.read` page so the kept tail stays
+/// within `max_bytes` while always preserving at least the newest 1 line for forward progress.
+/// Returns `(kept_lines, trimmed_any)`.
+fn cap_thread_read_lines(
+    mut lines: Vec<goat2_contracts::LogLine>,
+    max_bytes: usize,
+) -> (Vec<goat2_contracts::LogLine>, bool) {
+    if lines.len() <= 1 {
+        return (lines, false);
+    }
+    let mut total_bytes = 0usize;
+    let mut keep_count = 0usize;
+    for line in lines.iter().rev() {
+        let size = serde_json::to_vec(line).map(|v| v.len()).unwrap_or(0) + 1;
+        if keep_count > 0 && total_bytes.saturating_add(size) > max_bytes {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(size);
+        keep_count += 1;
+    }
+    if keep_count >= lines.len() {
+        return (lines, false);
+    }
+    let drop_count = lines.len() - keep_count;
+    lines.drain(..drop_count);
+    (lines, true)
+}
+
+#[cfg(test)]
+mod paging_tests {
+    use super::*;
+    use goat2_contracts::{
+        ChildCounts, EngineConfig, Epoch, FollowUpMode, LogLine, ModelSelection,
+        ProviderInstanceId, RuntimeMode, ThreadKind, ThreadStatus,
+    };
+
+    fn card(id: &str, updated_at: &str) -> ThreadCard {
+        ThreadCard {
+            id: ThreadId::from(id),
+            kind: ThreadKind::Worker,
+            title: format!("worker {id}"),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId::from("codex"),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId::from("codex"),
+                    model: "m".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::Auto,
+                cwd: "/tmp".into(),
+            },
+            engine_ref: None,
+            status: ThreadStatus::Idle,
+            needs_you: None,
+            active_run_id: None,
+            active_run_started_at: None,
+            created_at: None,
+            latest_user_message_at: None,
+            latest_answer_excerpt: String::new(),
+            children: ChildCounts::default(),
+            follow_up_mode: FollowUpMode::Steer,
+            archived_at: None,
+            pinned_at: None,
+            pin_order_key: None,
+            workspace: None,
+            snoozed_until: None,
+            snoozed_at: None,
+            settled_at: None,
+            unsettled_at: None,
+            settled_override: None,
+            auto_settle_disabled_at: None,
+            forked_from: None,
+            title_source: None,
+            needs_you_at: None,
+            last_activity_at: None,
+            latest_run_completed_at: None,
+            latest_run_outcome: None,
+            last_snooze_wake_at: None,
+            updated_at: updated_at.into(),
+            epoch: Epoch::new("ep-1"),
+            applied_seq: 1,
+            card_seq: 1,
+            open_asks: 0,
+            unread: false,
+            context_usage: None,
+            open_resends: None,
+            title_regeneration: None,
+            last_title_regeneration: None,
+            machine: None,
+            fenced: None,
+            handoff_pending: None,
+        }
+    }
+
+    #[test]
+    fn thread_list_pagination_is_deterministic_with_timestamp_ties_and_exhausts_cleanly() {
+        let cards = vec![
+            card("thr-c", "2026-12-01T10:00:00Z"),
+            card("thr-a", "2026-12-01T12:00:00Z"),
+            card("thr-b", "2026-12-01T12:00:00Z"),
+            card("thr-d", "2026-12-01T11:00:00Z"),
+            card("thr-e", "2026-12-01T09:00:00Z"),
+        ];
+        let mut seen = Vec::new();
+        let mut cursor: Option<ThreadListCursor> = None;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            let (page, truncated, next_cursor) =
+                paginate_thread_cards(cards.clone(), 2, cursor.as_ref());
+            seen.extend(page.into_iter().map(|c| c.id.as_str().to_owned()));
+            if !truncated {
+                assert!(next_cursor.is_none());
+                break;
+            }
+            let raw = next_cursor.expect("truncated page must return nextCursor");
+            cursor = Some(serde_json::from_str(&raw).unwrap());
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(seen, vec!["thr-a", "thr-b", "thr-d", "thr-c", "thr-e"]);
+    }
+
+    #[test]
+    fn thread_read_page_byte_cap_trims_front_preserving_seamless_before_paging() {
+        let make_line = |seq: u64, payload_len: usize| LogLine {
+            v: 1,
+            seq,
+            at: "2026-12-01T12:00:00Z".into(),
+            event: LogEvent::UserNotified(UserNotified {
+                run_id: None,
+                kind: goat2_contracts::NotifyKind::Ack,
+                text: "x".repeat(payload_len),
+                source: None,
+            }),
+        };
+        let all: Vec<LogLine> = (1..=6).map(|seq| make_line(seq, 8000)).collect();
+        // Walk backwards with `before`, just like thread.read callers do.
+        let mut collected_seqs = Vec::new();
+        let mut before = u64::MAX;
+        loop {
+            let window: Vec<LogLine> = all.iter().filter(|l| l.seq < before).cloned().collect();
+            if window.is_empty() {
+                break;
+            }
+            let (kept, trimmed) = cap_thread_read_lines(window, THREAD_READ_PAGE_MAX_BYTES);
+            assert!(!kept.is_empty());
+            for l in kept.iter().rev() {
+                collected_seqs.push(l.seq);
+            }
+            if !trimmed {
+                break;
+            }
+            before = kept.first().unwrap().seq;
+        }
+        collected_seqs.reverse();
+        assert_eq!(collected_seqs, vec![1, 2, 3, 4, 5, 6]);
+
+        // Even a single line exceeding the budget is still returned so paging advances.
+        let huge = vec![make_line(1, 40_000), make_line(2, 40_000)];
+        let (kept, trimmed) = cap_thread_read_lines(huge, THREAD_READ_PAGE_MAX_BYTES);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].seq, 2);
+        assert!(trimmed);
+    }
 }

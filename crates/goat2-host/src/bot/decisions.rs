@@ -30,6 +30,59 @@ pub struct DecisionListArgs {
     /// Only `open` items are kept by GOAT 2; answered ones are in the asking thread's log.
     #[serde(default)]
     pub status: Option<DecisionStatus>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+const DECISION_LIST_DEFAULT_LIMIT: u32 = 20;
+const DECISION_LIST_MAX_LIMIT: u32 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DecisionListCursor {
+    created_at: String,
+    id: String,
+}
+
+fn decision_order_key(
+    created_at: &str,
+    id: &str,
+    other_created_at: &str,
+    other_id: &str,
+) -> std::cmp::Ordering {
+    other_created_at
+        .cmp(created_at)
+        .then_with(|| id.cmp(other_id))
+}
+
+fn paginate_decisions(
+    mut items: Vec<DecisionItem>,
+    limit: usize,
+    after: Option<&DecisionListCursor>,
+) -> (Vec<DecisionItem>, bool, Option<String>) {
+    items.sort_by(|a, b| decision_order_key(&a.created_at, &a.id, &b.created_at, &b.id));
+    if let Some(cursor) = after {
+        items.retain(|item| {
+            decision_order_key(&cursor.created_at, &cursor.id, &item.created_at, &item.id)
+                == std::cmp::Ordering::Less
+        });
+    }
+    let truncated = items.len() > limit;
+    items.truncate(limit);
+    let next_cursor = truncated
+        .then(|| {
+            items.last().map(|item| {
+                serde_json::to_string(&DecisionListCursor {
+                    created_at: item.created_at.clone(),
+                    id: item.id.clone(),
+                })
+                .expect("decision cursor serialization")
+            })
+        })
+        .flatten();
+    (items, truncated, next_cursor)
 }
 
 /// `decision.read`.
@@ -478,6 +531,23 @@ pub fn watch(host: &Host) -> tokio::sync::watch::Receiver<u64> {
 }
 
 pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -> SurfaceResult {
+    let page_limit = args
+        .limit
+        .unwrap_or(DECISION_LIST_DEFAULT_LIMIT)
+        .clamp(1, DECISION_LIST_MAX_LIMIT) as usize;
+    let after = match args.cursor.as_deref() {
+        Some(raw) => match serde_json::from_str::<DecisionListCursor>(raw) {
+            Ok(cursor) if !cursor.id.is_empty() => Some(cursor),
+            _ => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "Invalid cursor",
+                );
+            }
+        },
+        None => None,
+    };
     if let Some(status) = args.status.filter(|s| *s != DecisionStatus::Open) {
         let host2 = host.clone();
         let me = caller.thread_id.clone();
@@ -495,7 +565,7 @@ pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -
             Ok(out)
         })
         .await;
-        return listed(items);
+        return listed(items, page_limit, after.as_ref());
     }
     let host2 = host.clone();
     let me = caller.thread_id.clone();
@@ -512,21 +582,31 @@ pub(crate) async fn list(host: &Host, caller: &Caller, args: DecisionListArgs) -
         Ok(out)
     })
     .await;
-    listed(items)
+    listed(items, page_limit, after.as_ref())
 }
 
 /// A list answer (damaged threads named in `unreadable`, their items missing), or a read that
 /// failed this time as a retryable error (never an empty or silently partial list).
-fn listed(items: Result<Result<InboxRead, InboxError>, tokio::task::JoinError>) -> SurfaceResult {
+fn listed(
+    items: Result<Result<InboxRead, InboxError>, tokio::task::JoinError>,
+    limit: usize,
+    after: Option<&DecisionListCursor>,
+) -> SurfaceResult {
     match items {
         Ok(Ok(read)) => {
-            let items: Vec<DecisionItem> = read.items.into_iter().map(wire).collect();
+            let (page, truncated, next_cursor) = paginate_decisions(read.items, limit, after);
+            let items: Vec<DecisionItem> = page.into_iter().map(wire).collect();
             if read.unreadable.is_empty() {
-                SurfaceResult::ok(json!({ "items": items, "truncated": false }))
+                SurfaceResult::ok(json!({
+                    "items": items,
+                    "truncated": truncated,
+                    "nextCursor": next_cursor,
+                }))
             } else {
                 SurfaceResult::ok(json!({
                     "items": items,
-                    "truncated": false,
+                    "truncated": truncated,
+                    "nextCursor": next_cursor,
                     "unreadable": read.unreadable,
                 }))
             }
@@ -791,6 +871,77 @@ mod tests {
         assert_eq!(
             text_of(request_item(&lines, &opened("req-1", Some("run-1"), "y"))),
             None
+        );
+    }
+
+    fn decision_item(id: &str, created_at: &str) -> DecisionItem {
+        DecisionItem {
+            machine: None,
+            kind: Some(RequestKind::Decision),
+            bot_id: None,
+            counted: true,
+            dock: None,
+            id: id.into(),
+            source: DecisionSource::Decision,
+            from: DecisionFrom {
+                thread_id: Some("thr-1".into()),
+                thread_title: Some("t".into()),
+                parent_thread_id: None,
+                parent_thread_title: None,
+            },
+            title: format!("title {id}"),
+            context: String::new(),
+            options: Vec::new(),
+            recommended: None,
+            expires_at: None,
+            status: DecisionStatus::Open,
+            answer: None,
+            answered_by: None,
+            answered_by_label: None,
+            created_at: created_at.into(),
+            updated_at: created_at.into(),
+            human_required: false,
+            routed_to: None,
+            escalation: None,
+            pending: None,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn decision_list_pagination_is_deterministic_and_sets_truncated_accurately() {
+        let items = vec![
+            decision_item("decision:t:c", "2026-12-01T10:00:00Z"),
+            decision_item("decision:t:b", "2026-12-01T12:00:00Z"),
+            decision_item("decision:t:a", "2026-12-01T12:00:00Z"),
+            decision_item("decision:t:d", "2026-12-01T11:00:00Z"),
+            decision_item("decision:t:e", "2026-12-01T09:00:00Z"),
+        ];
+        let mut seen = Vec::new();
+        let mut cursor: Option<DecisionListCursor> = None;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            let (page, truncated, next_cursor) =
+                paginate_decisions(items.clone(), 2, cursor.as_ref());
+            seen.extend(page.into_iter().map(|i| i.id));
+            if !truncated {
+                assert!(next_cursor.is_none());
+                break;
+            }
+            let raw = next_cursor.expect("truncated page must return nextCursor");
+            cursor = Some(serde_json::from_str(&raw).unwrap());
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(
+            seen,
+            vec![
+                "decision:t:a",
+                "decision:t:b",
+                "decision:t:d",
+                "decision:t:c",
+                "decision:t:e",
+            ]
         );
     }
 }

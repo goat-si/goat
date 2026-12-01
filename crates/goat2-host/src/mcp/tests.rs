@@ -253,11 +253,12 @@ impl McpHost for Fake {
     fn grant(&self, token: &str) -> Option<McpGrant> {
         match token {
             "good" | "untrusted" | "inactive" | "stale-host" | "stale-process" | "parent"
-            | "worker" => Some(McpGrant {
+            | "worker" | "antigravity" => Some(McpGrant {
                 thread_id: ThreadId::from(token),
                 process_generation: 1,
                 host_generation: 1,
                 screen_capable: token != "untrusted",
+                driver_kind: (token == "antigravity").then(|| "antigravity".to_owned()),
             }),
             _ => None,
         }
@@ -766,11 +767,16 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     )
     .await;
     let result = &r["result"];
-    let value = result["structuredContent"].clone();
-    assert_eq!(
-        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
-        value
-    );
+    let text = result["content"][0]["text"].as_str().unwrap();
+    let value: Value = serde_json::from_str(text).unwrap();
+    if text.len() <= super::STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES {
+        assert_eq!(result["structuredContent"], value);
+    } else {
+        assert!(
+            result.get("structuredContent").is_none(),
+            "large payload should not be duplicated into structuredContent"
+        );
+    }
     assert_eq!(result["isError"], value["status"] == "error");
     value
 }
@@ -2971,4 +2977,134 @@ async fn attachment_calls_check_keys_and_targets_before_the_host() {
         host.routes.lock().unwrap().as_slice(),
         &["thread.send_attachments"]
     );
+}
+
+#[test]
+fn tool_result_keeps_small_payload_untouched_and_avoids_duplicating_medium_payload() {
+    let small = SurfaceResult::ok(json!({"hello": "world", "count": 3}));
+    let small_out = tool_result(small).unwrap();
+    let small_structured = small_out.structured_content.as_ref().unwrap();
+    let small_content = serde_json::to_value(&small_out.content).unwrap();
+    let small_text = small_content[0]["text"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(small_text).unwrap(),
+        *small_structured
+    );
+    assert_eq!(small_out.is_error, Some(false));
+
+    // Medium payload (12 KiB): under default 32 KiB cap, over duplicate threshold.
+    // Full JSON stays in content[0].text (so every MCP client reads the real data), while
+    // structuredContent is omitted to eliminate double-payload serialization.
+    let medium_body = "m".repeat(12 * 1024);
+    let medium = SurfaceResult::ok(json!({"body": medium_body}));
+    let medium_out = tool_result(medium).unwrap();
+    assert!(
+        medium_out.structured_content.is_none(),
+        "medium payload should not duplicate into structuredContent"
+    );
+    let medium_content = serde_json::to_value(&medium_out.content).unwrap();
+    let medium_text = medium_content[0]["text"].as_str().unwrap();
+    let parsed_medium: Value = serde_json::from_str(medium_text).unwrap();
+    assert_eq!(parsed_medium["status"], "ok");
+    assert_eq!(
+        parsed_medium["value"]["body"].as_str().unwrap().len(),
+        12 * 1024
+    );
+    // Total serialized CallToolResult is roughly 1x payload, not 2x.
+    let total_wire = serde_json::to_string(&medium_out).unwrap().len();
+    assert!(
+        total_wire < 14 * 1024,
+        "wire size should not double payload: {total_wire}"
+    );
+}
+
+#[test]
+fn tool_result_truncates_oversized_payload_cleanly_with_utf8_safety_and_preserves_errors() {
+    // Multi-byte UTF-8 (4-byte emoji + 3-byte CJK + JSON-escaped quotes) spanning boundary.
+    let multibyte = "🚀漢字\"quoted\"\\".repeat(4000);
+    let big = SurfaceResult::ok(json!({"text": multibyte}));
+    let default_out =
+        super::tool_result_with_cap(big.clone(), super::DEFAULT_MCP_RESULT_MAX_BYTES).unwrap();
+    let default_content = serde_json::to_value(&default_out.content).unwrap();
+    let default_text = default_content[0]["text"].as_str().unwrap();
+    let parsed_default: Value = serde_json::from_str(default_text).unwrap();
+    assert_eq!(parsed_default["status"], "ok");
+    assert_eq!(parsed_default["truncated"], true);
+    assert!(
+        parsed_default["originalBytes"].as_u64().unwrap()
+            > super::DEFAULT_MCP_RESULT_MAX_BYTES as u64
+    );
+    assert_eq!(
+        parsed_default["maxBytes"].as_u64().unwrap(),
+        super::DEFAULT_MCP_RESULT_MAX_BYTES as u64
+    );
+    assert!(parsed_default["preview"].is_string());
+    assert!(parsed_default["hint"].is_string());
+    assert!(
+        default_text.len() <= super::DEFAULT_MCP_RESULT_MAX_BYTES,
+        "truncated envelope must fit within cap"
+    );
+    assert_eq!(default_out.is_error, Some(false));
+
+    // Tighter ACP/Antigravity cap (8 KiB) triggers earlier than default 32 KiB.
+    let medium_for_default = SurfaceResult::ok(json!({"data": "a".repeat(12 * 1024)}));
+    let acp_out =
+        super::tool_result_with_cap(medium_for_default, super::ACP_MCP_RESULT_MAX_BYTES).unwrap();
+    let acp_content = serde_json::to_value(&acp_out.content).unwrap();
+    let acp_text = acp_content[0]["text"].as_str().unwrap();
+    let acp_parsed: Value = serde_json::from_str(acp_text).unwrap();
+    assert_eq!(acp_parsed["truncated"], true);
+    assert_eq!(
+        acp_parsed["maxBytes"].as_u64().unwrap(),
+        super::ACP_MCP_RESULT_MAX_BYTES as u64
+    );
+    assert!(acp_text.len() <= super::ACP_MCP_RESULT_MAX_BYTES);
+
+    // Oversized error preserves isError, status, code, reason, retryable.
+    let huge_err = SurfaceResult::err(
+        ErrorCode::InvalidRequest,
+        "too_big_detail",
+        "🔥".repeat(12 * 1024),
+        true,
+    );
+    let err_out = super::tool_result_with_cap(huge_err, super::ACP_MCP_RESULT_MAX_BYTES).unwrap();
+    assert_eq!(err_out.is_error, Some(true));
+    let err_content = serde_json::to_value(&err_out.content).unwrap();
+    let err_text = err_content[0]["text"].as_str().unwrap();
+    let err_val: Value = serde_json::from_str(err_text).unwrap();
+    assert_eq!(err_val["status"], "error");
+    assert_eq!(err_val["truncated"], true);
+    assert_eq!(err_val["error"]["reason"], "too_big_detail");
+    assert_eq!(err_val["error"]["retryable"], true);
+    assert!(err_text.len() <= super::ACP_MCP_RESULT_MAX_BYTES);
+}
+
+#[tokio::test]
+async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
+    let (url, _host) = serve().await;
+    // project.create full schema is ~10.6 KiB: fits under default 32 KiB, truncated under 8 KiB ACP cap.
+    let default_res = call(
+        &url,
+        "good",
+        "goat_describe",
+        json!({"path": "project.create", "detail": "full"}),
+    )
+    .await;
+    assert_eq!(default_res["status"], "ok");
+    assert!(default_res.get("truncated").is_none());
+
+    let agy_res = call(
+        &url,
+        "antigravity",
+        "goat_describe",
+        json!({"path": "project.create", "detail": "full"}),
+    )
+    .await;
+    assert_eq!(agy_res["status"], "ok");
+    assert_eq!(agy_res["truncated"], true);
+    assert_eq!(
+        agy_res["maxBytes"].as_u64().unwrap(),
+        super::ACP_MCP_RESULT_MAX_BYTES as u64
+    );
+    assert!(agy_res["originalBytes"].as_u64().unwrap() > super::ACP_MCP_RESULT_MAX_BYTES as u64);
 }

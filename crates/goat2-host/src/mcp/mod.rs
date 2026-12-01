@@ -1798,6 +1798,7 @@ impl ServerHandler for Service {
             .and_then(|p| p.extensions.get::<McpGrant>())
             .cloned()
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
+        let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
         let args = Value::Object(req.arguments.unwrap_or_default());
         let result = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
             Some("screen.run") => self.call(grant, "screen.run", args).await,
@@ -1839,22 +1840,139 @@ impl ServerHandler for Service {
             Some(path) => self.call(grant, path, args).await,
             None => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
-        Ok(tool_result(result)?.into())
+        Ok(tool_result_with_cap(result, max_bytes)?.into())
     }
 }
 
-/// The MCP tool result for a surface result: its JSON as text and structured content, plus
-/// one image block per screenshot a screen cell returned. Screenshots travel outside the JSON
-/// (never serialized) and are base64-encoded only here, at the edge.
-fn tool_result(mut result: SurfaceResult) -> Result<CallToolResult, ErrorData> {
+/// Default outbound byte cap for serialized MCP tool JSON payloads.
+const DEFAULT_MCP_RESULT_MAX_BYTES: usize = 32 * 1024;
+/// Tighter outbound byte cap for Antigravity and ACP callers to protect their tool context.
+const ACP_MCP_RESULT_MAX_BYTES: usize = 8 * 1024;
+/// Small responses up to this byte size keep both `content[0].text` and `structuredContent` so
+/// existing MCP callers and tests stay untouched. Larger responses carry the complete capped JSON
+/// in `content[0].text` (read by every MCP 2025-03-26 / 2025-06-18 client, including Pi, Claude,
+/// Antigravity, Codex, and `goat2-contracts::tool_output`) and omit `structuredContent` so
+/// serialized bytes are not doubled.
+const STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES: usize = 2 * 1024;
+/// Maximum raw byte slice included in a truncated envelope's `preview` field.
+const TRUNCATED_PREVIEW_MAX_BYTES: usize = 1024;
+const TRUNCATED_HINT: &str =
+    "Response exceeded outbound MCP byte cap; narrow the query or paginate with limit/cursor.";
+
+fn mcp_result_max_bytes(driver_kind: Option<&str>) -> usize {
+    match driver_kind {
+        Some("antigravity" | "acpRegistry" | "grok" | "fx") => ACP_MCP_RESULT_MAX_BYTES,
+        _ => DEFAULT_MCP_RESULT_MAX_BYTES,
+    }
+}
+
+fn utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn build_truncated_envelope(
+    value: &Value,
+    original_bytes: usize,
+    max_bytes: usize,
+    preview: &str,
+) -> Value {
+    let status = value.get("status").and_then(Value::as_str).unwrap_or("ok");
+    let mut out = json!({
+        "status": status,
+        "truncated": true,
+        "originalBytes": original_bytes,
+        "maxBytes": max_bytes,
+        "preview": preview,
+        "hint": TRUNCATED_HINT,
+    });
+    if status == "error"
+        && let Some(err_obj) = value.get("error").and_then(Value::as_object)
+    {
+        let mut preserved = serde_json::Map::new();
+        for key in ["code", "reason", "retryable"] {
+            if let Some(v) = err_obj.get(key) {
+                preserved.insert(key.to_owned(), v.clone());
+            }
+        }
+        if let Some(msg) = err_obj.get("message").and_then(Value::as_str) {
+            preserved.insert(
+                "message".to_owned(),
+                Value::String(utf8_prefix(msg, 256).to_owned()),
+            );
+        }
+        out["error"] = Value::Object(preserved);
+    }
+    out
+}
+
+fn truncate_value_to_cap(value: &Value, serialized: &str, max_bytes: usize) -> Value {
+    let original_bytes = serialized.len();
+    let mut preview_limit = TRUNCATED_PREVIEW_MAX_BYTES.min(max_bytes / 2);
+    loop {
+        let preview = utf8_prefix(serialized, preview_limit);
+        let candidate = build_truncated_envelope(value, original_bytes, max_bytes, preview);
+        if candidate.to_string().len() <= max_bytes {
+            return candidate;
+        }
+        if preview_limit == 0 {
+            let status = value.get("status").and_then(Value::as_str).unwrap_or("ok");
+            let minimal = json!({
+                "status": status,
+                "truncated": true,
+                "originalBytes": original_bytes,
+                "maxBytes": max_bytes,
+                "hint": TRUNCATED_HINT,
+            });
+            if minimal.to_string().len() <= max_bytes {
+                return minimal;
+            }
+            return json!({
+                "status": status,
+                "truncated": true,
+                "originalBytes": original_bytes,
+            });
+        }
+        preview_limit /= 2;
+    }
+}
+
+/// The MCP tool result for a surface result using the default outbound byte cap.
+#[cfg_attr(not(test), allow(dead_code))]
+fn tool_result(result: SurfaceResult) -> Result<CallToolResult, ErrorData> {
+    tool_result_with_cap(result, DEFAULT_MCP_RESULT_MAX_BYTES)
+}
+
+/// The MCP tool result for a surface result: its JSON capped to `max_bytes` in `content[0].text`
+/// (and also in `structuredContent` for small responses up to
+/// `STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES`, omitted for larger responses so the payload is not
+/// duplicated twice on the wire), plus one image block per screenshot a screen cell returned.
+/// Screenshots travel outside the JSON (never serialized) and are base64-encoded only here, at
+/// the edge.
+fn tool_result_with_cap(
+    mut result: SurfaceResult,
+    max_bytes: usize,
+) -> Result<CallToolResult, ErrorData> {
     let is_error = matches!(result, SurfaceResult::Error { .. });
     let images = match &mut result {
         SurfaceResult::Ok { images, .. } => std::mem::take(images),
         _ => Vec::new(),
     };
-    let value =
+    let mut value =
         serde_json::to_value(result).map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-    let mut content = vec![ContentBlock::text(value.to_string())];
+    let mut serialized = value.to_string();
+    if serialized.len() > max_bytes {
+        value = truncate_value_to_cap(&value, &serialized, max_bytes);
+        serialized = value.to_string();
+    }
+    let keep_structured = serialized.len() <= STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES;
+    let mut content = vec![ContentBlock::text(serialized)];
     for image in images {
         use base64::Engine as _;
         content.push(ContentBlock::image(
@@ -1863,7 +1981,7 @@ fn tool_result(mut result: SurfaceResult) -> Result<CallToolResult, ErrorData> {
         ));
     }
     let mut output = CallToolResult::success(content);
-    output.structured_content = Some(value);
+    output.structured_content = keep_structured.then_some(value);
     output.is_error = Some(is_error);
     Ok(output)
 }

@@ -397,3 +397,96 @@ fn in_flight_requests_are_bounded_and_finished_ones_are_reaped() {
     let _ = std::net::TcpStream::connect(addr);
     acceptor.join().unwrap();
 }
+
+/// A wedged MCP HTTP server that accepts and reads the request but never replies must not hang
+/// the ACP bridge indefinitely; the per-request timeout fails the JSON-RPC call cleanly.
+#[test]
+fn stalled_http_server_fails_within_configured_request_timeout() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (req_seen_tx, req_seen_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_request(&mut stream);
+        let _ = req_seen_tx.send(());
+        // Hold the socket open without replying until the test finishes.
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+    });
+
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    let mut child = ChildGuard(Some(
+        command()
+            .env("GOAT_ACP_MCP_ENDPOINT", endpoint)
+            .env("GOAT_ACP_MCP_AUTHORIZATION", "token")
+            .env("GOAT_ACP_MCP_CONNECT_TIMEOUT_MS", "5000")
+            .env("GOAT_ACP_MCP_REQUEST_TIMEOUT_MS", "200")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    let mut input = child.0.as_mut().unwrap().stdin.take().unwrap();
+    let stdout = child.0.as_mut().unwrap().stdout.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":42,"method":"tools/call"})
+    )
+    .unwrap();
+    input.flush().unwrap();
+
+    // First wait for the bridge process to start and deliver the HTTP request to the server
+    // before arming the timeout assertion.
+    req_seen_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("bridge never delivered HTTP request to stalled server");
+
+    let (line_tx, line_rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let res = reader.read_line(&mut line).map(|_| line);
+        let _ = line_tx.send(res);
+    });
+
+    let reply_line = match line_rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(line)) => line,
+        Ok(Err(e)) => panic!("stdout read error: {e}"),
+        Err(_) => {
+            drop(child);
+            let _ = release_tx.send(());
+            let _ = server.join();
+            let _ = reader.join();
+            panic!("bridge hung waiting on stalled HTTP server instead of timing out");
+        }
+    };
+
+    drop(input);
+    let _ = release_tx.send(());
+    assert!(child.0.take().unwrap().wait().unwrap().success());
+    server.join().unwrap();
+    reader.join().unwrap();
+
+    let value: Value = serde_json::from_str(&reply_line).unwrap();
+    assert_eq!(value["id"], 42, "{value}");
+    assert_eq!(value["error"]["code"], -32603, "{value}");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("GOAT MCP bridge request failed: ")
+            && message.to_lowercase().contains("timed out"),
+        "expected timeout error message, got: {message}"
+    );
+}

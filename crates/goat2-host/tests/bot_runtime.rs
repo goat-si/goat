@@ -2750,6 +2750,7 @@ async fn history_lists_answered_expired_and_withdrawn_items() {
                     &me,
                     goat2_host::bot::decisions::DecisionListArgs {
                         status: Some(status),
+                        ..Default::default()
                     },
                 )
                 .await;

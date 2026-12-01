@@ -8,6 +8,7 @@ use std::{
     future::{Future, Ready, ready},
     io,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -20,6 +21,20 @@ const MAX_SSE_EVENT_SIZE: usize = 8 * 1024 * 1024;
 /// A plain JSON response body is bounded like an input line (v1 reads it whole,
 /// mcpResponsePayloads.ts:50-58; GOAT 2 bounds it, final review finding 18).
 const MAX_RESPONSE_BYTES: usize = MAX_MESSAGE_BYTES;
+/// Default TCP/HTTP connect timeout for the bridge HTTP client.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default per-request HTTP timeout: safely above the slowest legitimate MCP calls
+/// (`thread.wait` max 60s, `screen.run` max ~62s [30s startup + 30s cell wall + 2s backstop],
+/// `operation.wait` max 300s), while preventing a wedged host from stalling ACP indefinitely.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(330);
+const CONNECT_TIMEOUT_ENV: &str = "GOAT_ACP_MCP_CONNECT_TIMEOUT_MS";
+const REQUEST_TIMEOUT_ENV: &str = "GOAT_ACP_MCP_REQUEST_TIMEOUT_MS";
+/// Matches `goat2_contracts::REQUEST_SECRET_DEFAULT_TIMEOUT_MS` (10 min) and
+/// `REQUEST_SECRET_MAX_TIMEOUT_MS` (60 min) plus 30s bridge headroom so interactive
+/// `handoff.create` / `request_secret` waits are never aborted early by the bridge.
+const HANDOFF_WAIT_DEFAULT_MS: u64 = 10 * 60 * 1000;
+const HANDOFF_WAIT_MAX_MS: u64 = 60 * 60 * 1000;
+const HANDOFF_WAIT_HEADROOM_MS: u64 = 30 * 1000;
 /// Requests and notifications in flight at once; one more request is refused at once, a
 /// notification beyond it is dropped. Reading input never waits for a slot, so an agent reply
 /// that an open request needs is always read (v1 AcpMcpStdioBridge.ts:496-556 forks each line
@@ -70,6 +85,109 @@ impl fmt::Display for BridgeError {
 }
 impl std::error::Error for BridgeError {}
 
+/// Connect and per-request timeouts for [HttpRelay].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpTimeouts {
+    pub connect: Duration,
+    pub request: Duration,
+}
+
+impl Default for HttpTimeouts {
+    fn default() -> Self {
+        Self {
+            connect: DEFAULT_CONNECT_TIMEOUT,
+            request: DEFAULT_REQUEST_TIMEOUT,
+        }
+    }
+}
+
+impl HttpTimeouts {
+    /// Read optional millisecond overrides (`GOAT_ACP_MCP_CONNECT_TIMEOUT_MS`,
+    /// `GOAT_ACP_MCP_REQUEST_TIMEOUT_MS`), falling back to safe defaults when unset or invalid.
+    pub fn from_env() -> Self {
+        let mut timeouts = Self::default();
+        if let Some(ms) = parse_env_ms(CONNECT_TIMEOUT_ENV) {
+            timeouts.connect = Duration::from_millis(ms);
+        }
+        if let Some(ms) = parse_env_ms(REQUEST_TIMEOUT_ENV) {
+            timeouts.request = Duration::from_millis(ms);
+        }
+        timeouts
+    }
+}
+
+fn parse_env_ms(var: &str) -> Option<u64> {
+    std::env::var(var)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+}
+
+fn transport_error(e: reqwest::Error) -> BridgeError {
+    let message = if e.is_timeout() {
+        format!("request timed out: {e}")
+    } else {
+        e.to_string()
+    };
+    BridgeError::new(ErrorKind::Transport, message)
+}
+
+fn handoff_wait_timeout(line: &str) -> Option<Duration> {
+    let parsed: Value = serde_json::from_str(line).ok()?;
+    let entries = parsed
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(&parsed));
+    let mut max_ms: Option<u64> = None;
+    for entry in entries {
+        if entry.get("method").and_then(Value::as_str) != Some("tools/call") {
+            continue;
+        }
+        let Some(params) = entry.get("params") else {
+            continue;
+        };
+        let Some(name) = params.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let arguments = params.get("arguments");
+        let handoff_args = if matches!(
+            name,
+            "handoff.create" | "request_secret" | "goat_handoff_create"
+        ) {
+            arguments
+        } else if matches!(name, "goat_call" | "surface.call" | "goat_surface_call")
+            && arguments
+                .and_then(|a| a.get("path"))
+                .and_then(Value::as_str)
+                .is_some_and(|p| {
+                    matches!(
+                        p,
+                        "handoff.create" | "request_secret" | "goat_handoff_create"
+                    )
+                })
+        {
+            arguments.and_then(|a| a.get("args"))
+        } else {
+            continue;
+        };
+        if handoff_args
+            .and_then(|a| a.get("wait"))
+            .and_then(Value::as_bool)
+            == Some(false)
+        {
+            continue;
+        }
+        let wait_ms = handoff_args
+            .and_then(|a| a.get("timeoutMs"))
+            .and_then(Value::as_u64)
+            .unwrap_or(HANDOFF_WAIT_DEFAULT_MS)
+            .min(HANDOFF_WAIT_MAX_MS)
+            .saturating_add(HANDOFF_WAIT_HEADROOM_MS);
+        max_ms = Some(max_ms.map_or(wait_ms, |prev| prev.max(wait_ms)));
+    }
+    max_ms.map(Duration::from_millis)
+}
+
 #[derive(Default)]
 struct State {
     session: Option<String>,
@@ -81,15 +199,49 @@ pub struct HttpRelay {
     client: reqwest::Client,
     endpoint: String,
     authorization: String,
+    request_timeout: Duration,
+    explicit_request_timeout: bool,
     state: Arc<Mutex<State>>,
 }
 impl HttpRelay {
     pub fn new(endpoint: impl Into<String>, authorization: impl Into<String>) -> Self {
+        let timeouts = HttpTimeouts::from_env();
+        let explicit = parse_env_ms(REQUEST_TIMEOUT_ENV).is_some();
+        Self::build(endpoint, authorization, timeouts, explicit)
+    }
+    pub fn with_timeouts(
+        endpoint: impl Into<String>,
+        authorization: impl Into<String>,
+        timeouts: HttpTimeouts,
+    ) -> Self {
+        Self::build(endpoint, authorization, timeouts, true)
+    }
+    fn build(
+        endpoint: impl Into<String>,
+        authorization: impl Into<String>,
+        timeouts: HttpTimeouts,
+        explicit_request_timeout: bool,
+    ) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(timeouts.connect)
+            .build()
+            .expect("build reqwest client");
         Self {
-            client: reqwest::Client::new(),
+            client,
             endpoint: endpoint.into(),
             authorization: authorization.into(),
+            request_timeout: timeouts.request,
+            explicit_request_timeout,
             state: Arc::new(Mutex::new(State::default())),
+        }
+    }
+    fn effective_request_timeout(&self, line: &str) -> Duration {
+        if self.explicit_request_timeout {
+            return self.request_timeout;
+        }
+        match handoff_wait_timeout(line) {
+            Some(extended) => extended.max(self.request_timeout),
+            None => self.request_timeout,
         }
     }
     fn headers(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -158,12 +310,10 @@ impl HttpRelay {
     {
         let req = self
             .headers(self.client.post(&self.endpoint))
+            .timeout(self.effective_request_timeout(line))
             .header("content-type", "application/json")
             .body(line.to_owned());
-        let mut response = req
-            .send()
-            .await
-            .map_err(|e| BridgeError::new(ErrorKind::Transport, e.to_string()))?;
+        let mut response = req.send().await.map_err(transport_error)?;
         if let Some(id) = response
             .headers()
             .get("mcp-session-id")
@@ -197,11 +347,7 @@ impl HttpRelay {
         let mut data = Vec::<String>::new();
         let mut event_size = 0usize;
         let mut skip_lf = false;
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| BridgeError::new(ErrorKind::Transport, e.to_string()))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
             if !sse {
                 if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
                     return Err(BridgeError::new(
@@ -281,6 +427,7 @@ impl HttpRelay {
         }
         let _ = self
             .headers(self.client.delete(&self.endpoint))
+            .timeout(self.request_timeout)
             .send()
             .await;
     }
@@ -293,9 +440,10 @@ impl HttpRelay {
         }
         let response = self
             .headers(self.client.delete(&self.endpoint))
+            .timeout(self.request_timeout)
             .send()
             .await
-            .map_err(|e| BridgeError::new(ErrorKind::Transport, e.to_string()))?;
+            .map_err(transport_error)?;
         let status = response.status();
         if status.is_success() || status.as_u16() == 404 {
             return Ok(());
@@ -558,5 +706,118 @@ async fn dispatch(
         tasks.replies.spawn(work);
     } else {
         tasks.requests.spawn(work);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+    };
+
+    #[test]
+    fn default_timeouts_exceed_slowest_legitimate_mcp_calls() {
+        let defaults = HttpTimeouts::default();
+        assert_eq!(defaults.connect, Duration::from_secs(10));
+        // Must stay safely above thread.wait (60s), screen.run (~62s), and operation.wait (300s).
+        assert!(defaults.request > Duration::from_secs(300));
+    }
+
+    #[test]
+    fn handoff_create_extends_request_timeout_without_aborting_interactive_waits() {
+        let relay = HttpRelay::build(
+            "http://127.0.0.1:1",
+            "Bearer t",
+            HttpTimeouts::default(),
+            false,
+        );
+        let normal = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"goat_call","arguments":{"path":"thread.wait","args":{"threadId":"t1","timeoutMs":60000}}}}).to_string();
+        assert_eq!(
+            relay.effective_request_timeout(&normal),
+            DEFAULT_REQUEST_TIMEOUT
+        );
+
+        // Default handoff.create (wait omitted) gets 10 min + 30s headroom = 630s.
+        let handoff_default = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"goat_call","arguments":{"path":"handoff.create","args":{"label":"API key","reason":"needed","clientRequestId":"k1"}}}}).to_string();
+        assert_eq!(
+            relay.effective_request_timeout(&handoff_default),
+            Duration::from_secs(630)
+        );
+
+        // Direct request_secret with explicit timeoutMs gets timeoutMs + 30s (clamped to 3600s + 30s).
+        let handoff_custom = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"request_secret","arguments":{"label":"API key","reason":"needed","clientRequestId":"k2","timeoutMs":1_800_000}}}).to_string();
+        assert_eq!(
+            relay.effective_request_timeout(&handoff_custom),
+            Duration::from_secs(1830)
+        );
+        let handoff_clamped = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"goat_handoff_create","arguments":{"timeoutMs":9_999_999}}}).to_string();
+        assert_eq!(
+            relay.effective_request_timeout(&handoff_clamped),
+            Duration::from_secs(3630)
+        );
+
+        // Non-blocking handoff (wait: false) keeps the standard 330s timeout.
+        let handoff_nowait = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"goat_call","arguments":{"path":"handoff.create","args":{"wait":false}}}}).to_string();
+        assert_eq!(
+            relay.effective_request_timeout(&handoff_nowait),
+            DEFAULT_REQUEST_TIMEOUT
+        );
+
+        // Explicit caller/env timeout override always wins (for deterministic tests / ops).
+        let overridden = HttpRelay::with_timeouts(
+            "http://127.0.0.1:1",
+            "Bearer t",
+            HttpTimeouts {
+                connect: Duration::from_secs(5),
+                request: Duration::from_millis(250),
+            },
+        );
+        assert_eq!(
+            overridden.effective_request_timeout(&handoff_default),
+            Duration::from_millis(250)
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_times_out_when_sse_body_stalls_after_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+            );
+            let _ = stream.flush();
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let relay = HttpRelay::with_timeouts(
+            endpoint,
+            "Bearer token",
+            HttpTimeouts {
+                connect: Duration::from_millis(200),
+                request: Duration::from_millis(200),
+            },
+        );
+        let err = relay
+            .send_raw(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#, |_| {})
+            .await
+            .expect_err("stalled SSE body must time out");
+        let _ = release_tx.send(());
+        server.join().unwrap();
+        assert_eq!(err.kind, ErrorKind::Transport);
+        assert!(
+            err.message.to_lowercase().contains("timed out"),
+            "unexpected error: {}",
+            err.message
+        );
     }
 }
