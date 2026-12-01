@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { admitPenRequest } from "./penRoutes.ts";
+import { admitPenClientRequest, admitPenPairingRequest, admitPenRequest } from "./penRoutes.ts";
 
 const bearer = { authorization: "Bearer token-1" };
 const admit = (
@@ -105,5 +105,112 @@ describe("Pen route table, default deny (mesh link design §5)", () => {
     expect(kind(admit("POST", "/api/pen/session", bearer))).toBe(404);
     expect(kind(admit("GET", "/ws", bearer, false))).toBe(404);
     expect(kind(admit("POST", "/mcp", { ...bearer, upgrade: "websocket" }, true))).toBe(404);
+  });
+
+  it("admits frameParts on /ws upgrades for both member and phone client tables", () => {
+    const wsHeaders = { ...bearer, upgrade: "websocket" };
+    expect(
+      kind(
+        admit(
+          "GET",
+          "/ws?orchestrationProtocol=2&clientSurface=mobile&frameParts=1",
+          wsHeaders,
+          true,
+        ),
+      ),
+    ).toBe("admit");
+    expect(
+      admitPenClientRequest({
+        method: "GET",
+        url: "/ws?orchestrationProtocol=2&clientSurface=mobile&frameParts=1",
+        upgrade: true,
+        headers: wsHeaders,
+        rawHeaders: Object.entries(wsHeaders).flatMap(([name, value]) => [name, value]),
+      }).kind,
+    ).toBe("admit");
+  });
+});
+
+describe("Pen v1.3 phone client and pairing route tables", () => {
+  const admitClient = (
+    method: string,
+    url: string,
+    headers: Record<string, string> = {},
+    upgrade = false,
+  ) =>
+    admitPenClientRequest({
+      method,
+      url,
+      upgrade,
+      headers,
+      rawHeaders: Object.entries(headers).flatMap(([name, value]) => [name, value]),
+    });
+  const admitPairing = (
+    method: string,
+    url: string,
+    headers: Record<string, string> = {},
+    upgrade = false,
+  ) =>
+    admitPenPairingRequest({
+      method,
+      url,
+      upgrade,
+      headers,
+      rawHeaders: Object.entries(headers).flatMap(([name, value]) => [name, value]),
+    });
+  const statusOf = (
+    admission: { readonly kind: "admit" } | { readonly kind: "refuse"; readonly status: 401 | 404 },
+  ) => (admission.kind === "admit" ? "admit" : admission.status);
+
+  it("admits exactly the phone client routes and refuses /mcp, /api/pen/session, and pairing routes", () => {
+    expect(statusOf(admitClient("GET", "/.well-known/goat/environment"))).toBe("admit");
+    expect(statusOf(admitClient("HEAD", "/.well-known/t3/environment"))).toBe("admit");
+    expect(statusOf(admitClient("POST", "/api/pen/client/session"))).toBe("admit");
+    expect(statusOf(admitClient("GET", "/api/auth/session", bearer))).toBe("admit");
+    expect(statusOf(admitClient("HEAD", "/api/auth/session", bearer))).toBe("admit");
+    expect(statusOf(admitClient("GET", "/api/orchestration/shell?bounded=1", bearer))).toBe(
+      "admit",
+    );
+    expect(statusOf(admitClient("GET", "/api/orchestration/threads/t1/transcript", bearer))).toBe(
+      "admit",
+    );
+    expect(statusOf(admitClient("GET", "/api/projects", bearer))).toBe("admit");
+    expect(statusOf(admitClient("GET", "/api/assets/tok/img.png", bearer))).toBe("admit");
+    expect(statusOf(admitClient("POST", "/api/attachments/upload/tok", bearer))).toBe("admit");
+    expect(
+      statusOf(admitClient("GET", "/ws?frameParts=1", { ...bearer, upgrade: "websocket" }, true)),
+    ).toBe("admit");
+
+    expect(statusOf(admitClient("GET", "/api/auth/session"))).toBe(401);
+    expect(statusOf(admitClient("POST", "/api/pen/client/session", bearer))).toBe(404);
+    for (const [method, url] of [
+      ["POST", "/mcp"],
+      ["GET", "/mcp"],
+      ["POST", "/api/pen/session"],
+      ["POST", "/api/pen/pair"],
+      ["GET", "/api/pen/pair/result"],
+      ["POST", "/api/pen/clients/enroll"],
+      ["POST", "/api/pen/pair/invite"],
+    ] as const) {
+      expect(statusOf(admitClient(method, url, bearer)), `${method} ${url}`).toBe(404);
+    }
+  });
+
+  it("admits ONLY POST /api/pen/pair and GET /api/pen/pair/result for pairing connections", () => {
+    expect(statusOf(admitPairing("POST", "/api/pen/pair"))).toBe("admit");
+    expect(statusOf(admitPairing("GET", "/api/pen/pair/result"))).toBe("admit");
+    expect(statusOf(admitPairing("POST", "/api/pen/pair", bearer))).toBe(404);
+    expect(statusOf(admitPairing("GET", "/api/pen/pair/result?x=1"))).toBe(404);
+    for (const [method, url] of [
+      ["GET", "/.well-known/goat/environment"],
+      ["POST", "/api/pen/client/session"],
+      ["GET", "/api/auth/session"],
+      ["GET", "/api/projects"],
+      ["GET", "/ws"],
+      ["POST", "/mcp"],
+    ] as const) {
+      expect(statusOf(admitPairing(method, url)), `${method} ${url}`).toBe(404);
+      expect(statusOf(admitPairing(method, url, bearer)), `${method} ${url} bearer`).toBe(404);
+    }
   });
 });

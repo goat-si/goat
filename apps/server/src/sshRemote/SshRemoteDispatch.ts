@@ -90,7 +90,7 @@ import {
   type RuntimeServices,
   SshRemoteDispatchError,
 } from "./dispatchFailure.ts";
-import { type DispatchSession, makeDispatchSessions, SESSION_TTL } from "./dispatchSessions.ts";
+import { type DispatchSession, makeDispatchSessions } from "./dispatchSessions.ts";
 import * as HostRuntime from "./sshHostRuntime.ts";
 import {
   buildRemoteBrowseScript,
@@ -100,6 +100,7 @@ import {
 } from "./remoteBrowse.ts";
 import { goatCallText } from "@goat/contracts/agentSurface/callText";
 import * as PlacedLaunch from "./placedLaunch.ts";
+import { makeHubProxyAccess } from "./sshProxyAccess.ts";
 
 /**
  * Lets an agent in this environment reach another machine over SSH: list the
@@ -357,6 +358,7 @@ export class SshRemoteDispatch extends Context.Service<
       { readonly httpBaseUrl: string; readonly wsBaseUrl: string },
       SshRemoteDispatchError
     >;
+    readonly activeProxyEndpoint?: SshTunnel.SshEnvironmentManagerShape["activeEndpoint"];
     /** Issues a node client session holding exactly `scopes`, for the hub proxy's own use. */
     readonly issueProxySession: (
       target: DesktopSshEnvironmentTarget,
@@ -1624,33 +1626,14 @@ const make = Effect.gen(function* () {
           ),
     );
 
-  const proxyEndpoint: SshRemoteDispatch["Service"]["proxyEndpoint"] = (target) =>
-    Effect.gen(function* () {
-      yield* readyCloudTarget(target, false);
-      const bootstrap = yield* withRuntime(
-        manager.ensureEnvironment(target, { ...AGENT_CONNECTION, keyOnly: true }),
-      ).pipe(unavailable(target.alias));
-      if ("type" in bootstrap)
-        return yield* failure(
-          "host_unavailable",
-          pendingRuntimeMessage(target.alias, bootstrap.pending),
-        );
-      connected.add(target.alias);
-      return { httpBaseUrl: bootstrap.httpBaseUrl, wsBaseUrl: bootstrap.wsBaseUrl };
-    });
-
-  const issueProxySession: SshRemoteDispatch["Service"]["issueProxySession"] = (target, scopes) =>
-    Effect.gen(function* () {
-      yield* readyCloudTarget(target, false);
-      return yield* withRuntime(
-        manager.issueClientSession(target, {
-          subject: "hub-proxy",
-          label: "GOAT hub proxy",
-          ttl: SESSION_TTL,
-          scopes,
-        }),
-      ).pipe(unavailable(target.alias));
-    });
+  const { proxyEndpoint, activeProxyEndpoint, issueProxySession } = makeHubProxyAccess({
+    manager,
+    connected,
+    agentConnection: AGENT_CONNECTION,
+    readyCloudTarget,
+    withRuntime,
+    unavailable,
+  });
 
   /**
    * callHostTool for a linked host: the saved session instead of one issued
@@ -2027,6 +2010,7 @@ const make = Effect.gen(function* () {
     preflightTarget,
     identifyTarget,
     proxyEndpoint,
+    activeProxyEndpoint,
     issueProxySession,
   });
 });

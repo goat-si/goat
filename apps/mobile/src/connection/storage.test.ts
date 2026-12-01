@@ -50,7 +50,8 @@ describe("mobile connection catalog storage", () => {
       );
       yield* credentials.put("a", new BearerConnectionCredential({ token: "fresh" }));
       yield* credentials.put("a", new BearerConnectionCredential({ token: "adopted" }), "old");
-      expect(Option.getOrNull(yield* credentials.get("a"))?.token).toBe("fresh");
+      const saved = Option.getOrNull(yield* credentials.get("a"));
+      expect(saved).toEqual(new BearerConnectionCredential({ token: "fresh" }));
     }),
   );
 

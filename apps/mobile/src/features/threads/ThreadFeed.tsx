@@ -2571,7 +2571,7 @@ export const ThreadFeed = memo(function ThreadFeed({
   // oxlint-disable-next-line goat/react-effect-budget -- A remounted list must cancel its pending reveal fallback and bound how long a large feed stays hidden waiting for onLoad.
   useEffect(() => {
     const mountRevealTimer = listMountKey.endsWith(":filled")
-      ? setTimeout(() => setLandedListKey(listMountKey), 600)
+      ? setTimeout(() => setLandedListKey(listMountKey), 220)
       : null;
     return () => {
       if (mountRevealTimer !== null) clearTimeout(mountRevealTimer);
@@ -3189,7 +3189,7 @@ export const ThreadFeed = memo(function ThreadFeed({
               if (landingFallback.current !== null) clearTimeout(landingFallback.current.timer);
               landingFallback.current = {
                 key: listMountKey,
-                timer: setTimeout(() => setLandedListKey(listMountKey), 250),
+                timer: setTimeout(() => setLandedListKey(listMountKey), 150),
               };
               reportLanding(true);
             }}

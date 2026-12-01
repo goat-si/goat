@@ -205,6 +205,7 @@ export const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(func
           case "BearerConnectionRegistration":
           case "SshConnectionRegistration":
           case "HubProxyConnectionRegistration":
+          case "PenConnectionRegistration":
             yield* Ref.update(storedProfiles, (current) => {
               const next = new Map(current);
               next.set(registration.profile.connectionId, registration.profile);
@@ -384,9 +385,10 @@ export const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(func
         ...PREPARED,
         environmentId: target.environmentId,
         label: target.label,
-        httpAuthorization: Option.isSome(credential)
-          ? { _tag: "Bearer", token: credential.value.token }
-          : null,
+        httpAuthorization:
+          Option.isSome(credential) && credential.value._tag === "BearerConnectionCredential"
+            ? { _tag: "Bearer", token: credential.value.token }
+            : null,
         target,
       };
       if (options?.prepareError) return yield* options.prepareError;

@@ -57,7 +57,7 @@ import {
 } from "@goat/client-runtime/providerSkills";
 import { useAtomRefresh } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigation } from "@react-navigation/native";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
@@ -347,25 +347,6 @@ export function useComposerCommandMenu({
       projectId: thread?.projectId,
     },
   );
-  const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
-  const refreshWorkspaceSnapshot = useAtomRefresh(
-    environmentId && projectCwd && selectedProviderInstanceId
-      ? providerWorkspaceSnapshotRefresh({
-          environmentId,
-          instanceId: selectedProviderInstanceId,
-          cwd: projectCwd,
-        })
-      : idleWorkspaceSnapshotRefreshAtom,
-  );
-  // Every draft change rechecks a stale snapshot, including drafts written by
-  // another surface (a prompt link) that never move the editor selection.
-  useEffect(() => {
-    refreshWorkspaceSnapshot();
-  }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Draft changes are the recheck signal.
-    draftMessage,
-    refreshWorkspaceSnapshot,
-  ]);
   const onSelectionChange = (nextSelection: ComposerEditorSelection) => {
     setSelection(nextSelection);
   };
@@ -376,6 +357,26 @@ export function useComposerCommandMenu({
     }
     return detectComposerTrigger(draftMessage, selection.end);
   })();
+  const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
+  const refreshWorkspaceSnapshot = useAtomRefresh(
+    environmentId && projectCwd && selectedProviderInstanceId
+      ? providerWorkspaceSnapshotRefresh({
+          environmentId,
+          instanceId: selectedProviderInstanceId,
+          cwd: projectCwd,
+        })
+      : idleWorkspaceSnapshotRefreshAtom,
+  );
+  // Recheck the workspace snapshot on mount / target change and when a command trigger opens,
+  // avoiding a refresh on every ordinary draft keystroke.
+  const lastRefreshedSnapshotRef = useRef<typeof refreshWorkspaceSnapshot | null>(null);
+  const triggerKind = trigger?.kind ?? null;
+  useEffect(() => {
+    const targetChanged = lastRefreshedSnapshotRef.current !== refreshWorkspaceSnapshot;
+    lastRefreshedSnapshotRef.current = refreshWorkspaceSnapshot;
+    if (!targetChanged && triggerKind === null) return;
+    refreshWorkspaceSnapshot();
+  }, [refreshWorkspaceSnapshot, triggerKind]);
   const currentShell = threadShells.find((shell) => shell.id === currentThreadId);
   const currentThreadSource = thread?.source ?? currentShell?.source;
   const verifiedThreadHosts = useThreadContextHosts(environmentId);

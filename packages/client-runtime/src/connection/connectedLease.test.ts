@@ -213,3 +213,59 @@ it.effect("a held network status lookup cannot stall disconnect or offline handl
     expect(lookups).toBe(1);
   }),
 );
+
+it.effect(
+  "interrupts an in-flight replacement check immediately when the live probe answers over the wire",
+  () =>
+    Effect.gen(function* () {
+      const frames = yield* Ref.make(0);
+      const replacementStarted = yield* Deferred.make<void>();
+      const replacementInterrupted = yield* Deferred.make<void>();
+      const releaseLiveProbe = yield* Deferred.make<void>();
+      const h = yield* connected({
+        inboundFrames: Ref.get(frames),
+        probe: () =>
+          Deferred.await(releaseLiveProbe).pipe(Effect.andThen(Ref.update(frames, (n) => n + 1))),
+        openProbeSocket: Deferred.succeed(replacementStarted, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(replacementInterrupted, undefined)),
+        ),
+      });
+      yield* h.wake("application-active-long");
+      yield* Deferred.await(replacementStarted);
+      yield* Deferred.succeed(releaseLiveProbe, undefined);
+      yield* Deferred.await(replacementInterrupted);
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }),
+);
+
+it.effect(
+  "aborts the replacement probe socket without sleeping when an inbound frame arrives during checkReplacement",
+  () =>
+    Effect.gen(function* () {
+      const frames = yield* Ref.make(0);
+      const probeStarted = yield* Deferred.make<void>();
+      const releaseProbe = yield* Deferred.make<void>();
+      const socketClosed = yield* Deferred.make<void>();
+      const h = yield* connected({
+        inboundFrames: Ref.get(frames),
+        probe: () => Effect.never,
+        openProbeSocket: Effect.acquireRelease(
+          Effect.succeed({
+            probe: Deferred.succeed(probeStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseProbe)),
+            ),
+            drainIo: Effect.void,
+          }),
+          () => Deferred.succeed(socketClosed, undefined).pipe(Effect.asVoid),
+        ),
+      });
+      yield* h.wake("network-changed");
+      yield* Deferred.await(probeStarted);
+      yield* Ref.update(frames, (n) => n + 1);
+      yield* Deferred.succeed(releaseProbe, undefined);
+      // Closes immediately without waiting for the 5-second quiet window.
+      yield* Deferred.await(socketClosed);
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }),
+);

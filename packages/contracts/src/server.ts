@@ -7,6 +7,7 @@ import {
   ServerSelfUpdateMethod,
 } from "./environment.ts";
 import { ServerAuthDescriptor } from "./auth.ts";
+import { PenId } from "./penSettings.ts";
 import {
   ForwardCompatibleArray,
   ForwardCompatibleOptional,
@@ -547,6 +548,16 @@ export const ServerEventLoopStall = Schema.Struct({
 });
 export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 
+export const ServerPenClientEndpoint = Schema.Struct({
+  nodeId: PenId,
+  serverNoisePub: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/u)),
+  relays: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(256))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(8),
+  ),
+});
+export type ServerPenClientEndpoint = typeof ServerPenClientEndpoint.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -559,6 +570,8 @@ export const ServerConfig = Schema.Struct({
   remoteOpenTargets: Schema.optionalKey(ForwardCompatibleArray(RemoteOpenTarget)),
   /** Hints only; verify each address answers as this environment. */
   directEndpoints: Schema.optionalKey(ForwardCompatibleArray(ServerDirectEndpoint)),
+  /** Public Pen 1 service endpoint for paired/enrolled mobile clients. */
+  penClientEndpoint: Schema.optionalKey(ServerPenClientEndpoint),
   observability: ServerObservability,
   settings: ServerSettings,
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),

@@ -53,11 +53,18 @@ export const watchHubProxySnapshot = Effect.fn("watchHubProxySnapshot")(function
               const profile = Option.getOrNull(route.profile);
               return profile?._tag === "HubProxyConnectionProfile" ? [profile] : [];
             });
+      if (profiles.length === 0) return Stream.empty;
       return Stream.mergeAll(
         [
-          SubscriptionRef.changes(supervisor.state).pipe(Stream.map(() => undefined)),
+          SubscriptionRef.changes(supervisor.state).pipe(
+            Stream.map((state) => state.phase),
+            Stream.changes,
+            Stream.map(() => undefined),
+          ),
           ...[...new Set(profiles.map((profile) => profile.hubEnvironmentId))].map((hubId) =>
             registryService.stateChanges(hubId).pipe(
+              Stream.map((state) => state.phase === "connected"),
+              Stream.changes,
               Stream.map(() => undefined),
               Stream.catch(() => Stream.empty),
             ),

@@ -8,6 +8,7 @@ import {
 import * as CloudSessionFence from "./CloudSessionFence.ts";
 import * as DurableRevocations from "./DurableRevocations.ts";
 import * as SessionEndLatches from "./SessionEndLatches.ts";
+import * as SessionRevocations from "./SessionRevocations.ts";
 import * as PenMemberSessionFence from "./PenMemberSessionFence.ts";
 import {
   AuthSessionId,
@@ -68,44 +69,14 @@ import {
   toClientMetadata,
 } from "./sessionClientMetadata.ts";
 
-export interface IssuedSession {
-  readonly childSetupPurpose?: ChildSetupPurpose;
-  readonly sessionId: AuthSessionId;
-  readonly token: string;
-  readonly method: ServerAuthSessionMethod;
-  readonly client: AuthClientMetadata;
-  readonly expiresAt: DateTime.DateTime;
-  readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
-  readonly proofKeyThumbprint?: string;
-}
-
-export interface VerifiedSession {
-  readonly sessionId: AuthSessionId;
-  readonly token: string;
-  readonly method: ServerAuthSessionMethod;
-  readonly client: AuthClientMetadata;
-  readonly expiresAt?: DateTime.DateTime;
-  readonly subject: string;
-  readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
-  readonly connectAccessGeneration?: number;
-  readonly proofKeyThumbprint?: string;
-  readonly runtimeModeCeiling?: RuntimeMode;
-  readonly childSetupPurpose?: ChildSetupPurpose;
-  readonly principalKind: SessionPrincipalKind;
-  readonly penBinding?: AuthSessions.AuthSessionPenBinding;
-}
-export interface VerifiedWebSocketTicket extends VerifiedSession {
-  readonly audience?: AuthWebSocketTicketUse;
-}
-export type SessionCredentialChange =
-  | {
-      readonly type: "clientUpserted";
-      readonly clientSession: AuthClientSession;
-    }
-  | {
-      readonly type: "clientRemoved";
-      readonly sessionId: AuthSessionId;
-    };
+export * from "./sessionStoreTypes.ts";
+import type {
+  IssuedSession,
+  SessionCredentialChange,
+  VerifiedSession,
+  VerifiedWebSocketTicket,
+} from "./sessionStoreTypes.ts";
+export type { SessionRevocationEvent } from "./SessionRevocations.ts";
 
 export * from "./sessionStoreErrors.ts";
 import {
@@ -204,6 +175,8 @@ export class SessionStore extends Context.Service<
       SessionCredentialInternalError
     >;
     readonly streamChanges: Stream.Stream<SessionCredentialChange>;
+    /** Fires when a session is revoked individually, via durable cross-process revocation, or via revokeAllExcept. */
+    readonly revocations?: Stream.Stream<SessionRevocations.SessionRevocationEvent>;
     readonly awaitInvalidation: (
       sessionId: AuthSessionId,
     ) => Effect.Effect<void, SessionCredentialVerificationError>;
@@ -263,6 +236,7 @@ export const make = Effect.gen(function* () {
   const connectedSessionsRef = yield* Ref.make(new Map<AuthSessionId, number>());
   const lastUsedWritesRef = yield* Ref.make(new Map<AuthSessionId, number>());
   const changesPubSub = yield* PubSub.unbounded<SessionCredentialChange>();
+  const revocations = yield* SessionRevocations.make(authSessions);
   const cookieInput = {
     mode: serverConfig.mode,
     port: serverConfig.port,
@@ -418,7 +392,13 @@ export const make = Effect.gen(function* () {
   yield* DurableRevocations.start({
     repository: authSessions,
     liveIds: Effect.andThen(pruneExpired, liveSessionIds),
-    settle: (ended) => authorityLock.withPermit(settleEnded(ended).pipe(Effect.uninterruptible)),
+    settle: (ended) =>
+      authorityLock.withPermit(
+        settleEnded(ended).pipe(
+          Effect.andThen(revocations.publishEnded(ended)),
+          Effect.uninterruptible,
+        ),
+      ),
   });
 
   /** Registers a running verify; yields its ticket and the removal count it started at. */
@@ -1085,6 +1065,7 @@ export const make = Effect.gen(function* () {
   const revoke: SessionStore["Service"]["revoke"] = Effect.fn("SessionStore.revoke")(
     function* (sessionId) {
       const revokedAt = yield* DateTime.now;
+      const penBindingSignPub = yield* revocations.lookupPenBindingSignPub(sessionId);
       const revoked = yield* authSessions
         .revoke({
           sessionId,
@@ -1093,7 +1074,10 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError((cause) => new SessionRevocationError({ sessionId, cause })));
       // Matching no row while still live here means another process already ended it.
       const ended = revoked || (yield* isLive(sessionId));
-      if (ended) yield* settleEnded([sessionId]);
+      if (ended) {
+        yield* settleEnded([sessionId]);
+        yield* revocations.publishSession(sessionId, penBindingSignPub);
+      }
       return ended;
     },
   );
@@ -1146,6 +1130,7 @@ export const make = Effect.gen(function* () {
     );
     const count = (kind: (typeof kept)[number]["kind"]) =>
       shown.filter((row) => row.kind === kind).length;
+    yield* revocations.publishAllExcept(sessionId);
     return { revokedCount: revoked.length, kept: { desktop: count("desktop"), pen: count("pen") } };
   });
 
@@ -1226,6 +1211,9 @@ export const make = Effect.gen(function* () {
     admissionsInFlight: () => sessionEnds.inFlight,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
+    },
+    get revocations() {
+      return revocations.stream;
     },
     revoke: (sessionId) => authorityLock.withPermit(revoke(sessionId).pipe(Effect.uninterruptible)),
     revokeAllExcept: (sessionId) =>

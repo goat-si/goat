@@ -103,7 +103,7 @@ export function makeEstablishmentGate(options: {
 }
 
 // Dozens of discovered HubProxy nodes would otherwise all set up at once through the Home server.
-const ENVIRONMENT_SLOTS = { slots: 4, holdLimit: "5 seconds" } as const;
+const ENVIRONMENT_SLOTS = { slots: 8, holdLimit: "5 seconds" } as const;
 
 /** One registry's setup queue. The primary and loopback servers never wait in it. */
 export function makeEnvironmentEstablishmentSlots() {

@@ -954,3 +954,44 @@ it.effect("a forwarded shell resume probe preserves the last full offline snapsh
     expect(JSON.parse(after.text)).toEqual(JSON.parse(before.text));
   }).pipe(Effect.scoped, Effect.provide(authLayer)),
 );
+
+it.effect("hot proxied reads reuse the cached SSH endpoint and forward frameParts on WS", () =>
+  Effect.gen(function* () {
+    const hub = yield* startHub();
+    const session = yield* hub.auth.issueSession({ scopes: phoneScopes });
+    const path = `${hub.baseUrl}hub/nodes/node-1/`;
+    expect((yield* fetchResponse(`${path}api/orchestration/shell`, session.token)).status).toBe(
+      200,
+    );
+    expect((yield* fetchResponse(`${path}api/projects`, session.token)).status).toBe(200);
+    expect(
+      (yield* fetchResponse(`${path}.well-known/goat/environment`, session.token)).status,
+    ).toBe(200);
+    expect(hub.ssh.endpoints).toHaveLength(1);
+    expect(hub.ssh.issues).toHaveLength(1);
+
+    const socket = yield* rawSocket(`${yield* ticketUrl(hub, session)}&frameParts=1`);
+    yield* socket.opened;
+    expect(hub.ssh.endpoints).toHaveLength(1);
+    expect(hub.node.handshakes.at(-1)?.url).toContain("frameParts=1");
+  }).pipe(Effect.scoped, Effect.provide(authLayer)),
+);
+
+it.effect("proxyRead refreshes a stale cached SSH forward port after a transport error", () =>
+  Effect.gen(function* () {
+    const hub = yield* startHub();
+    const session = yield* hub.auth.issueSession({ scopes: phoneScopes });
+    const path = `${hub.baseUrl}hub/nodes/node-1/`;
+    expect((yield* fetchResponse(`${path}api/projects`, session.token)).status).toBe(200);
+    expect(hub.ssh.endpoints).toHaveLength(1);
+
+    // Point the cached session at a closed port, then update the forward target to the live node.
+    const liveUrl = hub.node.baseUrl;
+    hub.ssh.moveForward("http://127.0.0.1:1/");
+    yield* hub.sessions.open("node-1", phoneScopes);
+    hub.ssh.moveForward(liveUrl);
+
+    const retried = yield* fetchResponse(`${path}api/projects`, session.token);
+    expect(retried.status).toBe(200);
+  }).pipe(Effect.scoped, Effect.provide(authLayer)),
+);

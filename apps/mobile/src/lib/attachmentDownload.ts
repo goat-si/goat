@@ -1,10 +1,54 @@
+import { isPenUrl, penNodeIdFromUrl } from "@goat/client-runtime/connection/pen-transport";
 import { LEGACY_ATTACHMENT_DOWNLOAD_DIRECTORY } from "@goat/contracts/legacyT3Names";
 import type { ChatFileAttachment } from "@goat/contracts";
-import type { Directory } from "expo-file-system";
+import type { Directory, File } from "expo-file-system";
 import type { SharingOptions } from "expo-sharing";
 
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";
+
+const MAX_PEN_ATTACHMENT_DOWNLOAD_BYTES = 256 * 1024 * 1024;
+
+async function downloadUrlToFile(
+  url: string,
+  file: InstanceType<typeof File>,
+  signal: AbortSignal,
+): Promise<void> {
+  if (isPenUrl(url)) {
+    const { getMobilePenTransport } = await import("../connection/pen-transport");
+    const penTransport = getMobilePenTransport();
+    if (penTransport === null) {
+      throw new Error("Pen transport is unavailable on this device.");
+    }
+    const nodeId = penNodeIdFromUrl(url);
+    const bearerToken = nodeId === null ? undefined : penTransport.getPeerBearerToken(nodeId);
+    file.create({ overwrite: true });
+    const handle = file.open();
+    try {
+      const head = await penTransport.fetchToSink(
+        url,
+        {
+          signal,
+          ...(bearerToken === undefined
+            ? {}
+            : { headers: { Authorization: `Bearer ${bearerToken}` } }),
+        },
+        {
+          cap: MAX_PEN_ATTACHMENT_DOWNLOAD_BYTES,
+          write: (chunk) => handle.writeBytes(chunk),
+        },
+      );
+      if (head.status < 200 || head.status >= 300) {
+        throw new Error(`UnableToDownload: HTTP ${head.status}`);
+      }
+    } finally {
+      handle.close();
+    }
+    return;
+  }
+  const { File: ExpoFile } = await import("expo-file-system");
+  await ExpoFile.downloadFileAsync(url, file, { signal });
+}
 
 const ATTACHMENT_DOWNLOAD_DIRECTORY = LEGACY_ATTACHMENT_DOWNLOAD_DIRECTORY;
 const DOWNLOAD_RETENTION_MS = 24 * 60 * 60_000;
@@ -183,7 +227,7 @@ export async function openAttachmentInViewer(input: {
     if (/^(file|content):/.test(input.uri)) {
       await new File(input.uri).copy(cached.file);
     } else {
-      await File.downloadFileAsync(input.uri, cached.file, { signal: input.signal });
+      await downloadUrlToFile(input.uri, cached.file, input.signal);
     }
     if (input.signal.aborted) return;
     const endHandoff = beginForegroundHandoff();
@@ -210,14 +254,13 @@ export async function downloadAttachmentForPreview(input: {
   readonly signal: AbortSignal;
 }): Promise<AttachmentPreviewFile | null> {
   if (input.signal.aborted) return null;
-  const { File } = await import("expo-file-system");
   const cached = await createCachedAttachmentFile(input.attachment);
   try {
     if (input.signal.aborted) {
       cached.preview.dispose();
       return null;
     }
-    await File.downloadFileAsync(input.url, cached.file, { signal: input.signal });
+    await downloadUrlToFile(input.url, cached.file, input.signal);
     if (input.signal.aborted) {
       cached.preview.dispose();
       return null;

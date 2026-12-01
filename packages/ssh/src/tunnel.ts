@@ -79,7 +79,7 @@ import { waitForTunnelReady } from "./tunnelForwardReadiness.ts";
 import { ensureSshMaster } from "./master.ts";
 import { makeOwnedSshTunnelCommand, ownedAuthDirectory } from "./tunnelOwner.ts";
 import { cancelForwardInUserMaster, forwardSharingArgs } from "./userMasterForward.ts";
-import { admitLive } from "./tunnelAttachment.ts";
+import { admitLive, makeTunnelAttachmentQueries } from "./tunnelAttachment.ts";
 import {
   SSH_READY_PROBE_TIMEOUT_MS,
   type SshReadinessBudget,
@@ -409,6 +409,9 @@ export interface SshEnvironmentManagerShape
   readonly attachedServerKind?: (
     target: DesktopSshEnvironmentTarget,
   ) => Effect.Effect<"app" | "external" | "managed" | null>;
+  readonly activeEndpoint?: (
+    target: DesktopSshEnvironmentTarget,
+  ) => Effect.Effect<{ readonly httpBaseUrl: string; readonly wsBaseUrl: string } | undefined>;
   /** Runs a POSIX `sh` script on the remote host with this manager's SSH auth. */
   readonly runRemoteScript: (
     target: DesktopSshEnvironmentTarget,
@@ -4398,14 +4401,11 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     return yield* withTargetLock(key, issueWith(false));
   });
 
-  const attachedServerKind = Effect.fn("ssh/tunnel.attachedServerKind")(function* (
-    target: DesktopSshEnvironmentTarget,
-  ) {
-    const key = targetConnectionKey(resolvedTargets.get(targetConnectionKey(target)) ?? target);
-    const kind = tunnels.get(key)?.remoteServerKind ?? null;
-    if (kind !== null) return kind;
-    // A refused app server is skipped until the refusal ends, so the managed one serves meanwhile.
-    return (appServerRefusals.get(key) ?? 0) > (yield* Clock.currentTimeMillis) ? "managed" : null;
+  const { attachedServerKind, activeEndpoint } = makeTunnelAttachmentQueries({
+    isClosed: () => closed,
+    resolvedTargets,
+    tunnels,
+    appServerRefusals,
   });
 
   const { runRemoteScript, provisionedRuntimeExecutable, nativeId } = makeRemoteScripts({
@@ -4643,6 +4643,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     issueMcpClientSession: withSharing(issueMcpClientSession),
     issueClientSession: withSharing(issueClientSession),
     attachedServerKind,
+    activeEndpoint,
     runRemoteScript: withSharing(runRemoteScript),
     provisionedRuntimeExecutable: withSharing(provisionedRuntimeExecutable),
     nativeEnvironmentId: withSharing(nativeId),

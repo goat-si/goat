@@ -1767,7 +1767,7 @@ describe("mobile composer drafts", () => {
     setComposerDraftText("new-task:environment-1:project-1", "New prompt");
 
     const flush = flushComposerDrafts();
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(500);
 
     expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
 
@@ -1845,7 +1845,7 @@ describe("mobile composer drafts", () => {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-5.6-sol",
     });
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(500);
 
     const clear = clearComposerDraftsEnvironment(EnvironmentId.make("environment-1"));
     await Promise.resolve();

@@ -45,7 +45,10 @@ export function desktopSshPairingGrantStore(bridge: DesktopBridge) {
       const credential = document.credentials.find(
         (value) => value.connectionId === connectionId,
       )?.credential;
-      const observed = credential?.token === token ? credential.sshPairingGrant : undefined;
+      const observed =
+        credential?._tag === "BearerConnectionCredential" && credential.token === token
+          ? credential.sshPairingGrant
+          : undefined;
       const invalidate = Effect.gen(function* () {
         if (observed === undefined) return;
         for (let attempt = 0; attempt < 5; attempt++) {
@@ -54,9 +57,13 @@ export function desktopSshPairingGrantStore(bridge: DesktopBridge) {
             (value) => value.connectionId === connectionId,
           );
           // A late rejection of an old token must not clear a new pairing, nor recreate a forgotten host.
-          const currentGrant = stored?.credential.sshPairingGrant;
+          const storedCredential =
+            stored?.credential._tag === "BearerConnectionCredential"
+              ? stored.credential
+              : undefined;
+          const currentGrant = storedCredential?.sshPairingGrant;
           if (
-            stored?.credential.token !== token ||
+            storedCredential?.token !== token ||
             currentGrant?.key !== observed.key ||
             currentGrant.scopes.length !== observed.scopes.length ||
             !currentGrant.scopes.every((scope, index) => scope === observed.scopes[index])

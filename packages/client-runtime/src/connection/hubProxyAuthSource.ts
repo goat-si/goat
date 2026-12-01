@@ -114,7 +114,7 @@ export const make = Effect.gen(function* () {
         detail: "The hub connection is unavailable.",
       });
     const credential = yield* credentials.get(credentialConnectionId(profile.hubConnectionId));
-    if (Option.isNone(credential))
+    if (Option.isNone(credential) || credential.value._tag !== "BearerConnectionCredential")
       return yield* new ConnectionBlockedError({
         reason: "authentication",
         detail: `The hub credential ${profile.hubConnectionId} is unavailable. Pair with the hub again.`,

@@ -42,3 +42,4 @@ export * from "./hubProxyDiscovery.ts";
 export * as PenDiscovery from "./penDiscovery.ts";
 export type { PenMemberState, PenMemberStatus } from "./penDiscovery.ts";
 export * as PenMembership from "./penMembership.ts";
+export * from "./penTransport.ts";

@@ -66,7 +66,9 @@ function abortError(): Error {
 
 const NULL_BODY_STATUS = new Set([204, 205, 304]);
 
-function headerPairs(headers: HeadersInit | undefined): Array<readonly [string, string]> {
+type FetchHeadersInit = NonNullable<RequestInit["headers"]>;
+
+function headerPairs(headers: FetchHeadersInit | undefined): Array<readonly [string, string]> {
   if (headers === undefined) return [];
   if (Array.isArray(headers))
     return headers.map(([name, value]) => [String(name), String(value)] as const);
@@ -218,7 +220,7 @@ class PenFetcher {
       method,
       target: target.path,
       host: this.#bound.host,
-      headers: headerPairs(init?.headers ?? (request?.headers as HeadersInit | undefined)),
+      headers: headerPairs(init?.headers ?? (request?.headers as FetchHeadersInit | undefined)),
       ...(sendsLength ? { bodyLength: body?.length ?? 0 } : {}),
     });
     return { head, body, method, signal: init?.signal ?? request?.signal ?? undefined };

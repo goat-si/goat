@@ -268,10 +268,13 @@ function ThreadRouteContent(
     AuthTerminalOperateScope,
   );
   const selectedThreadDetailMeta = props.selectedThreadDetailMeta;
+  const detailReady = selectedThreadDetailMeta.hasDetail;
   const selectedThreadDetail = useSelectedThreadProjection()?.projection ?? null;
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const composer = useThreadComposerState();
-  const gitState = useSelectedThreadGitState();
+  // Defer secondary VCS/inspector queries until thread detail arrives so subscribeThread
+  // gets first-class priority over slow HubProxy links.
+  const gitState = useSelectedThreadGitState({ enabled: detailReady });
   const gitActions = useSelectedThreadGitActions();
   const requests = useSelectedThreadRequests();
   useOpenThreadStatusAnnouncements(selectedThread, props.inspectorPresentation, requests, composer);
@@ -419,7 +422,7 @@ function ThreadRouteContent(
     .filter(Boolean)
     .join(" · ");
   const gitStatus = useEnvironmentQuery(
-    selectedThread !== null && selectedThreadCwd !== null
+    detailReady && selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,
           input: { cwd: selectedThreadCwd },
@@ -427,8 +430,8 @@ function ThreadRouteContent(
       : null,
   );
   const { sessions: knownTerminalSessions } = useKnownTerminalSessions({
-    environmentId: selectedThread?.environmentId ?? null,
-    threadId: selectedThread?.id ?? null,
+    environmentId: detailReady ? (selectedThread?.environmentId ?? null) : null,
+    threadId: detailReady ? (selectedThread?.id ?? null) : null,
   });
   const terminalMenuSessions = buildTerminalMenuSessions({
     knownSessions: knownTerminalSessions ?? [],

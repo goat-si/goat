@@ -1137,7 +1137,7 @@ describe("EnvironmentRegistry", () => {
               Effect.succeed(undefined)
             : Ref.get(storedCredentials).pipe(
                 Effect.map((current) =>
-                  current.get(target.connectionId)?.token === "old-bearer"
+                  (current.get(target.connectionId) as { token?: string })?.token === "old-bearer"
                     ? new ConnectionBlockedError({ reason: "authentication", detail: "revoked" })
                     : undefined,
                 ),

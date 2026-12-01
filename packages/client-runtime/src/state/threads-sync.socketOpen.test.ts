@@ -69,7 +69,23 @@ it.effect("sends acceptCompactWindow when configured for mobile tail pagination"
       httpSnapshot: preparedThread,
     });
     yield* waitForSubscription(h, 1);
+    expect(yield* Ref.get(h.loaderCalls)).toBe(0);
     expect(yield* Ref.get(h.lastAcceptBoundedSnapshot)).toBe(true);
     expect(yield* Ref.get(h.lastAcceptCompactWindow)).toBe(true);
+    yield* Queue.offerAll(h.inputs, [
+      {
+        kind: "snapshot",
+        snapshotSequence: 7,
+        projection: BASE_PROJECTION,
+        historyCursor: "compact-cursor",
+        hasMoreHistory: true,
+      },
+      { kind: "synchronized" },
+    ]);
+    const state = yield* awaitThreadState(h.observed, (value) => value.status === "live");
+    expect(yield* Ref.get(h.loaderCalls)).toBe(0);
+    expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
+    expect(state.history.historyCursor).toBe("compact-cursor");
+    expect(state.history.hasMoreHistory).toBe(true);
   }),
 );
