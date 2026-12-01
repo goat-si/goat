@@ -23,6 +23,18 @@ fn duplicate_slugs_with_distinct_entries_are_serde_only() {
 }
 
 #[test]
+fn slug_limit_is_checked_after_trimming_by_serde() {
+    let value = json!({"type":"set_provider_instance", "reqId":"r", "clientRequestId":"c", "instanceId":"codex", "driver":"codex", "enabled":true, "customModels":[{"slug":format!(" {} ", "a".repeat(256))}]});
+    let schema = goat2_contracts::codegen::schema_value::<ClientFrame>();
+    assert!(!jsonschema::validator_for(&schema).unwrap().is_valid(&value));
+    let frame: ClientFrame = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        serde_json::to_value(frame).unwrap()["customModels"][0]["slug"],
+        "a".repeat(256)
+    );
+}
+
+#[test]
 fn utf16_and_byte_limits_are_serde_residuals() {
     use goat2_contracts::ModelPreferences;
     let schema = goat2_contracts::codegen::schema_value::<ModelPreferences>();

@@ -16,7 +16,7 @@ import type {
 
 export type ProviderCommandOutcome =
   | { ok: true; value: ProviderCommandValue }
-  | { ok: false; error: { code: "not_found" | "invalid_request" | "failed_precondition"; reason: string; message: string; retryable: false } };
+  | { ok: false; error: { code: "not_found" | "invalid_request" | "failed_precondition" | "unavailable"; reason: string; message: string; retryable: false } };
 
 const model = (slug: string, name: string, isDefault = false): ServerProviderModel =>
   ({ slug, name, isCustom: false, ...(isDefault ? { isDefault: true } : {}), capabilities: null });
