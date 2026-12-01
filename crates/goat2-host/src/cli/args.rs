@@ -23,7 +23,7 @@ Commands:
   connect invite [--ttl <seconds>]
   connect join <token_or_code> [--name <name>]
   connect login [--provider google|github|apple] [--login-url <url>]
-  connect logout [--delete-account]
+  connect logout [--delete-account [--confirm-delete]]
   connect unbind
   connect leave [--force]
   connect revoke <target_id>
@@ -470,19 +470,30 @@ fn parse_connect_login(args: &[String], json: bool) -> Result<CliCommand, ParseE
 
 fn parse_connect_logout(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
     let mut delete_account = false;
+    let mut confirm_delete = false;
     for arg in args {
-        if arg == "--delete-account" {
-            delete_account = true;
-        } else {
-            return Err(ParseError::new(
-                "invalid_arguments",
-                "usage: goat2 connect logout [--delete-account]",
-                json,
-            ));
+        match arg.as_str() {
+            "--delete-account" => delete_account = true,
+            "--confirm-delete" => confirm_delete = true,
+            _ => {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 connect logout [--delete-account [--confirm-delete]]",
+                    json,
+                ));
+            }
         }
+    }
+    if confirm_delete && !delete_account {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "--confirm-delete is only valid with --delete-account",
+            json,
+        ));
     }
     Ok(CliCommand::Connect(ConnectCommand::Logout {
         delete_account,
+        confirm_delete,
     }))
 }
 

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/relayserver"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 )
 
@@ -83,6 +84,27 @@ func assertAllZero(t *testing.T, name string, b []byte) {
 	}
 }
 
+func testAccountRoomEntitlement(t *testing.T, rs *relaytest.Server, accountID string) string {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
+		Keys: map[string]ed25519.PublicKey{"k1": pub},
+	}
+	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
+		AccountID:    accountID,
+		Tier:         "pro",
+		RelayAllowed: true,
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
 func TestAccountRoomPresenceNetworkTransitionsAndKeyZeroing(t *testing.T) {
 	rs := relaytest.New()
 	defer rs.Close()
@@ -107,16 +129,17 @@ func TestAccountRoomPresenceNetworkTransitionsAndKeyZeroing(t *testing.T) {
 	// Ensure roomKey is non-zero before testing zeroing.
 	roomKey[0] |= 1
 	accountID := "acct_mobile_01"
+	entTok := testAccountRoomEntitlement(t, rs, accountID)
 
 	lisA := newTestRoomListener()
-	subA, err := SubscribeAccountRoom(phoneA, accountID, roomKey, rs.URL, lisA)
+	subA, err := SubscribeAccountRoomWithEntitlement(phoneA, accountID, roomKey, rs.URL, entTok, lisA)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lisA.waitState(t, "connected")
 
 	lisB := newTestRoomListener()
-	subB, err := SubscribeAccountRoom(phoneB, accountID, roomKey, rs.URL, lisB)
+	subB, err := SubscribeAccountRoomWithEntitlement(phoneB, accountID, roomKey, rs.URL, entTok, lisB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +231,150 @@ func TestAccountRoomPresenceNetworkTransitionsAndKeyZeroing(t *testing.T) {
 	assertAllZero(t, "subB.signPriv", signPrivAlias)
 	assertAllZero(t, "subB.signPub", signPubAlias)
 	assertAllZero(t, "attached sleepQueue.privBytes", sqPrivAlias)
+}
+
+type callbackStopListener struct {
+	mu      sync.Mutex
+	sub     *AccountRoomSub
+	onPres  bool
+	onErr   bool
+	stopped chan struct{}
+	once    sync.Once
+}
+
+func (l *callbackStopListener) setSub(s *AccountRoomSub) {
+	l.mu.Lock()
+	l.sub = s
+	l.mu.Unlock()
+}
+
+func (l *callbackStopListener) stopFromCB() {
+	l.once.Do(func() {
+		l.mu.Lock()
+		s := l.sub
+		l.mu.Unlock()
+		if s != nil {
+			s.Stop()
+		}
+		close(l.stopped)
+	})
+}
+
+func (l *callbackStopListener) OnPresence(string) {
+	if l.onPres {
+		l.stopFromCB()
+	}
+}
+func (l *callbackStopListener) OnState(string) {}
+func (l *callbackStopListener) OnError(string) {
+	if l.onErr {
+		l.stopFromCB()
+	}
+}
+
+// P2 #11 regression: calling sub.Stop() directly from inside OnPresence and OnError must NEVER deadlock.
+func TestAccountRoomStopFromListenerCallbacksNeverDeadlocks(t *testing.T) {
+	rs := relaytest.New()
+	defer rs.Close()
+	accountID := "acct_cb_stop"
+	entTok := testAccountRoomEntitlement(t, rs, accountID)
+
+	roomKey := make([]byte, 32)
+	rand.Read(roomKey)
+	phoneA, _ := NewIdentity()
+	phoneB, _ := NewIdentity()
+	nodeIdent, _ := ident.Generate(rand.Reader)
+
+	// 1. Stop() called directly from inside OnPresence.
+	lisA := newTestRoomListener()
+	subA, err := SubscribeAccountRoomWithEntitlement(phoneA, accountID, roomKey, rs.URL, entTok, lisA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subA.Stop()
+	lisA.waitState(t, "connected")
+
+	cbPres := &callbackStopListener{onPres: true, stopped: make(chan struct{})}
+	subB, err := SubscribeAccountRoomWithEntitlement(phoneB, accountID, roomKey, rs.URL, entTok, cbPres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbPres.setSub(subB)
+	// Publish until B receives presence and stops itself inside OnPresence.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 40 {
+			select {
+			case <-cbPres.stopped:
+				return
+			default:
+			}
+			_ = subA.PublishPresence(nodeIdent.NodeID(), "mac", true, rs.URL)
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+	select {
+	case <-cbPres.stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlock or timeout calling Stop() from OnPresence")
+	}
+	<-done
+
+	// 2. Stop() called directly from inside OnError (connecting with invalid entitlement triggers 403 -> OnError).
+	cbErr := &callbackStopListener{onErr: true, stopped: make(chan struct{})}
+	subErr, err := SubscribeAccountRoomWithEntitlement(phoneB, accountID, roomKey, rs.URL, "bad-jwt", cbErr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbErr.setSub(subErr)
+	select {
+	case <-cbErr.stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlock or timeout calling Stop() from OnError")
+	}
+}
+
+// P3 regression: LastSeenMs prevents an older replayed snapshot from overwriting newer node presence.
+func TestAccountRoomLastSeenMsPreventsStaleOverwrite(t *testing.T) {
+	accountID := "acct_stale_order"
+	roomKey := make([]byte, 32)
+	rand.Read(roomKey)
+	encKey, err := deriveAccountRoomKey(accountID, roomKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := &AccountRoomSub{
+		accountID: accountID,
+		encKey:    encKey,
+		presence:  map[string]NodePresence{},
+	}
+	nodeID := "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	newerRaw, _ := json.Marshal(presenceWireMsg{
+		Type:  "delta",
+		Nodes: []NodePresence{{NodeID: nodeID, Name: "mac-new", Online: true, LastSeenMs: 2000}},
+	})
+	newerEnv, _ := sealAccountRoomWithKey(accountID, encKey, newerRaw)
+	if err := sub.handleEncryptedFrame(newerEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	olderRaw, _ := json.Marshal(presenceWireMsg{
+		Type:  "snapshot",
+		Nodes: []NodePresence{{NodeID: nodeID, Name: "mac-old", Online: false, LastSeenMs: 1000}},
+	})
+	olderEnv, _ := sealAccountRoomWithKey(accountID, encKey, olderRaw)
+	if err := sub.handleEncryptedFrame(olderEnv); err != nil {
+		t.Fatal(err)
+	}
+
+	var out presenceSnapshotOut
+	if err := json.Unmarshal([]byte(sub.SnapshotJSON()), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Nodes) != 1 || out.Nodes[0].LastSeenMs != 2000 || !out.Nodes[0].Online || out.Nodes[0].Name != "mac-new" {
+		t.Fatalf("stale snapshot overwrote newer presence: %+v", out.Nodes)
+	}
 }
 
 func TestPushDeviceRegistrationAndUnregistration(t *testing.T) {
@@ -325,6 +492,22 @@ func TestPushDeviceRegistrationAndUnregistration(t *testing.T) {
 	if _, err := RegisterPushDevice(phone, "ftp://bad", accountID, deviceID, PushPlatformIOS, "tok", "", 5000); err == nil {
 		t.Fatal("non-http baseURL accepted")
 	}
+	// P3: plain http:// to non-loopback hosts must be rejected.
+	if _, err := RegisterPushDevice(phone, "http://push.example.com", accountID, deviceID, PushPlatformIOS, "tok", "", 5000); err == nil {
+		t.Fatal("plain http non-loopback push baseURL accepted")
+	}
+	if err := UnregisterPushDevice(phone, "http://push.example.com", accountID, deviceID, 5000); err == nil {
+		t.Fatal("plain http non-loopback push unregister baseURL accepted")
+	}
+	if _, err := validPushBaseURL("https://push.example.com/"); err != nil {
+		t.Fatalf("valid https push baseURL rejected: %v", err)
+	}
+	if _, err := validPushBaseURL("http://localhost:8080"); err != nil {
+		t.Fatalf("valid loopback localhost push baseURL rejected: %v", err)
+	}
+	if _, err := validPushBaseURL("http://[::1]:8080"); err != nil {
+		t.Fatalf("valid loopback IPv6 push baseURL rejected: %v", err)
+	}
 }
 
 func TestSilentBadgeSyncContractAndBounds(t *testing.T) {
@@ -355,7 +538,8 @@ func TestSilentBadgeSyncContractAndBounds(t *testing.T) {
 		"huge needsYou":    `{"accountId":"acct_1","unreadCount":0,"needsYouCount":9999999,"seq":1,"sentAtMs":1000,"silent":true}`,
 		"negative seq":     `{"accountId":"acct_1","unreadCount":0,"needsYouCount":0,"seq":-1,"sentAtMs":1000,"silent":true}`,
 		"zero sentAtMs":    `{"accountId":"acct_1","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":0,"silent":true}`,
-		"bad accountId":    `{"accountId":"x","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
+		"bad accountId":    `{"accountId":"-bad","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
+		"at accountId":     `{"accountId":"user@example.com","unreadCount":0,"needsYouCount":0,"seq":1,"sentAtMs":1000,"silent":true}`,
 		"empty":            ``,
 	}
 	for name, p := range badPayloads {
@@ -451,17 +635,32 @@ func TestSleepIngressQueueP256EncryptDrainNegativesAndZeroing(t *testing.T) {
 		t.Fatalf("bad curve point = %v, want ErrSleepEnvelopeInvalid", err)
 	}
 
-	// Tampered ciphertext passes structural enqueue check but fails AEAD decryption on Drain.
+	// P2 #12: Tampered ciphertext fails AEAD decryption on Drain per-item WITHOUT discarding valid items!
 	tampered := append([]byte(nil), extraEnv...)
 	tampered[len(tampered)-1] ^= 0x01
+	validBefore, _ := SealSleepEnvelope(pub, []byte("keep-before"))
+	validAfter, _ := SealSleepEnvelope(pub, []byte("keep-after"))
+	if err := q.EnqueueEncrypted(validBefore); err != nil {
+		t.Fatalf("enqueue validBefore: %v", err)
+	}
 	if err := q.EnqueueEncrypted(tampered); err != nil {
 		t.Fatalf("enqueue tampered: %v", err)
 	}
-	if _, err := q.Drain(); !errors.Is(err, ErrSleepEnvelopeInvalid) {
-		t.Fatalf("drain tampered = %v, want ErrSleepEnvelopeInvalid", err)
+	if err := q.EnqueueEncrypted(validAfter); err != nil {
+		t.Fatalf("enqueue validAfter: %v", err)
+	}
+	mixedRes, err := q.Drain()
+	if err != nil {
+		t.Fatalf("resilient Drain returned error: %v", err)
+	}
+	if mixedRes.Count() != 2 || mixedRes.RejectedCount() != 1 || mixedRes.LastError() == "" {
+		t.Fatalf("mixed Drain: count=%d rejected=%d lastErr=%q, want 2/1/non-empty", mixedRes.Count(), mixedRes.RejectedCount(), mixedRes.LastError())
+	}
+	if string(mixedRes.Item(0)) != "keep-before" || string(mixedRes.Item(1)) != "keep-after" {
+		t.Fatalf("mixed Drain items = %q, %q", mixedRes.Item(0), mixedRes.Item(1))
 	}
 
-	// Envelope sealed for another recipient fails AEAD decryption.
+	// Envelope sealed for another recipient fails AEAD decryption on DrainNext.
 	otherQ, err := NewSleepIngressQueue(4, 128)
 	if err != nil {
 		t.Fatal(err)
@@ -476,6 +675,50 @@ func TestSleepIngressQueueP256EncryptDrainNegativesAndZeroing(t *testing.T) {
 	}
 	if _, err := q.DrainNext(); !errors.Is(err, ErrSleepEnvelopeInvalid) {
 		t.Fatalf("drain wrong recipient = %v, want ErrSleepEnvelopeInvalid", err)
+	}
+
+	// P2 #12: Trusted Ed25519 sender authentication rejects unsigned, untrusted, and forged envelopes.
+	authQ, err := NewSleepIngressQueue(4, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer authQ.Stop()
+	trustedSender, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	untrustedSender, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authQ.AddTrustedSender(trustedSender.id.SignPub); err != nil {
+		t.Fatal(err)
+	}
+	authQ.RequireAuthenticatedSender(true)
+
+	unsignedEnv, _ := SealSleepEnvelope(authQ.PublicKey(), []byte("unsigned"))
+	if err := authQ.EnqueueEncrypted(unsignedEnv); !errors.Is(err, ErrSleepEnvelopeUntrusted) {
+		t.Fatalf("unsigned enqueue = %v, want ErrSleepEnvelopeUntrusted", err)
+	}
+	untrustedEnv, _ := SealSleepEnvelopeSigned(authQ.PublicKey(), untrustedSender, []byte("from-stranger"))
+	if err := authQ.EnqueueEncrypted(untrustedEnv); !errors.Is(err, ErrSleepEnvelopeUntrusted) {
+		t.Fatalf("untrusted sender enqueue = %v, want ErrSleepEnvelopeUntrusted", err)
+	}
+	signedEnv, err := SealSleepEnvelopeSigned(authQ.PublicKey(), trustedSender, []byte("from-trusted-node"))
+	if err != nil {
+		t.Fatalf("SealSleepEnvelopeSigned: %v", err)
+	}
+	forgedEnv := append([]byte(nil), signedEnv...)
+	forgedEnv[len(forgedEnv)-1] ^= 0xff
+	if err := authQ.EnqueueEncrypted(forgedEnv); !errors.Is(err, ErrSleepEnvelopeUntrusted) {
+		t.Fatalf("forged signed enqueue = %v, want ErrSleepEnvelopeUntrusted", err)
+	}
+	if err := authQ.EnqueueEncrypted(signedEnv); err != nil {
+		t.Fatalf("trusted signed enqueue: %v", err)
+	}
+	authDrain, err := authQ.Drain()
+	if err != nil || authDrain.Count() != 1 || authDrain.RejectedCount() != 0 || string(authDrain.Item(0)) != "from-trusted-node" {
+		t.Fatalf("trusted signed drain: res=%+v err=%v", authDrain, err)
 	}
 
 	// Enqueue one valid item, capture internal slices, call Stop(), and verify explicit zeroing.

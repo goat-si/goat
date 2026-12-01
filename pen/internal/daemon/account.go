@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"sort"
@@ -78,12 +79,22 @@ func binding(v *mesh.View) (login.Binding, bool) {
 		return login.Binding{}, false
 	}
 	a := v.Account
-	return login.Binding{LoginURL: a.LoginURL, Key: login.Key{Kid: a.LoginKey.Kid, Pub: a.LoginKey.Pub}, Sub: a.Sub}, true
+	return login.Binding{
+		LoginURL:  a.LoginURL,
+		Key:       login.Key{Kid: a.LoginKey.Kid, Pub: a.LoginKey.Pub},
+		Sub:       a.Sub,
+		AccountID: a.AccountID,
+		Provider:  a.Provider,
+	}, true
+}
+
+func (d *Daemon) isAccountDeleting() bool {
+	return d.accountDeleting.Load()
 }
 
 // checkAssertion is a member's decision on an account joiner's assertion (contract "Account join").
 func (d *Daemon) checkAssertion(raw json.RawMessage, v *mesh.View) (mesh.Claim, error) {
-	if d.accountDeleting.Load() {
+	if d.isAccountDeleting() {
 		return mesh.Claim{}, errors.New("account deletion is in progress")
 	}
 	b, ok := binding(v)
@@ -178,6 +189,9 @@ var beforeAccountAdmit func()
 
 // approve admits a queued request (by full fingerprint, or an id one request matches).
 func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error) {
+	if d.isAccountDeleting() {
+		return ApproveResult{}, errors.New("account deletion is in progress")
+	}
 	p, err := d.pending.find(arg, d.now())
 	if err != nil {
 		return ApproveResult{}, err
@@ -205,6 +219,9 @@ func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error)
 	// The binding is checked again with the signature, under the store's lock: an unbind or a
 	// rebind to another account, login service or key merged since the request was queued refuses it.
 	m, err := mesh.AdmitAccount(d.id, d.mesh(), p.Card, mesh.Claim{SignPub: p.SignPub, NoisePub: p.Card.C.NoisePub, Email: p.Email, Hash: p.Assertion}, d.now(), func(v *mesh.View) error {
+		if d.isAccountDeleting() {
+			return errors.New("account deletion is in progress")
+		}
 		if err := sameBinding(v); err != nil {
 			return err
 		}
@@ -266,6 +283,9 @@ func (d *Daemon) bindAccount(ctx context.Context, acct *mesh.Account) ([]PushRes
 	}
 	if _, err := d.mesh().Append(d.id, mesh.TypeAccount, d.now().UnixMilli(), mesh.Fields{Bind: acct}); err != nil {
 		return nil, err
+	}
+	if acct != nil {
+		d.syncLocalAccountFromBinding(acct)
 	}
 	d.viewChanged()
 	return d.pushAll(ctx), nil
@@ -606,6 +626,20 @@ func checkListed(ctx context.Context, relays []string, id *ident.Identity, m log
 	return mesh.CheckWith(ctx, sec, s, raw)
 }
 
+const (
+	accountStateFile = "account_state.json"
+	deleteIntentFile = "delete_intent.json"
+	// DeleteAccountConfirmPhrase is the exact phrase required alongside Confirm=true to run account deletion.
+	DeleteAccountConfirmPhrase = "DELETE ACCOUNT"
+)
+
+type deleteIntent struct {
+	AccountID     string `json:"accountId,omitempty"`
+	LoginURL      string `json:"loginUrl,omitempty"`
+	StartedAtMs   int64  `json:"startedAtMs"`
+	RemoteDeleted bool   `json:"remoteDeleted"`
+}
+
 // LocalAccountState caches canonical account metadata, linked identities, registered push devices,
 // and sensitive in-memory credential/key copies owned by the daemon.
 type LocalAccountState struct {
@@ -626,16 +660,98 @@ func zeroSecretBytes(b []byte) {
 	runtime.KeepAlive(b)
 }
 
+func (d *Daemon) loadLocalAccountState() {
+	var st LocalAccountState
+	ok, err := d.st.ReadJSON(accountStateFile, &st)
+	if err != nil {
+		d.opt.Logf("%s: %v", accountStateFile, err)
+		return
+	}
+	if ok {
+		d.localAcct = &st
+	}
+}
+
+func (d *Daemon) persistLocalAccountState(st *LocalAccountState) error {
+	if st == nil {
+		if err := os.Remove(d.st.Path(accountStateFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return d.st.WriteJSON(accountStateFile, st, 0o600)
+}
+
+func (d *Daemon) loadDeleteIntent() (*deleteIntent, bool, error) {
+	var in deleteIntent
+	ok, err := d.st.ReadJSON(deleteIntentFile, &in)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	return &in, true, nil
+}
+
+func (d *Daemon) saveDeleteIntent(in deleteIntent) error {
+	return d.st.WriteJSON(deleteIntentFile, in, 0o600)
+}
+
+func (d *Daemon) removeDeleteIntent() error {
+	if err := os.Remove(d.st.Path(deleteIntentFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
+	if acct == nil {
+		return
+	}
+	d.mu.Lock()
+	var next LocalAccountState
+	if d.localAcct != nil {
+		next = *d.localAcct
+	}
+	if acct.AccountID != "" {
+		next.AccountID = acct.AccountID
+	} else if next.AccountID == "" {
+		next.AccountID = acct.Sub
+	}
+	if acct.LoginURL != "" {
+		next.LoginURL = acct.LoginURL
+	}
+	if acct.Provider != "" {
+		next.Provider = acct.Provider
+	}
+	d.localAcct = &next
+	snapshot := next
+	d.mu.Unlock()
+	if err := d.persistLocalAccountState(&snapshot); err != nil {
+		d.opt.Logf("%s: %v", accountStateFile, err)
+	}
+}
+
 // SetLocalAccountState replaces the daemon's cached local account state, explicitly zeroing any
-// previously cached secret buffers.
+// previously cached secret buffers and persisting non-secret metadata to account_state.json (0600).
 func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if prev := d.localAcct; prev != nil {
 		zeroSecretBytes(prev.EntitlementRaw)
 		zeroSecretBytes(prev.RoomKey)
 	}
 	d.localAcct = st
+	var snapshot *LocalAccountState
+	if st != nil {
+		cp := *st
+		cp.Identities = slices.Clone(st.Identities)
+		cp.PushDeviceIDs = slices.Clone(st.PushDeviceIDs)
+		cp.EntitlementRaw = nil
+		cp.RoomKey = nil
+		snapshot = &cp
+	}
+	d.mu.Unlock()
+	if err := d.persistLocalAccountState(snapshot); err != nil {
+		d.opt.Logf("%s: %v", accountStateFile, err)
+	}
 }
 
 // AccountStatus summarizes the daemon's current account binding and local account state.
@@ -651,25 +767,30 @@ type AccountStatus struct {
 	Uplink      string                  `json:"uplink"`
 }
 
-// AccountStatus returns the daemon's current account status snapshot.
+// AccountStatus returns the daemon's current account status snapshot, resolving canonical
+// AccountID from delete_intent.json -> localAcct -> mesh.Account without silently overwriting a
+// canonical AccountID with a provider Sub.
 func (d *Daemon) AccountStatus() AccountStatus {
 	v := d.view()
+	intent, hasIntent, _ := d.loadDeleteIntent()
 	out := AccountStatus{
-		Deleting: d.accountDeleting.Load(),
+		Deleting: d.isAccountDeleting() || hasIntent,
 		Uplink:   d.uplinkState(),
 	}
-	if v.Account != nil {
-		out.Bound = true
-		out.Sub = v.Account.Sub
-		out.AccountID = v.Account.Sub
-		out.LoginURL = v.Account.LoginURL
+	if hasIntent && intent != nil {
+		if intent.AccountID != "" {
+			out.AccountID = intent.AccountID
+		}
+		if intent.LoginURL != "" {
+			out.LoginURL = intent.LoginURL
+		}
 	}
 	d.mu.Lock()
 	if st := d.localAcct; st != nil {
-		if st.AccountID != "" {
+		if out.AccountID == "" && st.AccountID != "" {
 			out.AccountID = st.AccountID
 		}
-		if out.LoginURL == "" {
+		if out.LoginURL == "" && st.LoginURL != "" {
 			out.LoginURL = st.LoginURL
 		}
 		out.Provider = st.Provider
@@ -677,7 +798,144 @@ func (d *Daemon) AccountStatus() AccountStatus {
 		out.PushDevices = slices.Clone(st.PushDeviceIDs)
 	}
 	d.mu.Unlock()
+	if v.Account != nil {
+		out.Bound = true
+		out.Sub = v.Account.Sub
+		if out.AccountID == "" {
+			if v.Account.AccountID != "" {
+				out.AccountID = v.Account.AccountID
+			} else {
+				out.AccountID = v.Account.Sub
+			}
+		}
+		if out.LoginURL == "" {
+			out.LoginURL = v.Account.LoginURL
+		}
+		if out.Provider == "" {
+			out.Provider = v.Account.Provider
+		}
+	}
 	return out
+}
+
+func (d *Daemon) nodeName() string {
+	v := d.view()
+	if m, ok := v.Members[ident.B64.EncodeToString(d.id.SignPub)]; ok && m.Name != "" {
+		return m.Name
+	}
+	d.cfgMu.Lock()
+	name := d.cfg.Name
+	d.cfgMu.Unlock()
+	if name != "" {
+		return name
+	}
+	return "pen"
+}
+
+// AccountLoginResult is the reply for control op "account.login".
+type AccountLoginResult struct {
+	Provider        string        `json:"provider"`
+	LoginURL        string        `json:"loginUrl"`
+	VerificationURI string        `json:"verificationUri,omitempty"`
+	UserCode        string        `json:"userCode,omitempty"`
+	DeviceCode      string        `json:"deviceCode,omitempty"`
+	ExpiresIn       int           `json:"expiresIn,omitempty"`
+	ExpiresAt       int64         `json:"expiresAt,omitempty"`
+	NativeRequired  bool          `json:"nativeRequired,omitempty"`
+	Message         string        `json:"message,omitempty"`
+	Account         AccountStatus `json:"account"`
+}
+
+// AccountLogin validates provider/loginUrl and initiates a real device flow for Google/GitHub, or
+// returns structured native-exchange guidance for Apple Sign-In.
+func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
+	if d.isAccountDeleting() {
+		return AccountLoginResult{}, login.ErrAccountDeleting
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		provider = login.ProviderGoogle
+	}
+	if !login.ValidProvider(provider) {
+		return AccountLoginResult{}, fmt.Errorf("unsupported account provider %q", provider)
+	}
+	loginURL = strings.TrimRight(strings.TrimSpace(loginURL), "/")
+	if loginURL == "" {
+		loginURL = strings.TrimRight(strings.TrimSpace(login.DefaultURL), "/")
+	}
+	if loginURL == "" {
+		return AccountLoginResult{}, errors.New(login.NoServiceYet)
+	}
+	if provider == login.ProviderApple {
+		return AccountLoginResult{
+			Provider:       login.ProviderApple,
+			LoginURL:       loginURL,
+			NativeRequired: true,
+			Message:        "Apple Sign-In requires a native Apple identity token exchange via /v1/apple/signin rather than device flow.",
+			Account:        d.AccountStatus(),
+		}, nil
+	}
+	st, err := login.New(loginURL).StartWithProvider(ctx, d.id, d.nodeName(), provider)
+	if err != nil {
+		return AccountLoginResult{}, err
+	}
+	prov := st.Provider
+	if prov == "" {
+		prov = provider
+	}
+	var expiresAt int64
+	if st.ExpiresIn > 0 {
+		expiresAt = d.now().Add(time.Duration(st.ExpiresIn) * time.Second).UnixMilli()
+	}
+	return AccountLoginResult{
+		Provider:        prov,
+		LoginURL:        loginURL,
+		VerificationURI: st.VerificationURI,
+		UserCode:        st.UserCode,
+		DeviceCode:      st.DeviceCode,
+		ExpiresIn:       st.ExpiresIn,
+		ExpiresAt:       expiresAt,
+		Account:         d.AccountStatus(),
+	}, nil
+}
+
+// AccountLogoutResult is the reply for control op "account.logout".
+type AccountLogoutResult struct {
+	SignedOut bool          `json:"signedOut"`
+	MeshBound bool          `json:"meshBound"`
+	RelayMode string        `json:"relayMode"`
+	Account   AccountStatus `json:"account"`
+}
+
+// AccountLogout clears local cached account state and secrets, removes account_state.json,
+// reconciles uplinks in zero-relay anonymous mode, and reports truthful mesh/relay state.
+func (d *Daemon) AccountLogout() (AccountLogoutResult, error) {
+	d.mu.Lock()
+	if prev := d.localAcct; prev != nil {
+		zeroSecretBytes(prev.EntitlementRaw)
+		zeroSecretBytes(prev.RoomKey)
+		prev.Identities = nil
+		prev.PushDeviceIDs = nil
+		d.localAcct = nil
+	}
+	d.mu.Unlock()
+	if err := d.persistLocalAccountState(nil); err != nil {
+		return AccountLogoutResult{}, err
+	}
+	relayMode := "relay-active"
+	if d.opt.ZeroRelayAnonymous {
+		relayMode = "zero-relay-anonymous"
+		d.relaysMu.Lock()
+		d.stopUplinks("signed-out")
+		d.publishRelaysLocked()
+		d.relaysMu.Unlock()
+	}
+	return AccountLogoutResult{
+		SignedOut: true,
+		MeshBound: d.view().Account != nil,
+		RelayMode: relayMode,
+		Account:   d.AccountStatus(),
+	}, nil
 }
 
 // DeleteAccountOptions configures the 6-step DELETE /v1/account cascade.
@@ -686,6 +944,8 @@ type DeleteAccountOptions struct {
 	LoginURL        string   `json:"loginUrl,omitempty"`
 	DisconnectRelay bool     `json:"disconnectRelay,omitempty"`
 	PushDeviceIDs   []string `json:"pushDeviceIds,omitempty"`
+	Confirm         bool     `json:"confirm,omitempty"`
+	ConfirmPhrase   string   `json:"confirmPhrase,omitempty"`
 }
 
 // DeleteAccountStep records the outcome of one named step in DeleteAccountCascade.
@@ -697,27 +957,65 @@ type DeleteAccountStep struct {
 
 // DeleteAccountResult is the deterministic 6-step result of DeleteAccountCascade.
 type DeleteAccountResult struct {
-	AccountID string              `json:"accountId,omitempty"`
-	Completed bool                `json:"completed"`
-	Steps     []DeleteAccountStep `json:"steps"`
+	AccountID     string              `json:"accountId,omitempty"`
+	Completed     bool                `json:"completed"`
+	Deleted       bool                `json:"deleted"`
+	NeedsApproval bool                `json:"needsApproval,omitempty"`
+	Status        string              `json:"status,omitempty"`
+	Message       string              `json:"message,omitempty"`
+	Error         string              `json:"error,omitempty"`
+	Steps         []DeleteAccountStep `json:"steps,omitempty"`
 }
 
-// DeleteAccountCascade runs the deterministic 6-step account deletion cascade:
-//  1. freeze_admissions: block new account joins, close live kind 0x04 sessions, clear pending requests and active invites
-//  2. revoke_devices_and_push: revoke listed phone/service clients and clear/unregister push devices
-//  3. unbind_mesh_account: unbind the mesh account record and push to peers
-//  4. delete_remote_account: invoke signed DELETE /v1/account when loginURL and accountID are present
-//  5. clear_local_state: clear cached identities/forgets/pending and explicitly zero secret buffers
-//  6. disconnect_account_uplinks: disconnect relay uplinks in zero-relay mode or reconcile account uplinks
+// DeleteAccountCascade runs the deterministic 6-step account deletion cascade (requiring explicit
+// Confirm=true && ConfirmPhrase=="DELETE ACCOUNT" before running any destructive step):
+//  1. freeze_admissions: persist durable delete_intent.json (0600), block admissions/invites, close kind 0x04 sessions
+//  2. delete_remote_account: call signed DELETE /v1/account FIRST before wiping local state so retry always works
+//  3. revoke_devices_and_push: revoke all service clients (bumping gen and notifying holders) and push devices
+//  4. unbind_mesh_account: unbind the mesh account record and push to peers
+//  5. clear_local_state: zero/clear local account state, forgets/pending, remove account_state.json and delete_intent.json
+//  6. disconnect_account_uplinks: disconnect relay uplinks when DisconnectRelay/ZeroRelayAnonymous is active (else skipped)
 func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOptions) (DeleteAccountResult, error) {
+	if !opts.Confirm || opts.ConfirmPhrase != DeleteAccountConfirmPhrase {
+		acctID := opts.AccountID
+		if acctID == "" {
+			acctID = d.AccountStatus().AccountID
+		}
+		return DeleteAccountResult{
+			AccountID:     acctID,
+			Completed:     false,
+			Deleted:       false,
+			NeedsApproval: true,
+			Status:        "needs_approval",
+			Message:       "Account deletion is irreversible; confirm explicitly before deleting.",
+		}, nil
+	}
+
 	if !d.accountDeleting.CompareAndSwap(false, true) {
-		return DeleteAccountResult{}, login.ErrAccountDeleting
+		return DeleteAccountResult{
+			Error: login.ErrAccountDeleting.Error(),
+		}, login.ErrAccountDeleting
 	}
 	defer d.accountDeleting.Store(false)
 
 	v := d.view()
-	accountID := opts.AccountID
-	loginURL := opts.LoginURL
+	prevIntent, hasIntent, intentLoadErr := d.loadDeleteIntent()
+	intent := deleteIntent{
+		StartedAtMs: d.now().UnixMilli(),
+	}
+	if hasIntent && prevIntent != nil {
+		intent = *prevIntent
+	}
+
+	// Resolve canonical accountId and loginUrl: delete_intent.json -> opts -> localAcct -> mesh.Account.
+	accountID := intent.AccountID
+	loginURL := intent.LoginURL
+	if accountID == "" {
+		accountID = opts.AccountID
+	}
+	if loginURL == "" {
+		loginURL = opts.LoginURL
+	}
 	pushDevices := slices.Clone(opts.PushDeviceIDs)
 
 	d.mu.Lock()
@@ -737,12 +1035,18 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	d.mu.Unlock()
 	if v.Account != nil {
 		if accountID == "" {
-			accountID = v.Account.Sub
+			if v.Account.AccountID != "" {
+				accountID = v.Account.AccountID
+			} else {
+				accountID = v.Account.Sub
+			}
 		}
 		if loginURL == "" {
 			loginURL = v.Account.LoginURL
 		}
 	}
+	intent.AccountID = accountID
+	intent.LoginURL = loginURL
 
 	res := DeleteAccountResult{
 		AccountID: accountID,
@@ -755,12 +1059,13 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		}
 	}
 
-	// Step 1: freeze_admissions
+	// Step 1: freeze_admissions (persist durable delete_intent.json BEFORE any destructive step).
+	intentSaveErr := d.saveDeleteIntent(intent)
 	closedAcct := d.closeAllAccountSessions()
 	clearedPending, pendErr := d.pending.clearAll()
 	cancelledInvites, invErr := d.inviteBook().CancelAllLive(d.now())
 	clearedSvcInvites := d.clearServiceInvites()
-	if err := errors.Join(pendErr, invErr); err != nil {
+	if err := errors.Join(intentLoadErr, intentSaveErr, pendErr, invErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "freeze_admissions",
@@ -771,14 +1076,69 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "freeze_admissions",
 			Status: "ok",
-			Detail: fmt.Sprintf("closed=%d pending=%d invites=%d serviceInvites=%d", closedAcct, clearedPending, cancelledInvites, clearedSvcInvites),
+			Detail: fmt.Sprintf("closed=%d pending=%d invites=%d serviceInvites=%d intentPersisted=true", closedAcct, clearedPending, cancelledInvites, clearedSvcInvites),
 		})
 	}
 
-	// Step 2: revoke_devices_and_push
+	// Step 2: delete_remote_account (runs BEFORE destructive local wipe so retries preserve accountId + loginUrl).
+	remoteBlocked := false
+	if intent.RemoteDeleted {
+		res.Steps = append(res.Steps, DeleteAccountStep{
+			Step:   "delete_remote_account",
+			Status: "skipped",
+			Detail: "already deleted remotely in prior attempt",
+		})
+	} else if loginURL == "" || accountID == "" {
+		res.Steps = append(res.Steps, DeleteAccountStep{
+			Step:   "delete_remote_account",
+			Status: "skipped",
+			Detail: "no login service or account id configured",
+		})
+	} else {
+		if _, err := login.New(loginURL).DeleteAccount(ctx, d.id, accountID, d.now()); err != nil {
+			recordErr(err)
+			remoteBlocked = true
+			res.Steps = append(res.Steps, DeleteAccountStep{
+				Step:   "delete_remote_account",
+				Status: "failed",
+				Detail: err.Error(),
+			})
+		} else {
+			intent.RemoteDeleted = true
+			if err := d.saveDeleteIntent(intent); err != nil {
+				recordErr(err)
+			}
+			res.Steps = append(res.Steps, DeleteAccountStep{
+				Step:   "delete_remote_account",
+				Status: "ok",
+				Detail: "deleted remotely",
+			})
+		}
+	}
+
+	if remoteBlocked {
+		// Preserve delete_intent.json, localAcct, and mesh binding intact so a retry can complete cleanly.
+		for _, stepName := range []string{"revoke_devices_and_push", "unbind_mesh_account", "clear_local_state", "disconnect_account_uplinks"} {
+			res.Steps = append(res.Steps, DeleteAccountStep{
+				Step:   stepName,
+				Status: "skipped",
+				Detail: "blocked: remote account deletion failed; local state preserved for retry",
+			})
+		}
+		res.Completed = false
+		res.Deleted = false
+		if firstErr != nil {
+			res.Error = firstErr.Error()
+		}
+		return res, firstErr
+	}
+
+	// Step 3: revoke_devices_and_push
 	revokedClients, closedClientSessions := d.revokeAllServiceClients()
 	var pushErr error
+	pushInvoked := false
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
+		pushInvoked = true
 		pushErr = d.opt.OnPushRevoke(ctx, accountID, pushDevices)
 	}
 	d.mu.Lock()
@@ -793,6 +1153,24 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 			Status: "failed",
 			Detail: pushErr.Error(),
 		})
+	} else if !pushInvoked && d.opt.OnPushRevoke == nil {
+		detail := fmt.Sprintf("push revoker not configured (clients=%d sessions=%d pushDevices=%d)", revokedClients, closedClientSessions, len(pushDevices))
+		status := "skipped"
+		if len(pushDevices) == 0 && (revokedClients > 0 || closedClientSessions > 0) {
+			status = "ok"
+			detail = fmt.Sprintf("clients=%d sessions=%d pushDevices=0", revokedClients, closedClientSessions)
+		}
+		res.Steps = append(res.Steps, DeleteAccountStep{
+			Step:   "revoke_devices_and_push",
+			Status: status,
+			Detail: detail,
+		})
+	} else if !pushInvoked && revokedClients == 0 && closedClientSessions == 0 {
+		res.Steps = append(res.Steps, DeleteAccountStep{
+			Step:   "revoke_devices_and_push",
+			Status: "skipped",
+			Detail: "no push devices or service clients to revoke",
+		})
 	} else {
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "revoke_devices_and_push",
@@ -801,7 +1179,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		})
 	}
 
-	// Step 3: unbind_mesh_account
+	// Step 4: unbind_mesh_account
 	if d.view().Account == nil {
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "unbind_mesh_account",
@@ -823,37 +1201,6 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		})
 	}
 
-	// Step 4: delete_remote_account
-	if loginURL == "" || accountID == "" {
-		res.Steps = append(res.Steps, DeleteAccountStep{
-			Step:   "delete_remote_account",
-			Status: "skipped",
-			Detail: "no login service or account id configured",
-		})
-	} else {
-		resp, err := login.New(loginURL).DeleteAccount(ctx, d.id, accountID, d.now())
-		if err != nil {
-			recordErr(err)
-			res.Steps = append(res.Steps, DeleteAccountStep{
-				Step:   "delete_remote_account",
-				Status: "failed",
-				Detail: err.Error(),
-			})
-		} else if resp.Already {
-			res.Steps = append(res.Steps, DeleteAccountStep{
-				Step:   "delete_remote_account",
-				Status: "ok",
-				Detail: "already deleted remotely (404)",
-			})
-		} else {
-			res.Steps = append(res.Steps, DeleteAccountStep{
-				Step:   "delete_remote_account",
-				Status: "ok",
-				Detail: "deleted remotely",
-			})
-		}
-	}
-
 	// Step 5: clear_local_state
 	clearedForgets, forgetErr := d.forgets.clearAll()
 	_, pendErr2 := d.pending.clearAll()
@@ -866,7 +1213,12 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		d.localAcct = nil
 	}
 	d.mu.Unlock()
-	if err := errors.Join(forgetErr, pendErr2); err != nil {
+	acctFileErr := d.persistLocalAccountState(nil)
+	var intentRmErr error
+	if firstErr == nil {
+		intentRmErr = d.removeDeleteIntent()
+	}
+	if err := errors.Join(forgetErr, pendErr2, acctFileErr, intentRmErr); err != nil {
 		recordErr(err)
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "clear_local_state",
@@ -896,12 +1248,16 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 	} else {
 		res.Steps = append(res.Steps, DeleteAccountStep{
 			Step:   "disconnect_account_uplinks",
-			Status: "ok",
-			Detail: "reconciled account uplinks",
+			Status: "skipped",
+			Detail: "relay uplinks kept active (not in zero-relay mode)",
 		})
 	}
 
 	res.Completed = firstErr == nil
+	res.Deleted = res.Completed
+	if firstErr != nil {
+		res.Error = firstErr.Error()
+	}
 	return res, firstErr
 }
 
@@ -933,13 +1289,28 @@ func (d *Daemon) clearServiceInvites() int {
 }
 
 func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) {
+	type notify struct {
+		reg *serviceReg
+		gen uint64
+	}
 	d.mu.Lock()
 	d.svc.mu.Lock()
 	var unconfirmed []relay.Conn
 	var handshakes []chan struct{}
+	var notifies []notify
 	for _, reg := range d.svc.byName {
+		hadClients := len(reg.clients) > 0
 		clientsRevoked += len(reg.clients)
 		reg.clients = nil
+		if reg.invite != nil {
+			zeroSecretBytes(reg.invite.psk)
+			reg.invite = nil
+		}
+		// Bump generation so holders cannot silently restore revoked phones with stale gen.
+		reg.gen++
+		if hadClients || reg.gen > 0 {
+			notifies = append(notifies, notify{reg: reg, gen: reg.gen})
+		}
 		u, h := reg.handshakesLocked(func(hs *handshake) bool { return true })
 		unconfirmed = append(unconfirmed, u...)
 		handshakes = append(handshakes, h...)
@@ -950,5 +1321,10 @@ func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) 
 
 	d.closeAndWait(mine, waits)
 	closeHandshakes(unconfirmed, handshakes)
+	for _, n := range notifies {
+		if n.reg.out != nil {
+			n.reg.out.push(jsonLine(map[string]any{"t": "clients", "gen": n.gen, "revoked": true, "reason": "account-deleted"}))
+		}
+	}
 	return clientsRevoked, len(waits)
 }

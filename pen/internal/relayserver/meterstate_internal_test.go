@@ -112,8 +112,8 @@ func TestRestoreCapsTheAllowanceAndToleratesAClockSlightlyBehind(t *testing.T) {
 	if err := s.RestoreMeter([]byte(b)); err != nil {
 		t.Fatal(err)
 	}
-	if a := s.accounts[id]; a.tokens != 4000 {
-		t.Fatalf("restored allowance %v, want it capped at the burst 4000", a.tokens)
+	if a := s.accounts[nodeBillingKey(id)]; a == nil || a.tokens != 4000 {
+		t.Fatalf("restored allowance %v, want it capped at the burst 4000", a)
 	}
 	if u, _ := s.Usage(id); u.Used != 9 || u.Month != "2026-12" {
 		t.Fatalf("usage %+v under a clock a day behind, want the saved month kept", u)
@@ -142,8 +142,44 @@ func TestARestoredRefillTimeAfterNowStartsFromNow(t *testing.T) {
 	if err := s.RestoreMeter([]byte(b)); err != nil {
 		t.Fatal(err)
 	}
-	a := s.accounts[id]
-	if !a.refilled.Equal(s.traffic.clock()) {
-		t.Fatalf("refill time %v, want now", a.refilled)
+	a := s.accounts[nodeBillingKey(id)]
+	if a == nil || !a.refilled.Equal(s.traffic.clock()) {
+		t.Fatalf("refill time %v, want now", a)
+	}
+}
+
+func TestRestoreMeterAcceptsNamespacedAndLegacyKeysWithoutCollision(t *testing.T) {
+	id := newID(t).NodeID()
+	const today = 20787
+	s := restoring()
+	// Same raw string under "acct:" and "node:" must coexist without colliding.
+	b := fmt.Sprintf(`{"v":2,"accounts":[`+
+		`{"id":"acct:%s","month":"2026-11","day":%d,"used":77,"tokens":4000},`+
+		`{"id":"node:%s","month":"2026-11","day":%d,"used":33,"tokens":4000},`+
+		`{"id":"acct:a","month":"2026-11","day":%d,"used":5,"tokens":4000}`+
+		`]}`, id, today, id, today, today)
+	if err := s.RestoreMeter([]byte(b)); err != nil {
+		t.Fatalf("RestoreMeter namespaced: %v", err)
+	}
+	if u, ok := s.Usage("acct:" + id); !ok || u.Used != 77 {
+		t.Fatalf("acct usage = %+v (%v), want 77", u, ok)
+	}
+	if u, ok := s.Usage("node:" + id); !ok || u.Used != 33 {
+		t.Fatalf("node usage = %+v (%v), want 33", u, ok)
+	}
+	if u, ok := s.Usage("acct:a"); !ok || u.Used != 5 {
+		t.Fatalf("1-char acct usage = %+v (%v), want 5", u, ok)
+	}
+	// Duplicate after legacy normalization ("node:<id>" + "<id>") must be rejected.
+	dup := fmt.Sprintf(`{"v":2,"accounts":[{"id":"node:%s","month":"2026-11","day":%d,"used":1},{"id":%q,"month":"2026-11","day":%d,"used":2}]}`, id, today, id, today)
+	if err := restoring().RestoreMeter([]byte(dup)); err == nil {
+		t.Fatal("duplicate legacy + namespaced node id was accepted")
+	}
+	// Invalid prefixed ids rejected.
+	for _, badID := range []string{"acct:-bad", "acct:bad@id", "node:notanodeid", "acct:bad..id"} {
+		bad := fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":%d,"used":1}]}`, badID, today)
+		if err := restoring().RestoreMeter([]byte(bad)); err == nil {
+			t.Fatalf("bad prefixed id %q was accepted", badID)
+		}
 	}
 }

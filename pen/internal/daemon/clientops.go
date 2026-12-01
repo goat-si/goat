@@ -253,6 +253,9 @@ func (d *Daemon) opClients(reg *serviceReg, b []byte, extra map[string]any) (*ho
 	if !ok {
 		return refuse("gen is not an integer from 1 to 2^53-1")
 	}
+	if d.isAccountDeleting() && len(o.Clients) > 0 {
+		return refuse("account deletion is in progress")
+	}
 	if len(o.Clients) > maxClients {
 		return refuse("a list holds at most 8 clients")
 	}
@@ -352,6 +355,9 @@ func (b *serviceBook) setClients(reg *serviceReg, gen uint64, list map[string]st
 
 func (d *Daemon) opInvite(reg *serviceReg, b []byte, extra map[string]any) (*holderEntry, bool) {
 	refuse := func(reason string) (*holderEntry, bool) { return reg.out.push(opRefusal(inviteOpName, extra, reason)) }
+	if d.isAccountDeleting() {
+		return refuse("account deletion is in progress")
+	}
 	var o opInvite
 	if err := exact(b, &o); err != nil {
 		return refuse("the op's members are not exactly op, id, psk and expiresAt")

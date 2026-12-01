@@ -159,7 +159,7 @@ type Server struct {
 
 	// acctMu guards acctRooms and acctClosing (accountroom.go).
 	acctMu      sync.Mutex
-	acctRooms   map[string]*acctRoom
+	acctRooms   map[acctRoomKey]*acctRoom
 	acctClosing bool
 
 	// meterMu guards accounts and each account's rooms; it is taken under s.mu, never the reverse.
@@ -321,16 +321,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(-1)
-	origin := s.PublicOrigin
-	if origin == "" {
-		// Loopback and tests only: the origin follows the request (goat2-pen relay serve requires a
-		// public origin on any other address).
-		scheme := "ws"
-		if r.TLS != nil {
-			scheme = "wss"
-		}
-		origin, _ = wire.RelayOrigin(scheme + "://" + r.Host)
-	}
+	origin := s.requestOrigin(r)
 	k.ws, k.out = ws, newOutq(ws, s.Limits.WriteTimeout, k.budget)
 	if f := s.Hooks.OnWriteFailed; f != nil {
 		k.out.onWriteFail = func() { f(k.roleName()) }
@@ -343,7 +334,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	abort := s.closing
 	rm := s.rooms[nodeID]
 	if rm == nil {
-		rm = &room{srv: s, nodeID: nodeID, accountID: nodeID, clients: map[uint32]*sock{}}
+		rm = &room{srv: s, nodeID: nodeID, accountID: nodeBillingKey(nodeID), clients: map[uint32]*sock{}}
 		if s.metering() {
 			rm.acct = s.accountLocked(rm.accountID, rm)
 		}
@@ -488,7 +479,7 @@ func (s *Server) release(k *sock) {
 		delete(s.rooms, k.nodeID)
 		acctID := k.room.accountID
 		if acctID == "" {
-			acctID = k.nodeID
+			acctID = nodeBillingKey(k.nodeID)
 		}
 		s.dropAccountLocked(acctID, k.room, k.room.acct)
 	}
@@ -499,23 +490,61 @@ func (s *Server) RoomAccount(nodeID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if rm := s.rooms[nodeID]; rm != nil {
-		return rm.accountID
+		return stripBillingPrefix(rm.accountID)
 	}
 	return ""
+}
+
+func (s *Server) requestOrigin(r *http.Request) string {
+	if s.PublicOrigin != "" {
+		return s.PublicOrigin
+	}
+	if r == nil || r.Host == "" {
+		return ""
+	}
+	scheme := "ws"
+	if r.TLS != nil {
+		scheme = "wss"
+	}
+	origin, _ := wire.RelayOrigin(scheme + "://" + r.Host)
+	return origin
 }
 
 func (s *Server) entitlementRequired() bool {
 	return s.RequireEntitlement || (s.Entitlements != nil && !s.AllowAnonymousUplink)
 }
 
-func (s *Server) verifyEntitlementToken(token string) (*Entitlement, error) {
+func (s *Server) entitlementNow() time.Time {
+	if s.Entitlements != nil && s.Entitlements.Now != nil {
+		return s.Entitlements.Now()
+	}
+	return s.traffic.clock()
+}
+
+func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitlement, error) {
 	if s.Entitlements == nil {
 		return nil, ErrEntitlementUntrusted
 	}
+	var (
+		ent *Entitlement
+		err error
+	)
 	if s.Entitlements.Now != nil {
-		return s.Entitlements.Verify(token)
+		ent, err = s.Entitlements.Verify(token)
+	} else {
+		ent, err = s.Entitlements.VerifyAt(token, s.traffic.clock())
 	}
-	return s.Entitlements.VerifyAt(token, s.traffic.clock())
+	if err != nil {
+		return nil, err
+	}
+	// If the token carries an audience claim and the verifier did not already enforce a fixed
+	// ExpectedAudience, bind aud against the relay's origin.
+	if ent.Audience != "" && s.Entitlements.ExpectedAudience == "" {
+		if origin := s.requestOrigin(r); origin != "" && ent.Audience != origin {
+			return nil, ErrEntitlementAudience
+		}
+	}
+	return ent, nil
 }
 
 func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entitlement, int, string) {
@@ -529,14 +558,14 @@ func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entit
 	if s.Entitlements == nil {
 		return nil, http.StatusForbidden, "relay entitlement verifier not configured"
 	}
-	ent, err := s.verifyEntitlementToken(token)
+	ent, err := s.verifyEntitlementToken(r, token)
 	if err != nil {
 		return nil, http.StatusForbidden, "invalid relay entitlement"
 	}
 	if !ent.CanRelay() {
 		return nil, http.StatusForbidden, "relay disabled for entitlement"
 	}
-	if ent.NodeID != "" && ent.NodeID != nodeID {
+	if ent.NodeID == "" || ent.NodeID != nodeID {
 		return nil, http.StatusForbidden, "entitlement node mismatch"
 	}
 	return ent, 0, ""
@@ -662,6 +691,7 @@ type sock struct {
 	closed      bool
 	deadline    *time.Timer
 	idle        *time.Timer
+	entExpiry   *time.Timer
 	// uplink
 	authed    bool
 	origin    string
@@ -706,6 +736,9 @@ type room struct {
 	mu      sync.Mutex
 	uplink  *sock
 	clients map[uint32]*sock
+	// pendingOverCap records an account that hit its cap during handle, so sibling rooms are
+	// closed inline right after rm.mu is released (avoiding lock inversion or goroutine spawns).
+	pendingOverCap *account
 	// sid is the last session id this room handed out. The room outlives its uplink only while
 	// clients remain, so a node never sees ids from before its uplink connection's room.
 	sid   uint32
@@ -891,31 +924,42 @@ func (k *sock) handle(typ websocket.MessageType, data []byte, preAuth bool) bool
 	}
 	rm := k.room
 	rm.mu.Lock()
-	defer rm.mu.Unlock()
-	if f := k.srv.Hooks.OnRead; f != nil {
-		k.reportRead(f, typ, data)
+	var overAcct *account
+	done := func() bool {
+		defer func() {
+			overAcct = rm.pendingOverCap
+			rm.pendingOverCap = nil
+			rm.mu.Unlock()
+		}()
+		if f := k.srv.Hooks.OnRead; f != nil {
+			k.reportRead(f, typ, data)
+		}
+		if k.closed {
+			return true
+		}
+		if preAuth && len(data) > answerLen {
+			rm.fail(k, wire.CodeRelayAuth)
+			return true
+		}
+		if len(data) > MessageMax {
+			rm.fail(k, CodeTooBig)
+			return true
+		}
+		if typ == websocket.MessageText {
+			rm.onText(k, string(data))
+		} else if k.role == roleClient {
+			rm.onClientData(k, data)
+		} else if !k.authed {
+			rm.authenticate(k, data)
+		} else {
+			rm.onUplinkFrame(k, data)
+		}
+		return false
+	}()
+	if overAcct != nil {
+		k.srv.overCapSiblings(overAcct, rm)
 	}
-	if k.closed {
-		return true
-	}
-	if preAuth && len(data) > answerLen {
-		rm.fail(k, wire.CodeRelayAuth)
-		return true
-	}
-	if len(data) > MessageMax {
-		rm.fail(k, CodeTooBig)
-		return true
-	}
-	if typ == websocket.MessageText {
-		rm.onText(k, string(data))
-	} else if k.role == roleClient {
-		rm.onClientData(k, data)
-	} else if !k.authed {
-		rm.authenticate(k, data)
-	} else {
-		rm.onUplinkFrame(k, data)
-	}
-	return false
+	return done
 }
 
 func closeCode(err error) uint16 {
@@ -932,6 +976,24 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 		rm.fail(k, wire.CodeRelayAuth)
 		return
 	}
+	if k.ent != nil && k.ent.ExpiresAt > 0 {
+		skew := DefaultEntitlementSkew
+		if rm.srv.Entitlements != nil {
+			skew = rm.srv.Entitlements.skew()
+		}
+		rem := time.Unix(k.ent.ExpiresAt, 0).Add(skew).Sub(rm.srv.entitlementNow())
+		if rem <= 0 {
+			rm.fail(k, wire.CodeRelayAuth)
+			return
+		}
+		k.entExpiry = time.AfterFunc(rem, func() {
+			rm.mu.Lock()
+			defer rm.mu.Unlock()
+			if !k.closed {
+				rm.fail(k, wire.CodeRelayAuth)
+			}
+		})
+	}
 	if old := rm.uplink; old != nil {
 		rm.dropUplink(old, wire.CodeReplaced)
 	}
@@ -939,9 +1001,7 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	k.deadline.Stop()
 	rm.srv.mu.Lock()
 	rm.srv.authedLocked(k)
-	if k.ent != nil {
-		rm.srv.bindRoomAccountLocked(rm, k.ent)
-	}
+	rm.srv.bindRoomAccountLocked(rm, k.ent)
 	rm.srv.mu.Unlock()
 	rm.uplink = k
 	if f := rm.srv.Hooks.OnUplink; f != nil {
@@ -1144,6 +1204,9 @@ func (rm *room) closeSock(k *sock, code uint16) {
 	}
 	if k.idle != nil {
 		k.idle.Stop()
+	}
+	if k.entExpiry != nil {
+		k.entExpiry.Stop()
 	}
 	if k.role == roleClient && rm.clients[k.sid] == k {
 		delete(rm.clients, k.sid)

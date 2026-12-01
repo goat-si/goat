@@ -15,7 +15,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::{
     AccountAuthStatus, AccountIdentity, AccountProvider, AccountState, ConnectActionResult,
     ConnectInvite, ConnectInviteStatus, ConnectJoinResult, ConnectLoginStart, ConnectRelayMode,
-    ConnectRevokeResult, ConnectStatus, EntitlementSnapshot, OwnerProfile,
+    ConnectRevokeResult, ConnectStatus, EntitlementSnapshot, MAX_ACCOUNT_IDENTITIES, OwnerProfile,
 };
 use serde_json::{Value, json};
 use url::Url;
@@ -30,11 +30,22 @@ pub const MIN_INVITE_TTL_SECS: u64 = 60;
 /// Maximum allowed invite TTL in seconds (24 hours).
 pub const MAX_INVITE_TTL_SECS: u64 = 86_400;
 
-/// Default public login portal URL when neither `--login-url` nor `GOAT2_LOGIN_URL` is set.
-pub const DEFAULT_LOGIN_URL: &str = "https://accounts.goat.sh";
-
-const PEN_CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+const PEN_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const PEN_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const PEN_INVITE_TIMEOUT: Duration = Duration::from_secs(10);
+const PEN_MUTATION_TIMEOUT: Duration = Duration::from_secs(60);
 const PEN_ANSWER_CAP: u64 = 256 * 1024;
+
+/// Returns the Pen control-socket request/reply timeout for a given control op.
+pub fn timeout_for_op(op: &str) -> Duration {
+    match op {
+        "status" | "ls" | "account.status" => PEN_READ_TIMEOUT,
+        "invite" => PEN_INVITE_TIMEOUT,
+        "join" | "leave" | "revoke" | "account-unbind" | "login-bind" | "account.login"
+        | "account.logout" | "account.delete" => PEN_MUTATION_TIMEOUT,
+        _ => PEN_READ_TIMEOUT,
+    }
+}
 
 /// Parsed `goat2 connect` subcommand.
 #[derive(Clone, PartialEq, Eq)]
@@ -53,6 +64,7 @@ pub enum ConnectCommand {
     },
     Logout {
         delete_account: bool,
+        confirm_delete: bool,
     },
     Unbind,
     Leave {
@@ -84,9 +96,13 @@ impl fmt::Debug for ConnectCommand {
                 .field("provider", provider)
                 .field("login_url", login_url)
                 .finish(),
-            Self::Logout { delete_account } => f
+            Self::Logout {
+                delete_account,
+                confirm_delete,
+            } => f
                 .debug_struct("Logout")
                 .field("delete_account", delete_account)
+                .field("confirm_delete", confirm_delete)
                 .finish(),
             Self::Unbind => f.write_str("Unbind"),
             Self::Leave { force } => f.debug_struct("Leave").field("force", force).finish(),
@@ -160,8 +176,9 @@ async fn call_pen_socket(
         .map_err(|e| PenControlError::NotRunning(e.to_string()))?;
 
     let sock_path = node.socket_path();
+    let op_timeout = timeout_for_op(request.get("op").and_then(Value::as_str).unwrap_or(""));
     let stream = tokio::time::timeout(
-        PEN_CONTROL_TIMEOUT,
+        PEN_CONNECT_TIMEOUT,
         tokio::net::UnixStream::connect(&sock_path),
     )
     .await
@@ -183,7 +200,7 @@ async fn call_pen_socket(
     let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
 
-    let line = tokio::time::timeout(PEN_CONTROL_TIMEOUT, async {
+    let line = tokio::time::timeout(op_timeout, async {
         write_half
             .write_all(&payload)
             .await
@@ -211,7 +228,11 @@ async fn call_pen_socket(
 
     let value: Value = serde_json::from_slice(&line)
         .map_err(|_| PenControlError::Transport("Pen node replied with invalid JSON".into()))?;
-    if let Some(err_msg) = value.get("error").and_then(Value::as_str) {
+    // Structured cascade replies (e.g. `account.delete`) carry both `steps` and `error` on partial
+    // failure so callers can report incomplete steps rather than collapsing into a bare error.
+    if value.get("steps").is_none()
+        && let Some(err_msg) = value.get("error").and_then(Value::as_str)
+    {
         if err_msg.to_ascii_lowercase().contains("unknown op") {
             return Err(PenControlError::UnsupportedOp(err_msg.to_owned()));
         }
@@ -413,9 +434,10 @@ pub async fn execute_with_transport(
             provider,
             login_url,
         } => execute_login(data_dir, *provider, login_url.as_deref(), transport).await,
-        ConnectCommand::Logout { delete_account } => {
-            execute_logout(data_dir, *delete_account, transport).await
-        }
+        ConnectCommand::Logout {
+            delete_account,
+            confirm_delete,
+        } => execute_logout(data_dir, *delete_account, *confirm_delete, transport).await,
         ConnectCommand::Unbind => execute_unbind(data_dir, transport).await,
         ConnectCommand::Leave { force } => execute_leave(data_dir, *force, transport).await,
         ConnectCommand::Revoke { target_id } => {
@@ -439,6 +461,8 @@ pub fn load_local_account_state(data_dir: &Path) -> AccountState {
 
 /// Persists non-secret local account state atomically with owner-only permissions on Unix.
 pub fn save_local_account_state(data_dir: &Path, state: &AccountState) -> Result<(), String> {
+    use std::io::Write as _;
+
     let path = account_state_path(data_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create account state dir: {e}"))?;
@@ -446,13 +470,22 @@ pub fn save_local_account_state(data_dir: &Path, state: &AccountState) -> Result
     let bytes =
         serde_json::to_vec_pretty(state).map_err(|e| format!("serialize account state: {e}"))?;
     let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4().simple()));
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("write account state: {e}"))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("restrict account state permissions: {e}"))?;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
     }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("create account state temp file: {e}"))?;
+    if let Err(err) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write account state: {err}"));
+    }
+    drop(file);
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("commit account state: {e}")
@@ -484,8 +517,159 @@ fn count_paired_devices(data_dir: &Path) -> u32 {
 }
 
 fn millis_to_rfc3339(ms: i64) -> Option<String> {
+    if ms <= 0 {
+        return None;
+    }
     DateTime::<Utc>::from_timestamp_millis(ms)
         .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true))
+}
+
+fn parse_rfc3339_or_millis(val: &Value) -> Option<String> {
+    val.as_str()
+        .map(str::trim)
+        .filter(|s| goat2_contracts::serde_util::is_rfc3339(s))
+        .map(str::to_owned)
+        .or_else(|| val.as_i64().and_then(millis_to_rfc3339))
+}
+
+fn valid_trimmed_field(raw: &str, max_chars: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if (1..=max_chars).contains(&count)
+        && !trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn valid_opt_email(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if (3..=320).contains(&count)
+        && !trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\u{2028}' | '\u{2029}'))
+        && trimmed
+            .split_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn valid_opt_http_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    let lower = trimmed.get(..8).unwrap_or(trimmed).to_ascii_lowercase();
+    if (1..=2048).contains(&count)
+        && (lower.starts_with("https://") || lower.starts_with("http://"))
+        && !trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Parses external identities from a Pen payload without fabricating a default provider
+/// or inventing `verified: true`.
+fn parse_identities(
+    obj: &Value,
+    fallback_sub: Option<&str>,
+    fallback_email: Option<&str>,
+    fallback_display_name: Option<&str>,
+    fallback_linked_at: Option<&str>,
+) -> Option<Vec<AccountIdentity>> {
+    if let Some(arr) = obj
+        .get("identities")
+        .or_else(|| obj.get("account_identities"))
+        .and_then(Value::as_array)
+    {
+        let mut out = Vec::with_capacity(arr.len().min(MAX_ACCOUNT_IDENTITIES));
+        for entry in arr.iter().take(MAX_ACCOUNT_IDENTITIES) {
+            let Some(provider) = entry
+                .get("provider")
+                .and_then(Value::as_str)
+                .and_then(|p| p.parse::<AccountProvider>().ok())
+            else {
+                continue;
+            };
+            let Some(provider_sub) = entry
+                .get("providerSub")
+                .or_else(|| entry.get("provider_sub"))
+                .or_else(|| entry.get("sub"))
+                .and_then(Value::as_str)
+                .and_then(|s| valid_trimmed_field(s, 256))
+            else {
+                continue;
+            };
+            let email = entry
+                .get("email")
+                .and_then(Value::as_str)
+                .and_then(valid_opt_email);
+            let display_name = entry
+                .get("displayName")
+                .or_else(|| entry.get("display_name"))
+                .and_then(Value::as_str)
+                .and_then(|s| valid_trimmed_field(s, 128));
+            let verified = entry
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let linked_at = entry
+                .get("linkedAt")
+                .or_else(|| entry.get("linked_at"))
+                .and_then(parse_rfc3339_or_millis);
+            out.push(AccountIdentity {
+                provider,
+                provider_sub,
+                email,
+                display_name,
+                verified,
+                linked_at,
+            });
+        }
+        return Some(out);
+    }
+
+    if let Some(provider) = obj
+        .get("provider")
+        .and_then(Value::as_str)
+        .and_then(|p| p.parse::<AccountProvider>().ok())
+    {
+        let provider_sub = obj
+            .get("providerSub")
+            .or_else(|| obj.get("provider_sub"))
+            .or_else(|| obj.get("sub"))
+            .and_then(Value::as_str)
+            .or(fallback_sub)
+            .and_then(|s| valid_trimmed_field(s, 256));
+        let Some(provider_sub) = provider_sub else {
+            return Some(Vec::new());
+        };
+        let verified = obj
+            .get("verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return Some(vec![AccountIdentity {
+            provider,
+            provider_sub,
+            email: fallback_email.map(str::to_owned),
+            display_name: fallback_display_name.map(str::to_owned),
+            verified,
+            linked_at: fallback_linked_at.map(str::to_owned),
+        }]);
+    }
+
+    None
 }
 
 fn parse_account_from_pen(
@@ -509,73 +693,63 @@ fn parse_account_from_pen(
         let sub = acct
             .get("sub")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
+            .and_then(|s| valid_trimmed_field(s, 256));
         let email = acct
             .get("email")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+            .and_then(valid_opt_email);
         let login_url = acct
             .get("loginUrl")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let account_id = acct
-            .get("accountId")
-            .and_then(Value::as_str)
-            .or(sub)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let provider = acct
-            .get("provider")
-            .and_then(Value::as_str)
-            .and_then(|p| p.parse::<AccountProvider>().ok())
-            .unwrap_or(AccountProvider::Google);
-        let display_name = acct
+            .and_then(valid_opt_http_url);
+        let account_id = non_empty_id(acct.get("accountId").and_then(Value::as_str))
+            .or_else(|| non_empty_id(sub.as_deref()));
+        let explicit_display_name = acct
             .get("displayName")
             .and_then(Value::as_str)
-            .or(email.as_deref())
-            .or(account_id.as_deref())
-            .unwrap_or("Account Owner")
-            .to_owned();
+            .and_then(|s| valid_trimmed_field(s, 128));
+        let display_name = explicit_display_name
+            .clone()
+            .or_else(|| email.clone())
+            .or_else(|| account_id.clone())
+            .unwrap_or_else(|| "Account Owner".to_owned());
         let bound_at = acct
             .get("boundAt")
-            .and_then(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .or_else(|| v.as_i64().and_then(millis_to_rfc3339))
-            })
+            .and_then(parse_rfc3339_or_millis)
             .or_else(|| fallback.bound_at.clone());
         let entitlement = pen_val
             .get("entitlement")
             .and_then(|v| serde_json::from_value::<EntitlementSnapshot>(v.clone()).ok())
             .or_else(|| fallback.entitlement.clone());
+        let identities = parse_identities(
+            acct,
+            sub.as_deref(),
+            email.as_deref(),
+            explicit_display_name.as_deref(),
+            bound_at.as_deref(),
+        )
+        .unwrap_or_default();
+        let deleting = acct.get("deleting").and_then(Value::as_bool) == Some(true);
+        let status = if deleting {
+            AccountAuthStatus::Deleting
+        } else {
+            AccountAuthStatus::SignedIn
+        };
         let profile = account_id.as_ref().map(|aid| OwnerProfile {
             account_id: aid.clone(),
-            display_name: display_name.clone(),
+            display_name,
             email: email.clone(),
             avatar_url: None,
-            identities: sub
-                .map(|s| {
-                    vec![AccountIdentity {
-                        provider,
-                        provider_sub: s.to_owned(),
-                        email: email.clone(),
-                        display_name: Some(display_name.clone()),
-                        verified: true,
-                        linked_at: bound_at.clone(),
-                    }]
-                })
-                .unwrap_or_default(),
+            identities,
             created_at: None,
             updated_at: None,
         });
         return AccountState {
-            status: AccountAuthStatus::SignedIn,
+            status,
             account_id,
             profile,
             mesh_id: mesh_id
-                .map(str::to_owned)
+                .and_then(|m| non_empty_id(Some(m)))
                 .or_else(|| fallback.mesh_id.clone()),
             login_url: login_url.or_else(|| fallback.login_url.clone()),
             bound_at,
@@ -586,10 +760,9 @@ fn parse_account_from_pen(
 
     let mut state = fallback.clone();
     if state.mesh_id.is_none()
-        && let Some(mid) = mesh_id
-        && !mid.is_empty()
+        && let Some(mid) = mesh_id.and_then(|m| non_empty_id(Some(m)))
     {
-        state.mesh_id = Some(mid.to_owned());
+        state.mesh_id = Some(mid);
     }
     if let Some(ent) = pen_val
         .get("entitlement")
@@ -600,16 +773,172 @@ fn parse_account_from_pen(
     state
 }
 
-fn determine_relay_mode(pen_reply: Option<&Value>, account: &AccountState) -> ConnectRelayMode {
-    let Some(pen) = pen_reply else {
-        return ConnectRelayMode::Offline;
+/// Merges Pen's live `account.status` response onto the base account state from `ls`/local storage.
+fn merge_account_status(
+    acct_status: &Value,
+    base: &AccountState,
+    mesh_id: Option<&str>,
+) -> AccountState {
+    if let Some(acct_val) = acct_status.get("accountState")
+        && let Ok(parsed) = serde_json::from_value::<AccountState>(acct_val.clone())
+    {
+        return parsed;
+    }
+    if let Ok(parsed) = serde_json::from_value::<AccountState>(acct_status.clone()) {
+        return parsed;
+    }
+
+    let deleting = acct_status
+        .get("deleting")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let bound = acct_status.get("bound").and_then(Value::as_bool);
+    let live_mesh_id = non_empty_id(acct_status.get("meshId").and_then(Value::as_str))
+        .or_else(|| mesh_id.and_then(|m| non_empty_id(Some(m))))
+        .or_else(|| base.mesh_id.clone());
+    let sub = acct_status
+        .get("sub")
+        .and_then(Value::as_str)
+        .and_then(|s| valid_trimmed_field(s, 256));
+    let live_account_id = non_empty_id(acct_status.get("accountId").and_then(Value::as_str))
+        .or_else(|| non_empty_id(sub.as_deref()));
+    let email = acct_status
+        .get("email")
+        .and_then(Value::as_str)
+        .and_then(valid_opt_email);
+    let login_url = acct_status
+        .get("loginUrl")
+        .and_then(Value::as_str)
+        .and_then(valid_opt_http_url);
+    let explicit_display_name = acct_status
+        .get("displayName")
+        .and_then(Value::as_str)
+        .and_then(|s| valid_trimmed_field(s, 128));
+    let bound_at = if bound == Some(false) {
+        None
+    } else {
+        acct_status
+            .get("boundAt")
+            .and_then(parse_rfc3339_or_millis)
+            .or_else(|| base.bound_at.clone())
     };
-    if let Some(explicit) = pen
-        .get("relayMode")
-        .and_then(|v| serde_json::from_value::<ConnectRelayMode>(v.clone()).ok())
+    let explicit_identities = parse_identities(
+        acct_status,
+        sub.as_deref(),
+        email.as_deref(),
+        explicit_display_name.as_deref(),
+        bound_at.as_deref(),
+    );
+    let entitlement = acct_status
+        .get("entitlement")
+        .and_then(|v| serde_json::from_value::<EntitlementSnapshot>(v.clone()).ok())
+        .or_else(|| base.entitlement.clone());
+
+    let has_live_identities = explicit_identities
+        .as_ref()
+        .is_some_and(|list| !list.is_empty());
+
+    if deleting || bound == Some(true) || live_account_id.is_some() || has_live_identities {
+        let account_id = live_account_id.or_else(|| base.account_id.clone());
+        let merged_email = email.or_else(|| base.profile.as_ref().and_then(|p| p.email.clone()));
+        let merged_display_name = explicit_display_name
+            .or_else(|| base.profile.as_ref().map(|p| p.display_name.clone()))
+            .or_else(|| merged_email.clone())
+            .or_else(|| account_id.clone())
+            .unwrap_or_else(|| "Account Owner".to_owned());
+        let merged_identities = explicit_identities
+            .or_else(|| base.profile.as_ref().map(|p| p.identities.clone()))
+            .unwrap_or_default();
+        let profile = account_id.as_ref().map(|aid| OwnerProfile {
+            account_id: aid.clone(),
+            display_name: merged_display_name,
+            email: merged_email,
+            avatar_url: base.profile.as_ref().and_then(|p| p.avatar_url.clone()),
+            identities: merged_identities,
+            created_at: base.profile.as_ref().and_then(|p| p.created_at.clone()),
+            updated_at: base.profile.as_ref().and_then(|p| p.updated_at.clone()),
+        });
+        return AccountState {
+            status: if deleting {
+                AccountAuthStatus::Deleting
+            } else {
+                AccountAuthStatus::SignedIn
+            },
+            account_id,
+            profile,
+            mesh_id: live_mesh_id,
+            login_url: login_url.or_else(|| base.login_url.clone()),
+            bound_at,
+            entitlement,
+            anonymous_mode: false,
+        };
+    }
+
+    if acct_status.get("anonymousMode").and_then(Value::as_bool) == Some(true)
+        || acct_status.get("status").and_then(Value::as_str) == Some("anonymous")
+    {
+        return AccountState {
+            mesh_id: live_mesh_id,
+            entitlement,
+            ..AccountState::anonymous()
+        };
+    }
+
+    let mut state = base.clone();
+    if state.mesh_id.is_none() {
+        state.mesh_id = live_mesh_id;
+    }
+    if bound == Some(false) {
+        state.bound_at = None;
+    }
+    state.entitlement = entitlement;
+    state
+}
+
+fn parse_relay_mode(val: &Value) -> Option<ConnectRelayMode> {
+    if let Ok(parsed) = serde_json::from_value::<ConnectRelayMode>(val.clone()) {
+        return Some(parsed);
+    }
+    match val.as_str()?.trim().to_ascii_lowercase().as_str() {
+        "directonly" | "direct_only" | "direct-only" => Some(ConnectRelayMode::DirectOnly),
+        "directandrelay" | "direct_and_relay" | "direct-and-relay" | "relay-active"
+        | "relay_active" => Some(ConnectRelayMode::DirectAndRelay),
+        "offline" => Some(ConnectRelayMode::Offline),
+        "disabledanonymous"
+        | "disabled_anonymous"
+        | "disabled-anonymous"
+        | "zero-relay-anonymous"
+        | "zero_relay_anonymous" => Some(ConnectRelayMode::DisabledAnonymous),
+        _ => None,
+    }
+}
+
+fn determine_relay_mode(
+    pen_reply: Option<&Value>,
+    acct_status_reply: Option<&Value>,
+    account: &AccountState,
+) -> ConnectRelayMode {
+    if let Some(explicit) = acct_status_reply
+        .and_then(|v| v.get("relayMode"))
+        .and_then(parse_relay_mode)
     {
         return explicit;
     }
+    if let Some(explicit) = pen_reply
+        .and_then(|v| v.get("relayMode"))
+        .and_then(parse_relay_mode)
+    {
+        return explicit;
+    }
+    let Some(pen) = pen_reply else {
+        return if acct_status_reply.is_none() {
+            ConnectRelayMode::Offline
+        } else if account.anonymous_mode || account.status == AccountAuthStatus::Anonymous {
+            ConnectRelayMode::DisabledAnonymous
+        } else {
+            ConnectRelayMode::DirectOnly
+        };
+    };
     if account.anonymous_mode || account.status == AccountAuthStatus::Anonymous {
         return ConnectRelayMode::DisabledAnonymous;
     }
@@ -627,6 +956,7 @@ fn determine_relay_mode(pen_reply: Option<&Value>, account: &AccountState) -> Co
     let uplink_up = pen
         .get("uplink")
         .and_then(Value::as_str)
+        .or_else(|| acct_status_reply.and_then(|v| v.get("uplink").and_then(Value::as_str)))
         .is_some_and(|u| u.eq_ignore_ascii_case("up") || u.eq_ignore_ascii_case("connected"));
     if has_relay && uplink_up {
         ConnectRelayMode::DirectAndRelay
@@ -685,6 +1015,11 @@ async fn execute_status(data_dir: &Path, transport: &dyn PenControlTransport) ->
         }
         Err(_) => None,
     };
+    let acct_status_reply = if pen_reply.is_some() {
+        transport.call(json!({ "op": "account.status" })).await.ok()
+    } else {
+        None
+    };
 
     let pen_node_id = pen_reply.as_ref().and_then(|v| {
         non_empty_id(
@@ -695,7 +1030,12 @@ async fn execute_status(data_dir: &Path, transport: &dyn PenControlTransport) ->
     });
     let mesh_id = pen_reply
         .as_ref()
-        .and_then(|v| non_empty_id(v.get("meshId").and_then(Value::as_str)));
+        .and_then(|v| non_empty_id(v.get("meshId").and_then(Value::as_str)))
+        .or_else(|| {
+            acct_status_reply
+                .as_ref()
+                .and_then(|v| non_empty_id(v.get("meshId").and_then(Value::as_str)))
+        });
 
     let linked_machines = pen_reply
         .as_ref()
@@ -720,11 +1060,15 @@ async fn execute_status(data_dir: &Path, transport: &dyn PenControlTransport) ->
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or_else(|| count_paired_devices(data_dir));
 
-    let account = match &pen_reply {
+    let base_account = match &pen_reply {
         Some(pen) => parse_account_from_pen(pen, mesh_id.as_deref(), &local_account),
         None => local_account,
     };
-    let relay_mode = determine_relay_mode(pen_reply.as_ref(), &account);
+    let account = match &acct_status_reply {
+        Some(acct_status) => merge_account_status(acct_status, &base_account, mesh_id.as_deref()),
+        None => base_account,
+    };
+    let relay_mode = determine_relay_mode(pen_reply.as_ref(), acct_status_reply.as_ref(), &account);
 
     let status = ConnectStatus {
         host_running,
@@ -933,19 +1277,33 @@ async fn execute_join(
     }
 }
 
+fn resolve_login_url(
+    override_url: Option<&str>,
+    env_url: Option<&str>,
+) -> Result<String, CliOutcome> {
+    let raw = override_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| env_url.map(str::trim).filter(|s| !s.is_empty()));
+    let Some(raw) = raw else {
+        return Err(CliOutcome::error(
+            "login_service_unavailable",
+            "No Pen 2 login service yet (Part 10); pass --login-url <https://...> or set GOAT2_LOGIN_URL.",
+        ));
+    };
+    validate_login_url(raw).map_err(|msg| CliOutcome::error("invalid_login_url", msg))
+}
+
 async fn execute_login(
     data_dir: &Path,
     provider: AccountProvider,
     login_url_override: Option<&str>,
     transport: &dyn PenControlTransport,
 ) -> CliOutcome {
-    let default_url = std::env::var("GOAT2_LOGIN_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_LOGIN_URL.to_owned());
-    let login_url = match validate_login_url(login_url_override.unwrap_or(&default_url)) {
+    let env_url = std::env::var("GOAT2_LOGIN_URL").ok();
+    let login_url = match resolve_login_url(login_url_override, env_url.as_deref()) {
         Ok(url) => url,
-        Err(msg) => return CliOutcome::error("invalid_login_url", msg),
+        Err(outcome) => return outcome,
     };
 
     let local_account = load_local_account_state(data_dir);
@@ -977,12 +1335,7 @@ async fn execute_login(
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && s.chars().count() <= 64)
                 .map(str::to_owned);
-            let expires_at = val.get("expiresAt").and_then(|v| {
-                v.as_str()
-                    .filter(|s| goat2_contracts::serde_util::is_rfc3339(s))
-                    .map(str::to_owned)
-                    .or_else(|| v.as_i64().and_then(millis_to_rfc3339))
-            });
+            let expires_at = val.get("expiresAt").and_then(parse_rfc3339_or_millis);
             ConnectLoginStart {
                 provider,
                 login_url,
@@ -993,19 +1346,10 @@ async fn execute_login(
             }
         }
         Err(PenControlError::UnsupportedOp(_)) => {
-            // Pen daemon is running an older control surface without `account.login`:
-            // provide a clean browser login URI for the selected provider.
-            let verification_uri = format!("{login_url}/auth/{}", provider.as_str());
-            let expires_at = (Utc::now() + chrono::Duration::minutes(15))
-                .to_rfc3339_opts(SecondsFormat::Secs, true);
-            ConnectLoginStart {
-                provider,
-                login_url,
-                verification_uri: Some(verification_uri),
-                user_code: None,
-                expires_at: Some(expires_at),
-                account: local_account,
-            }
+            return CliOutcome::error(
+                "unsupported_daemon_op",
+                "running Pen daemon does not support account.login yet",
+            );
         }
         Err(err) => return map_pen_error(err, &[]),
     };
@@ -1022,13 +1366,96 @@ async fn execute_login(
     }
 }
 
+fn summarize_incomplete_delete_steps(val: &Value) -> String {
+    let mut failed = Vec::new();
+    let mut all = Vec::new();
+    if let Some(steps) = val.get("steps").and_then(Value::as_array) {
+        for step in steps {
+            let name = step
+                .get("step")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let status = step
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let detail = step
+                .get("detail")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let entry = match detail {
+                Some(d) => format!("{name}={status} ({d})"),
+                None => format!("{name}={status}"),
+            };
+            if !status.eq_ignore_ascii_case("ok") && !status.eq_ignore_ascii_case("skipped") {
+                failed.push(entry.clone());
+            }
+            all.push(entry);
+        }
+    }
+    if !failed.is_empty() {
+        return scrub_text(
+            &format!(
+                "Account deletion did not complete; local account state preserved for retry. Failed steps: {}",
+                failed.join("; ")
+            ),
+            &[],
+        );
+    }
+    if !all.is_empty() {
+        return scrub_text(
+            &format!(
+                "Account deletion did not complete; local account state preserved for retry. Steps: {}",
+                all.join("; ")
+            ),
+            &[],
+        );
+    }
+    if let Some(msg) = val
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return scrub_text(
+            &format!(
+                "Account deletion did not complete; local account state preserved for retry: {msg}"
+            ),
+            &[],
+        );
+    }
+    "Account deletion did not complete; local account state preserved for retry.".to_owned()
+}
+
 async fn execute_logout(
     data_dir: &Path,
     delete_account: bool,
+    confirm_delete: bool,
     transport: &dyn PenControlTransport,
 ) -> CliOutcome {
     if delete_account {
-        match transport.call(json!({ "op": "account.delete" })).await {
+        if !confirm_delete {
+            return CliOutcome::NeedsApproval {
+                handoff_id: None,
+                message: "Deleting your account is permanent and will revoke paired clients, unbind this mesh, and delete your remote account; re-run with --delete-account --confirm-delete to confirm.".to_owned(),
+                details: Some(json!({
+                    "action": "account.delete",
+                    "irreversible": true,
+                    "confirmFlag": "--confirm-delete",
+                })),
+            };
+        }
+
+        let delete_req = json!({
+            "op": "account.delete",
+            "deleteAccount": {
+                "confirm": true,
+                "confirmPhrase": "DELETE ACCOUNT",
+            }
+        });
+
+        match transport.call(delete_req).await {
             Ok(val) => {
                 if val.get("needsApproval").and_then(Value::as_bool) == Some(true)
                     || val.get("status").and_then(Value::as_str) == Some("needs_approval")
@@ -1046,6 +1473,7 @@ async fn execute_logout(
                         json!({
                             "action": "account.delete",
                             "irreversible": true,
+                            "confirmFlag": "--confirm-delete",
                         })
                     });
                     crate::control::redact_value(&mut details, &[]);
@@ -1056,17 +1484,20 @@ async fn execute_logout(
                     };
                 }
 
+                let completed = val.get("completed").and_then(Value::as_bool);
+                let deleted = val.get("deleted").and_then(Value::as_bool);
+                let is_complete =
+                    completed == Some(true) || (completed.is_none() && deleted == Some(true));
+                if !is_complete {
+                    return CliOutcome::error(
+                        "account_delete_incomplete",
+                        summarize_incomplete_delete_steps(&val),
+                    );
+                }
+
                 if let Err(err) = clear_local_account_state(data_dir) {
                     return CliOutcome::error("storage_error", scrub_text(&err, &[]));
                 }
-                let deleting_state = AccountState {
-                    status: if val.get("deleted").and_then(Value::as_bool) == Some(true) {
-                        AccountAuthStatus::Anonymous
-                    } else {
-                        AccountAuthStatus::Deleting
-                    },
-                    ..AccountState::anonymous()
-                };
                 let result = ConnectActionResult {
                     action: "delete-account".to_owned(),
                     ok: true,
@@ -1074,24 +1505,20 @@ async fn execute_logout(
                         .get("message")
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("Account deletion requested and local session cleared.")
+                        .unwrap_or("Account deleted and local session cleared.")
                         .trim()
                         .to_owned(),
                     mesh_id: None,
                     target_id: None,
-                    account: Some(deleting_state),
+                    account: Some(AccountState::anonymous()),
                 };
                 return serialize_outcome(&result);
             }
             Err(PenControlError::UnsupportedOp(_)) => {
-                return CliOutcome::NeedsApproval {
-                    handoff_id: None,
-                    message: "Account deletion requires explicit confirmation in the GOAT account portal or desktop settings.".to_owned(),
-                    details: Some(json!({
-                        "action": "account.delete",
-                        "reason": "unsupported_daemon_op",
-                    })),
-                };
+                return CliOutcome::error(
+                    "unsupported_daemon_op",
+                    "running Pen daemon does not support account.delete yet",
+                );
             }
             Err(PenControlError::Refused(msg))
                 if msg.contains("approval_required") || msg.contains("needs_human") =>
@@ -1099,24 +1526,73 @@ async fn execute_logout(
                 return CliOutcome::NeedsApproval {
                     handoff_id: None,
                     message: scrub_text(&msg, &[]),
-                    details: Some(json!({ "action": "account.delete" })),
+                    details: Some(json!({
+                        "action": "account.delete",
+                        "irreversible": true,
+                        "confirmFlag": "--confirm-delete",
+                    })),
                 };
             }
             Err(err) => return map_pen_error(err, &[]),
         }
     }
 
-    // Standard local logout: clear persisted session and notify Pen best-effort.
+    // Standard local sign-out: notify Pen FIRST, then clear local account state and report truthfully.
+    let pen_reply = transport.call(json!({ "op": "account.logout" })).await;
+    let (message, mesh_id) = match pen_reply {
+        Ok(val) => {
+            let mesh_bound = val
+                .get("meshBound")
+                .and_then(Value::as_bool)
+                .or_else(|| val.get("bound").and_then(Value::as_bool));
+            let relay_mode = val.get("relayMode").and_then(parse_relay_mode);
+            let mesh_id = non_empty_id(val.get("meshId").and_then(Value::as_str));
+            let msg = match (mesh_bound, relay_mode) {
+                (Some(true), _) => {
+                    "Signed out locally; mesh remains bound until you run 'goat2 connect unbind'."
+                        .to_owned()
+                }
+                (
+                    Some(false),
+                    Some(ConnectRelayMode::DisabledAnonymous | ConnectRelayMode::DirectOnly),
+                ) => "Signed out locally; switched to anonymous direct-only mode.".to_owned(),
+                (Some(false), Some(mode)) => {
+                    format!("Signed out locally (relay mode: {mode}).")
+                }
+                (Some(false), None) => {
+                    "Signed out locally; mesh is unbound (run 'goat2 connect status' to verify relay mode).".to_owned()
+                }
+                (
+                    None,
+                    Some(ConnectRelayMode::DisabledAnonymous | ConnectRelayMode::DirectOnly),
+                ) => "Signed out locally; switched to anonymous direct-only mode.".to_owned(),
+                (None, _) => {
+                    "Signed out locally; run 'goat2 connect status' to verify mesh binding and relay mode.".to_owned()
+                }
+            };
+            (msg, mesh_id)
+        }
+        Err(PenControlError::UnsupportedOp(_)) => (
+            "Signed out locally; running Pen daemon does not support account.logout so mesh binding remains unchanged until you run 'goat2 connect unbind'.".to_owned(),
+            None,
+        ),
+        Err(PenControlError::NotRunning(_)) => (
+            "Signed out locally; Pen daemon is not running so mesh binding was not modified."
+                .to_owned(),
+            None,
+        ),
+        Err(err) => return map_pen_error(err, &[]),
+    };
+
     if let Err(err) = clear_local_account_state(data_dir) {
         return CliOutcome::error("storage_error", scrub_text(&err, &[]));
     }
-    let _ = transport.call(json!({ "op": "account.logout" })).await;
 
     let result = ConnectActionResult {
         action: "logout".to_owned(),
         ok: true,
-        message: "Signed out locally; switched to anonymous direct-only mode.".to_owned(),
-        mesh_id: None,
+        message,
+        mesh_id,
         target_id: None,
         account: Some(AccountState::anonymous()),
     };
@@ -1514,9 +1990,8 @@ mod tests {
             json!({"pid": 123, "instance": "inst-status", "dataDir": d2}).to_string()
         });
 
-        let (pen, _) = MockPen::new(|req| {
-            assert_eq!(req["op"], "ls");
-            Ok(json!({
+        let (pen, seen) = MockPen::new(|req| match req["op"].as_str() {
+            Some("ls") => Ok(json!({
                 "self": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
                 "relay": "https://relay.example.com",
@@ -1527,13 +2002,29 @@ mod tests {
                     {"nodeId": "cccccccccccccccccccccccccc", "self": false}
                 ],
                 "account": {
-                    "accountId": "acct-42",
                     "sub": "google-sub-42",
-                    "email": "owner@example.com",
-                    "provider": "google",
                     "loginUrl": "https://accounts.example.com"
                 }
-            }))
+            })),
+            Some("account.status") => Ok(json!({
+                "bound": true,
+                "accountId": "acct-42",
+                "sub": "google-sub-42",
+                "email": "owner@example.com",
+                "provider": "google",
+                "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+                "loginUrl": "https://accounts.example.com",
+                "deleting": false,
+                "account_identities": [
+                    {
+                        "provider": "google",
+                        "providerSub": "google-sub-42",
+                        "email": "owner@example.com",
+                        "verified": true
+                    }
+                ]
+            })),
+            other => panic!("unexpected op {other:?}"),
         });
 
         let outcome = execute_with_transport(dir.path(), &ConnectCommand::Status, &pen).await;
@@ -1560,6 +2051,103 @@ mod tests {
         assert_eq!(status.account.status, AccountAuthStatus::SignedIn);
         assert!(!status.account.anonymous_mode);
         assert_eq!(status.account.account_id.as_deref(), Some("acct-42"));
+        let profile = status.account.profile.as_ref().unwrap();
+        assert_eq!(profile.email.as_deref(), Some("owner@example.com"));
+        assert_eq!(profile.identities.len(), 1);
+        assert_eq!(profile.identities[0].provider, AccountProvider::Google);
+        assert!(profile.identities[0].verified);
+        let ops: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["op"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(ops, vec!["ls", "account.status"]);
+    }
+
+    #[tokio::test]
+    async fn status_merges_account_status_without_inventing_google_or_verified() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Legacy ls account without provider/identities + unsupported account.status must not fabricate Google/verified.
+        let (legacy_pen, _) = MockPen::new(|req| match req["op"].as_str() {
+            Some("ls") => Ok(json!({
+                "self": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+                "relay": "https://relay.example.com",
+                "uplink": "up",
+                "members": [{"nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "self": true}],
+                "account": {
+                    "sub": "legacy-sub-1",
+                    "loginUrl": "https://login.example.com"
+                }
+            })),
+            Some("account.status") => Err(PenControlError::UnsupportedOp("unknown op".into())),
+            other => panic!("unexpected op {other:?}"),
+        });
+        let CliOutcome::Applied(val) =
+            execute_with_transport(dir.path(), &ConnectCommand::Status, &legacy_pen).await
+        else {
+            panic!("expected Applied");
+        };
+        let status: ConnectStatus = serde_json::from_value(val).unwrap();
+        assert_eq!(status.account.account_id.as_deref(), Some("legacy-sub-1"));
+        assert!(
+            status.account.profile.unwrap().identities.is_empty(),
+            "must not invent Google/verified identity when Pen omitted provider and identities"
+        );
+
+        // 2. Live account.status overrides canonical accountId, preserves verified=false, deleting, and relayMode.
+        let (live_pen, _) = MockPen::new(|req| match req["op"].as_str() {
+            Some("ls") => Ok(json!({
+                "self": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+                "relay": "https://relay.example.com",
+                "uplink": "up",
+                "members": [{"nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "self": true}],
+                "account": {
+                    "sub": "raw-oauth-sub"
+                }
+            })),
+            Some("account.status") => Ok(json!({
+                "bound": true,
+                "accountId": "acct-canonical-7",
+                "sub": "raw-oauth-sub",
+                "provider": "github",
+                "email": "dev@example.com",
+                "loginUrl": "https://login.example.com",
+                "deleting": true,
+                "relayMode": "directOnly",
+                "account_identities": [
+                    {
+                        "provider": "github",
+                        "providerSub": "gh-777",
+                        "email": "dev@example.com",
+                        "verified": false,
+                        "linkedAt": 1764000000000_i64
+                    }
+                ]
+            })),
+            other => panic!("unexpected op {other:?}"),
+        });
+        let CliOutcome::Applied(val) =
+            execute_with_transport(dir.path(), &ConnectCommand::Status, &live_pen).await
+        else {
+            panic!("expected Applied");
+        };
+        let status: ConnectStatus = serde_json::from_value(val).unwrap();
+        assert_eq!(
+            status.account.account_id.as_deref(),
+            Some("acct-canonical-7")
+        );
+        assert_eq!(status.account.status, AccountAuthStatus::Deleting);
+        assert_eq!(status.relay_mode, ConnectRelayMode::DirectOnly);
+        let profile = status.account.profile.unwrap();
+        assert_eq!(profile.email.as_deref(), Some("dev@example.com"));
+        assert_eq!(profile.identities.len(), 1);
+        assert_eq!(profile.identities[0].provider, AccountProvider::Github);
+        assert_eq!(profile.identities[0].provider_sub, "gh-777");
+        assert!(!profile.identities[0].verified);
     }
 
     #[tokio::test]
@@ -1737,6 +2325,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn login_without_url_fails_and_unsupported_op_does_not_synthesize_url() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Pure resolver: missing override & missing/blank env must fail with login_service_unavailable.
+        for (ov, env_v) in [(None, None), (None, Some("   ")), (Some(""), None)] {
+            match resolve_login_url(ov, env_v) {
+                Err(CliOutcome::Error { code, message }) => {
+                    assert_eq!(code, "login_service_unavailable");
+                    assert!(
+                        !message.contains("accounts.goat.sh"),
+                        "must never reference unowned default domain: {message}"
+                    );
+                }
+                other => panic!("expected login_service_unavailable, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            resolve_login_url(None, Some(" https://env.example.com/ ")).unwrap(),
+            "https://env.example.com"
+        );
+        assert_eq!(
+            resolve_login_url(
+                Some("https://flag.example.com/"),
+                Some("https://env.example.com")
+            )
+            .unwrap(),
+            "https://flag.example.com"
+        );
+
+        // When GOAT2_LOGIN_URL is unset and --login-url is omitted, execute_login fails before calling Pen.
+        if std::env::var("GOAT2_LOGIN_URL")
+            .ok()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            let (pen, seen) = MockPen::new(|_| panic!("Pen must not be called without login URL"));
+            let outcome = execute_with_transport(
+                dir.path(),
+                &ConnectCommand::Login {
+                    provider: AccountProvider::Google,
+                    login_url: None,
+                },
+                &pen,
+            )
+            .await;
+            match outcome {
+                CliOutcome::Error { code, message } => {
+                    assert_eq!(code, "login_service_unavailable");
+                    assert!(!message.contains("accounts.goat.sh"));
+                }
+                other => panic!("expected login_service_unavailable, got {other:?}"),
+            }
+            assert!(seen.lock().unwrap().is_empty());
+        }
+
+        // When Pen returns UnsupportedOp for account.login, fail truthfully (never fabricate /auth/<provider>).
+        let (unsupported_pen, _) =
+            MockPen::new(|_| Err(PenControlError::UnsupportedOp("unknown op".into())));
+        let unsupported = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Login {
+                provider: AccountProvider::Github,
+                login_url: Some("https://login.example.com".into()),
+            },
+            &unsupported_pen,
+        )
+        .await;
+        match unsupported {
+            CliOutcome::Error { code, message } => {
+                assert_eq!(code, "unsupported_daemon_op");
+                assert!(message.contains("account.login"));
+            }
+            other => panic!("expected unsupported_daemon_op, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn logout_clears_local_state_and_delete_account_handles_cascade_and_approval() {
         let dir = tempfile::tempdir().unwrap();
         let signed_in = AccountState {
@@ -1767,24 +2431,125 @@ mod tests {
             AccountAuthStatus::SignedIn
         );
 
-        let (pen, _) = MockPen::new(|_| Ok(json!({"ok": true})));
-        let out = execute_with_transport(
+        // 1. Standard logout when Pen reports meshBound=true must report truthfully.
+        let (bound_pen, seen_logout) = MockPen::new(|req| {
+            assert_eq!(req["op"], "account.logout");
+            Ok(json!({
+                "ok": true,
+                "meshBound": true,
+                "relayMode": "directAndRelay"
+            }))
+        });
+        let bound_out = execute_with_transport(
             dir.path(),
             &ConnectCommand::Logout {
                 delete_account: false,
+                confirm_delete: false,
             },
-            &pen,
+            &bound_pen,
         )
         .await;
-        assert!(matches!(out, CliOutcome::Applied(_)));
+        let CliOutcome::Applied(bound_val) = bound_out else {
+            panic!("expected Applied, got {bound_out:?}");
+        };
+        let bound_action: ConnectActionResult = serde_json::from_value(bound_val).unwrap();
+        assert_eq!(
+            bound_action.message,
+            "Signed out locally; mesh remains bound until you run 'goat2 connect unbind'."
+        );
+        assert!(!bound_action.message.contains("switched to anonymous"));
+        assert_eq!(seen_logout.lock().unwrap().len(), 1);
         assert_eq!(
             load_local_account_state(dir.path()).status,
             AccountAuthStatus::Anonymous
         );
 
-        // Delete account requiring human approval returns exit code 2 (NeedsApproval).
+        // 2. Standard logout when Pen reports meshBound=false & disabledAnonymous reports anonymous direct-only mode.
+        save_local_account_state(dir.path(), &signed_in).unwrap();
+        let (unbound_pen, _) = MockPen::new(|req| {
+            assert_eq!(req["op"], "account.logout");
+            Ok(json!({
+                "ok": true,
+                "meshBound": false,
+                "relayMode": "disabledAnonymous"
+            }))
+        });
+        let CliOutcome::Applied(unbound_val) = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Logout {
+                delete_account: false,
+                confirm_delete: false,
+            },
+            &unbound_pen,
+        )
+        .await
+        else {
+            panic!("expected Applied");
+        };
+        let unbound_action: ConnectActionResult = serde_json::from_value(unbound_val).unwrap();
+        assert!(
+            unbound_action
+                .message
+                .contains("switched to anonymous direct-only mode")
+        );
+
+        // 3. Standard logout when Pen doesn't support account.logout must not falsely claim anonymous mode.
+        save_local_account_state(dir.path(), &signed_in).unwrap();
+        let (old_pen, _) =
+            MockPen::new(|_| Err(PenControlError::UnsupportedOp("unknown op".into())));
+        let CliOutcome::Applied(old_val) = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Logout {
+                delete_account: false,
+                confirm_delete: false,
+            },
+            &old_pen,
+        )
+        .await
+        else {
+            panic!("expected Applied");
+        };
+        let old_action: ConnectActionResult = serde_json::from_value(old_val).unwrap();
+        assert!(!old_action.message.contains("switched to anonymous"));
+        assert!(old_action.message.contains("goat2 connect unbind"));
+
+        // 4. Delete account WITHOUT --confirm-delete returns NeedsApproval (exit 2) WITHOUT calling Pen.
+        save_local_account_state(dir.path(), &signed_in).unwrap();
+        let (never_called_pen, never_seen) =
+            MockPen::new(|_| panic!("Pen must not be called without --confirm-delete"));
+        let unconfirmed = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Logout {
+                delete_account: true,
+                confirm_delete: false,
+            },
+            &never_called_pen,
+        )
+        .await;
+        assert_eq!(unconfirmed.exit_code(), crate::cli::EXIT_NEEDS_APPROVAL);
+        match unconfirmed {
+            CliOutcome::NeedsApproval {
+                message, details, ..
+            } => {
+                assert!(message.contains("--confirm-delete"), "{message}");
+                let details = details.unwrap();
+                assert_eq!(details["action"], "account.delete");
+                assert_eq!(details["irreversible"], true);
+                assert_eq!(details["confirmFlag"], "--confirm-delete");
+            }
+            other => panic!("expected NeedsApproval, got {other:?}"),
+        }
+        assert!(never_seen.lock().unwrap().is_empty());
+        assert_eq!(
+            load_local_account_state(dir.path()).status,
+            AccountAuthStatus::SignedIn
+        );
+
+        // 5. Delete account WITH --confirm-delete when Pen requires additional approval returns exit code 2.
         let (approval_pen, _) = MockPen::new(|req| {
             assert_eq!(req["op"], "account.delete");
+            assert_eq!(req["deleteAccount"]["confirm"], true);
+            assert_eq!(req["deleteAccount"]["confirmPhrase"], "DELETE ACCOUNT");
             Ok(json!({
                 "needsApproval": true,
                 "handoffId": "hoff-del-1",
@@ -1795,22 +2560,79 @@ mod tests {
             dir.path(),
             &ConnectCommand::Logout {
                 delete_account: true,
+                confirm_delete: true,
             },
             &approval_pen,
         )
         .await;
         assert_eq!(approval.exit_code(), crate::cli::EXIT_NEEDS_APPROVAL);
+        assert_eq!(
+            load_local_account_state(dir.path()).status,
+            AccountAuthStatus::SignedIn
+        );
 
-        // Delete account accepted by Pen completes cleanly.
-        save_local_account_state(dir.path(), &signed_in).unwrap();
+        // 6. Partial failure (completed: false) preserves local account state and reports failed step.
+        let (partial_pen, _) = MockPen::new(|req| {
+            assert_eq!(req["op"], "account.delete");
+            assert_eq!(req["deleteAccount"]["confirm"], true);
+            assert_eq!(req["deleteAccount"]["confirmPhrase"], "DELETE ACCOUNT");
+            Ok(json!({
+                "accountId": "acct-1",
+                "completed": false,
+                "steps": [
+                    {"step": "freeze_admissions", "status": "ok"},
+                    {"step": "delete_remote_account", "status": "failed", "detail": "upstream 503"}
+                ]
+            }))
+        });
+        let partial = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Logout {
+                delete_account: true,
+                confirm_delete: true,
+            },
+            &partial_pen,
+        )
+        .await;
+        match partial {
+            CliOutcome::Error { code, message } => {
+                assert_eq!(code, "account_delete_incomplete");
+                assert!(
+                    message.contains("delete_remote_account=failed"),
+                    "{message}"
+                );
+                assert!(message.contains("upstream 503"), "{message}");
+            }
+            other => panic!("expected account_delete_incomplete, got {other:?}"),
+        }
+        assert!(
+            account_state_path(dir.path()).exists(),
+            "local state must be preserved on partial delete failure"
+        );
+        assert_eq!(
+            load_local_account_state(dir.path()).status,
+            AccountAuthStatus::SignedIn
+        );
+
+        // 7. Delete account WITH --confirm-delete completing cleanly (completed: true) clears local state.
         let (delete_pen, _) = MockPen::new(|req| {
             assert_eq!(req["op"], "account.delete");
-            Ok(json!({ "ok": true, "deleted": false }))
+            assert_eq!(req["deleteAccount"]["confirm"], true);
+            assert_eq!(req["deleteAccount"]["confirmPhrase"], "DELETE ACCOUNT");
+            Ok(json!({
+                "accountId": "acct-1",
+                "completed": true,
+                "steps": [
+                    {"step": "freeze_admissions", "status": "ok"},
+                    {"step": "disconnect_account_uplinks", "status": "ok"}
+                ]
+            }))
         });
         let deleted = execute_with_transport(
             dir.path(),
             &ConnectCommand::Logout {
                 delete_account: true,
+                confirm_delete: true,
             },
             &delete_pen,
         )
@@ -1820,8 +2642,44 @@ mod tests {
         };
         let action: ConnectActionResult = serde_json::from_value(val).unwrap();
         assert_eq!(action.action, "delete-account");
-        assert_eq!(action.account.unwrap().status, AccountAuthStatus::Deleting);
+        assert_eq!(action.account.unwrap().status, AccountAuthStatus::Anonymous);
         assert!(!account_state_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn timeout_for_op_returns_expected_durations() {
+        assert_eq!(timeout_for_op("status"), Duration::from_secs(5));
+        assert_eq!(timeout_for_op("ls"), Duration::from_secs(5));
+        assert_eq!(timeout_for_op("account.status"), Duration::from_secs(5));
+        assert_eq!(timeout_for_op("invite"), Duration::from_secs(10));
+        for op in [
+            "join",
+            "leave",
+            "revoke",
+            "account-unbind",
+            "account.login",
+            "account.logout",
+            "account.delete",
+        ] {
+            assert_eq!(timeout_for_op(op), Duration::from_secs(60), "op={op}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_local_account_state_creates_owner_only_0600_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AccountState {
+            status: AccountAuthStatus::SignedIn,
+            account_id: Some("acct-perm-1".into()),
+            ..AccountState::anonymous()
+        };
+        save_local_account_state(dir.path(), &state).unwrap();
+        let path = account_state_path(dir.path());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 permissions, got {:o}", mode);
     }
 
     #[tokio::test]
@@ -1906,24 +2764,34 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
 
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            let req: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(req["op"], "ls");
-            let reply = json!({
-                "self": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
-                "relay": "",
-                "uplink": "down",
-                "members": [{"nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "self": true}]
-            });
-            reader
-                .get_mut()
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .unwrap();
+            for expected_op in ["ls", "account.status"] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["op"], expected_op);
+                let reply = if expected_op == "ls" {
+                    json!({
+                        "self": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+                        "relay": "",
+                        "uplink": "down",
+                        "members": [{"nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "self": true}]
+                    })
+                } else {
+                    json!({
+                        "bound": false,
+                        "deleting": false,
+                        "uplink": "down"
+                    })
+                };
+                reader
+                    .get_mut()
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
         });
 
         let outcome = execute(&data, &ConnectCommand::Status).await;
@@ -1942,5 +2810,113 @@ mod tests {
             Some("mmmmmmmmmmmmmmmmmmmmmmmmmm")
         );
         assert_eq!(status.relay_mode, ConnectRelayMode::DisabledAnonymous);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_pen_control_transport_preserves_partial_delete_step_report_with_error() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let dir = tempfile::Builder::new()
+            .prefix("p10del")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(data.join("pen")).unwrap();
+        std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+        let state = AccountState {
+            status: AccountAuthStatus::SignedIn,
+            account_id: Some("acct_partial_1".into()),
+            anonymous_mode: false,
+            ..AccountState::anonymous()
+        };
+        save_local_account_state(&data, &state).unwrap();
+
+        let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["op"], "account.delete");
+            assert_eq!(req["deleteAccount"]["confirm"], true);
+            assert_eq!(req["deleteAccount"]["confirmPhrase"], "DELETE ACCOUNT");
+            let reply = json!({
+                "accountId": "acct_partial_1",
+                "completed": false,
+                "deleted": false,
+                "error": "delete_remote_account: upstream 503",
+                "steps": [
+                    {"step": "freeze_admissions", "status": "ok"},
+                    {"step": "delete_remote_account", "status": "failed", "detail": "upstream 503"}
+                ]
+            });
+            reader
+                .get_mut()
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+
+        let outcome = execute(
+            &data,
+            &ConnectCommand::Logout {
+                delete_account: true,
+                confirm_delete: true,
+            },
+        )
+        .await;
+        server.await.unwrap();
+
+        match outcome {
+            CliOutcome::Error { code, message } => {
+                assert_eq!(code, "account_delete_incomplete");
+                assert!(message.contains("delete_remote_account"), "{message}");
+                assert!(message.contains("upstream 503"), "{message}");
+            }
+            other => panic!("expected account_delete_incomplete, got {other:?}"),
+        }
+        assert!(
+            account_state_path(&data).exists(),
+            "local account state must stay intact on partial delete failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn parse_relay_mode_maps_go_pen_daemon_strings_and_logout_reports_truthfully() {
+        assert_eq!(
+            parse_relay_mode(&json!("relay-active")),
+            Some(ConnectRelayMode::DirectAndRelay)
+        );
+        assert_eq!(
+            parse_relay_mode(&json!("zero-relay-anonymous")),
+            Some(ConnectRelayMode::DisabledAnonymous)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let (transport, _calls) = MockPen::new(|req| {
+            assert_eq!(req["op"], "account.logout");
+            Ok(json!({
+                "signedOut": true,
+                "meshBound": false,
+                "relayMode": "relay-active"
+            }))
+        });
+        let outcome = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Logout {
+                delete_account: false,
+                confirm_delete: false,
+            },
+            &transport,
+        )
+        .await;
+        let CliOutcome::Applied(val) = outcome else {
+            panic!("expected Applied, got {outcome:?}");
+        };
+        let msg = val["message"].as_str().unwrap();
+        assert!(!msg.contains("anonymous direct-only"), "{msg}");
+        assert!(msg.contains("directAndRelay"), "{msg}");
     }
 }

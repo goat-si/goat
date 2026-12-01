@@ -356,6 +356,7 @@ func New(opt Options) (*Daemon, error) {
 	d.accept = make(chan relay.Conn, 64)
 	d.traffic = newTrafficWindow(d.now)
 	d.lastView = store.View()
+	d.loadLocalAccountState()
 	return d, nil
 }
 

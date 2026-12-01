@@ -1,7 +1,6 @@
 package relayserver
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -9,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
@@ -21,7 +21,9 @@ const (
 	accountRoomMessageMax      = 64 << 10
 	maxAccountRoomPeers        = 64
 	maxAccountRoomSnapshots    = 64
-	accountRoomPeerQueue       = 32
+	// accountRoomPeerQueue is strictly larger than maxAccountRoomSnapshots so replaying all
+	// cached snapshots on join can never overflow and kick a fresh joiner.
+	accountRoomPeerQueue = 128
 )
 
 var accountRoomRoute = regexp.MustCompile(`^/v1/account-room/([^/]+)$`)
@@ -37,17 +39,35 @@ func AccountRoomChallengeMessage(relayOrigin, accountID string, challenge []byte
 	return append(m, challenge...)
 }
 
+// acctRoomKey scopes every account room by (accountID, roomTag) so a first joiner with a bogus tag
+// cannot squat on or lock out legitimate devices presenting the real roster-derived roomTag.
+type acctRoomKey struct {
+	accountID string
+	roomTag   string
+}
+
+type acctCachedFrame struct {
+	publisher *acctPeer
+	data      []byte
+}
+
 type acctRoom struct {
-	mu      sync.Mutex
-	roomTag []byte
-	peers   map[*acctPeer]struct{}
-	// latest caches the most recent encrypted frame per publisher signPub (hex/raw string key).
-	latest map[string][]byte
+	mu    sync.Mutex
+	key   acctRoomKey
+	peers map[*acctPeer]struct{}
+	// latest caches the most recent encrypted frame per publisher signPub (raw 32-byte string key),
+	// tagged with the owning peer so disconnect removes stale frames cleanly.
+	latest    map[string]acctCachedFrame
+	published map[*acctPeer]map[string]struct{}
 }
 
 type acctPeer struct {
 	ws      *websocket.Conn
 	pubKey  string
+	budget  *budget
+	acct    *account
+	mu      sync.Mutex
+	closed  bool
 	out     chan acctOutMsg
 	closeCh chan struct{}
 	once    sync.Once
@@ -56,22 +76,61 @@ type acctPeer struct {
 type acctOutMsg struct {
 	typ  websocket.MessageType
 	data []byte
+	cost int
 }
 
 func (p *acctPeer) send(typ websocket.MessageType, data []byte) bool {
+	buf := own(data, 0)
+	c := cap(buf) + itemOverhead
+	if !p.budget.try(c) {
+		return false
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		p.budget.release(c)
+		return false
+	}
 	select {
-	case p.out <- acctOutMsg{typ: typ, data: append([]byte(nil), data...)}:
+	case p.out <- acctOutMsg{typ: typ, data: buf, cost: c}:
+		p.mu.Unlock()
 		return true
 	default:
+		p.mu.Unlock()
+		p.budget.release(c)
 		return false
 	}
 }
 
 func (p *acctPeer) closeNow() {
 	p.once.Do(func() {
+		p.mu.Lock()
+		p.closed = true
+		p.mu.Unlock()
 		close(p.closeCh)
 		p.ws.CloseNow()
 	})
+}
+
+func (p *acctPeer) closeWith(code uint16) {
+	p.once.Do(func() {
+		p.mu.Lock()
+		p.closed = true
+		p.mu.Unlock()
+		close(p.closeCh)
+		p.ws.Close(websocket.StatusCode(code), "")
+	})
+}
+
+func (p *acctPeer) drainBudget() {
+	for {
+		select {
+		case msg := <-p.out:
+			p.budget.release(msg.cost)
+		default:
+			return
+		}
+	}
 }
 
 func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accountID string) {
@@ -79,7 +138,8 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 		http.Error(w, "bad account id", http.StatusBadRequest)
 		return
 	}
-	if status, msg := s.checkAccountRoomEntitlement(r, accountID); status != 0 {
+	ent, status, msg := s.checkAccountRoomEntitlement(r, accountID)
+	if status != 0 {
 		http.Error(w, msg, status)
 		return
 	}
@@ -87,21 +147,14 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
 		return
 	}
-	s.mu.Lock()
-	if s.closing || s.total >= orDefault(s.MaxSockets, DefaultMaxSockets) {
-		s.mu.Unlock()
+	k := &sock{srv: s, nodeID: accountID, ip: sourceKey(r.RemoteAddr), ent: ent}
+	ok, _ := s.reserve(k, false)
+	if !ok {
 		http.Error(w, "too many sockets", http.StatusTooManyRequests)
 		return
 	}
-	s.handlers.Add(1)
-	s.total++
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.total--
-		s.mu.Unlock()
-		s.handlers.Done()
-	}()
+	defer s.handlers.Done()
+	defer s.unreserve(k)
 
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		CompressionMode:    websocket.CompressionDisabled,
@@ -112,14 +165,7 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 	}
 	ws.SetReadLimit(accountRoomMessageMax + 64)
 
-	origin := s.PublicOrigin
-	if origin == "" {
-		scheme := "ws"
-		if r.TLS != nil {
-			scheme = "wss"
-		}
-		origin, _ = wire.RelayOrigin(scheme + "://" + r.Host)
-	}
+	origin := s.requestOrigin(r)
 
 	// Send 32-byte challenge and require 128-byte signed response within AuthTimeout.
 	challenge := make([]byte, challengeLen)
@@ -147,33 +193,73 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 		return
 	}
 
+	// Attach account meter so forwarded presence bytes are charged against the account's allowance/cap.
+	var acct *account
+	billingKey := accountBillingKey(accountID)
+	if s.metering() || (ent != nil && ent.CapBytes > 0) {
+		s.mu.Lock()
+		acct = s.accountLocked(billingKey, nil)
+		s.mu.Unlock()
+		if acct != nil {
+			acct.applyEntitlement(ent, s.traffic.clock(), s.Meter)
+			defer func() {
+				s.mu.Lock()
+				s.dropAccountLocked(billingKey, nil, acct)
+				s.mu.Unlock()
+			}()
+		}
+	}
+
 	peer := &acctPeer{
 		ws:      ws,
 		pubKey:  string(signPub),
+		budget:  k.budget,
+		acct:    acct,
 		out:     make(chan acctOutMsg, accountRoomPeerQueue),
 		closeCh: make(chan struct{}),
 	}
 
-	rm, snapshots, ok, code := s.joinAccountRoom(accountID, roomTag, peer)
+	// Enforce entitlement expiration live on long-lived account-room sockets.
+	var expiryTimer *time.Timer
+	if ent != nil && ent.ExpiresAt > 0 {
+		skew := DefaultEntitlementSkew
+		if s.Entitlements != nil {
+			skew = s.Entitlements.skew()
+		}
+		rem := time.Unix(ent.ExpiresAt, 0).Add(skew).Sub(s.entitlementNow())
+		if rem <= 0 {
+			ws.Close(websocket.StatusCode(wire.CodeRelayAuth), "")
+			return
+		}
+		expiryTimer = time.AfterFunc(rem, func() {
+			peer.closeWith(wire.CodeRelayAuth)
+		})
+		defer expiryTimer.Stop()
+	}
+
+	key := acctRoomKey{accountID: accountID, roomTag: string(roomTag)}
+	rm, snapshots, ok, code := s.joinAccountRoom(key, peer)
 	if !ok {
 		ws.Close(websocket.StatusCode(code), "")
 		return
 	}
 	defer func() {
 		peer.closeNow()
-		s.leaveAccountRoom(accountID, rm, peer)
+		s.leaveAccountRoom(rm, peer)
 	}()
 
-	// Writer goroutine with WriteTimeout.
+	// Writer goroutine with WriteTimeout; releases every queued item's budget after write or on exit.
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
+		defer peer.drainBudget()
 		for {
 			select {
 			case msg := <-peer.out:
 				wctx, cancel := context.WithTimeout(context.Background(), s.Limits.WriteTimeout)
 				err := ws.Write(wctx, msg.typ, msg.data)
 				cancel()
+				peer.budget.release(msg.cost)
 				if err != nil {
 					peer.closeNow()
 					return
@@ -190,8 +276,12 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 
 	// Replay cached encrypted presence frames to the new subscriber.
 	for _, snap := range snapshots {
+		if !s.chargeAccountRoom(peer, len(snap)) {
+			peer.closeWith(wire.CodeOverCap)
+			return
+		}
 		if !peer.send(websocket.MessageBinary, snap) {
-			ws.Close(websocket.StatusCode(wire.CodeTimeout), "")
+			peer.closeWith(wire.CodeTimeout)
 			return
 		}
 	}
@@ -211,58 +301,78 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 				}
 				continue
 			}
-			ws.Close(websocket.StatusCode(CodeUnsupported), "")
+			peer.closeWith(CodeUnsupported)
 			return
 		}
 		if len(data) == 0 || len(data) > accountRoomMessageMax {
-			ws.Close(websocket.StatusCode(CodeTooBig), "")
+			peer.closeWith(CodeTooBig)
 			return
 		}
-		s.broadcastAccountRoom(rm, peer, data)
+		if !s.broadcastAccountRoom(rm, peer, data) {
+			peer.closeWith(wire.CodeOverCap)
+			return
+		}
 	}
 }
 
-func (s *Server) checkAccountRoomEntitlement(r *http.Request, accountID string) (int, string) {
+func (s *Server) checkAccountRoomEntitlement(r *http.Request, accountID string) (*Entitlement, int, string) {
+	if s.Entitlements == nil {
+		return nil, http.StatusForbidden, "relay entitlement verifier not configured"
+	}
 	token := extractEntitlementToken(r)
 	if token == "" {
-		if s.entitlementRequired() {
-			return http.StatusForbidden, "relay entitlement required"
-		}
-		return 0, ""
+		return nil, http.StatusForbidden, "relay entitlement required"
 	}
-	if s.Entitlements == nil {
-		return http.StatusForbidden, "relay entitlement verifier not configured"
-	}
-	ent, err := s.verifyEntitlementToken(token)
+	ent, err := s.verifyEntitlementToken(r, token)
 	if err != nil {
-		return http.StatusForbidden, "invalid relay entitlement"
+		return nil, http.StatusForbidden, "invalid relay entitlement"
 	}
 	if !ent.CanRelay() {
-		return http.StatusForbidden, "relay disabled for entitlement"
+		return nil, http.StatusForbidden, "relay disabled for entitlement"
 	}
 	if ent.AccountID != accountID {
-		return http.StatusForbidden, "entitlement account mismatch"
+		return nil, http.StatusForbidden, "entitlement account mismatch"
 	}
-	return 0, ""
+	return ent, 0, ""
 }
 
-func (s *Server) joinAccountRoom(accountID string, roomTag []byte, peer *acctPeer) (*acctRoom, [][]byte, bool, uint16) {
+func (s *Server) chargeAccountRoom(p *acctPeer, n int) bool {
+	if p.acct == nil || n <= 0 {
+		return true
+	}
+	now := s.traffic.clock()
+	if !p.acct.fits(now, uint64(n), true, s.Meter) {
+		s.overCapSiblings(p.acct, nil)
+		return false
+	}
+	reached, _ := p.acct.charge(now, uint64(n), true, false, s.Meter)
+	if !s.meterDirty.Load() {
+		s.meterDirty.Store(true)
+	}
+	if reached {
+		s.overCapSiblings(p.acct, nil)
+	}
+	return true
+}
+
+func (s *Server) joinAccountRoom(key acctRoomKey, peer *acctPeer) (*acctRoom, [][]byte, bool, uint16) {
 	s.acctMu.Lock()
 	if s.acctClosing {
 		s.acctMu.Unlock()
 		return nil, nil, false, uint16(websocket.StatusGoingAway)
 	}
 	if s.acctRooms == nil {
-		s.acctRooms = map[string]*acctRoom{}
+		s.acctRooms = map[acctRoomKey]*acctRoom{}
 	}
-	rm := s.acctRooms[accountID]
+	rm := s.acctRooms[key]
 	if rm == nil {
 		rm = &acctRoom{
-			roomTag: roomTag,
-			peers:   map[*acctPeer]struct{}{},
-			latest:  map[string][]byte{},
+			key:       key,
+			peers:     map[*acctPeer]struct{}{},
+			latest:    map[string]acctCachedFrame{},
+			published: map[*acctPeer]map[string]struct{}{},
 		}
-		s.acctRooms[accountID] = rm
+		s.acctRooms[key] = rm
 	}
 	rm.mu.Lock()
 	s.acctMu.Unlock()
@@ -271,36 +381,50 @@ func (s *Server) joinAccountRoom(accountID string, roomTag []byte, peer *acctPee
 	if len(rm.peers) >= maxAccountRoomPeers {
 		return nil, nil, false, wire.CodeCaps
 	}
-	if len(rm.roomTag) > 0 && !bytes.Equal(rm.roomTag, roomTag) {
-		return nil, nil, false, wire.CodeRelayAuth
-	}
-	if len(rm.roomTag) == 0 {
-		rm.roomTag = roomTag
-	}
 	rm.peers[peer] = struct{}{}
 	snaps := make([][]byte, 0, len(rm.latest))
-	for _, b := range rm.latest {
-		snaps = append(snaps, append([]byte(nil), b...))
+	for _, f := range rm.latest {
+		snaps = append(snaps, append([]byte(nil), f.data...))
 	}
 	return rm, snaps, true, 0
 }
 
-func (s *Server) leaveAccountRoom(accountID string, rm *acctRoom, peer *acctPeer) {
+func (s *Server) leaveAccountRoom(rm *acctRoom, peer *acctPeer) {
 	s.acctMu.Lock()
 	defer s.acctMu.Unlock()
 	rm.mu.Lock()
 	delete(rm.peers, peer)
+	if keys := rm.published[peer]; len(keys) > 0 {
+		for k := range keys {
+			if cur, ok := rm.latest[k]; ok && cur.publisher == peer {
+				delete(rm.latest, k)
+			}
+		}
+		delete(rm.published, peer)
+	}
 	empty := len(rm.peers) == 0
 	rm.mu.Unlock()
-	if empty && s.acctRooms[accountID] == rm {
-		delete(s.acctRooms, accountID)
+	if empty && s.acctRooms[rm.key] == rm {
+		delete(s.acctRooms, rm.key)
 	}
 }
 
-func (s *Server) broadcastAccountRoom(rm *acctRoom, sender *acctPeer, data []byte) {
+func (s *Server) broadcastAccountRoom(rm *acctRoom, sender *acctPeer, data []byte) bool {
 	rm.mu.Lock()
-	if len(rm.latest) < maxAccountRoomSnapshots || rm.latest[sender.pubKey] != nil {
-		rm.latest[sender.pubKey] = append([]byte(nil), data...)
+	if len(rm.latest) < maxAccountRoomSnapshots || rm.latest[sender.pubKey].data != nil {
+		if prev, ok := rm.latest[sender.pubKey]; ok && prev.publisher != nil && prev.publisher != sender {
+			if prevKeys := rm.published[prev.publisher]; prevKeys != nil {
+				delete(prevKeys, sender.pubKey)
+			}
+		}
+		rm.latest[sender.pubKey] = acctCachedFrame{
+			publisher: sender,
+			data:      append([]byte(nil), data...),
+		}
+		if rm.published[sender] == nil {
+			rm.published[sender] = map[string]struct{}{}
+		}
+		rm.published[sender][sender.pubKey] = struct{}{}
 	}
 	targets := make([]*acctPeer, 0, len(rm.peers))
 	for p := range rm.peers {
@@ -309,11 +433,17 @@ func (s *Server) broadcastAccountRoom(rm *acctRoom, sender *acctPeer, data []byt
 		}
 	}
 	rm.mu.Unlock()
+
+	chargeBytes := len(data) * max(1, len(targets))
+	if !s.chargeAccountRoom(sender, chargeBytes) {
+		return false
+	}
 	for _, p := range targets {
 		if !p.send(websocket.MessageBinary, data) {
 			p.closeNow()
 		}
 	}
+	return true
 }
 
 func (s *Server) closeAccountRooms() {

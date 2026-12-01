@@ -441,3 +441,30 @@ impl Default for AccountState {
         Self::anonymous()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::valid_account_id;
+
+    #[test]
+    fn valid_account_id_matches_canonical_pattern() {
+        // Valid examples matching ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+        assert!(valid_account_id("a"));
+        assert!(valid_account_id("9"));
+        assert!(valid_account_id("acct_01JABC-123.4:sub"));
+        assert!(valid_account_id(&"a".repeat(128)));
+
+        // Invalid examples: empty, >128 chars, bad leading char, disallowed ASCII/Unicode
+        assert!(!valid_account_id(""));
+        assert!(!valid_account_id(&"a".repeat(129)));
+        assert!(!valid_account_id(".acct"));
+        assert!(!valid_account_id("-acct"));
+        assert!(!valid_account_id("_acct"));
+        assert!(!valid_account_id(":acct"));
+        assert!(!valid_account_id("owner@example.com"));
+        assert!(!valid_account_id("acct/1"));
+        assert!(!valid_account_id("acct 1"));
+        assert!(!valid_account_id("acct\n1"));
+        assert!(!valid_account_id("acct\u{00e9}"));
+    }
+}

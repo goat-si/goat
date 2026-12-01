@@ -179,10 +179,12 @@ type Body struct {
 	User        *string  `json:"user,omitempty"`
 	// addrs: the signer's stable direct listener addresses, canonical "ip:port" / "[ipv6]:port".
 	Addrs []string `json:"addrs,omitempty"`
-	// account: LoginURL, LoginKey and Sub (a string, or JSON null to unbind).
-	LoginURL *string         `json:"loginUrl,omitempty"`
-	LoginKey *LoginKey       `json:"loginKey,omitempty"`
-	Sub      json.RawMessage `json:"sub,omitempty"`
+	// account: LoginURL, LoginKey, Sub (a string, or JSON null to unbind), and optional AccountID/Provider.
+	LoginURL  *string         `json:"loginUrl,omitempty"`
+	LoginKey  *LoginKey       `json:"loginKey,omitempty"`
+	Sub       json.RawMessage `json:"sub,omitempty"`
+	AccountID *string         `json:"accountId,omitempty"`
+	Provider  *string         `json:"provider,omitempty"`
 	// lock
 	On *bool `json:"on,omitempty"`
 	// admit for a Google account: Via "google", the account's email and the assertion's hash.
@@ -211,11 +213,13 @@ func (k *LoginKey) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Account is a mesh's binding to one Google account at one login service.
+// Account is a mesh's binding to one account at one login service.
 type Account struct {
-	LoginURL string   `json:"loginUrl"`
-	LoginKey LoginKey `json:"loginKey"`
-	Sub      string   `json:"sub"`
+	LoginURL  string   `json:"loginUrl"`
+	LoginKey  LoginKey `json:"loginKey"`
+	Sub       string   `json:"sub"`
+	AccountID string   `json:"accountId,omitempty"`
+	Provider  string   `json:"provider,omitempty"`
 }
 
 // Record is a signed mesh record. Body holds the exact signed bytes.
@@ -383,7 +387,7 @@ func checkBody(b *Body, raw []byte) error {
 	hasRevoke := b.Subjects != nil || b.Compromised != nil
 	hasName := b.Subject != "" || b.Name != ""
 	hasKeys := b.Keys != nil || b.User != nil
-	hasAccount := b.LoginURL != nil || b.LoginKey != nil || b.Sub != nil
+	hasAccount := b.LoginURL != nil || b.LoginKey != nil || b.Sub != nil || b.AccountID != nil || b.Provider != nil
 	hasLock := b.On != nil
 	hasVia := b.Via != nil || b.Email != nil || b.Assertion != nil
 	// Presence, not the decoded slice: "addrs":null decodes to nil but is still a member of another type's body.
@@ -524,7 +528,7 @@ func accountOf(b *Body) (*Account, error) {
 		return nil, errors.New("mesh: account needs sub")
 	}
 	if string(b.Sub) == "null" {
-		if b.LoginURL != nil || b.LoginKey != nil {
+		if b.LoginURL != nil || b.LoginKey != nil || b.AccountID != nil || b.Provider != nil {
 			return nil, errors.New("mesh: an unbind has only sub null")
 		}
 		return nil, nil
@@ -540,7 +544,20 @@ func accountOf(b *Body) (*Account, error) {
 	if err != nil || login.Kid(k) != b.LoginKey.Kid {
 		return nil, errors.New("mesh: account loginKey kid does not match its key")
 	}
-	return &Account{LoginURL: *b.LoginURL, LoginKey: *b.LoginKey, Sub: sub}, nil
+	var accountID, provider string
+	if b.AccountID != nil {
+		if !login.ValidAccountID(*b.AccountID) {
+			return nil, errors.New("mesh: account accountId")
+		}
+		accountID = *b.AccountID
+	}
+	if b.Provider != nil {
+		if !login.ValidProvider(*b.Provider) {
+			return nil, errors.New("mesh: account provider")
+		}
+		provider = *b.Provider
+	}
+	return &Account{LoginURL: *b.LoginURL, LoginKey: *b.LoginKey, Sub: sub, AccountID: accountID, Provider: provider}, nil
 }
 
 // validLoginURL accepts an https URL with no path beyond "/" (http only for loopback test services).
@@ -682,10 +699,12 @@ func SignV(version int, id *ident.Identity, mesh, typ string, n uint64, prev []s
 		} else {
 			v = struct {
 				bodyHead
-				LoginURL string   `json:"loginUrl"`
-				LoginKey LoginKey `json:"loginKey"`
-				Sub      string   `json:"sub"`
-			}{h, f.Bind.LoginURL, f.Bind.LoginKey, f.Bind.Sub}
+				LoginURL  string   `json:"loginUrl"`
+				LoginKey  LoginKey `json:"loginKey"`
+				Sub       string   `json:"sub"`
+				AccountID string   `json:"accountId,omitempty"`
+				Provider  string   `json:"provider,omitempty"`
+			}{h, f.Bind.LoginURL, f.Bind.LoginKey, f.Bind.Sub, f.Bind.AccountID, f.Bind.Provider}
 		}
 	case TypeLock:
 		v = struct {

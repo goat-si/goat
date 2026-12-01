@@ -53,16 +53,17 @@ func zeroBytes(b []byte) {
 	runtime.KeepAlive(b)
 }
 
+func isASCIIAlphaNum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
 func validAccountID(id string) bool {
-	if len(id) < 3 || len(id) > 128 || strings.Contains(id, "..") {
+	if len(id) < 1 || len(id) > 128 || !isASCIIAlphaNum(id[0]) || strings.Contains(id, "..") {
 		return false
 	}
-	for i := 0; i < len(id); i++ {
+	for i := 1; i < len(id); i++ {
 		c := id[i]
-		ok := (c >= 'a' && c <= 'z') ||
-			(c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') ||
-			c == '_' || c == '-' || c == '.' || c == ':' || c == '@'
+		ok := isASCIIAlphaNum(c) || c == '_' || c == '-' || c == '.' || c == ':'
 		if !ok {
 			return false
 		}
@@ -215,6 +216,17 @@ func openAccountRoomWithKey(accountID string, encKey, envelope []byte) ([]byte, 
 	return pt, nil
 }
 
+const (
+	evState = iota + 1
+	evError
+	evPresence
+)
+
+type roomEvent struct {
+	kind int
+	val  string
+}
+
 // AccountRoomSub holds an active subscription to an account room's encrypted presence stream.
 // Call Stop to cancel goroutines, close connections, and zero all key material in memory.
 type AccountRoomSub struct {
@@ -227,6 +239,8 @@ type AccountRoomSub struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	wakeCh chan struct{}
+	cbCh   chan roomEvent
+	cbDone chan struct{}
 
 	mu         sync.Mutex
 	stopped    bool
@@ -288,6 +302,8 @@ func SubscribeAccountRoomWithEntitlement(id *Identity, accountID string, roomKey
 		cancel:      cancel,
 		done:        make(chan struct{}),
 		wakeCh:      make(chan struct{}, 1),
+		cbCh:        make(chan roomEvent, 64),
+		cbDone:      make(chan struct{}),
 		netState:    NetworkStateForeground,
 		presence:    map[string]NodePresence{},
 		roomKey:     keyCopy,
@@ -296,6 +312,7 @@ func SubscribeAccountRoomWithEntitlement(id *Identity, accountID string, roomKey
 		signPriv:    signPriv,
 		signPub:     signPub,
 	}
+	go sub.runCallbacks()
 	go sub.run()
 	return sub, nil
 }
@@ -421,6 +438,7 @@ func (s *AccountRoomSub) PublishPresence(nodeID, name string, online bool, relay
 
 // Stop cancels all background goroutines, closes active connections, stops any attached sleep
 // ingress queue, and explicitly zeroes all sensitive key material held by this subscription.
+// Safe to call concurrently or directly from inside an AccountRoomListener callback.
 func (s *AccountRoomSub) Stop() {
 	s.mu.Lock()
 	if s.stopped {
@@ -453,30 +471,61 @@ func (s *AccountRoomSub) Stop() {
 	s.entitlement = ""
 	clear(s.presence)
 	s.mu.Unlock()
-
-	s.emitState("stopped")
 }
 
-func (s *AccountRoomSub) emitState(st string) {
+func (s *AccountRoomSub) isStopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
+}
+
+func (s *AccountRoomSub) runCallbacks() {
+	defer close(s.cbDone)
+	for ev := range s.cbCh {
+		if s.listener == nil || s.isStopped() {
+			continue
+		}
+		switch ev.kind {
+		case evState:
+			s.listener.OnState(ev.val)
+		case evError:
+			s.listener.OnError(ev.val)
+		case evPresence:
+			s.listener.OnPresence(ev.val)
+		}
+	}
 	if s.listener != nil {
-		s.listener.OnState(st)
+		s.listener.OnState("stopped")
 	}
 }
 
+func (s *AccountRoomSub) emit(ev roomEvent) {
+	if s.listener == nil {
+		return
+	}
+	select {
+	case s.cbCh <- ev:
+	case <-s.ctx.Done():
+	}
+}
+
+func (s *AccountRoomSub) emitState(st string) {
+	s.emit(roomEvent{kind: evState, val: st})
+}
+
 func (s *AccountRoomSub) emitError(err error) {
-	if s.listener != nil && err != nil {
-		s.listener.OnError(err.Error())
+	if err != nil {
+		s.emit(roomEvent{kind: evError, val: err.Error()})
 	}
 }
 
 func (s *AccountRoomSub) emitPresence(snapJSON string) {
-	if s.listener != nil {
-		s.listener.OnPresence(snapJSON)
-	}
+	s.emit(roomEvent{kind: evPresence, val: snapJSON})
 }
 
 func (s *AccountRoomSub) run() {
 	defer close(s.done)
+	defer close(s.cbCh)
 	backoff := accountRoomMinBackoff
 	for {
 		if s.ctx.Err() != nil {
@@ -601,10 +650,25 @@ func (s *AccountRoomSub) runOnce() error {
 		dcancel()
 		return fmt.Errorf("mobile: account room auth write: %w", err)
 	}
-	// Verify server accepted auth by completing one keepalive ping/pong.
+	// Verify server accepted auth by completing one keepalive ping/pong before emitting "connected".
+	// Buffer any replayed binary presence frames that arrive ahead of "pong".
 	if err := ws.Write(dctx, websocket.MessageText, []byte("ping")); err != nil {
 		dcancel()
 		return fmt.Errorf("mobile: account room ping: %w", err)
+	}
+	var earlyFrames [][]byte
+	for {
+		mtyp, data, err := ws.Read(dctx)
+		if err != nil {
+			dcancel()
+			return fmt.Errorf("mobile: account room ready pong: %w", err)
+		}
+		if mtyp == websocket.MessageText && string(data) == "pong" {
+			break
+		}
+		if mtyp == websocket.MessageBinary {
+			earlyFrames = append(earlyFrames, data)
+		}
 	}
 	dcancel()
 
@@ -612,6 +676,11 @@ func (s *AccountRoomSub) runOnce() error {
 	s.activeWS = ws
 	s.mu.Unlock()
 	s.emitState("connected")
+	for _, frame := range earlyFrames {
+		if err := s.handleEncryptedFrame(frame); err != nil {
+			s.emitError(err)
+		}
+	}
 
 	// Keepalive pinger.
 	pingDone := make(chan struct{})
@@ -677,19 +746,23 @@ func (s *AccountRoomSub) handleEncryptedFrame(data []byte) error {
 		s.mu.Unlock()
 		return nil
 	}
+	mergeNode := func(n NodePresence) {
+		if n.NodeID == "" {
+			return
+		}
+		if cur, ok := s.presence[n.NodeID]; ok && cur.LastSeenMs > n.LastSeenMs {
+			return
+		}
+		s.presence[n.NodeID] = n
+	}
 	switch msg.Type {
 	case "snapshot":
-		clear(s.presence)
 		for _, n := range msg.Nodes {
-			if n.NodeID != "" {
-				s.presence[n.NodeID] = n
-			}
+			mergeNode(n)
 		}
 	case "delta", "":
 		for _, n := range msg.Nodes {
-			if n.NodeID != "" {
-				s.presence[n.NodeID] = n
-			}
+			mergeNode(n)
 		}
 	default:
 		s.mu.Unlock()

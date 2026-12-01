@@ -16,7 +16,7 @@ const (
 	// DefaultEntitlementSkew is the default clock skew tolerance for JWT nbf/iat/exp checks.
 	DefaultEntitlementSkew = 60 * time.Second
 	maxEntitlementTokenLen = 8192
-	minAccountIDLen        = 3
+	minAccountIDLen        = 1
 	maxAccountIDLen        = 128
 	maxEntitlementKeyIDLen = 128
 )
@@ -30,27 +30,30 @@ var (
 	ErrEntitlementExpired = errors.New("relayserver: entitlement expired or not yet valid")
 	// ErrEntitlementIssuer reports a mismatched issuer claim.
 	ErrEntitlementIssuer = errors.New("relayserver: entitlement issuer mismatch")
+	// ErrEntitlementAudience reports a mismatched audience (aud) claim.
+	ErrEntitlementAudience = errors.New("relayserver: entitlement audience mismatch")
 	// ErrEntitlementDenied reports an entitlement that does not permit relay usage (e.g. anonymous).
 	ErrEntitlementDenied = errors.New("relayserver: relay access denied by entitlement")
 )
 
 var rawURLB64 = base64.RawURLEncoding
 
-// ValidAccountID reports whether id is a valid canonical account identifier (or legacy node id)
-// for relay metering, entitlement claims, persistence snapshots, and account rooms.
+func isASCIIAlphaNum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// ValidAccountID reports whether id is a valid canonical account identifier:
+// 1..=128 ASCII chars, first char [A-Za-z0-9], remaining chars [A-Za-z0-9._:-], no "..".
 func ValidAccountID(id string) bool {
 	if len(id) < minAccountIDLen || len(id) > maxAccountIDLen {
 		return false
 	}
-	if strings.Contains(id, "..") {
+	if !isASCIIAlphaNum(id[0]) || strings.Contains(id, "..") {
 		return false
 	}
-	for i := 0; i < len(id); i++ {
+	for i := 1; i < len(id); i++ {
 		c := id[i]
-		ok := (c >= 'a' && c <= 'z') ||
-			(c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') ||
-			c == '_' || c == '-' || c == '.' || c == ':' || c == '@'
+		ok := isASCIIAlphaNum(c) || c == '_' || c == '-' || c == '.' || c == ':'
 		if !ok {
 			return false
 		}
@@ -69,6 +72,7 @@ type Entitlement struct {
 	ControlBurst float64 `json:"controlBurst,omitempty"`
 	RelayAllowed bool    `json:"relayAllowed"`
 	NodeID       string  `json:"nodeId,omitempty"`
+	Audience     string  `json:"aud,omitempty"`
 	IssuedAt     int64   `json:"iat,omitempty"`
 	NotBefore    int64   `json:"nbf,omitempty"`
 	ExpiresAt    int64   `json:"exp"`
@@ -101,6 +105,8 @@ type EntitlementVerifier struct {
 	Lookup func(kid string) (ed25519.PublicKey, bool)
 	// Issuer, when non-empty, requires the token's iss claim to match exactly.
 	Issuer string
+	// ExpectedAudience, when non-empty, requires the token's aud claim to match exactly.
+	ExpectedAudience string
 	// Skew bounds clock skew for iat/nbf/exp (DefaultEntitlementSkew when <= 0).
 	Skew time.Duration
 	// Now provides the current time (time.Now when nil).
@@ -220,6 +226,9 @@ func (v *EntitlementVerifier) VerifyAt(token string, now time.Time) (*Entitlemen
 	if v.Issuer != "" && e.Issuer != v.Issuer {
 		return nil, ErrEntitlementIssuer
 	}
+	if v.ExpectedAudience != "" && e.Audience != v.ExpectedAudience {
+		return nil, ErrEntitlementAudience
+	}
 	if e.ExpiresAt <= 0 {
 		return nil, fmt.Errorf("%w: missing exp", ErrEntitlementMalformed)
 	}
@@ -271,8 +280,8 @@ func SignEntitlement(priv ed25519.PrivateKey, kid string, e Entitlement) (string
 	return signingInput + "." + rawURLB64.EncodeToString(sig), nil
 }
 
-// extractEntitlementToken reads an optional entitlement JWT from Authorization: Bearer,
-// X-Pen-Entitlement, or the "entitlement" query parameter.
+// extractEntitlementToken reads an optional entitlement JWT from Authorization: Bearer or
+// X-Pen-Entitlement headers only (never from URL query parameters so tokens cannot leak into logs).
 func extractEntitlementToken(r *http.Request) string {
 	if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
 		if tok := strings.TrimSpace(auth[7:]); tok != "" {
@@ -282,5 +291,5 @@ func extractEntitlementToken(r *http.Request) string {
 	if tok := strings.TrimSpace(r.Header.Get("X-Pen-Entitlement")); tok != "" {
 		return tok
 	}
-	return strings.TrimSpace(r.URL.Query().Get("entitlement"))
+	return ""
 }

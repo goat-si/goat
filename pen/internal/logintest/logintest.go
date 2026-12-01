@@ -127,6 +127,28 @@ func (s *Server) SetAccountDeleting(accountID string, deleting bool) {
 	s.mu.Unlock()
 }
 
+// RegisterNode seeds accountID in the test registry with id as an authorized node key.
+func (s *Server) RegisterNode(accountID, meshID string, id *ident.Identity, name string) {
+	if meshID == "" {
+		meshID = "testmesh000000000000000000"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.deletedAccts, accountID)
+	e := s.registry[accountID]
+	if e == nil {
+		e = &entry{meshID: meshID, nodes: map[string]login.OfferedMember{}}
+		s.registry[accountID] = e
+	}
+	nodeID := id.NodeID()
+	e.nodes[nodeID] = login.OfferedMember{
+		NodeID:   nodeID,
+		SignPub:  ident.B64.EncodeToString(id.SignPub),
+		NoisePub: ident.B64.EncodeToString(id.NoisePub),
+		Name:     name,
+	}
+}
+
 // Key is the current login key.
 func (s *Server) Key() login.Key {
 	s.mu.Lock()
@@ -477,8 +499,14 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r interface{ Read([]byte) 
 		reply(w, http.StatusConflict, map[string]string{"error": "account_deleting", "existingAccountId": in.AccountID})
 		return
 	}
-	if s.deletedAccts[in.AccountID] {
+	e := s.registry[in.AccountID]
+	if e == nil || s.deletedAccts[in.AccountID] {
 		reply(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	byID := ident.NodeID(by)
+	if _, ok := e.nodes[byID]; !ok {
+		reply(w, http.StatusForbidden, map[string]string{"error": "forbidden", "message": "signer is not authorized for this account"})
 		return
 	}
 	delete(s.registry, in.AccountID)
@@ -528,10 +556,11 @@ func (s *Server) register(w http.ResponseWriter, r interface{ Read([]byte) (int,
 		reply(w, http.StatusConflict, map[string]string{"error": "assertion_used"})
 		return
 	}
-	e := s.registry[a.A.Sub]
+	acctKey := a.A.CanonicalAccountID()
+	e := s.registry[acctKey]
 	if e == nil {
 		e = &entry{meshID: in.MeshID, nodes: map[string]login.OfferedMember{}}
-		s.registry[a.A.Sub] = e
+		s.registry[acctKey] = e
 	} else if e.meshID != in.MeshID {
 		reply(w, http.StatusConflict, map[string]any{"error": "mesh_mismatch", "meshId": e.meshID})
 		return

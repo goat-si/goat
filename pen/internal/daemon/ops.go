@@ -144,6 +144,9 @@ func removeNodeFiles(st *state.Store) error {
 
 // join replaces a solo mesh with the one tok invites to.
 func (d *Daemon) join(ctx context.Context, token, name string) error {
+	if d.isAccountDeleting() {
+		return errors.New("account deletion is in progress")
+	}
 	tok, err := mesh.ParseToken(token)
 	if err != nil {
 		return err
@@ -170,6 +173,9 @@ const JoinedFile = "joined.json"
 
 // adopt replaces a solo mesh with the set goat2-pen login joined (joined.json).
 func (d *Daemon) adopt(ctx context.Context) error {
+	if d.isAccountDeleting() {
+		return errors.New("account deletion is in progress")
+	}
 	store, err := mesh.LoadFile(d.st, JoinedFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("no joined mesh to adopt")

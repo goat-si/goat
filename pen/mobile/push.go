@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -62,7 +63,15 @@ func validPushBaseURL(raw string) (string, error) {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if (scheme != "http" && scheme != "https") || u.Host == "" {
-		return "", errors.New("mobile: push base url must be http or https with a host")
+		return "", errors.New("mobile: push base url must be https (or http for loopback)")
+	}
+	if scheme == "http" {
+		host := u.Hostname()
+		ip := net.ParseIP(host)
+		loopback := strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
+		if !loopback {
+			return "", errors.New("mobile: plain http push base url is only allowed for loopback hosts")
+		}
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }

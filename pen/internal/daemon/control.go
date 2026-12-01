@@ -35,6 +35,12 @@ type Request struct {
 	// Port and Key are a service.register's loopback port and base64url key.
 	Port int    `json:"port,omitempty"`
 	Key  string `json:"key,omitempty"`
+	// Provider and LoginURL configure op "account.login".
+	Provider string `json:"provider,omitempty"`
+	LoginURL string `json:"loginUrl,omitempty"`
+	// Confirm and ConfirmPhrase allow top-level confirmation on op "account.delete".
+	Confirm       bool   `json:"confirm,omitempty"`
+	ConfirmPhrase string `json:"confirmPhrase,omitempty"`
 	// DeleteAccount configures op "account.delete".
 	DeleteAccount *DeleteAccountOptions `json:"deleteAccount,omitempty"`
 }
@@ -361,12 +367,28 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		return map[string]bool{"stopped": d.stopDashboard(false)}, nil
 	case "account.status":
 		return d.AccountStatus(), nil
+	case "account.login":
+		return d.AccountLogin(ctx, req.Provider, req.LoginURL)
+	case "account.logout":
+		return d.AccountLogout()
 	case "account.delete":
 		var opts DeleteAccountOptions
 		if req.DeleteAccount != nil {
 			opts = *req.DeleteAccount
 		}
-		return d.DeleteAccountCascade(ctx, opts)
+		if !opts.Confirm && req.Confirm {
+			opts.Confirm = req.Confirm
+		}
+		if opts.ConfirmPhrase == "" && req.ConfirmPhrase != "" {
+			opts.ConfirmPhrase = req.ConfirmPhrase
+		}
+		res, err := d.DeleteAccountCascade(ctx, opts)
+		if err != nil && res.Error == "" {
+			res.Error = err.Error()
+		}
+		// Always return the full DeleteAccountResult JSON (including completed/steps/error) so
+		// callers inspect step-by-step partial failures rather than losing res to fail(err).
+		return res, nil
 	}
 	return nil, fmt.Errorf("unknown op %q", req.Op)
 }
@@ -462,6 +484,9 @@ func (d *Daemon) createInvite(ttlMs int64) (InviteReply, string, error) {
 }
 
 func (d *Daemon) createInviteNotify(book *mesh.Invites, ttlMs int64, sig *mesh.Signals) (InviteReply, string, error) {
+	if d.isAccountDeleting() {
+		return InviteReply{}, "", errors.New("account deletion is in progress")
+	}
 	ttl := time.Duration(ttlMs) * time.Millisecond
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
@@ -673,6 +698,9 @@ func (cl *Client) Next(v any) error {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+		if res, ok := v.(*DeleteAccountResult); ok && res != nil {
+			_ = json.Unmarshal(raw, res)
+		}
 		return errors.New(e.Error)
 	}
 	return json.Unmarshal(raw, v)

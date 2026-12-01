@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 )
 
 // Meter persistence: a relay that meters saves its accounts so a restart resets neither the
@@ -114,10 +117,11 @@ func (s *Server) RestoreMeter(b []byte) error {
 	for _, a := range st.Accounts {
 		id := a.ID
 		bad := func(what string) error { return fmt.Errorf("meter state: account %q: %s", id, what) }
-		if !ValidAccountID(id) {
+		key, ok := parseMeterAccountKey(id)
+		if !ok {
 			return bad("bad id")
 		}
-		if accounts[id] != nil {
+		if accounts[key] != nil {
 			return bad("listed twice")
 		}
 		var y, m int
@@ -144,7 +148,7 @@ func (s *Server) RestoreMeter(b []byte) error {
 			// A refill time after now would never let the allowance refill: start it from now.
 			acct.refilled = time.UnixMilli(min(a.RefilledMs, now.UnixMilli()))
 		}
-		accounts[id] = acct
+		accounts[key] = acct
 	}
 	s.meterMu.Lock()
 	defer s.meterMu.Unlock()
@@ -153,4 +157,31 @@ func (s *Server) RestoreMeter(b []byte) error {
 	}
 	s.accounts = accounts
 	return nil
+}
+
+// parseMeterAccountKey validates and normalizes a persisted billing key:
+//   - "acct:<validAccountID>" -> "acct:<validAccountID>"
+//   - "node:<validNodeID>" -> "node:<validNodeID>"
+//   - legacy unprefixed "<validNodeID>" -> "node:<validNodeID>"
+//   - legacy unprefixed "<validAccountID>" (len >= 3) -> "acct:<validAccountID>"
+func parseMeterAccountKey(id string) (string, bool) {
+	if rest, ok := strings.CutPrefix(id, acctKeyPrefix); ok {
+		if ValidAccountID(rest) {
+			return accountBillingKey(rest), true
+		}
+		return "", false
+	}
+	if rest, ok := strings.CutPrefix(id, nodeKeyPrefix); ok {
+		if ident.ValidNodeID(rest) {
+			return nodeBillingKey(rest), true
+		}
+		return "", false
+	}
+	if ident.ValidNodeID(id) {
+		return nodeBillingKey(id), true
+	}
+	if len(id) >= 3 && ValidAccountID(id) {
+		return accountBillingKey(id), true
+	}
+	return "", false
 }

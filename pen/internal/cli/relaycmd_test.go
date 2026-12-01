@@ -538,3 +538,84 @@ func TestTrafficNodesTakeFullNodeIDsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayServeEntitlementFlagsWireVerifierAndEnforceUplinks(t *testing.T) {
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub1B64 := ident.B64.EncodeToString(pub1)
+	pub2B64 := ident.B64.EncodeToString(pub2)
+
+	// --require-entitlement without any keys is refused.
+	if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--require-entitlement"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("--require-entitlement accepted without keys")
+	}
+	// Malformed --entitlement-key is refused.
+	if _, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--entitlement-key", "bad"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("malformed --entitlement-key accepted")
+	}
+
+	// Keys file (JSON format) + repeatable --entitlement-key both parse cleanly.
+	keysPath := filepath.Join(t.TempDir(), "keys.json")
+	if err := os.WriteFile(keysPath, []byte(`{"keys":[{"kid":"k2","pub":"`+pub2B64+`"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	c, err := parseServe([]string{
+		"--plain", "--listen", ln.Addr().String(),
+		"--entitlement-key", "k1=" + pub1B64,
+		"--entitlement-keys-file", keysPath,
+		"--entitlement-issuer", "https://auth.example",
+		"--require-entitlement",
+	}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("parseServe with entitlement flags: %v", err)
+	}
+	if len(c.entitlementKeys) != 2 || !c.requireEntitlement {
+		t.Fatalf("parsed keys=%d require=%v", len(c.entitlementKeys), c.requireEntitlement)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go serveOn(ctx, c, ln, nil, relayserver.Hooks{})
+
+	id, _ := ident.Generate(rand.Reader)
+	wsURL := "ws://" + ln.Addr().String() + "/v1/node/" + id.NodeID()
+
+	// Missing token -> 403.
+	if ws, resp, err := websocket.Dial(ctx, wsURL, nil); err == nil {
+		ws.CloseNow()
+		t.Fatal("unauthenticated uplink accepted despite --require-entitlement")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unauthenticated uplink: err=%v resp=%v, want 403", err, resp)
+	}
+
+	// Valid signed entitlement -> 101 Switching Protocols.
+	tok, err := relayserver.SignEntitlement(priv1, "k1", relayserver.Entitlement{
+		AccountID:    "acct_cli_01",
+		Tier:         "pro",
+		RelayAllowed: true,
+		NodeID:       id.NodeID(),
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+	})
+	if err != nil {
+		t.Fatalf("authorized uplink failed: %v", err)
+	}
+	ws.CloseNow()
+}

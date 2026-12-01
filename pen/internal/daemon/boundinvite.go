@@ -110,6 +110,10 @@ func (d *Daemon) controlBound(ctx context.Context, c net.Conn, line []byte, repl
 		}
 		return
 	}
+	if d.isAccountDeleting() {
+		fail(errors.New("account deletion is in progress"))
+		return
+	}
 	var req boundInviteRequest
 	if err := strictjson.Unmarshal(line, &req); err != nil || req.Subject == nil {
 		fail(errBadRequest)

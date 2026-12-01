@@ -2,11 +2,30 @@ package relayserver
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
+
+const (
+	acctKeyPrefix = "acct:"
+	nodeKeyPrefix = "node:"
+)
+
+func accountBillingKey(accountID string) string { return acctKeyPrefix + accountID }
+func nodeBillingKey(nodeID string) string       { return nodeKeyPrefix + nodeID }
+
+func stripBillingPrefix(key string) string {
+	if s, ok := strings.CutPrefix(key, acctKeyPrefix); ok {
+		return s
+	}
+	if s, ok := strings.CutPrefix(key, nodeKeyPrefix); ok {
+		return s
+	}
+	return key
+}
 
 // Relay metering (contract "Relay metering", v1.4). A client declares its session's channel when
 // it dials (wire.ChannelParam): control sessions (mesh sync, joins, account sessions, the goat2 service
@@ -141,16 +160,36 @@ func (s *Server) accountLocked(accountID string, rm *room) *account {
 	return a
 }
 
-// bindRoomAccountLocked rebinds rm from its initial billing key (typically nodeID) to the
-// authenticated entitlement's canonical accountId. Caller holds rm.mu and s.mu.
+// bindRoomAccountLocked rebinds rm to the authenticated entitlement's canonical accountId
+// ("acct:<accountId>"), or back to the node's fallback key ("node:<nodeId>") on anonymous reconnect.
+// Caller holds rm.mu and s.mu.
 func (s *Server) bindRoomAccountLocked(rm *room, ent *Entitlement) {
+	oldID, oldAcct := rm.accountID, rm.acct
 	if ent == nil {
+		newID := nodeBillingKey(rm.nodeID)
+		rm.accountID = newID
+		if oldAcct != nil && oldID != newID {
+			s.dropAccountLocked(oldID, rm, oldAcct)
+			if s.metering() {
+				rm.acct = s.accountLocked(newID, rm)
+			} else {
+				rm.acct = nil
+			}
+		} else if oldAcct != nil && !s.metering() {
+			s.dropAccountLocked(oldID, rm, oldAcct)
+			rm.acct = nil
+		} else if oldAcct == nil && s.metering() {
+			rm.acct = s.accountLocked(newID, rm)
+		}
 		return
 	}
-	oldID, oldAcct := rm.accountID, rm.acct
-	newID := ent.AccountID
+	newID := accountBillingKey(ent.AccountID)
 	rm.accountID = newID
 	if !s.metering() && ent.CapBytes == 0 {
+		if oldAcct != nil {
+			s.dropAccountLocked(oldID, rm, oldAcct)
+			rm.acct = nil
+		}
 		return
 	}
 	if oldAcct != nil && oldID == newID {
@@ -197,8 +236,8 @@ func (s *Server) dropAccountLocked(accountID string, rm *room, a *account) {
 	}
 }
 
-// overCapSiblings ends metered sessions on all other rooms sharing acct (without taking another
-// room's lock while holding exclude.mu).
+// overCapSiblings ends metered sessions on all other rooms sharing acct inline without spawning a
+// goroutine per event. Caller MUST NOT hold any room.mu.
 func (s *Server) overCapSiblings(a *account, exclude *room) {
 	if a == nil {
 		return
@@ -211,16 +250,11 @@ func (s *Server) overCapSiblings(a *account, exclude *room) {
 		}
 	}
 	s.meterMu.Unlock()
-	if len(others) == 0 {
-		return
+	for _, o := range others {
+		o.mu.Lock()
+		o.overCap()
+		o.mu.Unlock()
 	}
-	go func() {
-		for _, o := range others {
-			o.mu.Lock()
-			o.overCap()
-			o.mu.Unlock()
-		}
-	}()
 }
 
 // controlOverLine is logged once per control session that runs past its account's allowance.
@@ -260,10 +294,17 @@ func (a *account) idle(now time.Time, m Meter) bool {
 	return a.usage.Used == 0 && a.tokens >= burst
 }
 
-// Usage is account's counts now (keyed by canonical accountId when bound, or nodeId when anonymous).
+// Usage is account's counts now (accepts exact namespaced key "acct:<id>"/"node:<id>",
+// canonical accountId, or nodeId).
 func (s *Server) Usage(account string) (Usage, bool) {
 	s.meterMu.Lock()
 	a := s.accounts[account]
+	if a == nil {
+		a = s.accounts[accountBillingKey(account)]
+	}
+	if a == nil {
+		a = s.accounts[nodeBillingKey(account)]
+	}
 	s.meterMu.Unlock()
 	if a == nil {
 		return Usage{}, false
@@ -385,7 +426,7 @@ func (rm *room) admit(control bool) (bool, uint16) {
 		s.mu.Lock()
 		acctID := rm.accountID
 		if acctID == "" {
-			acctID = rm.nodeID
+			acctID = nodeBillingKey(rm.nodeID)
 		}
 		rm.acct = s.accountLocked(acctID, rm)
 		s.mu.Unlock()
@@ -416,7 +457,7 @@ func (rm *room) mayForward(c *sock, n int) bool {
 	}
 	rm.endSession(c, wire.CodeOverCap)
 	rm.overCap()
-	s.overCapSiblings(rm.acct, rm)
+	rm.pendingOverCap = rm.acct
 	return false
 }
 
@@ -441,7 +482,7 @@ func (rm *room) forwarded(c *sock, n int, toNode bool) {
 	}
 	if reached {
 		rm.overCap()
-		s.overCapSiblings(rm.acct, rm)
+		rm.pendingOverCap = rm.acct
 	}
 }
 

@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -193,12 +197,20 @@ type serveConfig struct {
 	// meterSaveEvery how often it is written when something changed.
 	meterState     string
 	meterSaveEvery time.Duration
+	// entitlementKeys, entitlementIssuer, entitlementAudience and requireEntitlement configure
+	// Ed25519 JWT entitlement verification on uplinks and account rooms.
+	entitlementKeys     map[string]ed25519.PublicKey
+	entitlementIssuer   string
+	entitlementAudience string
+	requireEntitlement  bool
 }
 
 func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	var c serveConfig
 	var trafficNodes string
 	var capMiB, controlRateKiB, controlBurstMiB int
+	var entitlementKeyFlags multiFlag
+	var entitlementKeysFile string
 	fs := flag.NewFlagSet("goat2-pen relay serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":443", "address to listen on")
@@ -218,6 +230,11 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.IntVar(&controlRateKiB, "control-rate-kib", relayserver.DefaultControlRate>>10, "KiB per second of an account's free control allowance; control bytes past it count as metered")
 	fs.IntVar(&controlBurstMiB, "control-burst-mib", relayserver.DefaultControlBurst>>20, "MiB an account's free control allowance holds")
 	fs.StringVar(&c.meterState, "meter-state", "", "file that keeps metered counts across restarts (written every minute when they changed, and at shutdown); needs --metered-cap-mib")
+	fs.Var(&entitlementKeyFlags, "entitlement-key", "trusted Ed25519 entitlement public key in kid=base64url form (repeatable)")
+	fs.StringVar(&entitlementKeysFile, "entitlement-keys-file", "", "file of trusted Ed25519 entitlement public keys (JSON or kid=base64url lines)")
+	fs.StringVar(&c.entitlementIssuer, "entitlement-issuer", "", "required iss claim for entitlement tokens")
+	fs.StringVar(&c.entitlementAudience, "entitlement-audience", "", "required aud claim for entitlement tokens")
+	fs.BoolVar(&c.requireEntitlement, "require-entitlement", false, "refuse uplinks without a verified relay-allowed entitlement")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -229,6 +246,17 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 		return c, err
 	}
 	c.trafficNodes = nodes
+	entKeys, err := parseEntitlementKeys(entitlementKeyFlags, entitlementKeysFile)
+	if err != nil {
+		return c, err
+	}
+	c.entitlementKeys = entKeys
+	if c.requireEntitlement && len(c.entitlementKeys) == 0 {
+		return c, errors.New("--require-entitlement needs at least one --entitlement-key or --entitlement-keys-file")
+	}
+	if (c.entitlementIssuer != "" || c.entitlementAudience != "") && len(c.entitlementKeys) == 0 {
+		return c, errors.New("--entitlement-issuer and --entitlement-audience need at least one --entitlement-key or --entitlement-keys-file")
+	}
 	if c.maxSockets < 1 || c.maxPerIP < 1 || c.maxUnauth < 1 || c.maxQueuedMiB < 1 || c.maxShareMiB < 1 {
 		return c, errors.New("--max-sockets, --max-per-ip, --max-unauth-per-node, --max-queued-mib and --max-queued-per-source-mib must be at least 1")
 	}
@@ -341,6 +369,14 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	rs.TrafficLog = c.trafficLog
 	rs.TrafficNodes = c.trafficNodes
 	rs.Meter = c.meter
+	if len(c.entitlementKeys) > 0 {
+		rs.Entitlements = &relayserver.EntitlementVerifier{
+			Keys:             c.entitlementKeys,
+			Issuer:           c.entitlementIssuer,
+			ExpectedAudience: c.entitlementAudience,
+		}
+	}
+	rs.RequireEntitlement = c.requireEntitlement
 	rs.Hooks = hooks
 	saveMeter, err := meterKeeper(c, rs)
 	if err != nil {
@@ -637,4 +673,86 @@ func parseTrafficNodes(list string) (map[string]bool, error) {
 		return nil, fmt.Errorf("--traffic-nodes lists %d node ids; at most %d", len(nodes), relayserver.MaxTrafficNodes)
 	}
 	return nodes, nil
+}
+
+func parseEntitlementKeys(flags []string, keysFile string) (map[string]ed25519.PublicKey, error) {
+	keys := map[string]ed25519.PublicKey{}
+	addKey := func(source, kid, pubB64 string) error {
+		kid = strings.TrimSpace(kid)
+		pubB64 = strings.TrimSpace(pubB64)
+		if kid == "" || len(kid) > 128 {
+			return fmt.Errorf("%s: invalid kid %q", source, kid)
+		}
+		pub, err := ident.DecodeKey(pubB64)
+		if err != nil || len(pub) != ed25519.PublicKeySize {
+			return fmt.Errorf("%s: kid %q: invalid Ed25519 public key", source, kid)
+		}
+		if prev, exists := keys[kid]; exists && !bytes.Equal(prev, pub) {
+			return fmt.Errorf("%s: duplicate kid %q with conflicting key", source, kid)
+		}
+		keys[kid] = ed25519.PublicKey(pub)
+		return nil
+	}
+	parseLine := func(source, line string) error {
+		kid, pubB64, ok := strings.Cut(line, "=")
+		if !ok {
+			return fmt.Errorf("%s: want kid=base64url, got %q", source, line)
+		}
+		return addKey(source, kid, pubB64)
+	}
+	if keysFile != "" {
+		raw, err := os.ReadFile(keysFile)
+		if err != nil {
+			return nil, fmt.Errorf("--entitlement-keys-file: %w", err)
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) > 0 && trimmed[0] == '{' {
+			var listObj struct {
+				Keys []struct {
+					Kid string `json:"kid"`
+					Pub string `json:"pub"`
+				} `json:"keys"`
+			}
+			if err := json.Unmarshal(trimmed, &listObj); err == nil && len(listObj.Keys) > 0 {
+				for _, k := range listObj.Keys {
+					if err := addKey("--entitlement-keys-file", k.Kid, k.Pub); err != nil {
+						return nil, err
+					}
+				}
+			} else {
+				var mapObj map[string]string
+				if err := json.Unmarshal(trimmed, &mapObj); err != nil {
+					return nil, fmt.Errorf("--entitlement-keys-file: invalid JSON: %w", err)
+				}
+				for kid, pubB64 := range mapObj {
+					if err := addKey("--entitlement-keys-file", kid, pubB64); err != nil {
+						return nil, err
+					}
+				}
+			}
+		} else {
+			sc := bufio.NewScanner(bytes.NewReader(raw))
+			for sc.Scan() {
+				line := strings.TrimSpace(sc.Text())
+				if line == "" || strings.HasPrefix(line, "#") {
+					continue
+				}
+				if err := parseLine("--entitlement-keys-file", line); err != nil {
+					return nil, err
+				}
+			}
+			if err := sc.Err(); err != nil {
+				return nil, fmt.Errorf("--entitlement-keys-file: %w", err)
+			}
+		}
+		if len(keys) == 0 {
+			return nil, errors.New("--entitlement-keys-file contains no keys")
+		}
+	}
+	for _, entry := range flags {
+		if err := parseLine("--entitlement-key", entry); err != nil {
+			return nil, err
+		}
+	}
+	return keys, nil
 }

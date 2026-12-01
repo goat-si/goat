@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
@@ -41,6 +43,9 @@ func TestDeleteAccountCascadeSixStepsControlOpsAndKeyZeroing(t *testing.T) {
 		}
 	})
 	bindTo(t, a, f, f.Key())
+
+	// Register node under canonical accountId so logintest authorizes DELETE /v1/account.
+	f.RegisterNode("acct_01DELETE", a.d.view().MeshID, a.d.id, "a")
 
 	// Lock mesh and queue a pending account join request.
 	var lr map[string]any
@@ -80,6 +85,15 @@ func TestDeleteAccountCascadeSixStepsControlOpsAndKeyZeroing(t *testing.T) {
 		RoomKey:        roomKey,
 	})
 
+	// Verify account_state.json was persisted with 0600 permissions and no secrets on disk.
+	rawAcctState, err := os.ReadFile(a.st.Path(accountStateFile))
+	if err != nil {
+		t.Fatalf("account_state.json not persisted: %v", err)
+	}
+	if strings.Contains(string(rawAcctState), "secret-jwt") || !strings.Contains(string(rawAcctState), "acct_01DELETE") {
+		t.Fatalf("unexpected account_state.json contents: %s", rawAcctState)
+	}
+
 	// Check account.status before deletion.
 	var beforeStatus AccountStatus
 	if err := Call(a.st, Request{Op: "account.status"}, &beforeStatus); err != nil {
@@ -89,27 +103,52 @@ func TestDeleteAccountCascadeSixStepsControlOpsAndKeyZeroing(t *testing.T) {
 		t.Fatalf("unexpected beforeStatus: %+v", beforeStatus)
 	}
 
-	// Run 6-step account.delete via control socket with DisconnectRelay=true.
+	// P1 #3: account.delete WITHOUT confirmation MUST return needs_approval and touch nothing.
+	var unconfirmed DeleteAccountResult
+	if err := Call(a.st, Request{Op: "account.delete"}, &unconfirmed); err != nil {
+		t.Fatalf("unconfirmed account.delete returned error: %v", err)
+	}
+	if !unconfirmed.NeedsApproval || unconfirmed.Status != "needs_approval" || unconfirmed.Completed || unconfirmed.Deleted {
+		t.Fatalf("unexpected unconfirmed result: %+v", unconfirmed)
+	}
+	if ls := a.ls(t); ls.Account == nil || ls.Pending == 0 {
+		t.Fatalf("unconfirmed delete mutated state: Account=%v Pending=%d", ls.Account, ls.Pending)
+	}
+	// Wrong phrase also returns needs_approval.
+	var wrongPhrase DeleteAccountResult
+	if err := Call(a.st, Request{
+		Op: "account.delete",
+		DeleteAccount: &DeleteAccountOptions{
+			Confirm:       true,
+			ConfirmPhrase: "delete",
+		},
+	}, &wrongPhrase); err != nil || !wrongPhrase.NeedsApproval {
+		t.Fatalf("wrong phrase: res=%+v err=%v", wrongPhrase, err)
+	}
+
+	// Run confirmed 6-step account.delete via control socket with DisconnectRelay=true.
 	var res DeleteAccountResult
 	err = Call(a.st, Request{
 		Op: "account.delete",
 		DeleteAccount: &DeleteAccountOptions{
 			DisconnectRelay: true,
 			PushDeviceIDs:   []string{"ipad-3"},
+			Confirm:         true,
+			ConfirmPhrase:   DeleteAccountConfirmPhrase,
 		},
 	}, &res)
 	if err != nil {
 		t.Fatalf("account.delete: %v", err)
 	}
-	if !res.Completed || res.AccountID != "acct_01DELETE" {
+	if !res.Completed || !res.Deleted || res.AccountID != "acct_01DELETE" {
 		t.Fatalf("unexpected DeleteAccountResult: %+v", res)
 	}
 
 	wantSteps := []string{
 		"freeze_admissions",
+		"delete_remote_account",
 		"revoke_devices_and_push",
 		"unbind_mesh_account",
-		"delete_remote_account",
 		"clear_local_state",
 		"disconnect_account_uplinks",
 	}
@@ -141,12 +180,18 @@ func TestDeleteAccountCascadeSixStepsControlOpsAndKeyZeroing(t *testing.T) {
 		t.Fatal("timed out waiting for remote DELETE /v1/account")
 	}
 
-	// Verify mesh unbound, pending cleared, forgets cleared, invites cancelled, secrets zeroed.
+	// Verify mesh unbound, pending cleared, forgets cleared, files cleaned, secrets zeroed.
 	if ls := a.ls(t); ls.Account != nil || ls.Pending != 0 {
 		t.Fatalf("after delete ls: Account=%v Pending=%d", ls.Account, ls.Pending)
 	}
 	if left := a.d.forgets.pending(); len(left) != 0 {
 		t.Fatalf("forgets still pending after delete: %v", left)
+	}
+	if _, err := os.Stat(a.st.Path(deleteIntentFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("delete_intent.json still present after completion: %v", err)
+	}
+	if _, err := os.Stat(a.st.Path(accountStateFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("account_state.json still present after completion: %v", err)
 	}
 	for i, b := range entRaw {
 		if b != 0 {
@@ -164,12 +209,12 @@ func TestDeleteAccountCascadeSixStepsControlOpsAndKeyZeroing(t *testing.T) {
 	if err := Call(a.st, Request{Op: "account.status"}, &afterStatus); err != nil {
 		t.Fatalf("account.status after delete: %v", err)
 	}
-	if afterStatus.Bound || afterStatus.AccountID != "" || len(afterStatus.Identities) != 0 || len(afterStatus.PushDevices) != 0 || afterStatus.Uplink != "account-deleted" {
+	if afterStatus.Bound || afterStatus.AccountID != "" || afterStatus.Deleting || len(afterStatus.Identities) != 0 || len(afterStatus.PushDevices) != 0 || afterStatus.Uplink != "account-deleted" {
 		t.Fatalf("unexpected afterStatus: %+v", afterStatus)
 	}
 }
 
-func TestDeleteAccountCascadePartialFailureRetryIdempotencyAndConcurrency(t *testing.T) {
+func TestDeleteAccountDurableIntentPartialFailureRetryNotFoundAndAdmissionFreeze(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -178,39 +223,199 @@ func TestDeleteAccountCascadePartialFailureRetryIdempotencyAndConcurrency(t *tes
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
 
-	// Simulate transient 503 on remote DELETE /v1/account.
+	const canonicalID = "acct_durable_retry_01"
+	f.RegisterNode(canonicalID, a.d.view().MeshID, a.d.id, "a")
+	a.d.SetLocalAccountState(&LocalAccountState{
+		AccountID:     canonicalID,
+		LoginURL:      f.URL,
+		Provider:      login.ProviderGoogle,
+		PushDeviceIDs: []string{"phone-1"},
+	})
+
+	// P1 #2 + P2 #7: Simulate transient 503 on remote DELETE /v1/account via control socket.
+	// Control socket MUST return the full DeleteAccountResult (steps + error) and MUST NOT wipe local state!
 	f.DeleteStatus.Store(http.StatusServiceUnavailable)
-	res, err := a.d.DeleteAccountCascade(ctx, DeleteAccountOptions{AccountID: testSub, LoginURL: f.URL})
-	if err == nil || res.Completed {
-		t.Fatalf("expected partial failure on 503: res=%+v err=%v", res, err)
+	var partial DeleteAccountResult
+	err := Call(a.st, Request{
+		Op: "account.delete",
+		DeleteAccount: &DeleteAccountOptions{
+			Confirm:       true,
+			ConfirmPhrase: DeleteAccountConfirmPhrase,
+		},
+	}, &partial)
+	if err == nil || partial.Completed || partial.Deleted {
+		t.Fatalf("expected partial failure on 503: res=%+v err=%v", partial, err)
 	}
-	if len(res.Steps) != 6 || res.Steps[2].Status != "ok" || res.Steps[3].Status != "failed" {
-		t.Fatalf("unexpected partial failure steps: %+v", res.Steps)
+	if len(partial.Steps) != 6 || partial.Steps[0].Status != "ok" || partial.Steps[1].Step != "delete_remote_account" || partial.Steps[1].Status != "failed" {
+		t.Fatalf("unexpected partial failure steps: %+v", partial.Steps)
+	}
+	// Local account state, mesh binding, and durable delete_intent.json MUST remain intact for retry!
+	if a.ls(t).Account == nil {
+		t.Fatal("mesh account was unbound despite remote DELETE failing")
+	}
+	if _, err := os.Stat(a.st.Path(deleteIntentFile)); err != nil {
+		t.Fatalf("delete_intent.json missing after remote failure: %v", err)
 	}
 
-	// Retry once remote recovers -> unbind is skipped (already unbound), remote delete succeeds.
+	// Retry once remote recovers with EMPTY AccountID/LoginURL in opts -> resolved from delete_intent.json!
 	f.DeleteStatus.Store(0)
-	res2, err := a.d.DeleteAccountCascade(ctx, DeleteAccountOptions{AccountID: testSub, LoginURL: f.URL})
-	if err != nil || !res2.Completed {
+	var res2 DeleteAccountResult
+	err = Call(a.st, Request{
+		Op: "account.delete",
+		DeleteAccount: &DeleteAccountOptions{
+			Confirm:       true,
+			ConfirmPhrase: DeleteAccountConfirmPhrase,
+		},
+	}, &res2)
+	if err != nil || !res2.Completed || !res2.Deleted || res2.AccountID != canonicalID {
 		t.Fatalf("retry after recovery failed: res=%+v err=%v", res2, err)
 	}
-	if res2.Steps[2].Status != "skipped" || res2.Steps[3].Status != "ok" {
-		t.Fatalf("unexpected retry steps: %+v", res2.Steps)
+	// P2 #14: Without OnPushRevoke or DisconnectRelay, steps 3 and 6 must honestly report "skipped", NOT "ok"!
+	if res2.Steps[2].Step != "revoke_devices_and_push" || res2.Steps[2].Status != "skipped" {
+		t.Fatalf("step 3 without OnPushRevoke = %+v, want skipped", res2.Steps[2])
+	}
+	if res2.Steps[5].Step != "disconnect_account_uplinks" || res2.Steps[5].Status != "skipped" {
+		t.Fatalf("step 6 without DisconnectRelay/ZeroRelay = %+v, want skipped", res2.Steps[5])
 	}
 
-	// Third call is idempotent (remote returns 404 -> treated as ok).
-	res3, err := a.d.DeleteAccountCascade(ctx, DeleteAccountOptions{AccountID: testSub, LoginURL: f.URL})
-	if err != nil || !res3.Completed || res3.Steps[3].Status != "ok" || !strings.Contains(res3.Steps[3].Detail, "404") {
-		t.Fatalf("idempotent 3rd delete: res=%+v err=%v", res3, err)
+	// P1 #2: Calling delete again against a deleted/missing remote account (404) MUST fail, never report ok!
+	res404, err := a.d.DeleteAccountCascade(ctx, DeleteAccountOptions{
+		AccountID:     canonicalID,
+		LoginURL:      f.URL,
+		Confirm:       true,
+		ConfirmPhrase: DeleteAccountConfirmPhrase,
+	})
+	if !errors.Is(err, login.ErrAccountNotFound) || res404.Completed || res404.Steps[1].Status != "failed" {
+		t.Fatalf("404 delete: res=%+v err=%v, want ErrAccountNotFound", res404, err)
 	}
+	_ = a.d.removeDeleteIntent()
 
-	// Concurrent deletion returns ErrAccountDeleting, and checkAssertion refuses admissions while deleting.
+	// P2 #16: While accountDeleting is true, ALL admission and invite paths are frozen.
 	a.d.accountDeleting.Store(true)
 	defer a.d.accountDeleting.Store(false)
-	if _, err := a.d.DeleteAccountCascade(ctx, DeleteAccountOptions{}); !errors.Is(err, login.ErrAccountDeleting) {
+	if _, err := a.d.DeleteAccountCascade(ctx, DeleteAccountOptions{Confirm: true, ConfirmPhrase: DeleteAccountConfirmPhrase}); !errors.Is(err, login.ErrAccountDeleting) {
 		t.Fatalf("concurrent delete = %v, want ErrAccountDeleting", err)
 	}
 	if _, err := a.d.checkAssertion(nil, &mesh.View{}); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {
-		t.Fatalf("checkAssertion during delete = %v, want deletion in progress error", err)
+		t.Fatalf("checkAssertion during delete = %v", err)
+	}
+	if _, err := a.d.approve(ctx, "deadbeef"); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {
+		t.Fatalf("approve during delete = %v", err)
+	}
+	if _, _, err := a.d.createInvite(0); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {
+		t.Fatalf("createInvite during delete = %v", err)
+	}
+	if err := a.d.join(ctx, "tok", "b"); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {
+		t.Fatalf("join during delete = %v", err)
+	}
+	if err := a.d.adopt(ctx); err == nil || !strings.Contains(err.Error(), "deletion is in progress") {
+		t.Fatalf("adopt during delete = %v", err)
+	}
+}
+
+func TestAccountLoginAndLogoutControlOps(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	f := loginFake(t)
+
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	if _, err := mesh.Found(st, id, "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.ZeroRelayAnonymous = true
+	})
+
+	// account.login without loginUrl when login.DefaultURL == "" returns login.NoServiceYet.
+	var noURL AccountLoginResult
+	if err := Call(a.st, Request{Op: "account.login", Provider: login.ProviderGoogle}, &noURL); err == nil || !strings.Contains(err.Error(), login.NoServiceYet) {
+		t.Fatalf("account.login without loginUrl: err=%v, want %q", err, login.NoServiceYet)
+	}
+
+	// account.login with invalid provider returns error.
+	if err := Call(a.st, Request{Op: "account.login", Provider: "mastodon", LoginURL: f.URL}, &noURL); err == nil {
+		t.Fatal("account.login accepted invalid provider")
+	}
+
+	// account.login for GitHub starts a real device flow.
+	var ghRes AccountLoginResult
+	if err := Call(a.st, Request{Op: "account.login", Provider: login.ProviderGitHub, LoginURL: f.URL}, &ghRes); err != nil {
+		t.Fatalf("account.login github: %v", err)
+	}
+	if ghRes.Provider != login.ProviderGitHub || ghRes.UserCode == "" || ghRes.DeviceCode == "" || ghRes.VerificationURI == "" || ghRes.ExpiresIn <= 0 {
+		t.Fatalf("unexpected github login result: %+v", ghRes)
+	}
+
+	// account.login for Apple returns structured native guidance.
+	var appleRes AccountLoginResult
+	if err := Call(a.st, Request{Op: "account.login", Provider: login.ProviderApple, LoginURL: f.URL}, &appleRes); err != nil {
+		t.Fatalf("account.login apple: %v", err)
+	}
+	if appleRes.Provider != login.ProviderApple || !appleRes.NativeRequired || appleRes.Message == "" {
+		t.Fatalf("unexpected apple login result: %+v", appleRes)
+	}
+
+	// Set local account state + secrets and verify account.logout clears secrets, removes file, and disconnects uplinks.
+	secretBuf := []byte("top-secret-entitlement")
+	a.d.SetLocalAccountState(&LocalAccountState{
+		AccountID:      "acct_logout_01",
+		LoginURL:       f.URL,
+		Provider:       login.ProviderGitHub,
+		EntitlementRaw: secretBuf,
+	})
+	bindTo(t, a, f, f.Key())
+
+	var logoutRes AccountLogoutResult
+	if err := Call(a.st, Request{Op: "account.logout"}, &logoutRes); err != nil {
+		t.Fatalf("account.logout: %v", err)
+	}
+	if !logoutRes.SignedOut || !logoutRes.MeshBound || logoutRes.RelayMode != "zero-relay-anonymous" {
+		t.Fatalf("unexpected logout result: %+v", logoutRes)
+	}
+	for i, b := range secretBuf {
+		if b != 0 {
+			t.Fatalf("secretBuf[%d] = 0x%02x, want 0", i, b)
+		}
+	}
+	if _, err := os.Stat(a.st.Path(accountStateFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("account_state.json still present after logout: %v", err)
+	}
+	if got := a.d.uplinkState(); got != "signed-out" {
+		t.Fatalf("uplinkState after logout in zero-relay mode = %q, want signed-out", got)
+	}
+}
+
+func TestRevokeAllServiceClientsBumpsGenPreventingStaleRestore(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := founder(t, ctx, rs, "a", nil)
+
+	// Simulate an active goat2 service registration with gen=3 and 1 client.
+	phoneID := newcomer(t)
+	reg := &serviceReg{
+		id:      "reg-test-1",
+		name:    clientsService,
+		gen:     3,
+		clients: map[string]string{ident.B64.EncodeToString(phoneID.NoisePub): "aaaaaaaaaaaaaaaaaaaaaaaaaa"},
+	}
+	a.d.svc.mu.Lock()
+	a.d.svc.byName = map[string]*serviceReg{clientsService: reg}
+	a.d.svc.mu.Unlock()
+
+	revoked, _ := a.d.revokeAllServiceClients()
+	if revoked != 1 {
+		t.Fatalf("revoked = %d, want 1", revoked)
+	}
+	a.d.svc.mu.Lock()
+	gotGen := reg.gen
+	gotLen := len(reg.clients)
+	a.d.svc.mu.Unlock()
+	if gotGen != 4 || gotLen != 0 {
+		t.Fatalf("after revokeAllServiceClients: gen=%d len(clients)=%d, want gen=4 len=0", gotGen, gotLen)
 	}
 }

@@ -37,6 +37,28 @@ func ValidProvider(p string) bool {
 	return p == ProviderGoogle || p == ProviderGitHub || p == ProviderApple
 }
 
+func isASCIIAlphaNum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// ValidAccountID reports whether id is a valid canonical account identifier:
+// 1..=128 ASCII chars, first char [A-Za-z0-9], remaining chars [A-Za-z0-9._:-], no "..".
+func ValidAccountID(id string) bool {
+	if len(id) < 1 || len(id) > maxAccountID {
+		return false
+	}
+	if !isASCIIAlphaNum(id[0]) || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		c := id[i]
+		if !isASCIIAlphaNum(c) && c != '.' && c != '_' && c != '-' && c != ':' {
+			return false
+		}
+	}
+	return true
+}
+
 const (
 	startPrefix         = "pen-login/1 start"
 	pollPrefix          = "pen-login/1 poll"
@@ -239,11 +261,13 @@ func IssueWithAccount(priv ed25519.PrivateKey, iss, sub, email, accountID, provi
 	return &Assertion{Body: body, Sig: ed25519.Sign(priv, assertionDigest(body)), A: ab}, nil
 }
 
-// Binding is a mesh's account binding: which login service, key and Google account it trusts.
+// Binding is a mesh's account binding: which login service, key, and account it trusts.
 type Binding struct {
-	LoginURL string
-	Key      Key
-	Sub      string
+	LoginURL  string
+	Key       Key
+	Sub       string
+	AccountID string
+	Provider  string
 }
 
 // ErrClockSkew marks a refusal for time, so a person can fix their clock.
@@ -266,7 +290,7 @@ func (a *Assertion) Verify(key Key) error {
 	if b.Sub == "" || len(b.Email) > maxEmail || !Printable(b.Sub) || !Printable(b.Email) || b.Exp-b.Iat != int64(AssertionLifetime/time.Second) {
 		return errors.New("login: assertion body")
 	}
-	if b.AccountID != "" && (len(b.AccountID) > maxAccountID || !Printable(b.AccountID)) {
+	if b.AccountID != "" && !ValidAccountID(b.AccountID) {
 		return errors.New("login: assertion accountId")
 	}
 	if b.Provider != "" && !ValidProvider(b.Provider) {
@@ -282,8 +306,9 @@ func (a *Assertion) Verify(key Key) error {
 }
 
 // Check is a member's full check against its mesh binding (contract "Account join"): the key id
-// names the binding's key and the signature verifies, iss is the binding's login URL, sub is the
-// binding's, and now is within [iat - 60 s, exp + 60 s).
+// names the binding's key and the signature verifies, iss is the binding's login URL, the account
+// matches (by canonical AccountID when bound, or by provider+Sub otherwise, never cross-matching
+// AccountID against Sub), and now is within [iat - 60 s, exp + 60 s).
 func (a *Assertion) Check(b Binding, now time.Time) error {
 	if err := a.Verify(b.Key); err != nil {
 		return err
@@ -291,8 +316,22 @@ func (a *Assertion) Check(b Binding, now time.Time) error {
 	if a.A.Iss != b.LoginURL {
 		return errors.New("login: assertion from another login service")
 	}
-	if a.A.Sub != b.Sub && (a.A.AccountID == "" || a.A.AccountID != b.Sub) {
-		return errors.New("login: assertion for another Google account")
+	if b.AccountID != "" {
+		if a.A.AccountID == "" || a.A.AccountID != b.AccountID {
+			return errors.New("login: assertion for another account")
+		}
+	} else {
+		aProv := a.A.Provider
+		if aProv == "" {
+			aProv = ProviderGoogle
+		}
+		bProv := b.Provider
+		if bProv == "" {
+			bProv = ProviderGoogle
+		}
+		if a.A.Sub != b.Sub || aProv != bProv {
+			return errors.New("login: assertion for another Google account")
+		}
 	}
 	if time.Unix(a.A.Iat, 0).After(now.Add(Skew)) {
 		return fmt.Errorf("%w: the assertion was issued in the future; check this machine's clock", ErrClockSkew)

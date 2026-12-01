@@ -223,6 +223,9 @@ func TestEntitlementVerifierChecksSignatureClaimsAndRejections(t *testing.T) {
 	for name, bad := range map[string]Entitlement{
 		"empty account":       {ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
 		"traversal account":   {AccountID: "acct..bad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"at-sign account":     {AccountID: "user@example.com", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"leading punct":       {AccountID: "-acct_1", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"whitespace account":  {AccountID: "acct 1", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
 		"conflicting sub":     {AccountID: "acct_a", Sub: "acct_b", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
 		"cap out of range":    {AccountID: "acct_ok", CapBytes: maxCount + 1, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
 		"negative rate":       {AccountID: "acct_ok", ControlRate: -5, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
@@ -234,6 +237,36 @@ func TestEntitlementVerifierChecksSignatureClaimsAndRejections(t *testing.T) {
 		}
 		if _, err := v.Verify(bt); !errors.Is(err, ErrEntitlementMalformed) {
 			t.Fatalf("%s: got %v, want ErrEntitlementMalformed", name, err)
+		}
+	}
+
+	// ExpectedAudience enforcement.
+	vAud := *v
+	vAud.ExpectedAudience = "wss://relay.example"
+	if _, err := vAud.Verify(tok); !errors.Is(err, ErrEntitlementAudience) {
+		t.Fatalf("missing aud: got %v, want ErrEntitlementAudience", err)
+	}
+	audEnt := validEnt
+	audEnt.Audience = "wss://other.example"
+	badAudTok, _ := SignEntitlement(priv, "k1", audEnt)
+	if _, err := vAud.Verify(badAudTok); !errors.Is(err, ErrEntitlementAudience) {
+		t.Fatalf("wrong aud: got %v, want ErrEntitlementAudience", err)
+	}
+	audEnt.Audience = "wss://relay.example"
+	goodAudTok, _ := SignEntitlement(priv, "k1", audEnt)
+	if _, err := vAud.Verify(goodAudTok); err != nil {
+		t.Fatalf("matching aud failed: %v", err)
+	}
+
+	// ValidAccountID canonicalization matches Rust (1..=128, [A-Za-z0-9][A-Za-z0-9._:-]*, no "..", no "@").
+	for _, good := range []string{"a", "0", "acct_01:abc-2.3", strings.Repeat("a", 128)} {
+		if !ValidAccountID(good) {
+			t.Fatalf("ValidAccountID(%q) = false, want true", good)
+		}
+	}
+	for _, badID := range []string{"", "_acct", "-acct", ".acct", ":acct", "a@b", "acct..1", "acct\n1", strings.Repeat("a", 129)} {
+		if ValidAccountID(badID) {
+			t.Fatalf("ValidAccountID(%q) = true, want false", badID)
 		}
 	}
 
@@ -256,7 +289,8 @@ func TestAccountMeteringSharesCapAcrossNodes(t *testing.T) {
 		Issuer: "https://auth.example",
 	}
 
-	ent := Entitlement{
+	idA, idB := newID(t), newID(t)
+	baseEnt := Entitlement{
 		AccountID:    "acct_shared_alice",
 		Tier:         "pro",
 		CapBytes:     10000,
@@ -267,15 +301,22 @@ func TestAccountMeteringSharesCapAcrossNodes(t *testing.T) {
 		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
 		Issuer:       "https://auth.example",
 	}
-	tok, err := SignEntitlement(priv, "k1", ent)
+	entA := baseEnt
+	entA.NodeID = idA.NodeID()
+	tokA, err := SignEntitlement(priv, "k1", entA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entB := baseEnt
+	entB.NodeID = idB.NodeID()
+	tokB, err := SignEntitlement(priv, "k1", entB)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	idA, idB := newID(t), newID(t)
 	// Node A authenticates via Authorization: Bearer; Node B via X-Pen-Entitlement.
-	nodeA := lv.uplinkWithAuth(t, idA, "Authorization", "Bearer "+tok, "")
-	nodeB := lv.uplinkWithAuth(t, idB, "X-Pen-Entitlement", tok, "")
+	nodeA := lv.uplinkWithAuth(t, idA, "Authorization", "Bearer "+tokA, "")
+	nodeB := lv.uplinkWithAuth(t, idB, "X-Pen-Entitlement", tokB, "")
 
 	if gotA, gotB := lv.s.RoomAccount(idA.NodeID()), lv.s.RoomAccount(idB.NodeID()); gotA != "acct_shared_alice" || gotB != "acct_shared_alice" {
 		t.Fatalf("room accounts: A=%q B=%q, want acct_shared_alice", gotA, gotB)
@@ -411,12 +452,33 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 		t.Fatalf("wrong nodeId entitlement status = %d, want 403", st)
 	}
 
-	// Zero rooms created by any refused uplink.
-	if rooms := lv.s.Rooms(); rooms != 0 {
-		t.Fatalf("refused uplinks created %d rooms, want 0", rooms)
+	// 4b. Node-unbound entitlement (empty NodeID) on /v1/node/ -> 403 (P2 #8).
+	unboundTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_pro_01",
+		Tier:         "pro",
+		RelayAllowed: true,
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if st := tryDial("Authorization", "Bearer "+unboundTok, ""); st != http.StatusForbidden {
+		t.Fatalf("node-unbound entitlement status = %d, want 403", st)
 	}
 
-	// 5. Valid relay-allowed entitlement via query param succeeds.
+	// 4c. Wrong audience claim -> 403.
+	wrongAudTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_pro_01",
+		Tier:         "pro",
+		RelayAllowed: true,
+		NodeID:       id.NodeID(),
+		Audience:     "wss://wrong-relay.example",
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if st := tryDial("Authorization", "Bearer "+wrongAudTok, ""); st != http.StatusForbidden {
+		t.Fatalf("wrong audience status = %d, want 403", st)
+	}
+
+	// 4d. Query-parameter token is ignored/rejected (P2 #8: tokens never in URL query).
 	goodTok, _ := SignEntitlement(priv, "k1", Entitlement{
 		AccountID:    "acct_pro_01",
 		Tier:         "pro",
@@ -425,14 +487,104 @@ func TestAnonymousZeroRelayUplinkGateRefusesWithoutValidRelayEntitlement(t *test
 		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
 		Issuer:       "https://auth.example",
 	})
-	n := lv.uplinkWithAuth(t, id, "", "", goodTok)
+	if st := tryDial("", "", goodTok); st != http.StatusForbidden {
+		t.Fatalf("query param entitlement status = %d, want 403", st)
+	}
+
+	// Zero rooms created by any refused uplink.
+	if rooms := lv.s.Rooms(); rooms != 0 {
+		t.Fatalf("refused uplinks created %d rooms, want 0", rooms)
+	}
+
+	// 5. Valid node-bound relay-allowed entitlement via header succeeds.
+	n := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+goodTok, "")
 	if !lv.s.Online(n.id.NodeID()) {
 		t.Fatal("authorized uplink did not come online")
 	}
 }
 
-func TestAccountRoomEndpointFanoutReplayAndAuth(t *testing.T) {
+func TestUplinkLiveEntitlementExpiryClosesActiveUplink(t *testing.T) {
+	pub, priv := genEd25519(t)
 	lv := newLive(t, DefaultLimits())
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys: map[string]ed25519.PublicKey{"k1": pub},
+		Skew: 50 * time.Millisecond,
+	}
+	id := newID(t)
+	// Expire within ~1.05s at most (next whole second + 50ms skew).
+	tok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_exp_live",
+		Tier:         "pro",
+		RelayAllowed: true,
+		NodeID:       id.NodeID(),
+		ExpiresAt:    time.Now().Add(1 * time.Second).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+tok, "")
+	select {
+	case err := <-n.end:
+		if got := websocket.CloseStatus(err); got != websocket.StatusCode(wire.CodeRelayAuth) {
+			t.Fatalf("expired uplink closed with %d (%v), want %d", got, err, wire.CodeRelayAuth)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for live uplink to close on entitlement expiry")
+	}
+}
+
+func TestAnonymousReconnectRebindsRoomAwayFromPreviousEntitlementAccount(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 100000)
+	lv.s.Entitlements = &EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}}
+	lv.s.AllowAnonymousUplink = true
+
+	id := newID(t)
+	tok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_prev",
+		Tier:         "pro",
+		CapBytes:     5000,
+		RelayAllowed: true,
+		NodeID:       id.NodeID(),
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n1 := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+tok, "")
+	if got := lv.s.RoomAccount(id.NodeID()); got != "acct_prev" {
+		t.Fatalf("RoomAccount after authed uplink = %q, want acct_prev", got)
+	}
+	// Open a client so the room stays alive while a new anonymous uplink replaces n1.
+	c, _ := lv.answered(t, n1, false, 100)
+	defer c.CloseNow()
+
+	// Reconnect anonymously: room MUST rebind to nodeID, NOT stay on acct_prev.
+	n2 := lv.uplink(id, true)
+	// Wait until n1 is replaced so n2 has completed server-side authentication.
+	select {
+	case err := <-n1.end:
+		if got := websocket.CloseStatus(err); got != websocket.StatusCode(wire.CodeReplaced) {
+			t.Fatalf("n1 closed %d, want %d", got, wire.CodeReplaced)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for n1 replacement")
+	}
+	if got := lv.s.RoomAccount(id.NodeID()); got != id.NodeID() {
+		t.Fatalf("RoomAccount after anonymous reconnect = %q, want %q", got, id.NodeID())
+	}
+	// Metered bytes on n2 go to nodeID, not acct_prev.
+	lv.answered(t, n2, false, 200)
+	uAcct, _ := lv.s.Usage("acct_prev")
+	uNode, okNode := lv.s.Usage(id.NodeID())
+	if uAcct.Used != 100 || !okNode || uNode.Used != 200 {
+		t.Fatalf("usage after anon reconnect: acct=%+v node=%+v (ok=%v)", uAcct, uNode, okNode)
+	}
+}
+
+func TestAccountRoomEndpointFanoutReplayAndAuth(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<20)
 	accountID := "acct_room_01"
 	roomKey := make([]byte, 32)
 	rand.Read(roomKey)
@@ -446,6 +598,70 @@ func TestAccountRoomEndpointFanoutReplayAndAuth(t *testing.T) {
 		return h.Sum(nil)
 	}
 
+	dialStatus := func(acct string, hdr http.Header) int {
+		t.Helper()
+		u, _ := wire.WebSocketURL(lv.url, "/v1/account-room/"+acct)
+		var opts *websocket.DialOptions
+		if hdr != nil {
+			opts = &websocket.DialOptions{HTTPHeader: hdr}
+		}
+		ws, resp, err := websocket.Dial(context.Background(), u, opts)
+		if err == nil {
+			ws.CloseNow()
+			return http.StatusSwitchingProtocols
+		}
+		if resp == nil {
+			t.Fatalf("dial error without HTTP response: %v", err)
+		}
+		return resp.StatusCode
+	}
+
+	// P1 #1: When Entitlements == nil, /v1/account-room MUST refuse with 403 (never open!).
+	if st := dialStatus(accountID, nil); st != http.StatusForbidden {
+		t.Fatalf("account-room without Entitlements verifier: status=%d, want 403", st)
+	}
+
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+	}
+
+	// P1 #1: Missing token, wrong accountId, and RelayAllowed=false all return 403.
+	if st := dialStatus(accountID, nil); st != http.StatusForbidden {
+		t.Fatalf("account-room without token: status=%d, want 403", st)
+	}
+	otherAcctTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_other_99",
+		Tier:         "pro",
+		RelayAllowed: true,
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if st := dialStatus(accountID, http.Header{"Authorization": []string{"Bearer " + otherAcctTok}}); st != http.StatusForbidden {
+		t.Fatalf("account-room wrong accountId: status=%d, want 403", st)
+	}
+	noRelayTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    accountID,
+		Tier:         "free",
+		RelayAllowed: false,
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if st := dialStatus(accountID, http.Header{"Authorization": []string{"Bearer " + noRelayTok}}); st != http.StatusForbidden {
+		t.Fatalf("account-room relayAllowed=false: status=%d, want 403", st)
+	}
+
+	validTok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    accountID,
+		Tier:         "pro",
+		RelayAllowed: true,
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	dialRoom := func(id *ident.Identity, tag []byte) (*websocket.Conn, error) {
 		u, err := wire.WebSocketURL(lv.url, "/v1/account-room/"+accountID)
 		if err != nil {
@@ -454,7 +670,9 @@ func TestAccountRoomEndpointFanoutReplayAndAuth(t *testing.T) {
 		origin, _ := wire.RelayOrigin(lv.url)
 		ctx, cancel := context.WithTimeout(context.Background(), failsafe)
 		defer cancel()
-		ws, _, err := websocket.Dial(ctx, u, nil)
+		ws, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + validTok}},
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -473,28 +691,40 @@ func TestAccountRoomEndpointFanoutReplayAndAuth(t *testing.T) {
 		return ws, nil
 	}
 
+	// P2 #9: First joiner with a bogus roomTag MUST NOT squat on or lock out real devices using real tag.
+	bogusTag := makeRoomTag(make([]byte, 32))
+	squatter, err := dialRoom(newID(t), bogusTag)
+	if err != nil {
+		t.Fatalf("squatter dial: %v", err)
+	}
+	defer squatter.CloseNow()
+	ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+	defer cancel()
+	if err := squatter.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if _, pong, err := squatter.Read(ctx); err != nil || string(pong) != "pong" {
+		t.Fatalf("squatter ping: %q %v", pong, err)
+	}
+
 	tag := makeRoomTag(roomKey)
 	p1, err := dialRoom(newID(t), tag)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer p1.CloseNow()
 	p2, err := dialRoom(newID(t), tag)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p2.CloseNow()
 
-	// Ping/pong keepalive proves peer 1 is authenticated.
-	ctx, cancel := context.WithTimeout(context.Background(), failsafe)
-	defer cancel()
+	// Ping/pong keepalive proves p1 and p2 both joined the real (accountID, tag) room unimpeded.
 	if err := p1.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
 		t.Fatal(err)
 	}
 	if _, pong, err := p1.Read(ctx); err != nil || string(pong) != "pong" {
 		t.Fatalf("ping reply = %q err=%v, want pong", pong, err)
 	}
-	// Ensure p2 is also joined before broadcast.
 	if err := p2.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
 		t.Fatal(err)
 	}
@@ -502,18 +732,7 @@ func TestAccountRoomEndpointFanoutReplayAndAuth(t *testing.T) {
 		t.Fatalf("p2 ping reply = %q err=%v, want pong", pong, err)
 	}
 
-	// Wrong roomTag is rejected with 4403.
-	wrongTag := makeRoomTag(make([]byte, 32))
-	pBad, err := dialRoom(newID(t), wrongTag)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pBad.CloseNow()
-	if code := readClose(t, pBad); code != int(wire.CodeRelayAuth) {
-		t.Fatalf("wrong roomTag closed %d, want %d", code, wire.CodeRelayAuth)
-	}
-
-	// Broadcast opaque encrypted frame from p1 -> p2 receives it.
+	// Broadcast opaque encrypted frame from p1 -> p2 receives it, squatter stays isolated, meter charged.
 	payload := []byte("opaque-encrypted-presence-payload-v1")
 	if err := p1.Write(ctx, websocket.MessageBinary, payload); err != nil {
 		t.Fatal(err)
@@ -522,8 +741,18 @@ func TestAccountRoomEndpointFanoutReplayAndAuth(t *testing.T) {
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("p2 received %q err=%v, want %q", got, err, payload)
 	}
+	if u, ok := lv.s.Usage(accountID); !ok || u.ControlFree < uint64(len(payload)) {
+		t.Fatalf("account-room traffic not metered: usage=%+v ok=%v", u, ok)
+	}
+	// Squatter receives its own pong cleanly without receiving p1's frame.
+	if err := squatter.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if typ, msg, err := squatter.Read(ctx); err != nil || typ != websocket.MessageText || string(msg) != "pong" {
+		t.Fatalf("squatter leaked frame or bad pong: typ=%v msg=%q err=%v", typ, msg, err)
+	}
 
-	// Late joiner p3 immediately receives the cached frame on connect.
+	// Late joiner p3 immediately receives the cached frame while p1 is connected.
 	p3, err := dialRoom(newID(t), tag)
 	if err != nil {
 		t.Fatal(err)
@@ -532,5 +761,156 @@ func TestAccountRoomEndpointFanoutReplayAndAuth(t *testing.T) {
 	_, replay, err := p3.Read(ctx)
 	if err != nil || !bytes.Equal(replay, payload) {
 		t.Fatalf("p3 replay %q err=%v, want %q", replay, err, payload)
+	}
+
+	// P2 #10: When p1 disconnects, its cached frame is removed so p4 does NOT receive stale presence.
+	p1.Close(websocket.StatusNormalClosure, "")
+	// Wait briefly until server processes p1's leave.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		lv.s.acctMu.Lock()
+		rm := lv.s.acctRooms[acctRoomKey{accountID: accountID, roomTag: string(tag)}]
+		left := 0
+		if rm != nil {
+			rm.mu.Lock()
+			left = len(rm.latest)
+			rm.mu.Unlock()
+		}
+		lv.s.acctMu.Unlock()
+		if left == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("p1's cached frame still in latest (%d) after disconnect", left)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	p4, err := dialRoom(newID(t), tag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p4.CloseNow()
+	if err := p4.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if typ, msg, err := p4.Read(ctx); err != nil || typ != websocket.MessageText || string(msg) != "pong" {
+		t.Fatalf("p4 received stale frame instead of pong: typ=%v msg=%q err=%v", typ, msg, err)
+	}
+}
+
+func TestAccountRoomReplayAboveOldQueueCapAndPerIPLimit(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Entitlements = &EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}}
+	accountID := "acct_replay_40"
+	tok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    accountID,
+		Tier:         "pro",
+		RelayAllowed: true,
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := make([]byte, 32)
+	tag[0] = 0x42
+	origin, _ := wire.RelayOrigin(lv.url)
+	u, _ := wire.WebSocketURL(lv.url, "/v1/account-room/"+accountID)
+
+	dialAuthed := func() *websocket.Conn {
+		t.Helper()
+		id := newID(t)
+		ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+		defer cancel()
+		ws, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+		})
+		if err != nil {
+			t.Fatalf("dial account room: %v", err)
+		}
+		t.Cleanup(func() { ws.CloseNow() })
+		_, ch, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := ed25519.Sign(id.SignPriv, AccountRoomChallengeMessage(origin, accountID, ch))
+		ans := append(append([]byte(nil), id.SignPub...), sig...)
+		ans = append(ans, tag...)
+		if err := ws.Write(ctx, websocket.MessageBinary, ans); err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+
+	// P2 #10: Populate 40 cached snapshots (> old queue size 32) and verify a fresh joiner
+	// receives all 40 without overflowing or getting kicked.
+	const nPubs = 40
+	pubs := make([]*websocket.Conn, 0, nPubs)
+	for i := range nPubs {
+		ws := dialAuthed()
+		pubs = append(pubs, ws)
+		ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+		if err := ws.Write(ctx, websocket.MessageBinary, []byte{byte(i), 0xaa, 0xbb}); err != nil {
+			cancel()
+			t.Fatalf("pub %d write: %v", i, err)
+		}
+		cancel()
+		// Drain anything queued to earlier publishers in background or wait for cache count.
+	}
+	// Wait until all 40 frames are cached in rm.latest.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		lv.s.acctMu.Lock()
+		rm := lv.s.acctRooms[acctRoomKey{accountID: accountID, roomTag: string(tag)}]
+		n := 0
+		if rm != nil {
+			rm.mu.Lock()
+			n = len(rm.latest)
+			rm.mu.Unlock()
+		}
+		lv.s.acctMu.Unlock()
+		if n == nPubs {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d/%d frames cached", n, nPubs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	joiner := dialAuthed()
+	ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+	defer cancel()
+	for i := range nPubs {
+		typ, _, err := joiner.Read(ctx)
+		if err != nil || typ != websocket.MessageBinary {
+			t.Fatalf("joiner replay %d/%d failed: typ=%v err=%v", i+1, nPubs, typ, err)
+		}
+	}
+	if err := joiner.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if _, pong, err := joiner.Read(ctx); err != nil || string(pong) != "pong" {
+		t.Fatalf("joiner ping after 40 replays: %q %v", pong, err)
+	}
+	_ = pubs
+
+	// P1 #1: MaxPerIP cap applies to account-room WebSockets via s.reserve.
+	lv2, _ := meterLive(t, 1<<20)
+	lv2.s.MaxPerIP = 1
+	lv2.s.Entitlements = &EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}}
+	u2, _ := wire.WebSocketURL(lv2.url, "/v1/account-room/"+accountID)
+	ws1, _, err := websocket.Dial(ctx, u2, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+	})
+	if err != nil {
+		t.Fatalf("first account-room socket: %v", err)
+	}
+	defer ws1.CloseNow()
+	_, resp2, err := websocket.Dial(ctx, u2, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+	})
+	if err == nil || resp2 == nil || resp2.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second account-room socket with MaxPerIP=1: err=%v resp=%v, want 429", err, resp2)
 	}
 }

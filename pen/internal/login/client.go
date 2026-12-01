@@ -101,6 +101,8 @@ var (
 	ErrIdentityAlreadyLinked = errors.New("this identity is already linked to another account")
 	// ErrAccountDeleting is a 409 when the account is currently being deleted.
 	ErrAccountDeleting = errors.New("this account is currently being deleted")
+	// ErrAccountNotFound is a 404 when the target account does not exist on the login service.
+	ErrAccountNotFound = errors.New("account not found")
 	// ErrEmailConflict is a 409 when an email collides with another account during sign-in or linking.
 	ErrEmailConflict = errors.New("this email is already associated with another account")
 )
@@ -502,8 +504,8 @@ type DeleteAccountResponse struct {
 }
 
 // DeleteAccount sends a signed DELETE /v1/account request for accountID.
-// HTTP 200 and 204 return Deleted=true; HTTP 404 returns Deleted=true, Already=true (idempotent);
-// HTTP 409 returns a *ConflictError wrapping ErrAccountDeleting.
+// Only HTTP 200 and 204 return Deleted=true; HTTP 404 returns ErrAccountNotFound (never treated as
+// deleted); HTTP 409 returns a *ConflictError wrapping ErrAccountDeleting.
 func (c *Client) DeleteAccount(ctx context.Context, id *ident.Identity, accountID string, now time.Time) (DeleteAccountResponse, error) {
 	if id == nil {
 		return DeleteAccountResponse{}, errors.New("login: identity is required")
@@ -534,7 +536,7 @@ func (c *Client) DeleteAccount(ctx context.Context, id *ident.Identity, accountI
 		}
 		return res, nil
 	case http.StatusNotFound:
-		return DeleteAccountResponse{Deleted: true, AccountID: accountID, Already: true}, nil
+		return DeleteAccountResponse{}, ErrAccountNotFound
 	case http.StatusConflict:
 		return DeleteAccountResponse{}, parseConflictError(body, ErrAccountDeleting)
 	}

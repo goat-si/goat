@@ -215,6 +215,10 @@ func (d *Daemon) serveMesh(ctx context.Context, sec *session.Secure, l *live) {
 var serveJoinLink = func(l mesh.Link) mesh.Link { return l }
 
 func (d *Daemon) serveJoin(ctx context.Context, sec *session.Secure) {
+	if d.isAccountDeleting() {
+		sec.Close(wire.CodeNotAdmitted)
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, meshSessionTimeout)
 	defer cancel()
 	inviteID := sec.Payload.Invite

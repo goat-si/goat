@@ -85,12 +85,39 @@ func TestMultiProviderGitHubDeviceFlowAndAppleSignInWithCanonicalAccount(t *test
 	}
 
 	// Canonical mesh binding accepts BOTH GitHub and Apple assertions for the same canonical accountId.
-	binding := login.Binding{LoginURL: s.URL, Key: s.Key(), Sub: "acct_01J9CANONICAL"}
+	binding := login.Binding{LoginURL: s.URL, Key: s.Key(), AccountID: "acct_01J9CANONICAL"}
 	if err := ghTok.Assertion.Check(binding, time.Now()); err != nil {
 		t.Fatalf("Check GitHub assertion against canonical binding: %v", err)
 	}
 	if err := appleTok.Assertion.Check(binding, time.Now()); err != nil {
 		t.Fatalf("Check Apple assertion against canonical binding: %v", err)
+	}
+
+	// P2 #13: Binding without AccountID MUST NOT cross-match Assertion.AccountID against Binding.Sub.
+	subOnlyBinding := login.Binding{LoginURL: s.URL, Key: s.Key(), Sub: "acct_01J9CANONICAL"}
+	if err := ghTok.Assertion.Check(subOnlyBinding, time.Now()); err == nil {
+		t.Fatal("Check cross-matched Assertion.AccountID against Binding.Sub")
+	}
+
+	// P2 #13: Provider mismatch with identical Sub MUST be rejected.
+	sameSubGoogle := login.Binding{LoginURL: s.URL, Key: s.Key(), Sub: "github|424242", Provider: login.ProviderGoogle}
+	if err := ghTok.Assertion.Check(sameSubGoogle, time.Now()); err == nil {
+		t.Fatal("Check accepted GitHub assertion against Google sub binding")
+	}
+	sameSubGitHub := login.Binding{LoginURL: s.URL, Key: s.Key(), Sub: "github|424242", Provider: login.ProviderGitHub}
+	if err := ghTok.Assertion.Check(sameSubGitHub, time.Now()); err != nil {
+		t.Fatalf("Check matching GitHub sub+provider failed: %v", err)
+	}
+
+	// Invalid AccountID format in assertion body rejected by Verify.
+	for _, badAcct := range []string{"user@example.com", "-leading", "acct..bad"} {
+		badA, err := login.IssueWithAccount(s.Signer(), s.URL, "sub1", "a@example.com", badAcct, login.ProviderGoogle, id.SignPub, id.NoisePub, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := badA.Verify(s.Key()); err == nil {
+			t.Fatalf("Verify accepted invalid accountId %q", badAcct)
+		}
 	}
 
 	// Denied Apple token returns ErrDenied.
@@ -219,11 +246,30 @@ func TestConflict409VariantsUnwrapSentinelsAndExposeMetadata(t *testing.T) {
 	}
 }
 
-func TestDeleteAccountSignedSuccessIdempotent404And409(t *testing.T) {
+func TestDeleteAccountSignedAuth403NotFound404And409(t *testing.T) {
 	s := fake(t)
 	ctx := context.Background()
 	id := newID(t)
+	stranger := newID(t)
 	c := client(s)
+
+	// P1 #2 + P2 #15: Unknown account returns ErrAccountNotFound (404), NEVER Deleted=true.
+	if res, err := c.DeleteAccount(ctx, id, "acct_unknown", time.Now()); !errors.Is(err, login.ErrAccountNotFound) || res.Deleted {
+		t.Fatalf("unknown account: res=%+v err=%v, want ErrAccountNotFound", res, err)
+	}
+
+	// Register id under acct_del_1.
+	s.RegisterNode("acct_del_1", "mesh0000000000000000000001", id, "mac")
+
+	// P2 #15: Unauthorized node key gets HTTP 403 Forbidden.
+	if _, err := c.DeleteAccount(ctx, stranger, "acct_del_1", time.Now()); err == nil {
+		t.Fatal("unauthorized key deleted account")
+	} else {
+		var he *login.HTTPError
+		if !errors.As(err, &he) || he.Status != http.StatusForbidden {
+			t.Fatalf("unauthorized delete err = %v, want HTTP 403", err)
+		}
+	}
 
 	// Mark deleting -> 409 ErrAccountDeleting.
 	s.SetAccountDeleting("acct_del_1", true)
@@ -237,7 +283,7 @@ func TestDeleteAccountSignedSuccessIdempotent404And409(t *testing.T) {
 		t.Fatal("stale delete timestamp was accepted")
 	}
 
-	// First delete succeeds (200).
+	// First delete by registered node succeeds (200).
 	res, err := c.DeleteAccount(ctx, id, "acct_del_1", time.Now())
 	if err != nil {
 		t.Fatalf("DeleteAccount: %v", err)
@@ -246,12 +292,8 @@ func TestDeleteAccountSignedSuccessIdempotent404And409(t *testing.T) {
 		t.Fatalf("unexpected first delete response: %+v", res)
 	}
 
-	// Second delete is idempotent (404 -> Deleted=true, Already=true).
-	res2, err := c.DeleteAccount(ctx, id, "acct_del_1", time.Now())
-	if err != nil {
-		t.Fatalf("idempotent DeleteAccount: %v", err)
-	}
-	if !res2.Deleted || !res2.Already {
-		t.Fatalf("unexpected second delete response: %+v", res2)
+	// P1 #2: Second delete returns ErrAccountNotFound (404), NEVER Deleted=true.
+	if res2, err := c.DeleteAccount(ctx, id, "acct_del_1", time.Now()); !errors.Is(err, login.ErrAccountNotFound) || res2.Deleted {
+		t.Fatalf("second delete: res=%+v err=%v, want ErrAccountNotFound", res2, err)
 	}
 }

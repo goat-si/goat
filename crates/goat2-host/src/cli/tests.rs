@@ -655,6 +655,7 @@ fn parses_all_connect_subcommands_and_flags() {
         parse_slice(&["connect", "logout"]).unwrap().command,
         CliCommand::Connect(ConnectCommand::Logout {
             delete_account: false,
+            confirm_delete: false,
         })
     );
     assert_eq!(
@@ -663,6 +664,16 @@ fn parses_all_connect_subcommands_and_flags() {
             .command,
         CliCommand::Connect(ConnectCommand::Logout {
             delete_account: true,
+            confirm_delete: false,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "logout", "--delete-account", "--confirm-delete"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Logout {
+            delete_account: true,
+            confirm_delete: true,
         })
     );
     assert_eq!(
@@ -711,6 +722,7 @@ fn rejects_invalid_connect_arguments_without_echoing_join_tokens() {
     );
     assert!(parse_slice(&["connect", "login", "--login-url", "javascript:alert(1)"]).is_err());
     assert!(parse_slice(&["connect", "logout", "--bogus"]).is_err());
+    assert!(parse_slice(&["connect", "logout", "--confirm-delete"]).is_err());
     assert!(parse_slice(&["connect", "unbind", "extra"]).is_err());
     assert!(parse_slice(&["connect", "leave", "--bogus"]).is_err());
     assert!(parse_slice(&["connect", "revoke"]).is_err());
@@ -843,7 +855,7 @@ async fn run_args_connect_status_and_invite_end_to_end() {
     let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
 
     let server = tokio::spawn(async move {
-        for _ in 0..2 {
+        for _ in 0..3 {
             let (stream, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
@@ -856,6 +868,14 @@ async fn run_args_connect_status_and_invite_end_to_end() {
                     "relay": "https://relay.example.com",
                     "uplink": "up",
                     "members": [{"nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "self": true}]
+                }),
+                Some("account.status") => json!({
+                    "bound": true,
+                    "accountId": "acct-cli-01",
+                    "provider": "github",
+                    "email": "cli@example.com",
+                    "deleting": false,
+                    "uplink": "up"
                 }),
                 Some("invite") => json!({
                     "id": "inv_cli_01",
@@ -889,6 +909,7 @@ async fn run_args_connect_status_and_invite_end_to_end() {
     let status_json: Value = serde_json::from_str(&status_out.stdout).unwrap();
     assert_eq!(status_json["status"], "ok");
     assert_eq!(status_json["penNodeId"], "aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(status_json["account"]["accountId"], "acct-cli-01");
 
     let invite_out = super::run_args(vec![
         "--json".into(),
@@ -912,4 +933,46 @@ async fn run_args_connect_status_and_invite_end_to_end() {
     assert_eq!(invite_json["invite"]["inviteId"], "inv_cli_01");
     assert_eq!(invite_json["invite"]["code"], "pen1:CLI_INVITE_999");
     assert_eq!(invite_json["invite"]["status"], "active");
+}
+
+#[tokio::test]
+async fn run_args_connect_delete_account_requires_confirm_flag_and_login_requires_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_arg = dir.path().display().to_string();
+
+    // `connect logout --delete-account` without `--confirm-delete` exits with code 2 (NeedsApproval) without calling Pen.
+    let del_out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data_arg.clone(),
+        "connect".into(),
+        "logout".into(),
+        "--delete-account".into(),
+    ])
+    .await;
+    assert_eq!(del_out.exit_code, EXIT_NEEDS_APPROVAL);
+    let del_json: Value = serde_json::from_str(&del_out.stdout).unwrap();
+    assert_eq!(del_json["status"], "needs_approval");
+    assert_eq!(del_json["details"]["action"], "account.delete");
+    assert_eq!(del_json["details"]["confirmFlag"], "--confirm-delete");
+
+    // `connect login` without `--login-url` (when GOAT2_LOGIN_URL is unset) fails with login_service_unavailable.
+    if std::env::var("GOAT2_LOGIN_URL")
+        .ok()
+        .is_none_or(|v| v.trim().is_empty())
+    {
+        let login_out = super::run_args(vec![
+            "--json".into(),
+            "--data-dir".into(),
+            data_arg,
+            "connect".into(),
+            "login".into(),
+        ])
+        .await;
+        assert_eq!(login_out.exit_code, EXIT_ERROR);
+        let login_json: Value = serde_json::from_str(&login_out.stdout).unwrap();
+        assert_eq!(login_json["status"], "error");
+        assert_eq!(login_json["code"], "login_service_unavailable");
+        assert!(!login_out.stdout.contains("accounts.goat.sh"));
+    }
 }
