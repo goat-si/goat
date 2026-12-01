@@ -133,14 +133,14 @@ describe("conversation://<uuid> parser seam (@goat/shared/threadLinks)", () => {
 });
 
 describe("resolveConversationLink & extractConversationSubagents", () => {
-  it("resolves matching thread cards directly before inspecting subagents", () => {
+  it("opens a matching subagent in the panel even when a card matches", () => {
     const res = resolveConversationLink({
       conversationId: UUID_UPPER,
       cards: { [UUID_LOWER]: makeCard(UUID_LOWER, "Worker 38") },
       subagents: [{ key: "native:1", origin: "provider_native", subagentId: UUID_LOWER, title: "Sub" }],
       canOpenAgentsPanel: true,
     });
-    expect(res).toEqual({ kind: "thread", threadId: UUID_LOWER, title: "Worker 38" });
+    expect(res).toEqual({ kind: "subagent", agentKey: "native:1", title: "Sub" });
   });
 
   it("matches subagents ONLY by exact childThreadId -> childSessionId -> subagentId", () => {
@@ -156,7 +156,7 @@ describe("resolveConversationLink & extractConversationSubagents", () => {
       subagents: [{ key: "app:1", origin: "app_owned", childThreadId: UUID_LOWER, title: "App Worker", canOpen: true }],
       canOpenAgentsPanel: true,
     });
-    expect(byChildThread).toEqual({ kind: "thread", threadId: UUID_LOWER, title: "App Worker" });
+    expect(byChildThread).toEqual({ kind: "subagent", agentKey: "app:1", title: "App Worker" });
 
     const byChildSession = resolveConversationLink({
       conversationId: UUID_LOWER,

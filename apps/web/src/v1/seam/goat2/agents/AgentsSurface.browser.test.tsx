@@ -17,6 +17,24 @@ function fixture(total: number): AgentProjection {
 }
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
 
+it('switches siblings in a wide panel and returns to the list in a narrow panel', async () => {
+  await page.viewport(1200, 800)
+  const host = document.createElement('div'); document.body.append(host)
+  const root = createRoot(host)
+  try {
+    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(2)} providers={[]} visible onOpenThread={() => {}} loadDetail={async agent => ({ kind: 'available', activity: agent.title, finalResponse: null })} /></V1Boundary></HostProvider>))
+    await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
+    await expect.poll(() => host.querySelector('aside')).not.toBeNull()
+    const sibling = host.querySelector<HTMLButtonElement>('aside [aria-label="Details for Agent 001"]')!
+    sibling.click()
+    await expect.poll(() => host.querySelector('[aria-label="Agent detail"] h2')?.textContent).toBe('Agent 001')
+    ;(host.firstElementChild as HTMLElement).style.width = '500px'
+    await expect.poll(() => host.querySelector('aside')).toBeNull()
+    await userEvent.click(page.getByRole('button', { name: '← All agents (2)' }))
+    expect(host.querySelector('[aria-label="Agent detail"]')).toBeNull()
+  } finally { root.unmount(); host.remove() }
+})
+
 it('virtualizes 100 rows, scrolls to the end, and preserves list state after detail', async () => {
   await page.viewport(1100, 800)
   const host = document.createElement('div'); document.body.append(host)
@@ -42,7 +60,7 @@ it('virtualizes 100 rows, scrolls to the end, and preserves list state after det
     expect(host.textContent).not.toContain('summary must not be copied')
     expect(load).toHaveBeenCalledOnce()
     expect(host.textContent).not.toContain('Open thread')
-    await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     expect(scroll.scrollTop).toBeGreaterThan(0)
     ;(host.querySelector('[aria-label="Details for Agent 099"]') as HTMLButtonElement).focus()
     await userEvent.keyboard('{Enter}')
@@ -59,7 +77,7 @@ it('filters, selects across filters, opens child threads and displays mixed stop
   let finish!: (results: StopResult[]) => void
   const stop = vi.fn(() => new Promise<StopResult[]>(resolve => { finish = resolve }))
   try {
-    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(30)} providers={[]} visible onOpenThread={open} loadDetail={load} stopAgents={stop} /></V1Boundary></HostProvider>))
+    flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(30)} providers={[]} visible onOpenThread={open} onOpenAgent={agent => { if (agent.childThreadId) open(agent.childThreadId) }} loadDetail={load} stopAgents={stop} /></V1Boundary></HostProvider>))
     await frame()
     expect(host.querySelector('input, select')).toBeNull()
     await userEvent.click(page.getByRole('button', { name: 'Stop all' }))
@@ -70,9 +88,9 @@ it('filters, selects across filters, opens child threads and displays mixed stop
     await expect.poll(() => host.textContent?.includes('unsupported')).toBe(true)
     expect(host.textContent).toContain('stopping')
     expect(host.textContent).toContain('failed')
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
-    await userEvent.click(page.getByRole('button', { name: 'Open thread' }))
+    await userEvent.click(page.getByRole('button', { name: 'Full View' }))
     expect(open).toHaveBeenCalledWith('child-0')
     expect(host.textContent).not.toMatch(/approve|answer/i)
   } finally { root.unmount(); host.remove() }
@@ -89,7 +107,7 @@ it('disables stopping without a run and retries a failed detail read', async () 
     flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible onOpenThread={() => {}} loadDetail={load} stopAgents={stop} /></V1Boundary></HostProvider>))
     await frame()
     expect(host.querySelector('[aria-label="Stop Agent 000"]')).toBeNull()
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
     await expect.element(page.getByText(/Could not load activity: offline/)).toBeVisible()
     await userEvent.click(page.getByRole('button', { name: 'Retry' }))
@@ -108,19 +126,19 @@ it('aborts detail reads on selection change and hide; missing native item is exp
   const render = (visible: boolean) => flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible={visible} onOpenThread={() => {}} loadDetail={load} /></V1Boundary></HostProvider>))
   try {
     render(true); await frame()
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
     await expect.poll(() => signals.length).toBe(1)
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 001' }))
     await expect.poll(() => signals.length).toBe(2)
     expect(signals[0]!.aborted).toBe(true)
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 003' }))
     expect(signals[1]!.aborted).toBe(true)
     await expect.element(page.getByText('Native activity is unavailable for this agent')).toBeVisible()
     expect(load).toHaveBeenCalledTimes(2)
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
     await expect.poll(() => signals.length).toBe(3)
     render(false)
@@ -143,7 +161,7 @@ it('clears old detail immediately when the selected agent or its run changes', a
   const render = () => flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={projection} providers={[]} visible onOpenThread={onOpenThread} loadDetail={load} /></V1Boundary></HostProvider>))
   try {
     render(); await frame()
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
     await expect.element(page.getByText('Previous response')).toBeVisible()
     projection = { ...projection, entries: projection.entries.map(agent => agent.key === 'agent-000' ? { ...agent, runId: 'replacement-run' } : agent) }
@@ -154,7 +172,7 @@ it('clears old detail immediately when the selected agent or its run changes', a
     await expect.poll(() => signals.length).toBe(2)
     expect(signals[0]!.aborted).toBe(true)
     expect(load.mock.calls[1]![0].runId).toBe('replacement-run')
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 001' }))
     await expect.poll(() => signals.length).toBe(3)
     expect(signals[1]!.aborted).toBe(true)
@@ -173,12 +191,12 @@ it('applies live detail updates only while the selected detail is visible', asyn
   const render = (visible: boolean) => flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(2)} providers={[]} visible={visible} onOpenThread={() => {}} loadDetail={load} /></V1Boundary></HostProvider>))
   try {
     render(true); await frame()
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
     await expect.poll(() => updates.length).toBe(1)
     flushSync(() => updates[0]!({ kind: 'available', activity: 'New activity', finalResponse: 'New answer' }))
     expect(host.textContent).toContain('New answer')
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 001' }))
     await expect.poll(() => updates.length).toBe(2)
     flushSync(() => updates[0]!({ kind: 'available', activity: null, finalResponse: 'Stale answer' }))
@@ -199,12 +217,12 @@ it('shows the full recorded task and the agent source in detail', async () => {
   try {
     flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(2)} providers={[]} visible onOpenThread={() => {}} loadDetail={load} /></V1Boundary></HostProvider>))
     await frame()
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 001' }))
     await expect.element(page.getByText('Name the prime 5.', { exact: false })).toBeVisible()
     await expect.element(page.getByText('Provider subagent · Inspect task 1')).toBeVisible()
-    await userEvent.click(page.getByRole('button', { name: '← Back' }))
-    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: '← Back' }))
+    await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
+    if (host.querySelector('[aria-label="Agent detail"]')) await userEvent.click(page.getByRole('button', { name: /← All agents/ }))
     await userEvent.click(page.getByRole('button', { name: 'Details for Agent 000' }))
     await expect.element(page.getByLabelText('Agent detail').getByText('GOAT thread · Inspect task 0')).toBeVisible()
   } finally { root.unmount(); host.remove() }

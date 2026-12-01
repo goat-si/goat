@@ -93,8 +93,8 @@ export function matchConversationSubagent(
 
 /**
  * Resolves a clicked `conversation://<uuid>` link deterministically:
- * 1. Real thread card matching `uuid` -> open that thread directly.
- * 2. Matching subagent on the current thread -> open its child thread (when carded or app-owned & openable) or select it in the Agents panel.
+ * 1. Matching subagent on the current thread -> select it in the Agents panel when available.
+ * 2. Otherwise, a real thread card matching `uuid` opens directly.
  * 3. Fallback when the thread has subagents and a right panel -> open the Right Panel `"agents"` tab.
  * 4. Otherwise -> `"unlinked"` (caller shows a calm info toast).
  */
@@ -107,13 +107,11 @@ export function resolveConversationLink(input: {
   const target = input.conversationId.trim().toLowerCase();
   if (!target) return { kind: "unlinked" };
 
-  const directCard = findCardById(input.cards, target);
-  if (directCard) {
-    return { kind: "thread", threadId: directCard.id, title: directCard.title.trim() || null };
-  }
-
   const matched = matchConversationSubagent(target, input.subagents);
   if (matched) {
+    if (input.canOpenAgentsPanel) {
+      return { kind: "subagent", agentKey: matched.key, title: nonEmptyString(matched.title) };
+    }
     const childThreadId = nonEmptyString(matched.childThreadId);
     if (childThreadId) {
       const childCard = findCardById(input.cards, childThreadId.toLowerCase());
@@ -140,6 +138,11 @@ export function resolveConversationLink(input: {
       };
     }
     return { kind: "unlinked" };
+  }
+
+  const directCard = findCardById(input.cards, target);
+  if (directCard) {
+    return { kind: "thread", threadId: directCard.id, title: directCard.title.trim() || null };
   }
 
   if (input.canOpenAgentsPanel && input.subagents.length > 0) {

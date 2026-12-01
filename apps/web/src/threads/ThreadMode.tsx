@@ -94,13 +94,6 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
       if (signal.aborted) abort(); else update();
     });
   }, [client, threadId]);
-  const handledSelection = useRef<string | null>(null);
-  useEffect(() => {
-    if (!selectedAgentKey) return;
-    const selection = `${selectedAgentKey}:${selectionRevision ?? 0}`;
-    const agent = projection.entries.find(entry => entry.key === selectedAgentKey);
-    if (agent && handledSelection.current !== selection) { handledSelection.current = selection; onOpenAgent(agent); }
-  }, [selectedAgentKey, selectionRevision, projection.entries, onOpenAgent]);
   const sendAgentMessage = useCallback(async (child: string, text: string) => {
     const card = client.getSnapshot().state.cards[child];
     if (card?.fenced) throw new Error(FENCED_TEXT);

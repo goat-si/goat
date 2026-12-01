@@ -1,5 +1,7 @@
 # Subagents UX (서브에이전트 화면 설계)
 
+> **Owner amendment 2026-12-01 13:16 (Jun):** Subagents open in the right panel while the parent remains in the main view. Full View promotes the selected subagent to the main view. This supersedes the previous opening behavior below.
+
 > **Owner amendment 2026-11-30 (Jun: "GOAT 1의 스펙을 어느정도 따라가라"). This overrides the sections below where they conflict.**
 > GOAT 1 is the base; ChatGPT / Antigravity patterns are only added where GOAT 1 has nothing. Source: goat_v1_ref @916b5ccc1b2.
 > 1. **Opening a subagent = the normal thread view, not a side-panel tab.** Clicking an agent opens its thread in the main chat column with the same timeline (v1 behaviour). The side-panel tab-per-agent idea (§3) is dropped.

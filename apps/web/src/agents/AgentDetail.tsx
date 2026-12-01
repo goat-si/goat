@@ -35,8 +35,8 @@ function statusText(agent: AgentEntry, now: number): string {
   return agent.lifecycle === 'queued' ? 'Queued' : 'Status unavailable'
 }
 
-export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, sendMessage, nativeMain = false, provider = null }: {
-  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; sendMessage?: (threadId: string, text: string) => Promise<void>; nativeMain?: boolean; provider?: ServerProviderEntry | null
+export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, onFullView, sendMessage, nativeMain = false, provider = null, agentCount }: {
+  agent: AgentEntry; visible: boolean; loadDetail: LoadAgentDetail; onBack: () => void; onOpenThread: (threadId: string) => void; onFullView?: () => void; sendMessage?: (threadId: string, text: string) => Promise<void>; nativeMain?: boolean; provider?: ServerProviderEntry | null; agentCount?: number
 }) {
   const [state, setState] = useState<{ kind: 'loading' } | { kind: 'error'; message: string } | AgentDetailData>({ kind: 'loading' })
   const [now, setNow] = useState(Date.now())
@@ -70,8 +70,8 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   }
   return <section aria-label="Agent detail" className="flex min-h-0 min-w-0 flex-1 flex-col text-sm">
     {!nativeMain && <header className="border-b border-border p-3 space-y-2">
-      <div className="flex items-center justify-between gap-3"><button type="button" className="text-muted-foreground hover:text-foreground" onClick={onBack}>← Back</button>
-        {agent.canOpen && agent.childThreadId && <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => onOpenThread(agent.childThreadId!)}>Open thread</button>}</div>
+      <div className="flex items-center justify-between gap-3"><button type="button" className="text-muted-foreground hover:text-foreground" onClick={onBack}>{agentCount === undefined ? '← Back' : `← All agents (${agentCount})`}</button>
+        {onFullView && <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onFullView}>Full View</button>}</div>
       <div className="flex flex-wrap items-center gap-2"><h2 className="break-words font-semibold text-foreground">{name}</h2><span className={`text-xs tabular-nums ${agent.lifecycle === 'failed' && !agent.needsYou ? 'text-red-600' : 'text-muted-foreground'}`}>{agent.needsYou && <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-[#0169CC]" />}{statusText(agent, now)}</span></div>
       <p className="text-xs text-muted-foreground" title={[agent.model, agent.effort].filter(Boolean).join(' · ')}>{agent.origin === 'provider_native' ? (agent.driver === 'codex' ? 'Codex subagent' : 'Provider subagent') : 'GOAT thread'}{taskTitle(agent.task) ? ` · ${taskTitle(agent.task)}` : ''}</p>
     </header>}
