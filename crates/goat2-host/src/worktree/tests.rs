@@ -4974,3 +4974,70 @@ mod inventory_tests {
         assert_eq!(threads_within(&t, Path::new("/tmp/goat-x/w")).len(), 0);
     }
 }
+
+mod inventory_fix_tests {
+    use super::*;
+    use crate::worktree::inventory::*;
+    use goat2_contracts::{ThreadCard, ThreadStatus, WorktreePreparation};
+
+    const CARD: &str =
+        include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json");
+
+    fn card(status: ThreadStatus, preparation: Option<WorktreePreparation>) -> ThreadCard {
+        let mut c: ThreadCard = serde_json::from_str(CARD).unwrap();
+        c.status = status;
+        c.active_run_id = None;
+        c.open_asks = 0;
+        c.open_resends = None;
+        let mut ws: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({
+            "mode": "worktree", "root": "/r", "worktreePath": "/r/wt", "branch": "b",
+            "baseRef": "main", "managed": true, "preparation": null
+        }))
+        .unwrap();
+        ws.preparation = preparation;
+        c.workspace = Some(ws);
+        c
+    }
+
+    // cc-02 P3 on 0157ef881f2: a status or preparation written by a newer build counts as busy.
+    #[test]
+    fn unknown_states_from_a_newer_build_count_as_busy() {
+        let idle = BoundThread::from_card(&card(ThreadStatus::Idle, None)).unwrap();
+        assert!(!idle.busy);
+        let newer = BoundThread::from_card(&card(ThreadStatus::Unknown("paused".into()), None));
+        assert!(newer.unwrap().busy);
+        let preparing = BoundThread::from_card(&card(
+            ThreadStatus::Idle,
+            Some(WorktreePreparation::Unknown("verifying".into())),
+        ));
+        assert!(preparing.unwrap().busy);
+    }
+
+    // cc-02 P3: a worktree whose folder cannot be checked is kept, never "already gone".
+    #[tokio::test]
+    async fn an_unreadable_parent_is_not_a_missing_worktree() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let c = create_worktree(&git, &input(&root, &data, "w/locked"), &sink)
+            .await
+            .unwrap();
+        release_worktree(&git, &root, &c).await;
+        let parent = c.path.parent().unwrap().to_path_buf();
+        let ctx = InventoryContext {
+            threads: Vec::new(),
+            project_roots: vec![root.clone()],
+            managed_roots: vec![data.join("worktrees")],
+        };
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let preview = cleanup_preview(&git, &ctx, None).await;
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let preview = preview.unwrap();
+        assert!(preview.removed.is_empty(), "{preview:?}");
+        assert_eq!(preview.kept.len(), 1, "{preview:?}");
+        assert_ne!(preview.kept[0].reason, "its folder is already gone");
+    }
+}

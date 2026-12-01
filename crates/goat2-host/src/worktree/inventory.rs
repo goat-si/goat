@@ -49,12 +49,19 @@ impl BoundThread {
             .worktree_path
             .clone()
             .unwrap_or_else(|| workspace.root.clone());
-        let preparing = matches!(workspace.preparation, Some(WorktreePreparation::Preparing));
+        // Fail closed: a state written by a newer build may be work in progress (review P3).
+        let preparing = matches!(
+            workspace.preparation,
+            Some(WorktreePreparation::Preparing | WorktreePreparation::Unknown(_))
+        );
         let status = card.status.as_str().to_string();
         let busy = card.active_run_id.is_some()
             || matches!(
                 card.status,
-                ThreadStatus::Queued | ThreadStatus::Running | ThreadStatus::NeedsYou
+                ThreadStatus::Queued
+                    | ThreadStatus::Running
+                    | ThreadStatus::NeedsYou
+                    | ThreadStatus::Unknown(_)
             )
             || preparing
             || card.open_asks > 0
@@ -262,7 +269,10 @@ pub async fn scan_repository(
             let path = cwd.join(&record.path);
             let key = real(&path);
             let holders = threads_within(&ctx.threads, &key);
-            let missing = record.prunable || !path.exists();
+            // Only a folder known to be absent is missing. One that cannot be checked (a parent
+            // without permission; git then also lists it as prunable) keeps its status unread,
+            // so it is kept (review P3). v1 also counted every prunable record as missing.
+            let missing = matches!(path.try_exists(), Ok(false));
             let status = if missing {
                 None
             } else {
@@ -515,13 +525,29 @@ pub fn host_context(host: &crate::core::Host) -> Result<InventoryContext, Invent
     let default_dir = host.inner.opts.data_dir.join("worktrees");
     let home = std::env::var_os("HOME").map(PathBuf::from);
     Ok(InventoryContext {
-        threads: host
-            .inner
-            .store
-            .cards()
-            .iter()
-            .filter_map(BoundThread::from_card)
-            .collect(),
+        threads: {
+            // v1 worktreeThreadBusy also counts pendingBackgroundTasks: here the actor's live
+            // runtime, so native subagents that outlive their turn keep the checkout (review P2).
+            let live: HashSet<String> = host
+                .inner
+                .runtime
+                .lock()
+                .expect("runtime")
+                .iter()
+                .filter(|(_, rt)| rt.busy || rt.active_run.is_some() || rt.live_subagents > 0)
+                .map(|(id, _)| id.as_str().to_string())
+                .collect();
+            host.inner
+                .store
+                .cards()
+                .iter()
+                .filter_map(BoundThread::from_card)
+                .map(|mut t| {
+                    t.busy |= live.contains(&t.thread_id);
+                    t
+                })
+                .collect()
+        },
         project_roots: projects
             .list(false)
             .into_iter()
