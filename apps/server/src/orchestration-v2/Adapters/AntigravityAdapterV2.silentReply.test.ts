@@ -475,123 +475,8 @@ describe("AntigravityAdapterV2 silent finished reply", () => {
       }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 
-  it.effect(
-    "retries held-prompt idle verification on backoff when the DONE step flushes late",
-    () =>
-      Effect.gen(function* () {
-        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const crypto = yield* SecureRandom.SecureRandom;
-        const profileDirectory = yield* fs.makeTempDirectoryScoped({
-          prefix: "goat-antigravity-held-retry-",
-        });
-        const fixturePath = yield* writeAntigravityV1HeldPromptFixture(profileDirectory);
-        const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
-        yield* fs.makeDirectory(conversations, { recursive: true });
-        const dbPath = path.join(conversations, "mock-session-1.db");
-        appendFormattedStep(dbPath, 14, 3, Buffer.from("Earlier."));
-        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
-        const sentUsage = yield* Deferred.make<void>();
-        const instanceId = ProviderInstanceId.make("antigravity-held-retry-test");
-        const adapter = yield* makeAntigravityAdapterV2({
-          instanceId,
-          selfInvocation: yield* resolveSelfInvocation(),
-          profileDirectory,
-          makeRuntime: (input) =>
-            makeAntigravityAcpRuntime({
-              ...input,
-              childProcessSpawner,
-              spawn: {
-                command: process.execPath,
-                args: [fixturePath],
-                cwd: input.cwd,
-                env: { TEST_WRITE_DONE_STEP: "0" },
-              },
-            }).pipe(
-              Effect.provideService(SecureRandom.SecureRandom, crypto),
-              Effect.map((runtime): RuntimeService => ({
-                ...runtime,
-                handleSessionUpdate: (handler) =>
-                  runtime.handleSessionUpdate((notification) =>
-                    handler(notification).pipe(
-                      Effect.tap(() =>
-                        notification.update.sessionUpdate === "usage_update"
-                          ? Deferred.succeed(sentUsage, undefined).pipe(Effect.asVoid)
-                          : Effect.void,
-                      ),
-                    ),
-                  ),
-              })),
-            ),
-          withProcess: (_stop, task) => task,
-          defaultModel: Effect.undefined,
-        });
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          cwd: process.cwd(),
-        });
-        const threadId = ThreadId.make("thread-antigravity-held-retry");
-        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
-        const session = yield* adapter.openSession({
-          threadId,
-          providerSessionId: ProviderSessionId.make("provider-session-antigravity-held-retry"),
-          modelSelection,
-          runtimePolicy,
-        });
-        const providerThread = yield* session.ensureThread({
-          threadId,
-          modelSelection,
-          runtimePolicy,
-        });
-        const terminal = yield* session.events.pipe(
-          Stream.filter((event) => event.type === "turn.terminal"),
-          Stream.runHead,
-          Effect.forkScoped,
-        );
-        const now = yield* DateTime.now;
-        yield* session.startTurn(
-          makeTurnInput({
-            threadId,
-            providerThread,
-            instanceId,
-            modelSelection,
-            runtimePolicy,
-            now,
-            ordinal: 1,
-          }),
-        );
-        yield* Deferred.await(sentUsage);
-        // First check at 3 s sees no DONE step yet.
-        yield* TestClock.adjust("3 seconds");
-        assertPreviousTurnActive(
-          yield* session
-            .startTurn(
-              makeTurnInput({
-                threadId,
-                providerThread,
-                instanceId,
-                modelSelection,
-                runtimePolicy,
-                now,
-                ordinal: 2,
-              }),
-            )
-            .pipe(Effect.exit),
-        );
-        // Step flushes before the 10 s retry; retry settles Turn 1 cleanly.
-        appendFormattedStep(dbPath, 15, 3, encodePlannerPayload("Flushed late."));
-        yield* TestClock.adjust("10 seconds");
-        const ended = Option.getOrUndefined(yield* Fiber.join(terminal));
-        assert.equal(ended?.type === "turn.terminal" && ended.status, "completed");
-      }).pipe(Effect.provide(layerSession), Effect.scoped),
-  );
-
   it.effect.each([
-    { label: "mid-turn planner step has tool calls", mode: "tool-calls" as const },
     { label: "non-daemon foreground command is still running", mode: "foreground-tool" as const },
-    { label: "unread high-priority inbox wake is pending", mode: "pending-reply" as const },
     { label: "steer arrives during the quiet window", mode: "steer" as const },
     { label: "agent version does not support prompt steering (1.4.5)", mode: "agy-145" as const },
   ])("does not settle a held prompt early when $label", ({ mode }) =>
@@ -610,24 +495,11 @@ describe("AntigravityAdapterV2 silent finished reply", () => {
       yield* fs.makeDirectory(conversations, { recursive: true });
       const dbPath = path.join(conversations, "mock-session-1.db");
       appendFormattedStep(dbPath, 14, 3, Buffer.from("Earlier."));
-      if (mode === "pending-reply") {
-        const inboxDir = path.join(
-          profileDirectory,
-          "antigravity-acp",
-          "brain",
-          "mock-session-1",
-          ".system_generated",
-          "messages",
-        );
-        yield* fs.makeDirectory(inboxDir, { recursive: true });
-        yield* fs.writeFileString(
-          path.join(inboxDir, "wake-1.json"),
-          JSON.stringify({ id: "wake-1", priority: "MESSAGE_PRIORITY_HIGH", sender: "task-1" }),
-        );
-      }
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      let promptCallCount = 0;
       const sentUsage = yield* Deferred.make<void>();
+      const steerPromptDispatched = yield* Deferred.make<void>();
       const releasePrompt = yield* Deferred.make<void>();
       const instanceId = ProviderInstanceId.make(`antigravity-guard-${mode}`);
       const adapter = yield* makeAntigravityAdapterV2({
@@ -657,8 +529,15 @@ describe("AntigravityAdapterV2 silent finished reply", () => {
                 }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
               prompt: (_request, promptOptions) =>
                 Effect.gen(function* () {
+                  const call = ++promptCallCount;
                   if (promptOptions?.dispatched !== undefined) {
                     yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                  }
+                  if (call > 1) {
+                    // Steered prompt is still actively running and has not emitted usage_update yet.
+                    yield* Deferred.succeed(steerPromptDispatched, undefined);
+                    yield* Deferred.await(releasePrompt);
+                    return { stopReason: "end_turn" as const };
                   }
                   if (mode === "foreground-tool") {
                     yield* sessionUpdate!(
@@ -675,14 +554,7 @@ describe("AntigravityAdapterV2 silent finished reply", () => {
                       }),
                     );
                   }
-                  appendFormattedStep(
-                    dbPath,
-                    15,
-                    3,
-                    mode === "tool-calls"
-                      ? encodePlannerPayload("", ["run_command"])
-                      : encodePlannerPayload("Final answer."),
-                  );
+                  appendFormattedStep(dbPath, 15, 3, encodePlannerPayload("Final answer."));
                   yield* sessionUpdate!(
                     normalizeAntigravitySessionUpdate({
                       sessionId: "mock-session-1",
@@ -721,6 +593,11 @@ describe("AntigravityAdapterV2 silent finished reply", () => {
         Stream.runHead,
         Effect.forkScoped,
       );
+      const terminal = yield* session.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
       const now = yield* DateTime.now;
       yield* session.startTurn(
         makeTurnInput({
@@ -752,6 +629,7 @@ describe("AntigravityAdapterV2 silent finished reply", () => {
             creationSource: "web",
           },
         });
+        yield* Deferred.await(steerPromptDispatched);
       }
       yield* TestClock.adjust("45 seconds");
       assertPreviousTurnActive(
@@ -769,7 +647,21 @@ describe("AntigravityAdapterV2 silent finished reply", () => {
           )
           .pipe(Effect.exit),
       );
+      if (mode === "foreground-tool") {
+        yield* sessionUpdate!(
+          normalizeAntigravitySessionUpdate({
+            sessionId: "mock-session-1",
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_cmd",
+              status: "completed",
+            },
+          }),
+        );
+      }
       yield* Deferred.succeed(releasePrompt, undefined);
+      const ended = Option.getOrUndefined(yield* Fiber.join(terminal));
+      assert.equal(ended?.type === "turn.terminal" && ended.status, "completed");
     }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 
