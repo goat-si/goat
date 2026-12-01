@@ -52,6 +52,66 @@ pub fn usage_args() -> Vec<String> {
 }
 /// How long `agy --version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
+/// Versions read per binary (resolved path, modified time, length): one `--version` per installed
+/// binary instead of one per probe (cc-02 review P3). At most [MAX_CACHED_VERSIONS].
+type BinaryKey = (std::path::PathBuf, std::time::SystemTime, u64);
+type Versions = std::collections::HashMap<BinaryKey, Option<(u64, u64, u64)>>;
+static VERSIONS: std::sync::LazyLock<std::sync::Mutex<Versions>> =
+    std::sync::LazyLock::new(Default::default);
+const MAX_CACHED_VERSIONS: usize = 32;
+
+fn binary_key(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+) -> Option<BinaryKey> {
+    let resolved =
+        crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), cwd)
+            .ok()?;
+    let meta = std::fs::metadata(&resolved).ok()?;
+    Some((resolved, meta.modified().ok()?, meta.len()))
+}
+
+async fn cli_version(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<Option<(u64, u64, u64)>, ()> {
+    let key = binary_key(program, env, cwd);
+    if let Some(key) = &key
+        && let Some(cached) = VERSIONS.lock().expect("agy versions").get(key)
+    {
+        return Ok(*cached);
+    }
+    let version = match crate::probe::support::spawn_and_collect(
+        program,
+        &["--version".to_owned()],
+        env,
+        cwd,
+        timeout,
+    )
+    .await
+    {
+        // A non-zero exit is a failed check, not an answer (cc-02: caching it would read the CLI
+        // as old until it changes); only a version the CLI printed and exited 0 with is kept.
+        Ok(Some(result)) if result.code == 0 => {
+            crate::probe::support::parse_cli_version_result(&result)
+        }
+        // A timeout or spawn failure is no version answer at all (Err: the probe failed, the CLI
+        // is not "old"), and it is not remembered: the next probe asks again.
+        _ => return Err(()),
+    };
+    let parsed = crate::agents::antigravity::parse_version(version.as_deref());
+    if let Some(key) = key {
+        let mut versions = VERSIONS.lock().expect("agy versions");
+        if versions.len() >= MAX_CACHED_VERSIONS {
+            versions.clear();
+        }
+        versions.insert(key, parsed);
+    }
+    Ok(parsed)
+}
 
 const SESSION_WINDOW_MINS: u64 = 5 * 60;
 const WEEKLY_WINDOW_MINS: u64 = 7 * 24 * 60;
@@ -158,23 +218,26 @@ pub async fn run_usage(
     cwd: Option<&Path>,
     budget: Duration,
 ) -> UsageRun {
+    run_usage_with(program, env, cwd, budget, VERSION_TIMEOUT).await
+}
+
+/// [run_usage] with the version check bounded by `version_timeout` (within `budget`).
+async fn run_usage_with(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+    cwd: Option<&Path>,
+    budget: Duration,
+    version_timeout: Duration,
+) -> UsageRun {
     let started = std::time::Instant::now();
-    let version = crate::probe::support::spawn_and_collect(
-        program,
-        &["--version".to_owned()],
-        env,
-        cwd,
-        VERSION_TIMEOUT.min(budget),
-    )
-    .await;
-    let version = match version {
-        Ok(Some(result)) => crate::probe::support::parse_cli_version_result(&result),
-        _ => None,
-    };
-    let supported = crate::agents::antigravity::parse_version(version.as_deref())
-        .is_some_and(|v| v >= MIN_USAGE_VERSION);
-    if !supported {
-        return UsageRun::UnsupportedVersion;
+    match cli_version(program, env, cwd, version_timeout.min(budget)).await {
+        // A slow or failing --version is a failed probe (lane G 2026-12-01: a loaded Mac read it
+        // as an old CLI).
+        Err(()) => return UsageRun::Failed,
+        Ok(version) if version.is_none_or(|v| v < MIN_USAGE_VERSION) => {
+            return UsageRun::UnsupportedVersion;
+        }
+        Ok(_) => {}
     }
     let remaining = budget.saturating_sub(started.elapsed());
     if remaining.is_zero() {
@@ -365,7 +428,7 @@ mod tests {
         crate::test_script::write_script(
             &path,
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; exit 0; fi\n\
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v >> \"$(dirname \"$AGY_ARGS_LOG\")/versions.log\"; echo '{version}'; exit 0; fi\n\
                  echo \"$@\" >> \"$AGY_ARGS_LOG\"\n{usage}\n"
             ),
         );
@@ -394,13 +457,46 @@ mod tests {
             "1.5.20",
             &format!("cat '{}'", json_path.display()),
         );
-        let run = run_usage(&agy, &env_for(dir.path()), None, Duration::from_secs(10)).await;
+        let run = run_usage_with(
+            &agy,
+            &env_for(dir.path()),
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+        )
+        .await;
         let UsageRun::Windows(windows) = run else {
             panic!("{run:?}")
         };
         assert_eq!(windows.len(), 4);
         let args = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
         assert_eq!(args.trim(), usage_args().join(" "));
+        // A second probe of the same binary asks its version from the cache.
+        let versions_log = dir.path().join("versions.log");
+        assert!(
+            !versions_log.exists()
+                || std::fs::read_to_string(&versions_log)
+                    .unwrap()
+                    .lines()
+                    .count()
+                    == 1
+        );
+        let again = run_usage_with(
+            &agy,
+            &env_for(dir.path()),
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(matches!(again, UsageRun::Windows(_)));
+        assert_eq!(
+            std::fs::read_to_string(&versions_log)
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
     }
 
     #[cfg(unix)]
@@ -409,7 +505,14 @@ mod tests {
         for version in ["1.5.19", "agy (unknown)"] {
             let dir = tempfile::tempdir().unwrap();
             let agy = fake_agy(dir.path(), version, "echo '{}'");
-            let run = run_usage(&agy, &env_for(dir.path()), None, Duration::from_secs(10)).await;
+            let run = run_usage_with(
+                &agy,
+                &env_for(dir.path()),
+                None,
+                Duration::from_secs(60),
+                Duration::from_secs(30),
+            )
+            .await;
             assert_eq!(run, UsageRun::UnsupportedVersion, "{version}");
             assert!(
                 !dir.path().join("args.log").exists(),
@@ -422,12 +525,9 @@ mod tests {
     #[tokio::test]
     async fn a_slow_failing_or_garbled_cli_is_unavailable() {
         for (case, body, budget) in [
-            // The child writes its pid first, so the deadline is armed only after it started.
-            (
-                "timeout",
-                "echo $$ > \"$AGY_ARGS_LOG.pid\"; sleep 30".to_owned(),
-                Duration::from_secs(2),
-            ),
+            // Every way the run can run out of time ends Failed, whichever step the deadline hits
+            // on a loaded machine, so the outcome does not depend on timing.
+            ("timeout", "sleep 30".to_owned(), Duration::from_secs(2)),
             ("exit 2", "exit 2".to_owned(), Duration::from_secs(10)),
             (
                 "garbled",
@@ -445,5 +545,58 @@ mod tests {
                 "{case}: not bounded"
             );
         }
+    }
+
+    /// Lane G 2026-12-01 (Dev gate on a loaded mac-studio): a `--version` that does not answer in
+    /// time is a failed probe, never an old CLI.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_version_check_that_times_out_is_a_failed_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let agy = dir.path().join("agy");
+        crate::test_script::write_script(&agy, "#!/bin/sh\nsleep 30\n");
+        let started = std::time::Instant::now();
+        let run = run_usage(&agy, &env_for(dir.path()), None, Duration::from_secs(2)).await;
+        assert_eq!(run, UsageRun::Failed);
+        assert!(started.elapsed() < Duration::from_secs(15), "not bounded");
+        assert!(!dir.path().join("args.log").exists(), "usage ran");
+    }
+
+    /// cc-02: a `--version` that fails once is asked again next time, never cached as old.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failing_version_check_is_not_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = dir.path().join("fail-once");
+        std::fs::write(&flag, "").unwrap();
+        let json_path = dir.path().join("usage.json");
+        std::fs::write(&json_path, recorded().to_string()).unwrap();
+        let agy = dir.path().join("agy");
+        crate::test_script::write_script(
+            &agy,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then if [ -e '{flag}' ]; then rm '{flag}'; exit 3; fi; echo 1.5.20; exit 0; fi\ncat '{json}'\n",
+                flag = flag.display(),
+                json = json_path.display()
+            ),
+        );
+        let first = run_usage_with(
+            &agy,
+            &env_for(dir.path()),
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+        )
+        .await;
+        assert_eq!(first, UsageRun::Failed);
+        let second = run_usage_with(
+            &agy,
+            &env_for(dir.path()),
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(matches!(second, UsageRun::Windows(_)), "{second:?}");
     }
 }

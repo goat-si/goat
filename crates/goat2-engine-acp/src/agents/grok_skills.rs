@@ -336,7 +336,13 @@ mod tests {
             dir.path(),
             "printf '%s' '{\"skills\":[{\"name\":\"deploy\",\"source\":{\"path\":\"/s\"}}]}'",
         );
-        let context = context(dir.path(), &program, &[]);
+        // The retry is what is tested, not the 4 s default deadline: on a loaded machine (Dev gate,
+        // lane G 2026-12-01) the retried spawn can take longer than that.
+        let context = context(
+            dir.path(),
+            &program,
+            &[("GOAT_GROK_PROBE_TIMEOUT_MS", "60000")],
+        );
 
         text_busy_seam::fail_next(1);
         let skills = discover_skills(&program, &context).await;
