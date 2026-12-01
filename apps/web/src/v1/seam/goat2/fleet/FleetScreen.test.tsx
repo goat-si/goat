@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
-import { FleetSidebar } from "./FleetScreen.tsx";
+import { V1I18n } from "../i18n.tsx";
+import { FleetScreen, FleetSidebar } from "./FleetScreen.tsx";
 
 const since = "2026-11-29T00:00:00.000Z";
 const sample: HostSample = {
@@ -27,7 +28,167 @@ const snapshot: FleetSnapshot = {
   ],
 };
 
+const multiMachineSnapshot: FleetSnapshot = {
+  machines: [
+    {
+      status: { machine: { nodeId: "dev-1", name: "Mac Studio" }, state: "online", version: "1" },
+      sample,
+    },
+    {
+      status: { machine: { nodeId: "dev-2", name: "Build Mini" }, state: "online", version: "1" },
+      sample,
+    },
+  ],
+};
+
+function makeDenseSnapshot(count: number): FleetSnapshot {
+  return {
+    machines: Array.from({ length: count }, (_, index) => ({
+      status: {
+        machine: { nodeId: `node-${index + 1}`, name: `Worker ${String(index + 1).padStart(2, "0")}` },
+        state: "online" as const,
+        version: "1",
+      },
+      sample,
+    })),
+  };
+}
+
+function keyDownEvent(
+  key: string,
+  options: {
+    code?: string;
+    repeat?: boolean;
+    shiftKey?: boolean;
+    isComposing?: boolean;
+    keyCode?: number;
+    bubbles?: boolean;
+    cancelable?: boolean;
+  } = {},
+): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    code: options.code,
+    repeat: options.repeat ?? false,
+    shiftKey: options.shiftKey ?? false,
+    isComposing: options.isComposing ?? false,
+    bubbles: options.bubbles ?? true,
+    cancelable: options.cancelable ?? true,
+  });
+  if (options.keyCode !== undefined) {
+    Object.defineProperty(event, "keyCode", { configurable: true, value: options.keyCode });
+  }
+  return event;
+}
+
+function installGraphJsdomShims() {
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalMatchMedia = window.matchMedia;
+  const originalPointerEvent = globalThis.PointerEvent;
+  const originalSetPointerCapture = Element.prototype.setPointerCapture;
+  const svgProto = SVGSVGElement.prototype as SVGSVGElement & {
+    pauseAnimations?: () => void;
+    unpauseAnimations?: () => void;
+  };
+  const originalPause = svgProto.pauseAnimations;
+  const originalUnpause = svgProto.unpauseAnimations;
+
+  const observed = new Map<Element, { observer: ResizeObserver; callback: ResizeObserverCallback }>();
+  const pendingDeliveries: Array<() => void> = [];
+  class MockResizeObserver implements ResizeObserver {
+    readonly #callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.#callback = callback;
+    }
+    observe(target: Element) {
+      observed.set(target, { observer: this, callback: this.#callback });
+      pendingDeliveries.push(() => {
+        if (!observed.has(target)) return;
+        const isFullscreenCanvas = target.closest("[data-fleet-graph-fullscreen-canvas]") !== null;
+        const width = isFullscreenCanvas ? 1440 : 760;
+        const height = isFullscreenCanvas ? 820 : 360;
+        const entry = {
+          target,
+          contentRect: {
+            width,
+            height,
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            right: width,
+            bottom: height,
+            toJSON: () => ({}),
+          },
+          borderBoxSize: [],
+          contentBoxSize: [],
+          devicePixelContentBoxSize: [],
+        } as ResizeObserverEntry;
+        this.#callback([entry], this);
+      });
+    }
+    unobserve(target: Element) {
+      observed.delete(target);
+    }
+    disconnect() {
+      observed.clear();
+    }
+  }
+
+  const flushResize = () => {
+    while (pendingDeliveries.length > 0) {
+      const next = pendingDeliveries.shift();
+      next?.();
+    }
+  };
+
+  Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: MockResizeObserver });
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }),
+  });
+  if (typeof globalThis.PointerEvent === "undefined") {
+    Object.defineProperty(globalThis, "PointerEvent", { configurable: true, value: MouseEvent });
+  }
+  Element.prototype.setPointerCapture = vi.fn();
+  svgProto.pauseAnimations = vi.fn();
+  svgProto.unpauseAnimations = vi.fn();
+
+  return {
+    flushResize,
+    restore: () => {
+      pendingDeliveries.length = 0;
+      observed.clear();
+      Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: originalResizeObserver });
+      Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia });
+      Object.defineProperty(globalThis, "PointerEvent", { configurable: true, value: originalPointerEvent });
+      Element.prototype.setPointerCapture = originalSetPointerCapture;
+      svgProto.pauseAnimations = originalPause;
+      svgProto.unpauseAnimations = originalUnpause;
+    },
+  };
+}
+
+let cleanupShims: (() => void) | null = null;
+const activeUnmounts: Array<() => void> = [];
+
 afterEach(() => {
+  while (activeUnmounts.length > 0) {
+    const unmount = activeUnmounts.pop();
+    unmount?.();
+  }
+  cleanupShims?.();
+  cleanupShims = null;
+  document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
@@ -74,5 +235,292 @@ describe("FleetSidebar stub cleanup", () => {
       root.unmount();
     });
     container.remove();
+  });
+});
+
+describe("Fleet graph fullscreen", () => {
+  function mountFleetScreen(options: {
+    readonly data?: FleetSnapshot;
+    readonly onSelectMachine?: (id: string | null) => void;
+    readonly onOpenSettings?: (id: string) => void;
+  } = {}) {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const shims = installGraphJsdomShims();
+    cleanupShims = shims.restore;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onSelectMachine = options.onSelectMachine ?? vi.fn();
+    const onOpenSettings = options.onOpenSettings ?? vi.fn();
+
+    function Harness() {
+      const [selected, setSelected] = useState<string | null>(null);
+      return (
+        <V1I18n>
+          <FleetScreen
+            snapshot={options.data ?? multiMachineSnapshot}
+            unavailable={null}
+            live={true}
+            tab="table"
+            onTab={vi.fn()}
+            selectedMachineId={selected}
+            onSelectMachine={(id) => {
+              setSelected(id);
+              onSelectMachine(id);
+            }}
+            onOpenSettings={onOpenSettings}
+          />
+        </V1I18n>
+      );
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+    act(() => {
+      shims.flushResize();
+    });
+
+    let unmounted = false;
+    const unmount = () => {
+      if (unmounted) return;
+      unmounted = true;
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    };
+    activeUnmounts.push(unmount);
+
+    return {
+      container,
+      flushResize: () => {
+        act(() => {
+          shims.flushResize();
+        });
+      },
+      onSelectMachine,
+      onOpenSettings,
+      unmount,
+    };
+  }
+
+  it("expands into a modal fullscreen dialog and exits via close button while restoring focus", () => {
+    const { container, flushResize, unmount } = mountFleetScreen();
+    const expandButton = container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]');
+    expect(expandButton).not.toBeNull();
+    expect(expandButton?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+
+    act(() => {
+      expandButton?.click();
+    });
+    flushResize();
+
+    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.getAttribute("role")).toBe("dialog");
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
+    expect(expandButton?.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(dialog);
+
+    // Legend and machine count summary stay visible in fullscreen.
+    expect(dialog?.textContent).toContain("2 machines");
+    expect(dialog?.textContent).toContain("Running");
+    expect(dialog?.textContent).toContain("Needs you");
+    expect(dialog?.textContent).toContain("Reported");
+    expect(dialog?.textContent).toContain("Connected");
+
+    // Fullscreen SVG fills the 1440x820 viewport height instead of staying capped at 420px.
+    const svg = dialog?.querySelector('[data-fleet-graph-fullscreen-canvas] svg[role="group"]');
+    expect(svg?.getAttribute("viewBox")).toBe("0 0 1440 820");
+
+    const exitButton = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Exit fullscreen"]');
+    expect(exitButton).not.toBeNull();
+
+    act(() => {
+      exitButton?.click();
+    });
+
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    expect(document.activeElement).toBe(expandButton);
+    unmount();
+  });
+
+  it("ignores Escape during IME composition and closes on regular Escape", () => {
+    const { container, flushResize, unmount } = mountFleetScreen();
+    const expandButton = container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]');
+
+    act(() => {
+      expandButton?.click();
+    });
+    flushResize();
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("Escape", { isComposing: true, keyCode: 27 }));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 229 }));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 27 }));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    expect(document.activeElement).toBe(expandButton);
+    unmount();
+  });
+
+  it("supports F shortcut outside inputs and ignores F inside editable elements or IME", () => {
+    const { container, flushResize, unmount } = mountFleetScreen();
+    const input = document.createElement("input");
+    container.append(input);
+    input.focus();
+
+    act(() => {
+      input.dispatchEvent(keyDownEvent("f"));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+
+    input.blur();
+    act(() => {
+      window.dispatchEvent(keyDownEvent("f", { isComposing: true }));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("f"));
+    });
+    flushResize();
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("f"));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    unmount();
+  });
+
+  it("triggers machine selection cleanly inside fullscreen and opens settings from selected chip", () => {
+    const onSelectMachine = vi.fn();
+    const onOpenSettings = vi.fn();
+    const { container, flushResize, unmount } = mountFleetScreen({ onSelectMachine, onOpenSettings });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]')?.click();
+    });
+    flushResize();
+
+    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    expect(dialog).not.toBeNull();
+
+    const machineNode = dialog?.querySelector<SVGGElement>('[role="button"][aria-label^="Build Mini"]');
+    expect(machineNode).not.toBeNull();
+
+    act(() => {
+      machineNode?.dispatchEvent(
+        new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+      );
+      machineNode?.dispatchEvent(
+        new PointerEvent("pointerup", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+      );
+    });
+
+    expect(onSelectMachine).toHaveBeenCalledWith("dev-2");
+
+    const chip = dialog?.querySelector<HTMLElement>("[data-fleet-graph-selected-chip]");
+    expect(chip).not.toBeNull();
+    expect(chip?.textContent).toContain("Build Mini");
+
+    const settingsButton = [...(chip?.querySelectorAll("button") ?? [])].find((btn) =>
+      btn.textContent?.includes("Settings"),
+    );
+    expect(settingsButton).toBeDefined();
+
+    act(() => {
+      settingsButton?.click();
+    });
+
+    expect(onOpenSettings).toHaveBeenCalledWith("dev-2");
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    unmount();
+  });
+
+  it("expands dense 20-machine fleet generously across the fullscreen viewport", () => {
+    const { container, flushResize, unmount } = mountFleetScreen({ data: makeDenseSnapshot(20) });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]')?.click();
+    });
+    flushResize();
+
+    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    expect(dialog?.textContent).toContain("20 machines");
+
+    const svg = dialog?.querySelector('[data-fleet-graph-fullscreen-canvas] svg[role="group"]');
+    const [, , widthStr, heightStr] = (svg?.getAttribute("viewBox") ?? "").split(" ");
+    expect(Number(widthStr)).toBeGreaterThanOrEqual(1440);
+    expect(Number(heightStr)).toBeGreaterThanOrEqual(820);
+    expect(dialog?.querySelectorAll('[role="button"][aria-label^="Worker "]').length).toBe(20);
+    unmount();
+  });
+
+  it("yields Escape to a higher modal dialog mounted above fullscreen and traps Tab focus", () => {
+    const { container, flushResize, unmount } = mountFleetScreen();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Expand fleet graph"]')?.click();
+    });
+    flushResize();
+
+    const dialog = document.querySelector<HTMLElement>('[data-fleet-graph-fullscreen="true"]');
+    expect(dialog).not.toBeNull();
+
+    // A topmost modal (e.g. Command Palette) mounted later receives Escape without closing the graph underneath.
+    const topDialog = document.createElement("div");
+    topDialog.setAttribute("role", "dialog");
+    topDialog.setAttribute("aria-modal", "true");
+    document.body.append(topDialog);
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("Escape", { keyCode: 27 }));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+
+    topDialog.remove();
+
+    // Tab wraps within the fullscreen dialog instead of escaping to background app controls.
+    const exitButton = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Exit fullscreen"]');
+    expect(exitButton).not.toBeNull();
+    act(() => {
+      dialog?.dispatchEvent(keyDownEvent("Tab", { shiftKey: true }));
+    });
+    expect(dialog?.contains(document.activeElement)).toBe(true);
+
+    unmount();
+  });
+
+  it("supports Korean KeyF physical key and ignores key repeat", () => {
+    const { flushResize, unmount } = mountFleetScreen();
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("f", { code: "KeyF", repeat: true }));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("ㄹ", { code: "KeyF", isComposing: false }));
+    });
+    flushResize();
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).not.toBeNull();
+
+    act(() => {
+      window.dispatchEvent(keyDownEvent("ㄹ", { code: "KeyF", isComposing: false }));
+    });
+    expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    unmount();
   });
 });

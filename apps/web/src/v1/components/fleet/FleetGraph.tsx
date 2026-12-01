@@ -241,17 +241,20 @@ function HeatLayer(props: { readonly spots: ReadonlyArray<HeatSpot>; readonly pa
   );
 }
 
-function useElementWidth() {
+function useElementSize(trackHeight: boolean) {
   const ref = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
     const element = ref.current;
     if (element === null) return;
     return observeResize(element, (entries) => {
-      setWidth(Math.round(entries.at(-1)!.contentRect.width));
+      const rect = entries.at(-1)!.contentRect;
+      const width = trackHeight ? Math.floor(rect.width) : Math.round(rect.width);
+      const height = trackHeight ? Math.floor(rect.height) : 0;
+      setSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
     });
-  }, []);
-  return [ref, width] as const;
+  }, [trackHeight]);
+  return [ref, size] as const;
 }
 
 /** Pauses SMIL and CSS animation while the tab is hidden, without re-rendering. */
@@ -406,11 +409,16 @@ interface PlacedMachine {
 }
 
 /** The graph's size and orbit spots. A hook of its own, so pulling a node does not lay out again. */
-function useFleetLayout(machines: FleetSnapshot["machines"]) {
-  const [wrapperRef, containerWidth] = useElementWidth();
-  const { width, height } = fleetGraphSize(machines.length, containerWidth);
+function useFleetLayout(machines: FleetSnapshot["machines"], fillHeight: boolean) {
+  const [wrapperRef, container] = useElementSize(fillHeight);
+  const containerWidth = container.width;
+  const containerHeight = container.height;
+  const sized = fleetGraphSize(machines.length, containerWidth);
+  const width = sized.width;
+  const height =
+    fillHeight && containerHeight > 0 ? Math.max(sized.height, containerHeight) : sized.height;
   const layout = containerWidth > 0 ? layoutFleet(machines, width, height) : null;
-  return { wrapperRef, containerWidth, width, height, layout };
+  return { wrapperRef, containerWidth, containerHeight, width, height, layout };
 }
 
 export const FleetGraph = memo(function FleetGraph(props: {
@@ -423,12 +431,18 @@ export const FleetGraph = memo(function FleetGraph(props: {
   readonly heat?: ReadonlyMap<string, FleetMachineHeat>;
   /** Connection attempts that have run long: their edges stop moving and say so. */
   readonly slowMachineIds?: ReadonlySet<string>;
+  /** When true (fullscreen overlay), expands the SVG to fill the container height too. */
+  readonly fillHeight?: boolean;
 }) {
   const gt = useGT();
   const { snapshot, connections, currentMachineId, selectedMachineId, onSelectMachine, heat } =
     props;
   const slow = props.slowMachineIds;
-  const { wrapperRef, containerWidth, width, height, layout } = useFleetLayout(snapshot.machines);
+  const fillHeight = props.fillHeight === true;
+  const { wrapperRef, containerWidth, containerHeight, width, height, layout } = useFleetLayout(
+    snapshot.machines,
+    fillHeight,
+  );
   const svgRef = useRef<SVGSVGElement>(null);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const paint = useHeatPaint();
@@ -437,12 +451,14 @@ export const FleetGraph = memo(function FleetGraph(props: {
   const primaryHalo = haloBase + "-primary";
   usePauseWhileHidden(svgRef);
   const { offsets, press, move, release } = usePullableNodes(svgRef, width, reduced);
-  // A graph wider than its card scrolls, and opens with Main in view.
+  // A graph larger than its card/viewport scrolls, and opens with Main in view.
   // oxlint-disable-next-line goat/react-effect-budget -- the scroll position is DOM state React does not own
   useLayoutEffect(() => {
     const element = wrapperRef.current;
-    if (element !== null) element.scrollLeft = (width - containerWidth) / 2;
-  }, [wrapperRef, width, containerWidth]);
+    if (element === null) return;
+    element.scrollLeft = Math.max(0, (width - containerWidth) / 2);
+    if (fillHeight) element.scrollTop = Math.max(0, (height - containerHeight) / 2);
+  }, [wrapperRef, width, height, containerWidth, containerHeight, fillHeight]);
   const machinesById = new Map(snapshot.machines.map((machine) => [machine.id, machine]));
   // Where every node is drawn this frame: its orbit spot plus any pull.
   const placed =
@@ -492,11 +508,16 @@ export const FleetGraph = memo(function FleetGraph(props: {
     },
   });
 
+  const graphStyle =
+    containerWidth > 0 && (width > containerWidth || (fillHeight && containerHeight > 0))
+      ? {
+          ...(width > containerWidth ? { width } : {}),
+          ...(fillHeight && containerHeight > 0 ? { height } : {}),
+        }
+      : undefined;
+
   const graph = (
-    <div
-      className="fleet-graph relative w-full"
-      style={containerWidth > 0 && width > containerWidth ? { width } : undefined}
-    >
+    <div className="fleet-graph relative w-full" style={graphStyle}>
       {layout === null ? (
         <div style={{ height }} />
       ) : (
@@ -505,7 +526,11 @@ export const FleetGraph = memo(function FleetGraph(props: {
           <svg
             ref={svgRef}
             viewBox={"0 0 " + width + " " + height}
-            className="relative block h-auto w-full select-none"
+            className={
+              fillHeight
+                ? "relative block h-full w-full select-none"
+                : "relative block h-auto w-full select-none"
+            }
             role="group"
             aria-label={gt(
               "{machines, plural, one {# machine} other {# machines}}, {running} running, {attention} need you",
@@ -728,7 +753,10 @@ export const FleetGraph = memo(function FleetGraph(props: {
     </div>
   );
   return (
-    <div ref={wrapperRef} className="w-full overflow-x-auto">
+    <div
+      ref={wrapperRef}
+      className={fillHeight ? "h-full w-full overflow-auto" : "w-full overflow-x-auto"}
+    >
       {graph}
     </div>
   );

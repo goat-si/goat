@@ -3,12 +3,26 @@
 // @916b5ccc1b2) with the graph legend, and the Machines table; the Machines sidebar beside it. Style values are the
 // board's (docs/PAPER.md: values from the export). Data is the host's fleet feed through fleetAdapter.ts: one pass
 // over machines with the host's counters, nothing per thread.
-import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import type { FleetSnapshot as Goat2FleetSnapshot, HostSample } from "@goat2/contracts-rs";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { FleetGraph } from "../../../components/fleet/FleetGraph";
 import { FleetConnectionIcon } from "../../../components/fleet/FleetConnectionGlyph";
 import { fleetConnectionLegend } from "../../../components/fleet/fleetConnection";
+import { MaximizeIcon, MinimizeIcon, XIcon } from "../../../components/solar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { useNativeTitlebarHeight } from "../../../lib/windowControlsOverlay";
+import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
+import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { createGoat2FleetAdapter, type Goat2FleetView } from "./fleetAdapter";
 import { FleetAnalysis } from "./FleetAnalysis";
 
@@ -167,8 +181,54 @@ function MachinesTable(props: {
 
 const LEGEND_DOT: CSSProperties = { borderRadius: 4, boxSizing: "border-box", flexShrink: 0, height: 8, width: 8 };
 
-function GraphCard(props: { readonly view: Goat2FleetView; readonly selected: string | null; readonly onSelect: (id: string) => void }) {
-  const { view } = props;
+const GRAPH_ACTION_BUTTON: CSSProperties = {
+  alignItems: "center",
+  border: "none",
+  borderRadius: 7,
+  boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+  boxSizing: "border-box",
+  color: MUTED,
+  cursor: "pointer",
+  display: "inline-flex",
+  flexShrink: 0,
+  height: 28,
+  justifyContent: "center",
+  padding: 0,
+  width: 28,
+};
+
+const GRAPH_ACTION_BUTTON_CLASS =
+  "bg-[var(--goat2-surface,#FFFFFF)] transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+const KBD_HINT: CSSProperties = {
+  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+  borderRadius: 4,
+  boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+  color: MUTED,
+  fontFamily: 'var(--font-mono, ui-monospace, monospace)',
+  fontSize: 10,
+  lineHeight: "14px",
+  marginLeft: 6,
+  paddingBlock: 1,
+  paddingInline: 4,
+};
+
+const dragRegion = (region: "drag" | "no-drag"): CSSProperties =>
+  ({ WebkitAppRegion: region }) as CSSProperties;
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return target.closest("[contenteditable='true'], [contenteditable='']") !== null;
+}
+
+function GraphLegendBar(props: { readonly view: Goat2FleetView; readonly hint: string }) {
+  const { view, hint } = props;
   const connectionLegend = fleetConnectionLegend(view.connections.values());
   const legend = (dot: CSSProperties, label: string) => (
     <div key={label} style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6 }}>
@@ -177,24 +237,351 @@ function GraphCard(props: { readonly view: Goat2FleetView; readonly selected: st
     </div>
   );
   return (
-    <section aria-label="Fleet graph" className="@container/fleet-graph" style={{ backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 14, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, overflow: "clip" }}>
-      <FleetGraph snapshot={view.snapshot} connections={view.connections} currentMachineId={view.currentMachineId}
-        selectedMachineId={props.selected} onSelectMachine={props.onSelect} heat={view.heat} />
-      <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", boxShadow: "var(--goat2-border, #ECECEC) 0px 1px 0px inset", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 14, paddingBlock: 10, paddingInline: 16 }}>
-        {legend({ backgroundColor: "var(--goat2-fleet-running, #2F80ED)" }, "Running")}
-        {/* Needs you is GOAT's needs-you blue in Fleet too (owner 2026-11-30); the board's orange is replaced. */}
-        {legend({ backgroundColor: NEEDS_YOU }, "Needs you")}
-        {legend({ boxShadow: "var(--goat2-faint, #8F8F8F) 0px 0px 0px 1.5px inset" }, "Reported")}
-        {connectionLegend.length > 0 ? <div style={{ backgroundColor: "var(--goat2-card-border, #E2E2E2)", flexShrink: 0, height: 12, width: 1 }} /> : null}
-        {connectionLegend.map((entry) => (
-          <div key={entry.label} style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 6 }}>
-            <FleetConnectionIcon state={entry.state} />
-            <div style={{ ...text(12, 16, MUTED), whiteSpace: "pre" }}>{entry.label}</div>
+    <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", boxShadow: "var(--goat2-border, #ECECEC) 0px 1px 0px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, flexWrap: "wrap", gap: 14, paddingBlock: 10, paddingInline: 16 }}>
+      {legend({ backgroundColor: "var(--goat2-fleet-running, #2F80ED)" }, "Running")}
+      {/* Needs you is GOAT's needs-you blue in Fleet too (owner 2026-11-30); the board's orange is replaced. */}
+      {legend({ backgroundColor: NEEDS_YOU }, "Needs you")}
+      {legend({ boxShadow: "var(--goat2-faint, #8F8F8F) 0px 0px 0px 1.5px inset" }, "Reported")}
+      {connectionLegend.length > 0 ? <div style={{ backgroundColor: "var(--goat2-card-border, #E2E2E2)", flexShrink: 0, height: 12, width: 1 }} /> : null}
+      {connectionLegend.map((entry) => (
+        <div key={entry.label} style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 6 }}>
+          <FleetConnectionIcon state={entry.state} />
+          <div style={{ ...text(12, 16, MUTED), whiteSpace: "pre" }}>{entry.label}</div>
+        </div>
+      ))}
+      <div style={{ ...text(12, 16, FAINT), marginLeft: "auto" }}>{hint}</div>
+    </div>
+  );
+}
+
+function GraphCard(props: {
+  readonly view: Goat2FleetView;
+  readonly live: boolean;
+  readonly unavailable: string | null;
+  readonly selected: string | null;
+  readonly onSelect: (id: string) => void;
+  readonly onClearSelection: () => void;
+  readonly onOpenSettings: (machineId: string) => void;
+}) {
+  const { view } = props;
+  const [fullscreen, setFullscreen] = useState(false);
+  const expandButtonRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const restoreFocusRef = useRef(false);
+  const nativeTitlebarHeight = useNativeTitlebarHeight();
+
+  const closeFullscreen = (restoreFocus: boolean) => {
+    restoreFocusRef.current = restoreFocus;
+    setFullscreen(false);
+  };
+
+  // oxlint-disable-next-line goat/react-effect-budget -- window keyboard listener for fullscreen Escape and F toggle
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
+      if (fullscreen && event.key === "Escape") {
+        // Yield Escape to any higher modal dialog (e.g. Command Palette) mounted above this overlay.
+        const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+        if (dialogs.length > 0 && dialogs[dialogs.length - 1] !== dialogRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        restoreFocusRef.current = true;
+        setFullscreen(false);
+        return;
+      }
+      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      const isFKey =
+        (typeof event.key === "string" && event.key.toLowerCase() === "f") ||
+        event.code === "KeyF";
+      if (!isFKey) return;
+      if (isEditableTarget(event.target)) return;
+      if (fullscreen) {
+        const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+        if (dialogs.length > 0 && dialogs[dialogs.length - 1] !== dialogRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        restoreFocusRef.current = true;
+        setFullscreen(false);
+        return;
+      }
+      if (
+        document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]') !==
+        null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setFullscreen(true);
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [fullscreen]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- moves focus into the fullscreen dialog and restores it to the expand trigger on exit
+  useEffect(() => {
+    if (fullscreen) {
+      dialogRef.current?.focus();
+      return;
+    }
+    if (restoreFocusRef.current) {
+      restoreFocusRef.current = false;
+      expandButtonRef.current?.focus();
+    }
+  }, [fullscreen]);
+
+  const selectedMachine =
+    props.selected === null
+      ? undefined
+      : view.snapshot.machines.find((machine) => machine.id === props.selected);
+  const totalMachines = view.snapshot.machines.length;
+  const isDesktop = typeof window !== "undefined" && window.goat2Desktop !== undefined;
+  const isMacDesktop = typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin";
+  const topInset = isMacDesktop ? 0 : nativeTitlebarHeight;
+
+  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const container = dialogRef.current;
+    if (container === null) return;
+    const focusables = [...container.querySelectorAll<HTMLElement | SVGElement>(FOCUSABLE_SELECTOR)];
+    if (focusables.length === 0) {
+      event.preventDefault();
+      container.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey) {
+      if (active === first || active === container || !container.contains(active)) {
+        event.preventDefault();
+        last?.focus();
+      }
+    } else if (active === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  };
+
+  const fullscreenOverlay = fullscreen ? (
+    <div
+      ref={dialogRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Fleet topology graph"
+      data-fleet-graph-fullscreen="true"
+      onKeyDown={handleDialogKeyDown}
+      className="@container/fleet-graph fixed inset-0 z-50 flex flex-col outline-none"
+      style={{
+        backgroundColor: "var(--goat2-surface, #FFFFFF)",
+        boxSizing: "border-box",
+        paddingTop: topInset > 0 ? topInset : undefined,
+        pointerEvents: "auto",
+      }}
+    >
+      <header
+        style={{
+          alignItems: "center",
+          backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+          boxShadow: "var(--goat2-border, #ECECEC) 0px -1px 0px inset",
+          boxSizing: "border-box",
+          display: "flex",
+          flexShrink: 0,
+          gap: 12,
+          minHeight: isMacDesktop ? 40 : 48,
+          paddingBlock: isMacDesktop ? 6 : 8,
+          paddingLeft: isMacDesktop ? 84 : 20,
+          paddingRight: 16,
+          ...(isDesktop ? dragRegion("drag") : {}),
+        }}
+      >
+        <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10, minWidth: 0 }}>
+          <h2 style={{ ...text(15, 20, INK, 600), margin: 0 }}>Fleet</h2>
+          <span
+            data-fleet-graph-count=""
+            style={{
+              ...text(12, 16, MUTED, 500),
+              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+              borderRadius: 999,
+              fontVariantNumeric: "tabular-nums",
+              paddingBlock: 2,
+              paddingInline: 8,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {totalMachines} {totalMachines === 1 ? "machine" : "machines"}
+          </span>
+          <div style={text(12, 16, MUTED)}>
+            {props.unavailable === null ? summaryLine(view, props.live) : `Last known · ${props.unavailable}`}
           </div>
-        ))}
-        <div style={{ ...text(12, 16, FAINT), marginLeft: "auto" }}>Click a machine to filter</div>
+        </div>
+        <div
+          style={{
+            alignItems: "center",
+            display: "flex",
+            flexShrink: 0,
+            gap: 8,
+            marginLeft: "auto",
+            ...(isDesktop ? dragRegion("no-drag") : {}),
+          }}
+        >
+          {selectedMachine === undefined ? null : (
+            <div
+              data-fleet-graph-selected-chip=""
+              style={{
+                alignItems: "center",
+                backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                borderRadius: 999,
+                boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+                boxSizing: "border-box",
+                display: "inline-flex",
+                gap: 8,
+                paddingBlock: 3,
+                paddingLeft: 10,
+                paddingRight: 6,
+              }}
+            >
+              <div style={{ backgroundColor: dotOf(view, selectedMachine.id, props.live), borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
+              <span style={{ ...text(12, 16, INK, 500), maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {selectedMachine.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  closeFullscreen(false);
+                  props.onOpenSettings(selectedMachine.id);
+                }}
+                className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                style={{
+                  border: "none",
+                  borderRadius: 6,
+                  boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+                  boxSizing: "border-box",
+                  cursor: "pointer",
+                  paddingBlock: 2,
+                  paddingInline: 7,
+                  whiteSpace: "nowrap",
+                  ...text(11, 15, MUTED, 500),
+                }}
+              >
+                Settings…
+              </button>
+              <button
+                type="button"
+                aria-label={`Clear ${selectedMachine.label} filter`}
+                onClick={props.onClearSelection}
+                className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                style={{
+                  alignItems: "center",
+                  border: "none",
+                  borderRadius: 999,
+                  color: MUTED,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  height: 20,
+                  justifyContent: "center",
+                  padding: 0,
+                  width: 20,
+                }}
+              >
+                <XIcon className="size-3" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label="Exit fullscreen"
+                  data-fleet-graph-exit=""
+                  onClick={() => closeFullscreen(true)}
+                  className={GRAPH_ACTION_BUTTON_CLASS}
+                  style={GRAPH_ACTION_BUTTON}
+                >
+                  <MinimizeIcon className="size-3.5" aria-hidden="true" />
+                </button>
+              }
+            />
+            <TooltipPopup side="left">
+              <span>Exit fullscreen</span>
+              <kbd style={KBD_HINT}>Esc</kbd>
+            </TooltipPopup>
+          </Tooltip>
+        </div>
+      </header>
+      <div
+        data-fleet-graph-fullscreen-canvas=""
+        style={{
+          boxSizing: "border-box",
+          flex: "1 1 0%",
+          minHeight: 0,
+          minWidth: 0,
+          overflow: "hidden",
+          position: "relative",
+        }}
+      >
+        <FleetGraph
+          snapshot={view.snapshot}
+          connections={view.connections}
+          currentMachineId={view.currentMachineId}
+          selectedMachineId={props.selected}
+          onSelectMachine={props.onSelect}
+          heat={view.heat}
+          fillHeight
+        />
       </div>
-    </section>
+      <GraphLegendBar view={view} hint="Click a machine to filter · Esc to exit" />
+    </div>
+  ) : null;
+
+  return (
+    <>
+      <section aria-label="Fleet graph" className="@container/fleet-graph" style={{ backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 14, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, overflow: "clip" }}>
+        <div style={{ position: "relative" }}>
+          <div style={{ position: "absolute", right: 10, top: 10, zIndex: 2 }}>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    ref={expandButtonRef}
+                    type="button"
+                    aria-label="Expand fleet graph"
+                    aria-haspopup="dialog"
+                    aria-expanded={fullscreen}
+                    data-fleet-graph-expand=""
+                    onClick={() => setFullscreen(true)}
+                    className={GRAPH_ACTION_BUTTON_CLASS}
+                    style={GRAPH_ACTION_BUTTON}
+                  >
+                    <MaximizeIcon className="size-3.5" aria-hidden="true" />
+                  </button>
+                }
+              />
+              <TooltipPopup side="left">
+                <span>Expand fleet graph</span>
+                <kbd style={KBD_HINT}>F</kbd>
+              </TooltipPopup>
+            </Tooltip>
+          </div>
+          {fullscreen ? (
+            <div style={{ alignItems: "center", display: "flex", height: 340, justifyContent: "center", ...text(12, 16, FAINT) }}>
+              Viewing fleet graph in fullscreen
+            </div>
+          ) : (
+            <FleetGraph snapshot={view.snapshot} connections={view.connections} currentMachineId={view.currentMachineId}
+              selectedMachineId={props.selected} onSelectMachine={props.onSelect} heat={view.heat} />
+          )}
+        </div>
+        <GraphLegendBar view={view} hint="Click a machine to filter" />
+      </section>
+      {fullscreenOverlay === null
+        ? null
+        : typeof document !== "undefined"
+          ? createPortal(fullscreenOverlay, v1PortalRoot())
+          : fullscreenOverlay}
+    </>
   );
 }
 
@@ -278,7 +665,15 @@ export function FleetScreen(props: FleetScreenProps) {
           : <>
             <div role="tabpanel" id="fleet-table-panel" aria-labelledby="fleet-tab-table" style={{ display: "flex", flexDirection: "column", gap: 22 }}>
               {props.alerts}
-              <GraphCard view={view} selected={props.selectedMachineId} onSelect={toggle} />
+              <GraphCard
+                view={view}
+                live={live}
+                unavailable={props.unavailable}
+                selected={props.selectedMachineId}
+                onSelect={toggle}
+                onClearSelection={() => props.onSelectMachine(null)}
+                onOpenSettings={props.onOpenSettings}
+              />
               <MachinesTable view={view} live={live} selected={props.selectedMachineId} onSelect={toggle} onOpenSettings={props.onOpenSettings} />
             </div>
           </>}
