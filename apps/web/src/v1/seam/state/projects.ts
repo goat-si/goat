@@ -10,25 +10,42 @@
 //   installed one. A path that is not workspace-relative fails as v1 workspace_path_outside_root before the host.
 // - fileMetadata: v1 reads metadata only for host files outside a workspace (absolute paths); GOAT 2 opens those in a
 //   later P3-F slice, so it fails with that reason.
-// - searchEntries (lane F, ChatMarkdown file links): GOAT 2 has no web workspace search yet, so it fails.
+// - searchEntries (workspace_search_entries): live workspace entry search through hostFiles.ts.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import type { EnvironmentId, ProjectId, ProjectListEntriesInput, ProjectReadFileInput, ProjectWriteFileInput, ProjectWriteFileResult } from "@goat/contracts";
+import type {
+  EnvironmentId,
+  ProjectId,
+  ProjectListEntriesInput,
+  ProjectReadFileInput,
+  ProjectSearchEntriesInput,
+  ProjectWriteFileInput,
+  ProjectWriteFileResult,
+} from "@goat/contracts";
 import type { AtomCommand } from "@goat/client-runtime/state/runtime";
 
-import { listWorkspaceEntries, readWorkspaceFile, writeWorkspaceFile } from "../goat2/files/hostFiles.ts";
+import {
+  listWorkspaceEntries,
+  readWorkspaceFile,
+  searchWorkspaceEntries,
+  writeWorkspaceFile,
+} from "../goat2/files/hostFiles.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { readNewThreadDraft, setGoat2HostProjects } from "../goat2/newThreadDraft";
 import { currentPalettePort, recordCreatedProjectAlias } from "../goat2/palette/palettePort";
 
 type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- polymorphic failing Atom family stub matched by generic v1 search callers
-const searchEntries = Atom.family((_target: any) => Atom.make(AsyncResult.failure<any, Error>(Cause.fail(new Error("GOAT 2 has no workspace search yet.")))));
-
 const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
+
+const searchEntriesFamily = Atom.family((key: string) => {
+  const input = JSON.parse(key) as ProjectSearchEntriesInput;
+  return Atom.make(Effect.tryPromise({ try: () => searchWorkspaceEntries(input), catch: asError })).pipe(
+    Atom.withLabel(`goat2:projects:search-entries:${key}`),
+  );
+});
 
 const readFileFamily = Atom.family((key: string) => {
   const input = JSON.parse(key) as ProjectReadFileInput;
@@ -57,7 +74,7 @@ const hostFilesNotYet = Atom.make(
 );
 
 export const projectEnvironment = {
-  searchEntries,
+  searchEntries: (target: Target<ProjectSearchEntriesInput>) => searchEntriesFamily(JSON.stringify(target.input)),
   readFile: (target: Target<ProjectReadFileInput>) => readFileFamily(JSON.stringify(target.input)),
   listEntries: (target: Target<ProjectListEntriesInput>) => listEntriesFamily(JSON.stringify(target.input)),
   optimisticFile: (target: { readonly environmentId: EnvironmentId; readonly cwd: string; readonly relativePath: string }) =>

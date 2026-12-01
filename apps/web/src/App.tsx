@@ -266,6 +266,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       bellCount={globalNeedsYouCount}
       onToggleSidebar={toggleModeSidebar}
       onOpenGoat={openGoatHome}
+      onOpenInbox={() => setUi({ mode: "inbox" })}
+      inboxActive={ui.mode === "inbox"}
       title={title}
       actions={actions}
     />
@@ -277,8 +279,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   );
 
   const forgeEnabled = useForgeCapability(client);
-  const resolvedRailDestinations = useMemo(() => resolveGoat2RailDestinations(ui.railPrefs), [ui.railPrefs]);
-  const railCustomized = useMemo(() => isGoat2RailCustomized(ui.railPrefs), [ui.railPrefs]);
+  const resolvedRailDestinations = useMemo(
+    () => resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled }),
+    [forgeEnabled, ui.railPrefs],
+  );
+  const railCustomized = useMemo(
+    () => isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled }),
+    [forgeEnabled, ui.railPrefs],
+  );
 
   const railDestinationMeta = useMemo<Record<Goat2RailDestinationId, {
     label: string;
@@ -664,6 +672,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         onDismissOverlay={responsiveSidebar.closeOverlay}
         sidebarWidth={sharedSidebarWidth}
         bellCount={globalNeedsYouCount}
+        onOpenInbox={() => setUi({ mode: "inbox" })}
       />
     );
   } else if (ui.mode === "fleet") {
@@ -736,7 +745,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar}
               main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
         : ui.settingsPath === SETTINGS_ARCHIVED_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ArchivedThreadsMain />} />
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ArchivedThreadsMain onDeleted={(threadId) => setUi((s) => (s.threadId === threadId ? { threadId: null } : {}))} />} />
         : ui.settingsPath === SETTINGS_PROJECTS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar}
               main={<ProjectsSettingsMain projectId={ui.settingsSearch?.projectId ?? null} onSelect={(projectId) => setUi({ settingsSearch: { projectId } })} />} />

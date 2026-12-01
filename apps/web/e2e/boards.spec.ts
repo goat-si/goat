@@ -653,7 +653,7 @@ test("narrow bot home (700px): keeps Submit answer inside the viewport and overl
     const backBox = (await topLeft.getByRole("button", { name: "Go back" }).boundingBox())!;
     const forwardBox = (await topLeft.getByRole("button", { name: "Go forward" }).boundingBox())!;
     const brandBox = (await topLeft.getByRole("link", { name: "Open GOAT Bot" }).boundingBox())!;
-    const bellBox = (await topLeft.locator('[data-planned="notifications"]').boundingBox())!;
+    const bellBox = (await topLeft.locator("[data-thread-sidebar-bell] button").boundingBox())!;
     const titleBox = (await page.locator("[data-top-title]").boundingBox())!;
     expect(toggleBox.width).toBeGreaterThanOrEqual(24);
     expect(backBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width);

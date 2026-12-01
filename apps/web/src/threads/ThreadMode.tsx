@@ -192,11 +192,12 @@ const visits = new ReadVisits<ReadPosition>();
 /** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
 const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
-export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, sidebarOpen: sidebarOpenProp, sidebarOverlay = false, onDismissOverlay, sidebarWidth: sidebarWidthProp, bellCount: bellCountProp }: {
+export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, sidebarOpen: sidebarOpenProp, sidebarOverlay = false, onDismissOverlay, sidebarWidth: sidebarWidthProp, bellCount: bellCountProp, onOpenInbox }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
   sidebarOpen?: boolean; sidebarOverlay?: boolean; onDismissOverlay?: () => void;
   sidebarWidth?: ReturnType<typeof useThreadSidebarWidth> | undefined;
   bellCount?: number | undefined;
+  onOpenInbox?: (() => void) | undefined;
 }) {
   const effectiveSidebarOpen = sidebarOpenProp ?? ui.sidebarOpen;
   // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
@@ -561,6 +562,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           wordmark={inlineSidebarOpen}
           onToggleSidebar={toggleSidebar}
           onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
+          onOpenInbox={onOpenInbox ?? (() => setUi({ mode: "inbox" }))}
           width={inlineSidebarOpen ? RAIL_WIDTH + sidebarWidth.width - TITLEBAR_CONTROLS_LEFT - 12 : undefined}
           bellCount={inlineSidebarOpen ? bellCount : undefined}
           probe={sidebarWidthProp ? undefined : fallbackSidebarWidth.probe}

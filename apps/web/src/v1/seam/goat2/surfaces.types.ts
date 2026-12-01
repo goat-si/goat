@@ -244,10 +244,14 @@ export interface ResolvedGoat2RailDestination {
   readonly id: Goat2RailDestinationId;
   readonly shown: boolean;
 }
-export declare function resolveGoat2RailDestinations(prefs?: Goat2RailPrefs): ResolvedGoat2RailDestination[];
+export interface Goat2RailContextOverrides {
+  readonly pullRequestsSupported?: boolean | undefined;
+  readonly memoryAvailable?: boolean | undefined;
+}
+export declare function resolveGoat2RailDestinations(prefs?: Goat2RailPrefs, context?: Goat2RailContextOverrides): ResolvedGoat2RailDestination[];
 export declare function setGoat2RailDestinationShown(prefs: Goat2RailPrefs | undefined, id: Goat2RailDestinationId, shown: boolean): Goat2RailPrefs;
 export declare function moveGoat2RailDestination(prefs: Goat2RailPrefs | undefined, id: Goat2RailDestinationId, delta: -1 | 1): Goat2RailPrefs;
-export declare function isGoat2RailCustomized(prefs?: Goat2RailPrefs): boolean;
+export declare function isGoat2RailCustomized(prefs?: Goat2RailPrefs, context?: Goat2RailContextOverrides): boolean;
 export declare function resetGoat2RailPrefs(): Goat2RailPrefs;
 
 /** Unified left-rail `•••` popover: hidden destination quick-jump, bots pin/unpin, and rail customization (G23 Item D). */

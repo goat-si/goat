@@ -10,7 +10,6 @@ export const PLANNED = {
   // Dynamically bypassed when host_status.forge === true (P3-G / S12); delete once forge host merges unconditionally.
   "pull-requests": { state: "planned", what: "Pull requests your bots opened or reviewed" },
   routines: { state: "planned", what: "Schedules and triggers that start bots" },
-  notifications: { state: "planned", what: "Notifications and the activity view" },
   share: { state: "planned", what: "Share a bot or thread" },
   "bot-settings": { state: "planned", what: "Change a bot's name, face, job and runtime" },
   // File viewers that come with later P3-F slices (office documents; archives and SQLite need jszip and sql.js).

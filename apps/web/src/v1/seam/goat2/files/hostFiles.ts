@@ -7,6 +7,10 @@ import {
   type ProjectListEntriesResult,
   ProjectReadFileError,
   type ProjectReadFileResult,
+  type ProjectSearchContentsInput,
+  type ProjectSearchContentsResult,
+  type ProjectSearchEntriesInput,
+  type ProjectSearchEntriesResult,
   ProjectWriteFileError,
   type ProjectWriteFileResult,
 } from "@goat/contracts";
@@ -131,6 +135,47 @@ export async function listWorkspaceEntries(input: {
   const listing = answer.ok ? answer.value?.workspaceListing : undefined;
   if (!listing) throw new Error(answer.error?.message ?? "The folder could not be listed.");
   return listing as unknown as ProjectListEntriesResult;
+}
+
+export async function searchWorkspaceEntries(
+  input: ProjectSearchEntriesInput,
+  clientOverride?: HostClient | null,
+): Promise<ProjectSearchEntriesResult> {
+  const client = clientOverride ?? connected();
+  const wireInput: Parameters<HostClient["workspaceSearchEntries"]>[0] = {
+    cwd: input.cwd,
+    query: input.query,
+    limit: input.limit,
+    ...(input.kind !== undefined ? { kind: input.kind } : {}),
+    ...(input.imageOnly !== undefined ? { imageOnly: input.imageOnly } : {}),
+  };
+  const answer = await client.workspaceSearchEntries(wireInput);
+  const found = answer.ok ? answer.value?.workspaceSearchEntries : undefined;
+  if (!found) {
+    throw new Error(answer.error?.message ?? "Workspace entries could not be searched.");
+  }
+  return found as unknown as ProjectSearchEntriesResult;
+}
+
+export async function searchWorkspaceContents(
+  input: ProjectSearchContentsInput,
+  clientOverride?: HostClient | null,
+): Promise<ProjectSearchContentsResult> {
+  const client = clientOverride ?? connected();
+  const wireInput: Parameters<HostClient["workspaceSearchContents"]>[0] = {
+    cwd: input.cwd,
+    query: input.query,
+    limit: input.limit,
+    caseSensitive: input.caseSensitive,
+    wholeWord: input.wholeWord,
+    useRegex: input.useRegex,
+  };
+  const answer = await client.workspaceSearchContents(wireInput);
+  const found = answer.ok ? answer.value?.workspaceSearchContents : undefined;
+  if (!found) {
+    throw new Error(answer.error?.message ?? "Workspace contents could not be searched.");
+  }
+  return found as unknown as ProjectSearchContentsResult;
 }
 
 /** A host URL for a workspace file (images, PDF, media, large-file pages), relative to the host's origin. */

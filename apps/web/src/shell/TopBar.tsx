@@ -3,7 +3,6 @@
 // History Back/Forward, GOAT brand mark, and live Bell without hand-editing generated paper/parts.tsx.
 import type { HTMLAttributes, ReactNode } from "react";
 import { ThreadTitlebarControls, V1Boundary } from "@v1/surfaces";
-import { plannedProps } from "../planned/Planned.tsx";
 
 export const TOPBAR_HEIGHT = 40;
 export const RAIL_WIDTH = 44;
@@ -16,6 +15,8 @@ export interface SharedTitlebarControlsProps {
   readonly wordmark: boolean;
   readonly onToggleSidebar: () => void;
   readonly onOpenGoat: () => void;
+  readonly onOpenInbox?: (() => void) | undefined;
+  readonly inboxActive?: boolean | undefined;
   readonly bellCount?: number | undefined;
   readonly width?: number | undefined;
   readonly fill?: boolean | undefined;
@@ -29,6 +30,8 @@ export function SharedTitlebarControls({
   wordmark,
   onToggleSidebar,
   onOpenGoat,
+  onOpenInbox,
+  inboxActive = false,
   bellCount,
   width,
   fill = false,
@@ -56,7 +59,11 @@ export function SharedTitlebarControls({
           ? {
               bell: {
                 count: bellCount,
-                props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement>,
+                props: {
+                  "aria-label": "Open Inbox",
+                  ...(inboxActive ? { "aria-current": "page" as const } : {}),
+                  ...(onOpenInbox ? { onClick: onOpenInbox } : {}),
+                } as HTMLAttributes<HTMLButtonElement>,
               },
             }
           : {})}
@@ -94,6 +101,8 @@ export interface TopBarProps {
   readonly bellCount: number;
   readonly onToggleSidebar: () => void;
   readonly onOpenGoat: () => void;
+  readonly onOpenInbox?: (() => void) | undefined;
+  readonly inboxActive?: boolean | undefined;
   readonly title: ReactNode;
   readonly actions?: ReactNode;
 }
@@ -108,6 +117,8 @@ export function TopBar({
   bellCount,
   onToggleSidebar,
   onOpenGoat,
+  onOpenInbox,
+  inboxActive = false,
   title,
   actions,
 }: TopBarProps) {
@@ -150,6 +161,8 @@ export function TopBar({
           fill={expandedWithSidebar}
           onToggleSidebar={onToggleSidebar}
           onOpenGoat={onOpenGoat}
+          onOpenInbox={onOpenInbox}
+          inboxActive={inboxActive}
           bellCount={showBell ? bellCount : undefined}
         />
       </div>

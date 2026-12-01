@@ -38,13 +38,26 @@ export interface ResolvedGoat2RailDestination {
 const GOAT2_ID_SET: ReadonlySet<string> = new Set(GOAT2_RAIL_DESTINATIONS);
 const isGoat2RailDestinationId = (id: string): id is Goat2RailDestinationId => GOAT2_ID_SET.has(id);
 
+export interface Goat2RailContextOverrides {
+  readonly pullRequestsSupported?: boolean | undefined;
+  readonly memoryAvailable?: boolean | undefined;
+}
+
 const GOAT2_RAIL_CONTEXT: RailContext = {
-  pullRequestsSupported: true,
+  pullRequestsSupported: false,
   memoryAvailable: true,
   hubEnabled: false,
   canAddProvider: false,
   primaryProviderReady: true,
 };
+
+function resolveContext(context?: Goat2RailContextOverrides): RailContext {
+  return {
+    ...GOAT2_RAIL_CONTEXT,
+    ...(context?.pullRequestsSupported !== undefined ? { pullRequestsSupported: context.pullRequestsSupported } : {}),
+    ...(context?.memoryAvailable !== undefined ? { memoryAvailable: context.memoryAvailable } : {}),
+  };
+}
 
 function toV1Prefs(prefs?: Goat2RailPrefs): RailPreferences {
   if (!prefs) return DEFAULT_RAIL_PREFERENCES;
@@ -74,10 +87,19 @@ export function orderGoat2RailDestinations(order: ReadonlyArray<string>): Goat2R
 }
 
 /** Resolves all 7 GOAT 2 rail destinations (order + visibility), delegating v1 IDs to lifted resolveRailItems. */
-export function resolveGoat2RailDestinations(prefs?: Goat2RailPrefs): ResolvedGoat2RailDestination[] {
+export function resolveGoat2RailDestinations(
+  prefs?: Goat2RailPrefs,
+  context?: Goat2RailContextOverrides,
+): ResolvedGoat2RailDestination[] {
   const normalized = toV1Prefs(prefs);
-  const v1Resolved = new Map(resolveRailItems(normalized, GOAT2_RAIL_CONTEXT).map((item) => [item.id as string, item.shown]));
+  const v1Resolved = new Map(
+    resolveRailItems(normalized, resolveContext(context)).map((item) => [item.id as string, item.shown]),
+  );
   return orderGoat2RailDestinations(normalized.order).map((id) => {
+    if (id === "activity" || id === "scheduled") {
+      // Disabled Planned destinations stay off the default rail unless explicitly shown.
+      return { id, shown: normalized.shown.includes(id) };
+    }
     const v1Shown = v1Resolved.get(id);
     if (v1Shown !== undefined) {
       return { id, shown: v1Shown };
@@ -126,11 +148,16 @@ export function moveGoat2RailDestination(
   };
 }
 
-/** True when any destination is hidden or reordered away from default. */
-export function isGoat2RailCustomized(prefs?: Goat2RailPrefs): boolean {
-  const resolved = resolveGoat2RailDestinations(prefs);
-  if (resolved.some((item) => !item.shown)) return true;
-  return resolved.some((item, index) => item.id !== GOAT2_RAIL_DESTINATIONS[index]);
+/** True when any destination's visibility or order differs from default. */
+export function isGoat2RailCustomized(
+  prefs?: Goat2RailPrefs,
+  context?: Goat2RailContextOverrides,
+): boolean {
+  const resolved = resolveGoat2RailDestinations(prefs, context);
+  const defaults = resolveGoat2RailDestinations(undefined, context);
+  return resolved.some(
+    (item, index) => item.id !== defaults[index]?.id || item.shown !== defaults[index]?.shown,
+  );
 }
 
 /** Resets rail preferences back to lifted DEFAULT_RAIL_PREFERENCES. */

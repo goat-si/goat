@@ -297,7 +297,7 @@ export interface FleetSidebarProps {
   readonly onOpenSettings: () => void;
 }
 
-/** Paper M7 sidebar: search, Overview with the need-you count, This Mac, Your machines, Cloud, Machine settings…. */
+/** Paper M7 sidebar: search, Overview with the need-you count, This Mac, Your machines, Machine settings…. */
 export function FleetSidebar(props: FleetSidebarProps) {
   const view = useGoat2FleetView(props.snapshot, props.live, (props.unavailable ?? null) !== null);
   const [query, setQuery] = useState("");
@@ -348,18 +348,14 @@ export function FleetSidebar(props: FleetSidebarProps) {
         </button>
         {current.length > 0 ? <>{group("This Mac")}{current.map((m) => row(m, `This Mac · ${machineLine(view!, m, props.live)}`))}</> : null}
         {others.length > 0 ? <>{group("Your machines")}{others.map((m) => row(m, machineLine(view!, m, props.live)))}</> : null}
-        {group("Cloud")}
-        <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 40, paddingInline: 8 }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
-            <path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <div style={text(12, 16, FAINT)}>Cloud machines · coming soon</div>
-        </div>
       </div>
       <button type="button" onClick={props.onOpenSettings}
         style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: "var(--goat2-surface, #FFFFFF)", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center" }}>
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
-          <path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden data-icon="settings" style={{ flexShrink: 0 }}>
+          <path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="9" cy="6" r="2" fill="var(--goat2-surface, #FFFFFF)" stroke={INK} strokeWidth="1.5" />
+          <circle cx="15" cy="12" r="2" fill="var(--goat2-surface, #FFFFFF)" stroke={INK} strokeWidth="1.5" />
+          <circle cx="11" cy="18" r="2" fill="var(--goat2-surface, #FFFFFF)" stroke={INK} strokeWidth="1.5" />
         </svg>
         <div style={text(13, 18, INK, 500)}>Machine settings…</div>
       </button>

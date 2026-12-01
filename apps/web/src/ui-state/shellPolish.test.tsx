@@ -349,6 +349,42 @@ describe("G23 Item C: narrow-window (< 768px) auto-collapse + overlay drawer", (
 });
 
 describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
+  it("hides disabled Planned destinations by default, keeps live + memory shown, and supports forge pullRequests context", () => {
+    const store = new UiStore({}, "goat2-test-rail-defaults");
+    expect(resolveGoat2RailDestinations(store.get().railPrefs)).toEqual([
+      { id: "activity", shown: false },
+      { id: "decisions", shown: true },
+      { id: "usage", shown: true },
+      { id: "pullRequests", shown: false },
+      { id: "memory", shown: true },
+      { id: "scheduled", shown: false },
+      { id: "fleet", shown: true },
+    ]);
+    expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
+
+    // When forge is enabled, pullRequests defaults to shown without marking the rail customized.
+    expect(resolveGoat2RailDestinations(store.get().railPrefs, { pullRequestsSupported: true })).toEqual([
+      { id: "activity", shown: false },
+      { id: "decisions", shown: true },
+      { id: "usage", shown: true },
+      { id: "pullRequests", shown: true },
+      { id: "memory", shown: true },
+      { id: "scheduled", shown: false },
+      { id: "fleet", shown: true },
+    ]);
+    expect(isGoat2RailCustomized(store.get().railPrefs, { pullRequestsSupported: true })).toBe(false);
+
+    // Explicitly opting into a Planned destination marks the rail customized and shows it.
+    store.set((s) => setRailItemShown(s, "scheduled", true));
+    expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(true);
+    expect(resolveGoat2RailDestinations(store.get().railPrefs).find((d) => d.id === "scheduled")?.shown).toBe(true);
+
+    // Reset restores the clean defaults.
+    store.set(() => resetRailPrefs());
+    expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
+    expect(resolveGoat2RailDestinations(store.get().railPrefs).find((d) => d.id === "scheduled")?.shown).toBe(false);
+  });
+
   it("supports show/hide, reorder up/down, reset via UiStore, and bot pin/unpin", () => {
     const store = new UiStore({}, "goat2-test-rail-prefs");
     expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => d.id)).toEqual([
@@ -387,19 +423,27 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     // Persisted reload keeps exact railPrefs
     const reloaded = new UiStore({}, "goat2-test-rail-prefs");
     expect(resolveGoat2RailDestinations(reloaded.get().railPrefs).map((d) => [d.id, d.shown])).toEqual([
-      ["activity", true],
+      ["activity", false],
       ["decisions", false],
       ["usage", false],
-      ["pullRequests", true],
+      ["pullRequests", false],
       ["fleet", true],
       ["memory", true],
-      ["scheduled", true],
+      ["scheduled", false],
     ]);
 
-    // Reset restores defaults
+    // Reset restores defaults (live + memory shown; disabled Planned hidden)
     store.set(() => resetRailPrefs());
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
-    expect(resolveGoat2RailDestinations(store.get().railPrefs).every((d) => d.shown)).toBe(true);
+    expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => [d.id, d.shown])).toEqual([
+      ["activity", false],
+      ["decisions", true],
+      ["usage", true],
+      ["pullRequests", false],
+      ["memory", true],
+      ["scheduled", false],
+      ["fleet", true],
+    ]);
 
     // Bot pin/unpin helpers
     store.set((s) => addToRail(s, "reviewer"));
