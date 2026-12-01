@@ -12,7 +12,6 @@ import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
-import { useComposerAttachmentUploads } from "./composer/useComposerAttachmentUploads.ts";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
@@ -43,7 +42,7 @@ import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSe
 import { MemorySettingsMain, SETTINGS_MEMORY_PATH } from "./settings/MemorySettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { connectSnoozeSettings, createV1ThreadChipInsertion, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { connectSnoozeSettings, createV1ThreadChipInsertion, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -1288,7 +1287,6 @@ function Overview({ bot, scene, onOpenTask, onEdit }: { bot: BotRowData; scene: 
       <P.PanelHeader face={<Face bot={bot} size={44} live />} name={bot.name} purpose={bot.purpose} edit={btn(`${bot.name} settings`, onEdit, { title: `${bot.name} settings` })} editIcon={<P.PanelEditIcon />} />
       <P.PanelTabs home={{ "aria-selected": true, role: "tab" }} library={plannedProps("library-memory")} />
       {scene === "U8-1" && <P.AsleepCard wake={plannedProps("machines")} other={plannedProps("machines")} />}
-      <P.PanelSection label="Machines" extra={<Planned id="machines" style={{ marginLeft: 6 }} />}>{null}</P.PanelSection>
       {workers.length > 0 && (
         <P.PanelSectionCount label="Tasks" count={workers.length}>
           {workers.map((c) => (

@@ -59,6 +59,9 @@
       "@goat/client-runtime/hub-devices": [
         "../../apps/web/src/v1/packages/client-runtime/src/hubDevices.ts"
       ],
+      "@goat/client-runtime/locales": [
+        "../../apps/web/src/v1/packages/client-runtime/src/locales.ts"
+      ],
       "@goat/client-runtime/markdown-images": [
         "../../apps/web/src/v1/packages/client-runtime/src/markdownImages.ts"
       ],
@@ -76,6 +79,9 @@
       ],
       "@goat/client-runtime/model-traits": [
         "../../apps/web/src/v1/packages/client-runtime/src/modelTraits.ts"
+      ],
+      "@goat/client-runtime/operations/projects": [
+        "../../apps/web/src/v1/packages/client-runtime/src/operations/projects.ts"
       ],
       "@goat/client-runtime/provider-instance-ids": [
         "../../apps/web/src/v1/packages/client-runtime/src/providerInstanceIds.ts"
@@ -95,6 +101,9 @@
       "@goat/client-runtime/state/assets": [
         "../../apps/web/src/v1/seam/packages/client-runtime/src/state/assets.ts"
       ],
+      "@goat/client-runtime/state/attachmentUploadRegistry": [
+        "../../apps/web/src/v1/packages/client-runtime/src/state/attachmentUploadRegistry.ts"
+      ],
       "@goat/client-runtime/state/attachments": [
         "../../apps/web/src/v1/seam/packages/client-runtime/src/state/attachments.ts"
       ],
@@ -110,11 +119,11 @@
       "@goat/client-runtime/state/context-window": [
         "../../apps/web/src/v1/packages/client-runtime/src/state/contextWindow.ts"
       ],
-      "@goat/client-runtime/state/decision-inbox": [
-        "../../apps/web/src/v1/packages/client-runtime/src/state/decisionInbox.ts"
-      ],
       "@goat/client-runtime/state/environment-hue": [
         "../../apps/web/src/v1/packages/client-runtime/src/state/environmentHue.ts"
+      ],
+      "@goat/client-runtime/state/filesystem": [
+        "../../apps/web/src/v1/seam/packages/client-runtime/src/state/filesystem.ts"
       ],
       "@goat/client-runtime/state/fleet": [
         "../../apps/web/src/v1/packages/client-runtime/src/state/fleet.ts"
@@ -218,8 +227,14 @@
       "@goat/client-runtime/storage-migration": [
         "../../apps/web/src/v1/packages/client-runtime/src/storageMigration.ts"
       ],
+      "@goat/client-runtime/thread-pull-request-compatibility": [
+        "../../apps/web/src/v1/packages/client-runtime/src/threadPullRequestCompatibility.ts"
+      ],
       "@goat/client-runtime/thread-pull-requests": [
         "../../apps/web/src/v1/packages/client-runtime/src/threadPullRequests.ts"
+      ],
+      "@goat/client-runtime/thread-reference": [
+        "../../apps/web/src/v1/packages/client-runtime/src/threadReference.ts"
       ],
       "@goat/client-runtime/user-message": [
         "../../apps/web/src/v1/packages/client-runtime/src/userMessage.ts"
@@ -265,9 +280,6 @@
       ],
       "@goat/client-runtime/worktree-setup": [
         "../../apps/web/src/v1/packages/client-runtime/src/worktreeSetup.ts"
-      ],
-      "@goat/client-runtime/zip/bounded-zip": [
-        "../../apps/web/src/v1/seam/packages/client-runtime/src/zip/boundedZip.ts"
       ],
       "@goat/contracts": [
         "../../apps/web/src/v1/packages/contracts/src/index.ts"
@@ -356,6 +368,9 @@
       "@goat/shared/claudeCompaction": [
         "../../apps/web/src/v1/packages/shared/src/claudeCompaction.ts"
       ],
+      "@goat/shared/cloneUrl": [
+        "../../apps/web/src/v1/packages/shared/src/cloneUrl.ts"
+      ],
       "@goat/shared/codexArtifactTemplates": [
         "../../apps/web/src/v1/packages/shared/src/codexArtifactTemplates.ts"
       ],
@@ -421,6 +436,9 @@
       ],
       "@goat/shared/image": [
         "../../apps/web/src/v1/packages/shared/src/image.ts"
+      ],
+      "@goat/shared/inlineSkills": [
+        "../../apps/web/src/v1/packages/shared/src/inlineSkills.ts"
       ],
       "@goat/shared/keybindings": [
         "../../apps/web/src/v1/packages/shared/src/keybindings.ts"
@@ -494,17 +512,14 @@
       "@goat/shared/proposedPlanText": [
         "../../apps/web/src/v1/packages/shared/src/proposedPlanText.ts"
       ],
+      "@goat/shared/qrCode": [
+        "../../apps/web/src/v1/packages/shared/src/qrCode.ts"
+      ],
       "@goat/shared/quotaVerdict": [
         "../../apps/web/src/v1/packages/shared/src/quotaVerdict.ts"
       ],
       "@goat/shared/randomUuid": [
         "v1/packages/shared/src/randomUuid.ts"
-      ],
-      "@goat/shared/relayAuth": [
-        "../../apps/web/src/v1/packages/shared/src/relayAuth.ts"
-      ],
-      "@goat/shared/relayUrl": [
-        "../../apps/web/src/v1/packages/shared/src/relayUrl.ts"
       ],
       "@goat/shared/schemaJson": [
         "../web/src/v1/packages/shared/src/schemaJson.ts"
@@ -539,6 +554,12 @@
       "@goat/shared/textDirection": [
         "../../apps/web/src/v1/packages/shared/src/textDirection.ts"
       ],
+      "@goat/shared/themePalettes": [
+        "../../apps/web/src/v1/packages/shared/src/themePalettes.ts"
+      ],
+      "@goat/shared/thirdPartyLicenses": [
+        "../../apps/web/src/v1/packages/shared/src/thirdPartyLicenses.ts"
+      ],
       "@goat/shared/threadFindText": [
         "../../apps/web/src/v1/packages/shared/src/threadFindText.ts"
       ],
@@ -568,6 +589,9 @@
       ],
       "@goat/shared/usageLimits": [
         "../../apps/web/src/v1/packages/shared/src/usageLimits.ts"
+      ],
+      "@goat/shared/usageLimitsBoard": [
+        "../../apps/web/src/v1/packages/shared/src/usageLimitsBoard.ts"
       ],
       "@goat/shared/usageMerge": [
         "../../apps/web/src/v1/packages/shared/src/usageMerge.ts"

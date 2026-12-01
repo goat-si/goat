@@ -4,12 +4,11 @@
 // inside GOAT 1's SettingsPageContainer / SettingsSection / SettingsGroup visual system,
 // backed by live GOAT 2 client, store, build, and provider health data.
 import { useEffect, useMemo, useState } from "react";
-import { CheckIcon, CopyIcon, InfoIcon } from "../../components/solar";
+import { CheckIcon, CopyIcon } from "../../components/solar";
 import { StatsGrid } from "../../components/settings/DiagnosticsStatsGrid";
 import { formatDuration } from "../../components/settings/diagnosticsDuration";
 import { providerClients } from "../../components/settings/providerDriverMeta";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
-import { Alert, AlertDescription, AlertTitle } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { ScrollArea } from "../../components/ui/scroll-area";
@@ -418,23 +417,6 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
             </ScrollArea>
           )}
         </SettingsSection>
-
-        <section id="developer-host-telemetry" aria-label="Planned host telemetry">
-          <Alert variant="default" controlAlignment="first-line" data-testid="developer-p6h-notice">
-            <InfoIcon className="size-4" />
-            <AlertTitle className="text-xs font-medium text-foreground">
-              Host process telemetry, trace spans, and log streaming
-            </AlertTitle>
-            <AlertDescription className="text-xs leading-relaxed text-muted-foreground">
-              <p>
-                Host process CPU and memory telemetry, live trace spans, and log tail streaming are not
-                exposed by the host yet and will arrive with Rust{" "}
-                <code className="font-mono text-foreground/85">P6-H</code> host diagnostics RPCs. All
-                metrics above reflect live client state on this device.
-              </p>
-            </AlertDescription>
-          </Alert>
-        </section>
       </SettingsPageContainer>
     </FallbackToastProviders>
   );

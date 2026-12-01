@@ -66,4 +66,9 @@ describe("planned/registry.ts consistency", () => {
     );
     expect(screen).not.toMatch(/Slice 2/i);
   });
+
+  it("omits the empty Machines placeholder section from the bot Overview panel", () => {
+    const app = readFileSync(join(SRC_ROOT, "App.tsx"), "utf8");
+    expect(app).not.toContain('<P.PanelSection label="Machines"');
+  });
 });

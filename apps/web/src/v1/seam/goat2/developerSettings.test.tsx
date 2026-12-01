@@ -334,7 +334,7 @@ describe("Settings › Developer", () => {
     expect(json).not.toContain("sk-proj-secret-driver-key");
   });
 
-  it("renders live connection, store, build, provider health, and honest P6-H notice", () => {
+  it("renders live connection, store, build, and provider health without a planned host telemetry placeholder", () => {
     const container = renderDeveloperScreen(makeSampleData());
 
     expect(container.querySelector('[data-testid="developer-connection-badge"]')?.textContent).toBe("Connected");
@@ -362,11 +362,9 @@ describe("Settings › Developer", () => {
     expect(table?.querySelector('[data-provider-driver="codex"]')?.textContent).toContain("Codex");
     expect(table?.querySelector('[data-provider-driver="claudeAgent"]')?.textContent).toContain("Claude");
 
-    const notice = container.querySelector('[data-testid="developer-p6h-notice"]');
-    expect(notice?.textContent).toContain("P6-H");
-    expect(notice?.textContent).toContain("CPU and memory telemetry");
-    expect(notice?.textContent).toContain("trace spans");
-    expect(notice?.textContent).toContain("log tail streaming");
+    expect(container.querySelector("#developer-host-telemetry")).toBeNull();
+    expect(container.querySelector('[data-testid="developer-p6h-notice"]')).toBeNull();
+    expect(container.textContent).not.toContain("Planned host telemetry");
   });
 
   it("copies a strictly redacted diagnostic JSON snapshot on click", async () => {
