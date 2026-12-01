@@ -204,7 +204,12 @@ function quoteBrowserArgument(value: string): string {
 }
 
 function antigravityEnvironment(
-  profile: AntigravityProfile,
+  profile: Pick<
+    AntigravityProfile,
+    "platform" | "geminiHome" | "tempDirectory" | "caBundlePath"
+  > & {
+    readonly browserCommand?: string;
+  },
   baseEnv: NodeJS.ProcessEnv,
   auth: AntigravityAuthConfig,
   runtimeTempDirectory?: string,
@@ -238,13 +243,33 @@ function antigravityEnvironment(
     AGY_ACP_FORCE_FILE_STORAGE: "1",
     // agy's troubleshooting docs specify "true"; the interactive CLI keeps self-updating with "1".
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-    BROWSER: profile.browserCommand,
+    ...(profile.browserCommand === undefined ? {} : { BROWSER: profile.browserCommand }),
     PYTHONUNBUFFERED: "1",
     ELECTRON_RUN_AS_NODE: "1",
     ...(profile.platform === "win32"
       ? { TEMP: tempDirectory, TMP: tempDirectory }
       : { TMPDIR: tempDirectory }),
   };
+}
+
+export function buildAntigravityUsageProbeEnvironment(input: {
+  readonly platform: NodeJS.Platform;
+  readonly geminiHome: string;
+  readonly tempDirectory: string;
+  readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly auth: AntigravityAuthConfig;
+}): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv = antigravityEnvironment(
+    {
+      platform: input.platform,
+      geminiHome: input.geminiHome,
+      tempDirectory: input.tempDirectory,
+    },
+    input.baseEnv ?? process.env,
+    input.auth,
+  );
+  const { DISPLAY: _display, WAYLAND_DISPLAY: _wayland, ...env } = base;
+  return env;
 }
 
 /**
