@@ -2,7 +2,7 @@
 // to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
-import type { ComponentType, HTMLAttributes, ReactNode, SVGProps } from "react";
+import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode, SVGProps } from "react";
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 export declare function useComposerAttachmentUploads(input: { threadId: string | null }): ComposerUploads;
@@ -430,6 +430,91 @@ export declare function initializeAppearance(): void;
  * Mounted once at the app root; every V1Boundary also carries it. */
 export declare const V1I18n: ComponentType<{ readonly children: ReactNode }>;
 
+/** Subset of live client-local settings read/written by Settings > General modular sections. */
+export interface GeneralClientSettings {
+  readonly mathRenderingEnabled: boolean;
+  readonly screenReaderAnnouncements: "status" | "messages" | "everything";
+  readonly panelAnimationDurationMs: number;
+  readonly diffLayout: "stacked" | "split";
+  readonly diffFilesCollapsed: boolean;
+  readonly diffIgnoreWhitespace: boolean;
+  readonly sidebarProjectGroupingMode: "repository" | "repository_path" | "separate";
+  readonly sidebarProjectSortOrder: "updated_at" | "created_at" | "manual";
+  readonly sidebarThreadSortOrder: "updated_at" | "created_at";
+  readonly browserLinkTarget: "system" | "app";
+  readonly browserSearchEngine: "duckduckgo" | "google" | "bing" | "brave" | "kagi" | "ecosia" | "custom";
+  readonly browserCustomSearchUrl: string;
+  readonly browserDefaultZoomFactor: number;
+  readonly browserDefaultAppearance: "system" | "light" | "dark";
+  readonly browserRecordingFrameRate: 30 | 60;
+  readonly browserRecordingShowKeyPresses: boolean;
+  readonly browserRecordingShowMousePresses: boolean;
+}
+
+export declare const DEFAULT_GENERAL_CLIENT_SETTINGS: GeneralClientSettings;
+export declare function useGeneralClientSettings(): GeneralClientSettings;
+export declare function updateGeneralClientSettings(patch: Partial<GeneralClientSettings>): Promise<boolean>;
+export declare function useV1DiffHideTestFiles(): readonly [boolean, (next: boolean) => void];
+export declare function isValidBrowserSearchUrlTemplate(template: string): boolean;
+export declare function scrollToSettingsTarget(targetId: string, options?: { readonly highlight?: boolean }): boolean;
+
+/** Lifted v1 settings layout & form primitives for GOAT 2 settings sections inside V1Boundary. */
+export declare const V1SettingsSection: ComponentType<{
+  readonly id?: string;
+  readonly title: string;
+  readonly className?: string;
+  readonly children: ReactNode;
+}>;
+export declare const V1SettingsRow: ComponentType<{
+  readonly id?: string;
+  readonly title: ReactNode;
+  readonly description?: ReactNode;
+  readonly status?: ReactNode;
+  readonly resetAction?: ReactNode;
+  readonly control?: ReactNode;
+  readonly className?: string;
+  readonly children?: ReactNode;
+}>;
+export declare const V1SettingResetButton: ComponentType<{
+  readonly label: string;
+  readonly tooltip?: string;
+  readonly disabled?: boolean;
+  readonly onClick: () => void;
+}>;
+export declare const V1SettingsSwitch: ComponentType<{
+  readonly checked: boolean;
+  readonly disabled?: boolean;
+  readonly ariaLabel: string;
+  readonly onCheckedChange: (checked: boolean) => void;
+}>;
+export declare const V1SettingsSelect: ComponentType<{
+  readonly value: string;
+  readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
+  readonly ariaLabel: string;
+  readonly disabled?: boolean;
+  readonly className?: string;
+  readonly onValueChange: (value: string) => void;
+}>;
+export declare const V1SettingsInput: ComponentType<{
+  readonly value: string;
+  readonly placeholder?: string;
+  readonly ariaLabel: string;
+  readonly disabled?: boolean;
+  readonly className?: string;
+  readonly onChange: (value: string) => void;
+  readonly onBlur?: (value: string) => void;
+  readonly onKeyDown?: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
+}>;
+export declare const V1SettingsButton: ComponentType<{
+  readonly variant?: "outline" | "ghost-muted";
+  readonly size?: "sm" | "compact";
+  readonly disabled?: boolean;
+  readonly ariaLabel?: string;
+  readonly className?: string;
+  readonly onClick: () => void;
+  readonly children: ReactNode;
+}>;
+
 /** Settings > General: host general settings, client display/composer/snooze preferences, and unified ModelChip text-generation picker. */
 export declare const GeneralSettingsScreen: ComponentType<{
   readonly renderModelPicker?: (props: {
@@ -445,6 +530,10 @@ export declare const GeneralSettingsScreen: ComponentType<{
       readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
     }) => void;
   }) => ReactNode;
+  readonly topSlot?: ReactNode;
+  readonly afterGeneralSlot?: ReactNode;
+  readonly confirmationsExtraRows?: ReactNode;
+  readonly afterConfirmationsSlot?: ReactNode;
 }>;
 
 /** Settings > Skills & MCP (W4-3): AgentToolsSettings, external McpServersSettings, and GlobalSkillsSettings. */

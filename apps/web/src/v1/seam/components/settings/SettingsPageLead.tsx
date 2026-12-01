@@ -5,6 +5,7 @@
 import { useLocation } from "@tanstack/react-router";
 
 const LEADS: Readonly<Record<string, { readonly title: string; readonly text: string }>> = {
+  "/settings/general": { title: "General", text: "Display, reading, diff, sidebar, links, composer, snooze, worktree, and confirmation defaults." },
   "/settings/appearance": { title: "Appearance", text: "Theme, contrast, reading width, typography, and motion for this device." },
   "/settings/developer": { title: "Developer", text: "Live connection state, build metadata, store counts, provider health, and redacted diagnostic snapshots." },
   "/settings/keybindings": { title: "Shortcuts", text: "Keyboard shortcuts for this app." },

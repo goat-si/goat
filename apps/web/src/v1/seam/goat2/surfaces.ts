@@ -42,6 +42,21 @@ import {
   openCommandPalette as openCommandPaletteBus,
 } from "../../commandPaletteBus";
 import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
+import {
+  DEFAULT_GENERAL_CLIENT_SETTINGS as GENERAL_CLIENT_DEFAULTS,
+  isValidBrowserSearchUrlTemplate as isValidBrowserSearchUrlTemplateFn,
+  scrollToSettingsTarget as scrollToSettingsTargetFn,
+  updateGeneralClientSettings as updateGeneralClientSettingsFn,
+  useGeneralClientSettings as useGeneralClientSettingsFn,
+  useV1DiffHideTestFiles as useV1DiffHideTestFilesFn,
+  V1SettingResetButton as SettingsResetButtonComp,
+  V1SettingsButton as SettingsButtonComp,
+  V1SettingsInput as SettingsInputComp,
+  V1SettingsRow as SettingsRowComp,
+  V1SettingsSection as SettingsSectionComp,
+  V1SettingsSelect as SettingsSelectComp,
+  V1SettingsSwitch as SettingsSwitchComp,
+} from "./generalSettingsBridge.tsx";
 import { SkillsMcpSettingsScreen as SkillsMcpScreen } from "./SkillsMcpSettingsScreen";
 import { StorageSettingsScreen as StorageScreen } from "./StorageSettingsScreen";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
@@ -228,6 +243,19 @@ export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) 
   });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
+export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = GENERAL_CLIENT_DEFAULTS;
+export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = useGeneralClientSettingsFn;
+export const updateGeneralClientSettings: typeof Api.updateGeneralClientSettings = updateGeneralClientSettingsFn;
+export const useV1DiffHideTestFiles: typeof Api.useV1DiffHideTestFiles = useV1DiffHideTestFilesFn;
+export const isValidBrowserSearchUrlTemplate: typeof Api.isValidBrowserSearchUrlTemplate = isValidBrowserSearchUrlTemplateFn;
+export const scrollToSettingsTarget: typeof Api.scrollToSettingsTarget = scrollToSettingsTargetFn;
+export const V1SettingsSection: typeof Api.V1SettingsSection = SettingsSectionComp;
+export const V1SettingsRow: typeof Api.V1SettingsRow = SettingsRowComp;
+export const V1SettingResetButton: typeof Api.V1SettingResetButton = SettingsResetButtonComp;
+export const V1SettingsSwitch: typeof Api.V1SettingsSwitch = SettingsSwitchComp;
+export const V1SettingsSelect: typeof Api.V1SettingsSelect = SettingsSelectComp;
+export const V1SettingsInput: typeof Api.V1SettingsInput = SettingsInputComp;
+export const V1SettingsButton: typeof Api.V1SettingsButton = SettingsButtonComp;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
 export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen;

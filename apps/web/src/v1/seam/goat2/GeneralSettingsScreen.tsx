@@ -141,19 +141,32 @@ export interface GeneralSettingsModelPickerSlotProps {
 
 export interface GeneralSettingsScreenProps {
   readonly renderModelPicker?: (props: GeneralSettingsModelPickerSlotProps) => ReactNode;
+  readonly topSlot?: ReactNode;
+  readonly afterGeneralSlot?: ReactNode;
+  readonly confirmationsExtraRows?: ReactNode;
+  readonly afterConfirmationsSlot?: ReactNode;
 }
 
-export function GeneralSettingsScreen({ renderModelPicker }: GeneralSettingsScreenProps = {}) {
+export function GeneralSettingsScreen({
+  renderModelPicker,
+  topSlot,
+  afterGeneralSlot,
+  confirmationsExtraRows,
+  afterConfirmationsSlot,
+}: GeneralSettingsScreenProps = {}) {
   const host = useHostGeneralSettings();
   return (
     <FallbackToastProviders>
       <SettingsPageContainer>
+        {topSlot}
         <GeneralDisplaySection host={host} />
+        {afterGeneralSlot}
         <ComposerSettingsSection />
         <SnoozeSettingsSections />
         <ProjectsAndWorktreesSection host={host} />
         <TextGenerationSection host={host} renderModelPicker={renderModelPicker} />
-        <ConfirmationsSection />
+        <ConfirmationsSection extraRows={confirmationsExtraRows} />
+        {afterConfirmationsSlot}
       </SettingsPageContainer>
     </FallbackToastProviders>
   );
@@ -1178,7 +1191,7 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
 }
 
 /** Adapted from GOAT v1 SettingsPanels.tsx Confirmations section @916b5ccc1b2 (client settings). */
-function ConfirmationsSection() {
+function ConfirmationsSection({ extraRows }: { readonly extraRows?: ReactNode }) {
   const settings = useClientSettings();
   return (
     <SettingsSection id="confirmations" title="Confirmations">
@@ -1265,6 +1278,8 @@ function ConfirmationsSection() {
           />
         }
       />
+
+      {extraRows}
 
       <SettingsRow
         id="quit-confirmation"
