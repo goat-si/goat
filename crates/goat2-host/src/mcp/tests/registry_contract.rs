@@ -607,3 +607,69 @@ fn loader_rejects_cross_namespace_collisions_in_both_orders() {
         assert!(catalog::load(&[second(), first()]).is_err());
     }
 }
+
+#[test]
+fn generated_call_description_uses_registered_v1_common_paths_within_budget() {
+    let v1 = [
+        "thread.read",
+        "thread.send",
+        "thread.status",
+        "thread.list",
+        "thread.search",
+        "thread.wait",
+        "thread.unwatch",
+        "thread.launch",
+        "thread.interrupt",
+        "thread.report_result",
+        "task.create",
+        "task.read",
+        "task.cancel",
+        "origin.report",
+        "pull_request.link",
+        "pull_request.watch",
+        "pull_request.unwatch",
+        "pull_request.list",
+        "review_findings.record",
+        "host.status",
+        "provider.list",
+        "ssh.thread_launch",
+        "schedule.create",
+        "computer_use.request",
+        "decision.request",
+        "handoff.create",
+    ];
+    let expected: Vec<_> = v1
+        .iter()
+        .filter_map(|p| registry().iter().find(|e| e["path"] == *p))
+        .map(signature)
+        .collect();
+    let tool = listed_tools(registry())
+        .into_iter()
+        .find(|t| t.name == "goat_call")
+        .unwrap();
+    let description = tool.description.as_deref().unwrap();
+    let added = description.split_once("\nCommon paths: ").unwrap().1;
+    assert_eq!(added, expected.join(" "));
+    assert!(format!("\nCommon paths: {added}").encode_utf16().count() <= 1500);
+}
+
+#[test]
+fn loader_rejects_generated_and_alias_collisions() {
+    use catalog::Source;
+    for second in [
+        r#"[{"path":"other","name":"goat_x_y"}]"#,
+        r#"[{"path":"other","name":"other-name","aliases":["goat_x_y"]}]"#,
+        r#"[{"path":"other","name":"other-name","aliases":["legacy"]}]"#,
+    ] {
+        let a = || Source {
+            name: "a",
+            json: r#"[{"path":"x.y","name":"n","aliases":["legacy"]}]"#,
+        };
+        let b = || Source {
+            name: "b",
+            json: second,
+        };
+        assert!(catalog::load(&[a(), b()]).is_err());
+        assert!(catalog::load(&[b(), a()]).is_err());
+    }
+}

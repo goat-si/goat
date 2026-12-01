@@ -1,6 +1,6 @@
 //! The ordered embedded sources of the agent surface.
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Source {
     pub name: &'static str,
@@ -38,7 +38,7 @@ pub(super) fn load(sources: &[Source]) -> Result<Vec<Value>, serde_json::Error> 
             format!("duplicate registry {what}: {value}"),
         ))
     }
-    let (mut names, mut lookup) = (HashSet::new(), HashSet::new());
+    let (mut names, mut lookup) = (HashSet::new(), HashMap::new());
     let mut entries = Vec::new();
     for source in sources {
         if !names.insert(source.name) {
@@ -46,11 +46,22 @@ pub(super) fn load(sources: &[Source]) -> Result<Vec<Value>, serde_json::Error> 
         }
         let group: Vec<Value> = serde_json::from_str(source.json)?;
         for entry in group {
-            for field in ["path", "name"] {
-                if let Some(value) = entry.get(field).and_then(Value::as_str)
-                    && !lookup.insert(value.to_owned())
+            let mut keys = Vec::new();
+            if let Some(path) = entry.get("path").and_then(Value::as_str) {
+                keys.push(path.to_owned());
+                keys.push(format!("goat_{}", path.replace('.', "_")));
+            }
+            if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                keys.push(name.to_owned());
+            }
+            if let Some(aliases) = entry.get("aliases").and_then(Value::as_array) {
+                keys.extend(aliases.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+            for key in keys {
+                if let Some(previous) = lookup.insert(key.clone(), entries.len())
+                    && previous != entries.len()
                 {
-                    return Err(duplicate("lookup", value));
+                    return Err(duplicate("lookup", &key));
                 }
             }
             entries.push(entry);

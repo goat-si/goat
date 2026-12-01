@@ -1443,9 +1443,37 @@ fn listed_tools(entries: &[Value]) -> Vec<Tool> {
         .collect()
 }
 fn core_signatures(entries: &[Value]) -> Vec<String> {
-    entries
+    const PATHS: &[&str] = &[
+        "thread.read",
+        "thread.send",
+        "thread.status",
+        "thread.list",
+        "thread.search",
+        "thread.wait",
+        "thread.unwatch",
+        "thread.launch",
+        "thread.interrupt",
+        "thread.report_result",
+        "task.create",
+        "task.read",
+        "task.cancel",
+        "origin.report",
+        "pull_request.link",
+        "pull_request.watch",
+        "pull_request.unwatch",
+        "pull_request.list",
+        "review_findings.record",
+        "host.status",
+        "provider.list",
+        "ssh.thread_launch",
+        "schedule.create",
+        "computer_use.request",
+        "decision.request",
+        "handoff.create",
+    ];
+    PATHS
         .iter()
-        .filter(|e| e.get("listing").is_none())
+        .filter_map(|path| entries.iter().find(|e| e["path"] == *path))
         .map(signature)
         .collect()
 }
