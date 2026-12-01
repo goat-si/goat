@@ -11,15 +11,16 @@
 #   --with-tests  also run the full test gate before building: pnpm -r typecheck, cargo test --workspace --locked
 #                 and the macOS real-FSEvents test (opt-in since owner 2026-12-01, 3-tier smart verification)
 #   --skip-tests  the default; accepted so callers can say it explicitly
-#   --build-sha <sha> --out-tag <tag>  internal, the remote half: build <sha> in ~/Developer/goat2_devbuild
-#                 and hand the app over in ~/Developer/goat2_devbuild_out/<tag>/
+#   --build-sha <sha> --out-tag <tag>  internal, the remote half: build <sha> in ~/.cache/goat2/devbuild
+#                 and hand the app over in ~/.cache/goat2/devbuild_out/<tag>/
 #
 # Installing (owner 2026-11-28, docs/lanes/PART1.md):
 # - reads the pushed goat2 head with git ls-remote (owner 2026-11-29: only gated merges are pushed, so
 #   no merge lock; waiting for it starved the build while lanes merged back to back);
-# - builds that SHA in a detached worktree ~/Developer/goat2_devbuild (cleaned, node_modules and target
+# - builds that SHA in a detached worktree ~/.cache/goat2/devbuild (cleaned, node_modules and target
 #   kept), never in ~/Developer/goat2, at nice 10, on GOAT2_DEVBUILD_HOST (default mac-studio, so this Mac
-#   keeps its CPU; GOAT2_DEVBUILD_HOST=local builds here);
+#   keeps its CPU; GOAT2_DEVBUILD_HOST=local builds here). ~/Developer holds only goat2 and goat2-design
+#   (owner 2026-12-01); a build worktree left at the old ~/Developer/goat2_devbuild is moved over once;
 # - a remote build is copied back with rsync, quarantine is stripped (xattr -cr), the signature and the
 #   stamp (that SHA, clean) are verified, then it is installed;
 # - a fast build by default (owner 2026-12-01, docs/lanes/PART1.md "3-tier smart verification"): disk-preflight,
@@ -68,12 +69,13 @@ GOAT2_DEV_INSPECT="${GOAT2_DEV_INSPECT:-}"
 BUILD_LOCK="/tmp/goat2-devbuild.lock"
 # Fixed: install and remote builds always use this folder (review devbuild4-1). There is no override;
 # GOAT2_DEVBUILD_CHECK_ONLY=<path> only runs the folder check on <path> and exits (refusal tests).
-DEVBUILD="$HOME/Developer/goat2_devbuild"
+DEVBUILD="$HOME/.cache/goat2/devbuild"
+LEGACY_DEVBUILD="$HOME/Developer/goat2_devbuild"   # before 2026-12-01; see migrate_legacy_devbuild
 DEVBUILD_MARKER="goat2-devbuild-worktree"   # file in the build worktree's own git dir
 # The merge checkout on every machine (docs/lanes/PART1.md); the build worktree hangs off it.
 SOURCE_REPO="$HOME/Developer/goat2"
 BUILD_HOST="${GOAT2_DEVBUILD_HOST:-mac-studio}"
-OUT_ROOT="Developer/goat2_devbuild_out"   # per-build hand-over folders, relative to the build host's home
+OUT_ROOT=".cache/goat2/devbuild_out"   # per-build hand-over folders, relative to the build host's home
 OUT_TAG="$OUT_TAG_ARG"
 # docs/lanes/PART1.md (goat2 1f8912e): a lock is a directory with an owner file; only its owner
 # releases it, and a failed mkdir means someone else holds it.
@@ -167,19 +169,40 @@ check_devbuild_path() {
     # Identity (review devbuild3-1): only a worktree this script made carries the marker in its own git
     # dir. Any other registered worktree (another lane's, whatever its path) is refused before
     # checkout --force / clean -fdx can touch it. A build worktree made before markers existed is adopted
-    # only at the default path and only with a detached HEAD; lane worktrees are on goat2_<lane> branches.
+    # only by migrate_legacy_devbuild, from the old default path and only with a detached HEAD.
     local marker
     marker="$(git -C "$DEVBUILD" rev-parse --absolute-git-dir)/$DEVBUILD_MARKER"
     if [[ ! -f "$marker" ]]; then
-      if [[ "$real" == "$(ondisk_path "$HOME/Developer/goat2_devbuild")" ]] &&
-        ! git -C "$DEVBUILD" symbolic-ref -q HEAD >/dev/null; then
-        echo "goat2 Dev build worktree (scripts/build-dev-app.sh)" > "$marker"
-        echo "==> adopted $DEVBUILD as the build worktree"
-      else
-        echo "$DEVBUILD is a worktree this script did not create (no $DEVBUILD_MARKER marker): not building" >&2
-        exit 1
-      fi
+      echo "$DEVBUILD is a worktree this script did not create (no $DEVBUILD_MARKER marker): not building" >&2
+      exit 1
     fi
+  fi
+}
+
+# Owner 2026-12-01: the build worktree moved from ~/Developer/goat2_devbuild to ~/.cache/goat2/devbuild.
+# When the new folder does not exist yet, a build worktree at the old path is moved over once so its warm
+# target/ and node_modules come along: only a registered worktree root of $1 that carries the marker or,
+# made before markers existed, has a detached HEAD (lane worktrees are on goat2_<lane> branches). Anything
+# else at the old path is left alone, and a failed move only warns: the build then starts a fresh worktree.
+migrate_legacy_devbuild() {
+  local repo="$1" legacy path found="" gitdir
+  [[ ! -e "$DEVBUILD" && -d "$LEGACY_DEVBUILD" ]] || return 0
+  legacy="$(realpath "$LEGACY_DEVBUILD")"
+  while IFS= read -r path; do
+    [[ -n "$path" && -d "$path" && "$(realpath "$path")" == "$legacy" ]] && found="$path"
+  done < <(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p')
+  [[ -n "$found" && "$(realpath "$(git -C "$LEGACY_DEVBUILD" rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null)" == "$legacy" ]] \
+    || return 0
+  gitdir="$(git -C "$LEGACY_DEVBUILD" rev-parse --absolute-git-dir)"
+  if [[ ! -f "$gitdir/$DEVBUILD_MARKER" ]] && git -C "$LEGACY_DEVBUILD" symbolic-ref -q HEAD >/dev/null; then
+    return 0
+  fi
+  echo "==> moving the build worktree $LEGACY_DEVBUILD to $DEVBUILD"
+  if git -C "$repo" worktree move "$found" "$DEVBUILD"; then
+    gitdir="$(git -C "$DEVBUILD" rev-parse --absolute-git-dir)"
+    [[ -f "$gitdir/$DEVBUILD_MARKER" ]] || echo "goat2 Dev build worktree (scripts/build-dev-app.sh)" > "$gitdir/$DEVBUILD_MARKER"
+  else
+    echo "warning: could not move $LEGACY_DEVBUILD; building in a fresh $DEVBUILD (remove the old one with git worktree remove)" >&2
   fi
 }
 
@@ -190,6 +213,8 @@ prepare_devbuild() {
   local repo="$1" sha="$2"
   git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null || git -C "$repo" fetch -q origin "$sha"
   git -C "$repo" cat-file -e "$sha^{commit}"
+  mkdir -p "$(dirname "$DEVBUILD")"
+  migrate_legacy_devbuild "$repo"
   check_devbuild_path "$repo"
   if [[ -e "$DEVBUILD" ]]; then
     git -C "$DEVBUILD" checkout -q --detach --force "$sha"
@@ -272,11 +297,11 @@ install_app() {
 # still starts warm, and kache restores cleared units from its cache. Best effort: the app is already
 # installed, so a failed prune only warns. It never runs while another Dev build holds the build lock.
 PRUNE_BODY="$(cat <<'PRUNE_EOF'
-cd "$HOME/Developer/goat2_devbuild" 2>/dev/null || exit 0
+cd "$HOME/.cache/goat2/devbuild" 2>/dev/null || exit 0
 before="$(du -sk target 2>/dev/null | cut -f1)"
 cargo clean -q --profile dev || exit 1
 after="$(du -sk target 2>/dev/null | cut -f1)"
-echo "pruned goat2_devbuild/target on $(hostname -s): $(( ${before:-0} / 1048576 )) GB -> $(( ${after:-0} / 1048576 )) GB (target/debug cleared, release kept)"
+echo "pruned ~/.cache/goat2/devbuild/target on $(hostname -s): $(( ${before:-0} / 1048576 )) GB -> $(( ${after:-0} / 1048576 )) GB (target/debug cleared, release kept)"
 PRUNE_EOF
 )"
 prune_devbuild_local() {
@@ -295,7 +320,7 @@ trap 'rm -rf "$LOCK"' EXIT
 LOCK_EOF
     printf '%s\n' "$PRUNE_BODY"
   } | ssh -o BatchMode=yes "$BUILD_HOST" "zsh -l -c 'bash -s'" \
-    || echo "warning: could not prune goat2_devbuild/target on $BUILD_HOST (the install itself succeeded)" >&2
+    || echo "warning: could not prune ~/.cache/goat2/devbuild/target on $BUILD_HOST (the install itself succeeded)" >&2
 }
 
 if [[ -n "${GOAT2_DEVBUILD_CHECK_ONLY:-}" ]]; then
@@ -323,10 +348,10 @@ if [[ $INSTALL == 1 ]]; then
 
   if [[ "$BUILD_HOST" != "local" ]]; then
     OUT_TAG="$COMMIT-$(hostname -s)-$$-$(date +%s)"
-    REMOTE_SCRIPT="Developer/.goat2-build-dev-app.$OUT_TAG.sh"
+    REMOTE_SCRIPT=".cache/goat2/.goat2-build-dev-app.$OUT_TAG.sh"
     echo "==> building goat2 $COMMIT on $BUILD_HOST"
     REMOTE_LEFTOVERS=1
-    ssh -o BatchMode=yes "$BUILD_HOST" "cat > $REMOTE_SCRIPT" < "${BASH_SOURCE[0]}"
+    ssh -o BatchMode=yes "$BUILD_HOST" "mkdir -p .cache/goat2 && cat > $REMOTE_SCRIPT" < "${BASH_SOURCE[0]}"
     TEST_FLAG="--skip-tests"
     [[ $RUN_TESTS == 1 ]] && TEST_FLAG="--with-tests"
     # Login shell for the build host's PATH (node, pnpm, cargo, kache); stdin closed so no build step

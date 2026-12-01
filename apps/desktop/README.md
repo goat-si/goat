@@ -51,7 +51,7 @@ import electron.
 ## Commands
 
 ```sh
-scripts/build-dev-app.sh            # build origin/goat2 on mac-studio (detached ~/Developer/goat2_devbuild),
+scripts/build-dev-app.sh            # build origin/goat2 on mac-studio (detached ~/.cache/goat2/devbuild),
                                     # copy back, verify signature + stamp, install, relaunch if it was open
 GOAT2_DEVBUILD_HOST=local scripts/build-dev-app.sh   # same, built on this Mac at nice 10
 scripts/build-dev-app.sh --no-install                # build this checkout only (lane testing)

@@ -76,7 +76,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - Toolchain 1.95 (`rust-toolchain.toml`). `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` (tests are linted too), `cargo test -p <crate>`.
 - **Disk (owner rule 2026-11-29): follow `AGENTS.md` "Worktrees, disk and caches"** at the repo root. Short form:
   no `.dSYM` (dev/test `debug = false`: kache bundles any debug info into .dSYM; one-off `CARGO_PROFILE_DEV_DEBUG=line-tables-only` then `cargo clean -p <crate>`); builds only in the fixed folders (merge `~/Developer/goat2`, your lane worktree,
-  one reused review worktree `~/Developer/goat2_review` per machine, `~/Developer/goat2_devbuild`, scratch under
+  one reused review worktree `~/Developer/goat2_review` per machine, `~/.cache/goat2/devbuild`, scratch under
   `~/.cache/goat2/scratch/<lane>/`), never a `/tmp` clone or a fresh `CARGO_TARGET_DIR`; run
   `scripts/disk-preflight.sh` before heavy commands (refuses below 40 GB free: stop and ask the owner); when the
   lane ends, `scripts/sweep-lane.sh ~/Developer/goat2_<lane> --yes` removes its worktree and target.
