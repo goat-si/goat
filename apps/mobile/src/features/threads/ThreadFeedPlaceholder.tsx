@@ -1,18 +1,23 @@
 import { View } from "react-native";
 import Animated, { type SharedValue, useAnimatedStyle } from "react-native-reanimated";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 
 /**
  * Fills the area between the header and the composer, following the composer's keyboard lift,
  * and clips text taller than that area rather than drawing it under the composer or header.
  */
 export function ThreadFeedPlaceholder(props: {
+  readonly actionLabel?: string;
   readonly bottomInset: number;
   readonly detail: string;
   readonly contentSideInsets?: { readonly left: number; readonly right: number };
   readonly horizontalPadding: number;
   readonly keyboardLift?: SharedValue<number>;
+  readonly loading?: boolean;
+  readonly onAction?: () => void;
   readonly title: string;
   readonly topInset: number;
 }) {
@@ -36,10 +41,24 @@ export function ThreadFeedPlaceholder(props: {
     >
       <View className="flex-1 items-center justify-center overflow-hidden">
         <View className="max-w-[320px] items-center gap-2">
+          {props.loading ? (
+            <View className="mb-1">
+              <AppActivityIndicator
+                size="small"
+                accessibilityRole="progressbar"
+                accessibilityLabel={props.title}
+              />
+            </View>
+          ) : null}
           <Text className="text-center font-goat-bold text-lg text-foreground">{props.title}</Text>
           <Text className="text-center text-sm leading-normal text-foreground-secondary">
             {props.detail}
           </Text>
+          {props.actionLabel && props.onAction ? (
+            <View className="mt-3">
+              <Button label={props.actionLabel} onPress={props.onAction} tone="secondary" />
+            </View>
+          ) : null}
         </View>
       </View>
     </Animated.View>

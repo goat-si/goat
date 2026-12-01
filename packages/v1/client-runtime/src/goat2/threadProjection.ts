@@ -27,6 +27,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { FrameOf, HostFrame } from "./frames.ts";
 
+export const MAX_IN_MEMORY_THREAD_LINES = 600;
+export const DEFAULT_THREAD_PAGE_LIMIT = 100;
+export const GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD = "goat2.loadEarlierThreadHistory";
+
 export interface StreamBuffer { readonly base: number; readonly text: string }
 export type Goat2ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
 export interface Goat2ToolOutput {
@@ -36,12 +40,26 @@ export interface Goat2ToolOutput {
   readonly rev?: number;
   readonly finishedRunId?: string;
 }
+export interface Goat2RetainedMeta {
+  title: string; projectId: string | null; cwd: string; providerInstanceId: string; runtimeMode: string;
+  modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: unknown };
+  branch: string | null; worktreePath: string | null; parentThreadId: string | null;
+  relationshipToParent: "fork" | "subagent" | null; sideChatOf: string | null;
+  forkedFrom: { readonly type: "run"; readonly threadId: string; readonly runId: string } | null;
+  latestAnswerExcerpt: string; pinOrderKey: string | null; settledOverride: "settled" | "active" | null;
+  createdAt: DateTime.Utc | null; updatedAt: DateTime.Utc | null; archivedAt: DateTime.Utc | null;
+  settledAt: DateTime.Utc | null; unsettledAt: DateTime.Utc | null; snoozedUntil: DateTime.Utc | null;
+  snoozedAt: DateTime.Utc | null; lastSnoozeWakeAt: DateTime.Utc | null; pinnedAt: DateTime.Utc | null;
+  autoSettleDisabledAt: DateTime.Utc | null;
+}
 export interface Goat2ThreadState {
   readonly threadId: string;
   readonly caughtUp: boolean;
   readonly cursor: ThreadCursor | null;
   readonly lines: ReadonlyArray<LogLine>;
+  readonly oldestSeq: number | null;
   readonly hasOlder: boolean;
+  readonly retainedMeta?: Goat2RetainedMeta | undefined;
   readonly checkpointCard: ThreadCard | null;
   readonly checkpointFold: Fold | null;
   readonly streaming: Readonly<Record<string, string>>;
@@ -413,8 +431,116 @@ const finishOutputs = (outputs: Readonly<Record<string, Goat2ToolOutput>>, runId
   return next;
 };
 
+const defaultMeta = (): Goat2RetainedMeta => ({
+  title: "Untitled", projectId: null, cwd: "", providerInstanceId: "codex", runtimeMode: "full-access",
+  modelSelection: { instanceId: "codex", model: "unknown" },
+  branch: null, worktreePath: null, parentThreadId: null, relationshipToParent: null, sideChatOf: null,
+  forkedFrom: null, latestAnswerExcerpt: "", pinOrderKey: null, settledOverride: null,
+  createdAt: null, updatedAt: null, archivedAt: null, settledAt: null, unsettledAt: null,
+  snoozedUntil: null, snoozedAt: null, lastSnoozeWakeAt: null, pinnedAt: null, autoSettleDisabledAt: null,
+});
+
+const applyLineageMeta = (
+  meta: Goat2RetainedMeta,
+  threadId: string,
+  parent: { readonly threadId: string } | null | undefined,
+  forked: { readonly threadId: string; readonly runId?: string | null } | null | undefined,
+) => {
+  if (parent) { meta.parentThreadId = optNull(parent.threadId); meta.relationshipToParent = meta.parentThreadId !== null ? "subagent" : null; }
+  else if (forked) { meta.parentThreadId = optNull(forked.threadId); meta.relationshipToParent = meta.parentThreadId !== null ? "fork" : null; }
+  meta.forkedFrom = forked?.runId ? { type: "run", threadId: nonBlank(forked.threadId, threadId), runId: nonBlank(forked.runId, "run") } : null;
+};
+
+const applyCardMeta = (meta: Goat2RetainedMeta, c: ThreadCard, threadId: string) => {
+  meta.title = nonBlank(c.title, meta.title); meta.projectId = c.projectId; meta.cwd = c.engine.cwd;
+  meta.providerInstanceId = slug(c.engine.providerInstanceId, meta.providerInstanceId);
+  meta.modelSelection = sanitizeModel(c.engine.modelSelection, meta.providerInstanceId);
+  if (RUNTIME_MODES.has(c.engine.runtimeMode)) meta.runtimeMode = c.engine.runtimeMode;
+  meta.branch = optNull(c.workspace?.branch); meta.worktreePath = optNull(c.workspace?.worktreePath);
+  applyLineageMeta(meta, threadId, c.parent, c.forkedFrom); meta.sideChatOf = optNull(c.sideChatOf);
+  meta.latestAnswerExcerpt = c.latestAnswerExcerpt.slice(0, 160);
+  if (meta.createdAt === null) meta.createdAt = parseDate(c.createdAt);
+  meta.updatedAt = parseDate(c.updatedAt) ?? meta.updatedAt;
+  meta.archivedAt = parseDate(c.archivedAt);
+  meta.settledOverride = c.settledOverride === "settled" ? "settled" : c.settledOverride === "active" ? "active" : null;
+  meta.settledAt = parseDate(c.settledAt); meta.unsettledAt = parseDate(c.unsettledAt);
+  meta.snoozedUntil = parseDate(c.snoozedUntil); meta.snoozedAt = parseDate(c.snoozedAt); meta.lastSnoozeWakeAt = parseDate(c.lastSnoozeWakeAt);
+  meta.pinnedAt = parseDate(c.pinnedAt); meta.pinOrderKey = optNull(c.pinOrderKey); meta.autoSettleDisabledAt = parseDate(c.autoSettleDisabledAt);
+};
+
+const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string): DateTime.Utc => {
+  const lineAt = parseDate(line.at);
+  if (lineAt !== null) { if (meta.createdAt === null) meta.createdAt = lineAt; meta.updatedAt = lineAt; }
+  const at = lineAt ?? meta.updatedAt ?? FALLBACK_EPOCH;
+  switch (line.type) {
+    case "thread.created":
+      meta.title = nonBlank(line.title, "Untitled"); meta.projectId = line.projectId; meta.cwd = line.engine.cwd;
+      meta.providerInstanceId = slug(line.engine.providerInstanceId, "codex");
+      meta.modelSelection = sanitizeModel(line.engine.modelSelection, meta.providerInstanceId);
+      meta.runtimeMode = RUNTIME_MODES.has(line.engine.runtimeMode) ? line.engine.runtimeMode : "full-access";
+      meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath);
+      applyLineageMeta(meta, threadId, line.parent, line.forkedFrom); meta.sideChatOf = optNull(line.sideChatOf); meta.createdAt = at;
+      break;
+    case "checkpoint":
+      applyCardMeta(meta, line.card, threadId);
+      break;
+    case "thread.changed":
+      if (line.title !== undefined) meta.title = nonBlank(line.title, meta.title);
+      if (line.providerInstanceId !== undefined) meta.providerInstanceId = slug(line.providerInstanceId, meta.providerInstanceId);
+      if (line.modelSelection !== undefined) meta.modelSelection = sanitizeModel(line.modelSelection, meta.providerInstanceId);
+      if (line.runtimeMode !== undefined && RUNTIME_MODES.has(line.runtimeMode)) meta.runtimeMode = line.runtimeMode;
+      if (line.workspace !== undefined) { meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath); }
+      if (line.archivedAt !== undefined) meta.archivedAt = parseDate(line.archivedAt);
+      if (line.pinnedAt !== undefined) meta.pinnedAt = parseDate(line.pinnedAt);
+      if (line.pinOrderKey !== undefined) meta.pinOrderKey = optNull(line.pinOrderKey);
+      if (line.snoozedUntil !== undefined) meta.snoozedUntil = parseDate(line.snoozedUntil);
+      if (line.snoozedAt !== undefined) meta.snoozedAt = parseDate(line.snoozedAt);
+      if (line.lastSnoozeWakeAt !== undefined) meta.lastSnoozeWakeAt = parseDate(line.lastSnoozeWakeAt);
+      if (line.settledAt !== undefined) meta.settledAt = parseDate(line.settledAt);
+      if (line.unsettledAt !== undefined) meta.unsettledAt = parseDate(line.unsettledAt);
+      if (line.settledOverride !== undefined) meta.settledOverride = line.settledOverride === "settled" ? "settled" : line.settledOverride === "active" ? "active" : null;
+      if (line.autoSettleDisabledAt !== undefined) meta.autoSettleDisabledAt = parseDate(line.autoSettleDisabledAt);
+      if (line.forkedFrom !== undefined) meta.forkedFrom = line.forkedFrom?.runId ? { type: "run", threadId: nonBlank(line.forkedFrom.threadId, threadId), runId: nonBlank(line.forkedFrom.runId, "run") } : null;
+      break;
+    case "provider.switched":
+      meta.providerInstanceId = slug(line.providerInstanceId, meta.providerInstanceId);
+      meta.modelSelection = sanitizeModel(line.modelSelection, meta.providerInstanceId);
+      break;
+    case "item.completed":
+      if (isKnownTurnItem(line.item) && line.item.type === "assistant_message" && line.item.text.length > 0) meta.latestAnswerExcerpt = line.item.text.slice(0, 160);
+      break;
+  }
+  return at;
+};
+
+const capLines = (
+  lines: ReadonlyArray<LogLine>,
+  retainedMeta: Goat2RetainedMeta | undefined,
+  threadId: string,
+): { readonly lines: ReadonlyArray<LogLine>; readonly evicted: boolean; readonly retainedMeta: Goat2RetainedMeta | undefined } => {
+  if (lines.length <= MAX_IN_MEMORY_THREAD_LINES) return { lines, evicted: false, retainedMeta };
+  const cut = lines.length - MAX_IN_MEMORY_THREAD_LINES;
+  const nextMeta = retainedMeta !== undefined ? { ...retainedMeta } : defaultMeta();
+  const tid = nonBlank(threadId, "thread");
+  for (let i = 0; i < cut; i++) {
+    const evictedLine = lines[i];
+    if (evictedLine !== undefined) applyMetaLine(nextMeta, evictedLine, tid);
+  }
+  return { lines: lines.slice(cut), evicted: true, retainedMeta: nextMeta };
+};
+
+export function hasEarlierThreadHistory(state: Goat2ThreadState): boolean {
+  return state.hasOlder && state.oldestSeq !== null && state.oldestSeq > 1 && state.lines.length < MAX_IN_MEMORY_THREAD_LINES;
+}
+
+export function hasVisibleTimelineContent(state: Goat2ThreadState): boolean {
+  if ((state.checkpointFold?.openRequests.length ?? 0) > 0) return true;
+  if (Object.keys(state.running).length > 0 || Object.keys(state.streaming).length > 0 || Object.keys(state.toolOutput).length > 0) return true;
+  return state.lines.some((l) => l.type === "item.completed" || l.type === "input.accepted" || l.type === "request.opened");
+}
+
 export function emptyThreadState(threadId: string): Goat2ThreadState {
-  return { threadId, caughtUp: false, cursor: null, lines: [], hasOlder: false, checkpointCard: null, checkpointFold: null, streaming: {}, streamKinds: {}, running: {}, toolOutput: {}, usage: null, resetCount: 0 };
+  return { threadId, caughtUp: false, cursor: null, lines: [], oldestSeq: null, hasOlder: false, checkpointCard: null, checkpointFold: null, streaming: {}, streamKinds: {}, running: {}, toolOutput: {}, usage: null, resetCount: 0 };
 }
 
 export function applyThreadReset(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_reset">): Goat2ThreadState {
@@ -425,12 +551,17 @@ export function applyThreadEvent(state: Goat2ThreadState, frame: FrameOf<HostFra
   if (frame.threadId !== state.threadId) return state;
   const line = frame.line;
   const last = state.lines[state.lines.length - 1];
-  const lines = last === undefined || line.seq > last.seq ? [...state.lines, line] : mergeLines(state.lines, [line]);
+  const merged = last === undefined || line.seq > last.seq ? [...state.lines, line] : mergeLines(state.lines, [line]);
+  const capped = capLines(merged, state.retainedMeta, state.threadId);
+  const lines = capped.lines;
+  const oldestSeq = lines[0]?.seq ?? null;
   const lateFinish = line.type === "run.finished" && (newestRunId(state.lines) ?? line.runId) !== line.runId;
+  const cursor = state.cursor !== null && line.seq > state.cursor.seq ? { epoch: state.cursor.epoch, seq: line.seq } : state.cursor;
   let { hasOlder, checkpointCard, checkpointFold, running, streaming, streamKinds, toolOutput } = state;
+  if (state.lines.length === 0 && line.seq > 1) hasOlder = true;
+  if (capped.evicted) hasOlder = true;
 
   if (line.type === "checkpoint") {
-    if (state.lines.length === 0) hasOlder = line.seq > 1;
     checkpointCard = line.card;
     checkpointFold = line.fold;
   } else if (line.type === "item.completed") {
@@ -465,7 +596,7 @@ export function applyThreadEvent(state: Goat2ThreadState, frame: FrameOf<HostFra
       toolOutput = finishOutputs(toolOutput, line.runId);
     }
   }
-  return { ...state, lines, hasOlder, checkpointCard, checkpointFold, running, streaming, streamKinds, toolOutput };
+  return { ...state, cursor, lines, oldestSeq, hasOlder, ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}), checkpointCard, checkpointFold, running, streaming, streamKinds, toolOutput };
 }
 
 export function applyThreadCaughtUp(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_caught_up">): Goat2ThreadState {
@@ -514,15 +645,18 @@ export function applyTextAppend(
 
 export function applyThreadPage(state: Goat2ThreadState, frame: FrameOf<HostFrame, "page">): Goat2ThreadState {
   if (frame.threadId !== state.threadId) return state;
-  const lines = mergeLines(frame.lines, state.lines);
+  const merged = mergeLines(frame.lines, state.lines);
+  const capped = capLines(merged, state.retainedMeta, state.threadId);
+  const lines = capped.lines;
+  const oldestSeq = lines[0]?.seq ?? null;
   let { checkpointCard, checkpointFold } = state;
   if (checkpointCard === null) {
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const l = lines[i];
+    for (let i = merged.length - 1; i >= 0; i--) {
+      const l = merged[i];
       if (l !== undefined && l.type === "checkpoint") { checkpointCard = l.card; checkpointFold = l.fold; break; }
     }
   }
-  return { ...state, lines, hasOlder: frame.hasMore, checkpointCard, checkpointFold };
+  return { ...state, lines, oldestSeq, hasOlder: frame.hasMore || capped.evicted, ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}), checkpointCard, checkpointFold };
 }
 
 export function applyThreadUsage(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_usage">): Goat2ThreadState {
@@ -566,43 +700,13 @@ const makeBaseItem = (id: string, threadId: string, runId: string | null, ordina
 /** Projects a GOAT 2 thread state into a schema-validated v1 OrchestrationV2ThreadProjection. */
 export function projectGoat2Thread(state: Goat2ThreadState): OrchestrationV2ThreadProjection {
   const threadId = nonBlank(state.threadId, "thread");
-  const meta = {
-    title: "Untitled", projectId: null as string | null, cwd: "", providerInstanceId: "codex", runtimeMode: "full-access",
-    modelSelection: { instanceId: "codex", model: "unknown" } as { readonly instanceId: string; readonly model: string; readonly options?: unknown },
-    branch: null as string | null, worktreePath: null as string | null, parentThreadId: null as string | null,
-    relationshipToParent: null as "fork" | "subagent" | null, sideChatOf: null as string | null,
-    forkedFrom: null as { readonly type: "run"; readonly threadId: string; readonly runId: string } | null,
-    latestAnswerExcerpt: "", pinOrderKey: null as string | null, settledOverride: null as "settled" | "active" | null,
-    createdAt: null as DateTime.Utc | null, updatedAt: null as DateTime.Utc | null, archivedAt: null as DateTime.Utc | null,
-    settledAt: null as DateTime.Utc | null, unsettledAt: null as DateTime.Utc | null, snoozedUntil: null as DateTime.Utc | null,
-    snoozedAt: null as DateTime.Utc | null, lastSnoozeWakeAt: null as DateTime.Utc | null, pinnedAt: null as DateTime.Utc | null,
-    autoSettleDisabledAt: null as DateTime.Utc | null,
-  };
+  const meta: Goat2RetainedMeta = state.retainedMeta !== undefined ? { ...state.retainedMeta } : defaultMeta();
   let latestUsage: Goat2TokenUsage | undefined = state.usage?.usage;
 
-  const setLineage = (parent: { readonly threadId: string } | null | undefined, forked: { readonly threadId: string; readonly runId?: string | null } | null | undefined) => {
-    if (parent) { meta.parentThreadId = optNull(parent.threadId); meta.relationshipToParent = meta.parentThreadId !== null ? "subagent" : null; }
-    else if (forked) { meta.parentThreadId = optNull(forked.threadId); meta.relationshipToParent = meta.parentThreadId !== null ? "fork" : null; }
-    meta.forkedFrom = forked?.runId ? { type: "run", threadId: nonBlank(forked.threadId, threadId), runId: nonBlank(forked.runId, "run") } : null;
-  };
-  const applyCard = (c: ThreadCard) => {
-    meta.title = nonBlank(c.title, meta.title); meta.projectId = c.projectId; meta.cwd = c.engine.cwd;
-    meta.providerInstanceId = slug(c.engine.providerInstanceId, meta.providerInstanceId);
-    meta.modelSelection = sanitizeModel(c.engine.modelSelection, meta.providerInstanceId);
-    if (RUNTIME_MODES.has(c.engine.runtimeMode)) meta.runtimeMode = c.engine.runtimeMode;
-    meta.branch = optNull(c.workspace?.branch); meta.worktreePath = optNull(c.workspace?.worktreePath);
-    setLineage(c.parent, c.forkedFrom); meta.sideChatOf = optNull(c.sideChatOf);
-    meta.latestAnswerExcerpt = c.latestAnswerExcerpt.slice(0, 160);
-    if (meta.createdAt === null) meta.createdAt = parseDate(c.createdAt);
-    meta.updatedAt = parseDate(c.updatedAt) ?? meta.updatedAt;
-    meta.archivedAt = parseDate(c.archivedAt);
-    meta.settledOverride = c.settledOverride === "settled" ? "settled" : c.settledOverride === "active" ? "active" : null;
-    meta.settledAt = parseDate(c.settledAt); meta.unsettledAt = parseDate(c.unsettledAt);
-    meta.snoozedUntil = parseDate(c.snoozedUntil); meta.snoozedAt = parseDate(c.snoozedAt); meta.lastSnoozeWakeAt = parseDate(c.lastSnoozeWakeAt);
-    meta.pinnedAt = parseDate(c.pinnedAt); meta.pinOrderKey = optNull(c.pinOrderKey); meta.autoSettleDisabledAt = parseDate(c.autoSettleDisabledAt);
-    if (latestUsage === undefined && c.contextUsage !== undefined) latestUsage = c.contextUsage;
-  };
-  if (state.checkpointCard !== null && !state.lines.some((l) => l.type === "checkpoint")) applyCard(state.checkpointCard);
+  if (state.checkpointCard !== null && !state.lines.some((l) => l.type === "checkpoint")) {
+    if (state.retainedMeta === undefined) applyCardMeta(meta, state.checkpointCard, threadId);
+    if (latestUsage === undefined && state.checkpointCard.contextUsage !== undefined) latestUsage = state.checkpointCard.contextUsage;
+  }
 
   const runs = new Map<string, RunDraft>();
   const inputs = new Map<string, InputDraft>();
@@ -611,47 +715,19 @@ export function projectGoat2Thread(state: Goat2ThreadState): OrchestrationV2Thre
   const coveredUserInputIds = new Set<string>();
 
   for (const line of state.lines) {
-    const lineAt = parseDate(line.at);
-    if (lineAt !== null) { if (meta.createdAt === null) meta.createdAt = lineAt; meta.updatedAt = lineAt; }
-    const at = lineAt ?? meta.updatedAt ?? FALLBACK_EPOCH;
+    const at = applyMetaLine(meta, line, threadId);
     switch (line.type) {
-      case "thread.created":
-        meta.title = nonBlank(line.title, "Untitled"); meta.projectId = line.projectId; meta.cwd = line.engine.cwd;
-        meta.providerInstanceId = slug(line.engine.providerInstanceId, "codex");
-        meta.modelSelection = sanitizeModel(line.engine.modelSelection, meta.providerInstanceId);
-        meta.runtimeMode = RUNTIME_MODES.has(line.engine.runtimeMode) ? line.engine.runtimeMode : "full-access";
-        meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath);
-        setLineage(line.parent, line.forkedFrom); meta.sideChatOf = optNull(line.sideChatOf); meta.createdAt = at;
-        break;
       case "checkpoint":
-        applyCard(line.card);
+        if (latestUsage === undefined && line.card.contextUsage !== undefined) latestUsage = line.card.contextUsage;
         if (line.fold.activeRunId !== null && !runs.has(line.fold.activeRunId)) {
           const st = parseDate(line.fold.activeRunStartedAt) ?? at;
           runs.set(line.fold.activeRunId, { id: line.fold.activeRunId, userMessageId: line.fold.activeRunInputIds[0] ?? line.fold.activeRunId, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection, status: "running", requestedAt: st, startedAt: st, completedAt: null });
         }
         for (const req of line.fold.openRequests) if (!requests.has(req.requestId)) requests.set(req.requestId, { opened: req, createdAt: parseDate(req.openedAt) ?? at, status: "pending", resolvedAt: null });
         break;
+      case "thread.created":
       case "thread.changed":
-        if (line.title !== undefined) meta.title = nonBlank(line.title, meta.title);
-        if (line.providerInstanceId !== undefined) meta.providerInstanceId = slug(line.providerInstanceId, meta.providerInstanceId);
-        if (line.modelSelection !== undefined) meta.modelSelection = sanitizeModel(line.modelSelection, meta.providerInstanceId);
-        if (line.runtimeMode !== undefined && RUNTIME_MODES.has(line.runtimeMode)) meta.runtimeMode = line.runtimeMode;
-        if (line.workspace !== undefined) { meta.branch = optNull(line.workspace?.branch); meta.worktreePath = optNull(line.workspace?.worktreePath); }
-        if (line.archivedAt !== undefined) meta.archivedAt = parseDate(line.archivedAt);
-        if (line.pinnedAt !== undefined) meta.pinnedAt = parseDate(line.pinnedAt);
-        if (line.pinOrderKey !== undefined) meta.pinOrderKey = optNull(line.pinOrderKey);
-        if (line.snoozedUntil !== undefined) meta.snoozedUntil = parseDate(line.snoozedUntil);
-        if (line.snoozedAt !== undefined) meta.snoozedAt = parseDate(line.snoozedAt);
-        if (line.lastSnoozeWakeAt !== undefined) meta.lastSnoozeWakeAt = parseDate(line.lastSnoozeWakeAt);
-        if (line.settledAt !== undefined) meta.settledAt = parseDate(line.settledAt);
-        if (line.unsettledAt !== undefined) meta.unsettledAt = parseDate(line.unsettledAt);
-        if (line.settledOverride !== undefined) meta.settledOverride = line.settledOverride === "settled" ? "settled" : line.settledOverride === "active" ? "active" : null;
-        if (line.autoSettleDisabledAt !== undefined) meta.autoSettleDisabledAt = parseDate(line.autoSettleDisabledAt);
-        if (line.forkedFrom !== undefined) meta.forkedFrom = line.forkedFrom?.runId ? { type: "run", threadId: nonBlank(line.forkedFrom.threadId, threadId), runId: nonBlank(line.forkedFrom.runId, "run") } : null;
-        break;
       case "provider.switched":
-        meta.providerInstanceId = slug(line.providerInstanceId, meta.providerInstanceId);
-        meta.modelSelection = sanitizeModel(line.modelSelection, meta.providerInstanceId);
         break;
       case "input.accepted": {
         const sender = optStr(line.senderThreadId) ?? (line.from.kind === "child" ? optStr(line.from.threadId) : undefined);

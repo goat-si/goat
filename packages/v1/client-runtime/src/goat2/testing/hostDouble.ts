@@ -3,12 +3,39 @@ import type { ClientFrame, HostFrame, PhoneHello } from "../frames.ts";
 
 type Result = Extract<HostFrame, { type: "command_result" }>;
 type WithoutSubId<T> = T extends { subId: string } ? Omit<T, "subId"> : T extends { type: "error" } ? Omit<T, "subId" | "reqId"> : never;
+type SubType = "subscribe_cards" | "subscribe_thread" | "subscribe_projects" | "subscribe_inbox";
+type SubHandler<K extends SubType> =
+  | Array<WithoutSubId<HostFrame>>
+  | ((frame: Extract<ClientFrame, { type: K }>) => Array<WithoutSubId<HostFrame>>);
 type Options = {
   hello?: unknown;
   command?: (frame: Extract<ClientFrame, { clientRequestId: string }>) => Omit<Result, "reqId"> | undefined;
-  subscriptions?: Partial<Record<"subscribe_cards" | "subscribe_thread" | "subscribe_projects" | "subscribe_inbox", Array<WithoutSubId<HostFrame>>>>;
+  subscriptions?: { [K in SubType]?: SubHandler<K> };
   read?: (frame: ClientFrame) => HostFrame | undefined;
   onSend?: (frame: ClientFrame, helpers: { push: (frame: unknown) => void; drop: (code?: number, reason?: string) => void }) => void;
+};
+const resolveSubscription = (
+  subs: Options["subscriptions"],
+  frame: Extract<ClientFrame, { type: SubType }>,
+): ReadonlyArray<WithoutSubId<HostFrame>> => {
+  switch (frame.type) {
+    case "subscribe_cards": {
+      const entry = subs?.subscribe_cards;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_thread": {
+      const entry = subs?.subscribe_thread;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_projects": {
+      const entry = subs?.subscribe_projects;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_inbox": {
+      const entry = subs?.subscribe_inbox;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+  }
 };
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => {
   if (!v || typeof v !== "object" || Array.isArray(v)) return v;
@@ -40,9 +67,13 @@ export function makeHostDouble(options: Options = {}) {
         const result: Omit<Result, "reqId"> | undefined = prior ? prior.body === key ? prior.result : { type: "command_result", ok: false, error: { code: "conflict", reason: "idempotency_conflict", message: "Different arguments", retryable: false } } : options.command ? options.command(frame) : { type: "command_result", ok: true };
         if (result) { if (!prior) cache.set(clientRequestId, { body: key, result }); push({ ...result, reqId }); }
       } else if (frame.type === "subscribe_cards" || frame.type === "subscribe_thread" || frame.type === "subscribe_projects" || frame.type === "subscribe_inbox") {
-        for (const item of options.subscriptions?.[frame.type] ?? []) push({ ...item, subId: frame.subId });
+        for (const item of resolveSubscription(options.subscriptions, frame)) push({ ...item, subId: frame.subId });
       } else if (frame.type === "read_page" || frame.type === "vcs_diff" || frame.type === "vcs_patch") {
-        const answer = options.read?.(frame) ?? (frame.type === "read_page" ? { type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: [], hasMore: false } : undefined);
+        const answer = options.read
+          ? options.read(frame)
+          : frame.type === "read_page"
+            ? { type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: [], hasMore: false }
+            : undefined;
         if (answer) push({ ...answer, reqId: frame.reqId });
       }
     },

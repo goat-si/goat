@@ -11,8 +11,13 @@ import {
   applyThreadPage,
   applyThreadReset,
   applyThreadUsage,
+  DEFAULT_THREAD_PAGE_LIMIT,
   emptyThreadState,
+  GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
+  hasEarlierThreadHistory,
+  hasVisibleTimelineContent,
   keepTail,
+  MAX_IN_MEMORY_THREAD_LINES,
   projectGoat2Thread,
   projectTurnItem,
 } from "./threadProjection.ts";
@@ -502,5 +507,297 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
         },
       ],
     });
+  });
+
+  it("caps in-memory lines at 600 in applyThreadEvent while preserving evicted thread metadata and advancing cursor", () => {
+    expect(MAX_IN_MEMORY_THREAD_LINES).toBe(600);
+    expect(DEFAULT_THREAD_PAGE_LIMIT).toBe(100);
+    expect(GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD).toBe("goat2.loadEarlierThreadHistory");
+
+    let state = emptyThreadState("t-cap");
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-cap",
+      line: makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Initial Title",
+        projectId: "proj-keep",
+        botId: null,
+        parent: { threadId: "t-parent", byItemId: "item-parent" },
+        sideChatOf: "t-side",
+        workspace: {
+          mode: "worktree",
+          root: "/repo/keep",
+          branch: "feat/keep",
+          worktreePath: "/wt/keep",
+          baseRef: "main",
+          managed: true,
+          preparation: null,
+        },
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "auto",
+          cwd: "/repo/keep",
+        },
+        followUpMode: "steer",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-cap",
+      line: makeLine(2, {
+        type: "thread.changed",
+        title: "Retained Title",
+        pinnedAt: AT2,
+        pinOrderKey: "pin-1",
+        snoozedUntil: AT2,
+        settledOverride: "settled",
+        v: 1,
+        seq: 2,
+        at: AT2,
+      }),
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-cap",
+      line: makeLine(3, {
+        type: "provider.switched",
+        contextHandoffId: "h-1",
+        fromProviderInstanceId: "codex",
+        fromModelSelection: { instanceId: "codex", model: "gpt-5" },
+        strategy: "full_thread_summary",
+        providerInstanceId: "claude",
+        modelSelection: { instanceId: "claude", model: "claude-sonnet" },
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    });
+    expect(state.cursor).toBeNull();
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-cap",
+      cursor: { epoch: "ep-cap", seq: 3 },
+    });
+
+    for (let seq = 4; seq <= 608; seq++) {
+      state = applyThreadEvent(state, {
+        type: "thread_event",
+        subId: "s",
+        threadId: "t-cap",
+        line: makeLine(seq, {
+          type: "item.completed",
+          runId: "run-1",
+          item: { ...baseItem(`m-${seq}`, seq, "run-1"), type: "assistant_message", messageId: `m-${seq}`, text: `msg ${seq}`, streaming: false },
+          engineLocator: null,
+          v: 1,
+          seq,
+          at: AT2,
+        }),
+      });
+    }
+
+    expect(state.lines).toHaveLength(MAX_IN_MEMORY_THREAD_LINES);
+    expect(state.oldestSeq).toBe(9);
+    expect(state.hasOlder).toBe(true);
+    expect(hasEarlierThreadHistory(state)).toBe(false);
+    expect(state.cursor).toEqual({ epoch: "ep-cap", seq: 608 });
+
+    // Out-of-order older seq does not regress cursor.
+    const withOlder = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-cap",
+      line: makeLine(10, {
+        type: "item.completed",
+        runId: "run-1",
+        item: { ...baseItem("m-10", 10, "run-1"), type: "assistant_message", messageId: "m-10", text: "msg 10", streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq: 10,
+        at: AT2,
+      }),
+    });
+    expect(withOlder.cursor).toEqual({ epoch: "ep-cap", seq: 608 });
+
+    const proj = projectGoat2Thread(state);
+    expect(proj.thread.title).toBe("Retained Title");
+    expect(proj.thread.projectId).toBe("proj-keep");
+    expect(proj.thread.providerInstanceId).toBe("claude");
+    expect(proj.thread.modelSelection).toMatchObject({ instanceId: "claude", model: "claude-sonnet" });
+    expect(proj.thread.runtimeMode).toBe("auto");
+    expect(proj.thread.branch).toBe("feat/keep");
+    expect(proj.thread.worktreePath).toBe("/wt/keep");
+    expect(proj.thread.lineage.parentThreadId).toBe("t-parent");
+    expect(proj.thread.sideChatOf).toBe("t-side");
+    expect(proj.thread.pinOrderKey).toBe("pin-1");
+    expect(proj.thread.settledOverride).toBe("settled");
+    expect(proj.thread.pinnedAt).not.toBeNull();
+    expect(proj.thread.snoozedUntil).not.toBeNull();
+    expect(proj.thread.createdAt).toEqual(DateTime.makeUnsafe(AT));
+  });
+
+  it("caps applyThreadPage at 600 lines, sets hasOlder on eviction, and preserves evicted metadata", () => {
+    let state = emptyThreadState("t-page-cap");
+    for (let seq = 101; seq <= 650; seq++) {
+      state = applyThreadEvent(state, {
+        type: "thread_event",
+        subId: "s",
+        threadId: "t-page-cap",
+        line: makeLine(seq, {
+          type: "item.completed",
+          runId: "run-1",
+          item: { ...baseItem(`m-${seq}`, seq, "run-1"), type: "assistant_message", messageId: `m-${seq}`, text: `msg ${seq}`, streaming: false },
+          engineLocator: null,
+          v: 1,
+          seq,
+          at: AT2,
+        }),
+      });
+    }
+    expect(state.lines).toHaveLength(550);
+    expect(state.oldestSeq).toBe(101);
+    expect(hasEarlierThreadHistory(state)).toBe(true);
+
+    const pageLines: Array<LogLine> = [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Evicted Page Title",
+        projectId: "proj-evicted",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          cwd: "/repo/evicted",
+        },
+        followUpMode: "steer",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+    ];
+    for (let seq = 2; seq <= 100; seq++) {
+      pageLines.push(
+        makeLine(seq, {
+          type: "item.completed",
+          runId: "run-0",
+          item: { ...baseItem(`m-${seq}`, seq, "run-0"), type: "assistant_message", messageId: `m-${seq}`, text: `old ${seq}`, streaming: false },
+          engineLocator: null,
+          v: 1,
+          seq,
+          at: AT,
+        }),
+      );
+    }
+
+    state = applyThreadPage(state, {
+      type: "page",
+      reqId: "req-cap",
+      threadId: "t-page-cap",
+      lines: pageLines,
+      hasMore: false,
+    });
+    expect(state.lines).toHaveLength(MAX_IN_MEMORY_THREAD_LINES);
+    expect(state.oldestSeq).toBe(51);
+    expect(state.hasOlder).toBe(true);
+    expect(hasEarlierThreadHistory(state)).toBe(false);
+    const proj = projectGoat2Thread(state);
+    expect(proj.thread.title).toBe("Evicted Page Title");
+    expect(proj.thread.projectId).toBe("proj-evicted");
+  });
+
+  it("evaluates hasVisibleTimelineContent accurately across empty, checkpoint, live, and line states", () => {
+    const empty = emptyThreadState("t-vis");
+    expect(hasVisibleTimelineContent(empty)).toBe(false);
+
+    const createdOnly = applyThreadEvent(empty, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-vis",
+      line: makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Empty",
+        projectId: null,
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          cwd: "/repo",
+        },
+        followUpMode: "steer",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+    });
+    expect(hasVisibleTimelineContent(createdOnly)).toBe(false);
+
+    const emptyCheckpoint = applyThreadEvent(empty, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-vis",
+      line: makeLine(250, {
+        type: "checkpoint",
+        card: makeCard({ appliedSeq: 250 }),
+        fold: {
+          activeRunId: null,
+          activeRunInputIds: [],
+          activeRunReachedEngine: false,
+          queuedInputs: [],
+          heldInputs: [],
+          openRequests: [],
+          runningChildIds: [],
+          lastRunOutcome: "completed",
+          counters: { runs: 1, items: 10, inputs: 1 },
+        },
+        v: 1,
+        seq: 250,
+        at: AT2,
+      }),
+    });
+    expect(hasVisibleTimelineContent(emptyCheckpoint)).toBe(false);
+
+    const withStreaming = applyTextAppend(emptyCheckpoint, {
+      type: "text_append",
+      subId: "s",
+      threadId: "t-vis",
+      itemId: "ans-live",
+      offset: 0,
+      text: "hi",
+    }).state;
+    expect(hasVisibleTimelineContent(withStreaming)).toBe(true);
+
+    const withInput = applyThreadEvent(emptyCheckpoint, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-vis",
+      line: makeLine(251, {
+        type: "input.accepted",
+        inputId: "in-1",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "hello",
+        clientRequestId: "c-1",
+        v: 1,
+        seq: 251,
+        at: AT2,
+      }),
+    });
+    expect(hasVisibleTimelineContent(withInput)).toBe(true);
   });
 });

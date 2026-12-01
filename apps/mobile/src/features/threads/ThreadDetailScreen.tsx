@@ -1228,6 +1228,7 @@ function ThreadDetailBody(
                 placeholderKeyboardLift={placeholderKeyboardLift}
                 contentMaxWidth={contentMaxWidth}
                 historyControls={props.historyControls}
+                onRetryLoad={props.onRetryLoad}
                 contentSideInsets={Regions.deriveContentSideInsets(nativeMetrics)}
                 layoutVariant={layoutVariant}
                 usesAutomaticContentInsets={props.usesAutomaticContentInsets}

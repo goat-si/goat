@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  EnvironmentId,
+  ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2GetThreadProjectionError,
   ThreadId,
   type OrchestrationV2ThreadStreamItem,
@@ -9,9 +11,20 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import { applyOrchestrationV2ProjectionEvent } from "../state/orchestrationV2Projection.ts";
 import { hasMissingPendingRequestCard } from "../state/threadPendingRequestCache.ts";
-import { readGoat2ThreadPage, subscribeGoat2Thread } from "./threadMethod.ts";
+import { makeGoat2RpcSession } from "./session.ts";
+import {
+  createGoat2ThreadCursorStore,
+  DEFAULT_THREAD_PAGE_LIMIT,
+  GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
+  loadEarlierGoat2ThreadHistory,
+  MAX_IN_MEMORY_THREAD_LINES,
+  readGoat2ThreadPage,
+  subscribeGoat2Thread,
+  TEXT_APPEND_BATCH_MS,
+} from "./threadMethod.ts";
 import { applyThreadEvent, emptyThreadState } from "./threadProjection.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { Goat2WireClosedError, makeGoat2Wire } from "./wire.ts";
@@ -561,5 +574,618 @@ describe("subscribeGoat2Thread", () => {
     expect(result.state.hasOlder).toBe(true);
     expect(result.state.lines.map((l) => l.seq)).toEqual([1, 2, 5]);
     expect(result.projection.turnItems.map((i) => i.id)).toEqual(["m-old", "m-new"]);
+  });
+
+  it("paginates earlier history via loadEarlierGoat2ThreadHistory with single in-flight guard, 600-line cap, reset discard, and error recovery", async () => {
+    const makeMsgLine = (seq: number, text = `msg-${seq}`): LogLine =>
+      line(seq, {
+        type: "item.completed",
+        runId: "run-1",
+        item: { ...baseItem(`m-${seq}`, seq, "run-1"), type: "assistant_message", messageId: `m-${seq}`, text, streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq,
+        at: AT,
+      });
+
+    // 1. Single in-flight guard (busy) + 100-line pagination + 600-line cap + session Proxy method
+    const initialLines: Array<LogLine> = [];
+    for (let s = 201; s <= 750; s++) initialLines.push(makeMsgLine(s)); // 550 lines
+
+    let pendingReqId: string | null = null;
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          ...initialLines.map((l) => ({ type: "thread_event" as const, threadId: "t-1", line: l })),
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 750 } },
+        ],
+      },
+      read: (frame) => {
+        if (frame.type === "read_page") {
+          pendingReqId = frame.reqId;
+          return undefined; // hold pending to test concurrent busy
+        }
+        return undefined;
+      },
+    });
+
+    const pageRes = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const target = new Goat2PenConnectionTarget({
+            environmentId: EnvironmentId.make("machine"),
+            label: "Machine",
+            connectionId: "pen",
+            nodeId: "node",
+            noisePub: "key",
+            relays: [],
+            phoneKeyRef: "ref",
+          });
+          const prepared: PreparedConnection = {
+            environmentId: target.environmentId,
+            label: target.label,
+            target,
+            httpBaseUrl: "http://pen.invalid",
+            socketUrl: "ws://pen.invalid/ws",
+            httpAuthorization: null,
+          };
+          const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const subFiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              session.client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({ threadId: TID, acceptBoundedSnapshot: true }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+
+          const snap1 = yield* Queue.take(q);
+          const sync1 = yield* Queue.take(q);
+
+          // Start first loadEarlier via session.client Proxy -> should clamp limit to 600 - 550 = 50!
+          const loadFn = (session.client as unknown as Record<string, (i: unknown) => Effect.Effect<unknown>>)[
+            GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD
+          ];
+          if (!loadFn) throw new Error("missing loadEarlier method on session client");
+          const firstLoadFiber = yield* Effect.forkChild(loadFn({ threadId: "t-1", limit: DEFAULT_THREAD_PAGE_LIMIT }));
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          // Concurrent second call must return busy immediately without sending another read_page.
+          const secondResult = yield* loadFn({ threadId: "t-1" });
+
+          const readFramesBefore = host.sent.filter((f) => f.type === "read_page");
+          // Fulfill first read_page with 50 lines (seq 151..200) -> brings total to 600!
+          const pageLines: Array<LogLine> = [];
+          for (let s = 151; s <= 200; s++) pageLines.push(makeMsgLine(s));
+          if (pendingReqId === null) throw new Error("expected pending read_page reqId");
+          host.push({ type: "page", reqId: pendingReqId, threadId: "t-1", lines: pageLines, hasMore: true });
+
+          const firstResult = yield* Fiber.join(firstLoadFiber);
+          const snap2 = yield* Queue.take(q);
+
+          // At 600 lines cap, another loadEarlier must return noop.
+          const cappedResult = yield* loadFn({ threadId: "t-1" });
+
+          yield* Fiber.interrupt(subFiber);
+          return { snap1, sync1, firstResult, secondResult, cappedResult, snap2, readFramesBefore, readFramesAfter: host.sent.filter((f) => f.type === "read_page") };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    expect(pageRes.snap1).toMatchObject({ kind: "snapshot", hasMoreHistory: true, historyCursor: "goat2:before:201" });
+    expect(pageRes.sync1.kind).toBe("synchronized");
+    expect(pageRes.secondResult).toEqual({ _tag: "busy" });
+    expect(pageRes.readFramesBefore).toHaveLength(1);
+    expect(pageRes.readFramesBefore[0]).toMatchObject({ type: "read_page", threadId: "t-1", before: 201, limit: MAX_IN_MEMORY_THREAD_LINES - 550 });
+    expect(pageRes.firstResult).toEqual({ _tag: "loaded" });
+    expect(pageRes.snap2).toMatchObject({ kind: "snapshot", hasMoreHistory: false, historyCursor: null });
+    if (pageRes.snap1.kind === "snapshot" && pageRes.snap2.kind === "snapshot") {
+      expect(pageRes.snap2.snapshotSequence).toBeGreaterThan(pageRes.snap1.snapshotSequence);
+      expect(pageRes.snap2.projection.turnItems).toHaveLength(MAX_IN_MEMORY_THREAD_LINES);
+    }
+    expect(pageRes.cappedResult).toEqual({ _tag: "noop" });
+    expect(pageRes.readFramesAfter).toHaveLength(1);
+
+    // 2. thread_reset during in-flight read_page discards stale page & error recovery releases lock
+    let pendingReq2: string | null = null;
+    let failNextRead = true;
+    const resetHost = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: makeMsgLine(200) },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 200 } },
+        ],
+      },
+      read: (frame) => {
+        if (frame.type !== "read_page") return undefined;
+        if (failNextRead) {
+          failNextRead = false;
+          return { type: "error", reqId: frame.reqId, code: "busy", message: "try again" };
+        }
+        pendingReq2 = frame.reqId;
+        return undefined;
+      },
+    });
+
+    const resetRes = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(resetHost.socket);
+          const cursorStore = createGoat2ThreadCursorStore();
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true }, { cursorStore }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          yield* Queue.take(q);
+          yield* Queue.take(q);
+          const sub = resetHost.sent.find((f) => f.type === "subscribe_thread");
+          if (!sub || sub.type !== "subscribe_thread") throw new Error("missing sub");
+
+          // Error returns { _tag: "error", message } and releases lock
+          const errResult = yield* loadEarlierGoat2ThreadHistory(wire, { threadId: "t-1" });
+
+          // Next call succeeds in issuing read_page; while in flight, thread_reset arrives
+          const staleFiber = yield* Effect.forkChild(loadEarlierGoat2ThreadHistory(wire, { threadId: "t-1" }));
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          resetHost.push({ type: "thread_reset", subId: sub.subId, threadId: "t-1", reason: "epoch_changed", epoch: "ep-2" });
+          resetHost.push({ type: "thread_event", subId: sub.subId, threadId: "t-1", line: createdLine(1) });
+          resetHost.push({ type: "thread_caught_up", subId: sub.subId, threadId: "t-1", cursor: { epoch: "ep-2", seq: 1 } });
+          const resetSnap = yield* Queue.take(q);
+          const resetSync = yield* Queue.take(q);
+          if (pendingReq2 === null) throw new Error("expected pendingReq2");
+          // Push stale page response after reset
+          resetHost.push({ type: "page", reqId: pendingReq2, threadId: "t-1", lines: [makeMsgLine(100)], hasMore: false });
+          const staleResult = yield* Fiber.join(staleFiber);
+
+          yield* Fiber.interrupt(fiber);
+          return { errResult, staleResult, resetSnap, resetSync };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    expect(resetRes.errResult).toEqual({ _tag: "error", message: "try again" });
+    expect(resetRes.staleResult).toEqual({ _tag: "noop" });
+    expect(resetRes.resetSnap).toMatchObject({ kind: "snapshot", hasMoreHistory: false, historyCursor: null });
+    expect(resetRes.resetSync.kind).toBe("synchronized");
+  });
+
+  it("resumes subscribe_thread with saved cursor (zero re-download, delta catch-up, and thread_reset fallback)", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const msg = (seq: number, text: string): LogLine =>
+      line(seq, {
+        type: "item.completed",
+        runId: "run-1",
+        item: { ...baseItem(`m-${seq}`, seq, "run-1"), type: "assistant_message", messageId: `m-${seq}`, text, streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq,
+        at: AT,
+      });
+
+    // 1. Cold open
+    const host1 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          { type: "thread_event", threadId: "t-1", line: msg(2, "first") },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 2 } },
+        ],
+      },
+    });
+    const coldItems = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host1.socket);
+          return yield* Stream.runCollect(
+            Stream.take(subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore }), 2),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    const coldSnap = Array.from(coldItems)[0];
+    if (coldSnap?.kind !== "snapshot") throw new Error("expected cold snapshot");
+    const seqAfterCold = coldSnap.snapshotSequence;
+
+    // 2. Reconnect with afterSequence === seqAfterCold and ZERO missed events -> ONLY synchronized!
+    const host2 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: (frame) => {
+          expect(frame.after).toEqual({ epoch: "ep-1", seq: 2 });
+          return [{ type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 2 } }];
+        },
+      },
+    });
+    const cleanResume = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host2.socket);
+          return yield* Stream.runCollect(
+            Stream.take(subscribeGoat2Thread(wire, { threadId: TID, afterSequence: seqAfterCold }, { cursorStore }), 1),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(Array.from(cleanResume)).toEqual([{ kind: "synchronized" }]);
+
+    // 3. Reconnect with missed delta event -> ONE updated snapshot (> afterSequence) + synchronized!
+    const host3 = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: (frame) => {
+          expect(frame.after).toEqual({ epoch: "ep-1", seq: 2 });
+          return [
+            { type: "thread_event", threadId: "t-1", line: msg(3, "missed-while-offline") },
+            { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 3 } },
+          ];
+        },
+      },
+    });
+    const deltaResume = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host3.socket);
+          return yield* Stream.runCollect(
+            Stream.take(subscribeGoat2Thread(wire, { threadId: TID, afterSequence: seqAfterCold }, { cursorStore }), 2),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    const [deltaSnap, deltaSync] = Array.from(deltaResume);
+    expect(deltaSnap?.kind).toBe("snapshot");
+    expect(deltaSync?.kind).toBe("synchronized");
+    if (deltaSnap?.kind !== "snapshot") throw new Error("expected delta snapshot");
+    expect(deltaSnap.snapshotSequence).toBeGreaterThan(seqAfterCold);
+    expect(deltaSnap.projection.turnItems.map((i) => i.id)).toEqual(["m-2", "m-3"]);
+
+    // 4. Host signals thread_reset (too_far_behind / invalid_cursor / epoch_changed) -> full snapshot fallback
+    for (const reason of ["epoch_changed", "invalid_cursor", "too_far_behind"] as const) {
+      const resetSeq = cursorStore.get("machine", "t-1")?.lastSequence;
+      const hostReset = makeHostDouble({
+        subscriptions: {
+          subscribe_thread: (frame) => {
+            expect(frame.after).not.toBeNull();
+            return [
+              { type: "thread_reset", threadId: "t-1", reason, epoch: `ep-${reason}` },
+              { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+              { type: "thread_event", threadId: "t-1", line: msg(2, `fresh-${reason}`) },
+              { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: `ep-${reason}`, seq: 2 } },
+            ];
+          },
+        },
+      });
+      const resetItems = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(hostReset.socket);
+            return yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Thread(
+                  wire,
+                  { threadId: TID, ...(resetSeq !== undefined ? { afterSequence: resetSeq } : {}) },
+                  { cursorStore },
+                ),
+                2,
+              ),
+            );
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      const [rSnap, rSync] = Array.from(resetItems);
+      expect(rSnap?.kind).toBe("snapshot");
+      expect(rSync?.kind).toBe("synchronized");
+      if (rSnap?.kind === "snapshot") {
+        expect(rSnap.projection.turnItems).toHaveLength(1);
+        expect(rSnap.projection.turnItems[0]).toMatchObject({ text: `fresh-${reason}` });
+      }
+    }
+  });
+
+  it("always backfills empty or content-less checkpoint tail snapshots even with acceptBoundedSnapshot: true, and fails on read_page error", async () => {
+    const olderMsg = line(249, {
+      type: "item.completed",
+      runId: "run-9",
+      item: { ...baseItem("m-249", 0, "run-9"), type: "assistant_message", messageId: "m-249", text: "Recovered history", streaming: false },
+      engineLocator: null,
+      v: 1,
+      seq: 249,
+      at: AT2,
+    });
+    const emptyCheckpoint = line(250, {
+      type: "checkpoint",
+      card: card(250),
+      fold: {
+        activeRunId: null,
+        activeRunInputIds: [],
+        activeRunReachedEngine: false,
+        queuedInputs: [],
+        heldInputs: [],
+        openRequests: [],
+        runningChildIds: [],
+        lastRunOutcome: "completed",
+        counters: { runs: 9, items: 50, inputs: 9 },
+      },
+      v: 1,
+      seq: 250,
+      at: AT2,
+    });
+
+    // Case A: Empty lines, cursor.seq = 250, acceptBoundedSnapshot: true -> MUST issue read_page(before: 251, limit: 100)
+    const emptyHost = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [{ type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 250 } }],
+      },
+      read: (frame) =>
+        frame.type === "read_page"
+          ? { type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: [olderMsg], hasMore: true }
+          : undefined,
+    });
+    const emptyItems = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(emptyHost.socket);
+          return yield* Stream.runCollect(
+            Stream.take(subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true }), 2),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    const [emptySnap, emptySync] = Array.from(emptyItems);
+    expect(emptyHost.sent.find((f) => f.type === "read_page")).toMatchObject({ before: 251, limit: DEFAULT_THREAD_PAGE_LIMIT });
+    expect(emptySnap).toMatchObject({ kind: "snapshot", hasMoreHistory: true, historyCursor: "goat2:before:249" });
+    expect(emptySync?.kind).toBe("synchronized");
+    if (emptySnap?.kind === "snapshot") {
+      expect(emptySnap.projection.turnItems.map((i) => i.id)).toEqual(["m-249"]);
+    }
+
+    // Case A failure: read_page error MUST fail stream with OrchestrationV2GetThreadProjectionError (never blank synced!)
+    const emptyFailHost = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [{ type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 250 } }],
+      },
+      read: (frame) =>
+        frame.type === "read_page"
+          ? { type: "error", reqId: frame.reqId, code: "io_error", message: "disk unavailable" }
+          : undefined,
+    });
+    const emptyErr = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(emptyFailHost.socket);
+          return yield* Effect.flip(Stream.runDrain(subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true })));
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(emptyErr).toBeInstanceOf(OrchestrationV2GetThreadProjectionError);
+
+    // Case B: Content-less checkpoint (openRequests: [], seq: 250), acceptBoundedSnapshot: true -> MUST issue read_page(before: 250, limit: 100)
+    const cpHost = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: emptyCheckpoint },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 250 } },
+        ],
+      },
+      read: (frame) =>
+        frame.type === "read_page"
+          ? { type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: [olderMsg], hasMore: true }
+          : undefined,
+    });
+    const cpItems = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(cpHost.socket);
+          return yield* Stream.runCollect(
+            Stream.take(subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true }), 2),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(cpHost.sent.find((f) => f.type === "read_page")).toMatchObject({ before: 250, limit: DEFAULT_THREAD_PAGE_LIMIT });
+    const cpSnap = Array.from(cpItems)[0];
+    if (cpSnap?.kind !== "snapshot") throw new Error("expected snapshot");
+    expect(cpSnap.projection.turnItems.map((i) => i.id)).toEqual(["m-249"]);
+
+    // Case B failure: read_page error when checkpoint has no visible content -> MUST fail stream!
+    const cpFailHost = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: emptyCheckpoint },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 250 } },
+        ],
+      },
+      read: (frame) =>
+        frame.type === "read_page"
+          ? { type: "error", reqId: frame.reqId, code: "compacted", message: "missing segment" }
+          : undefined,
+    });
+    const cpErr = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(cpFailHost.socket);
+          return yield* Effect.flip(Stream.runDrain(subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true })));
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(cpErr).toBeInstanceOf(OrchestrationV2GetThreadProjectionError);
+  });
+
+  it("batches rapid text_append chunks over 100ms, flushes synchronously before item.completed, and sends resync_item immediately on gap", async () => {
+    expect(TEXT_APPEND_BATCH_MS).toBe(100);
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-1", line: createdLine(1) },
+          { type: "thread_event", threadId: "t-1", line: line(2, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null, v: 1, seq: 2, at: AT }) },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 2 } },
+        ],
+      },
+    });
+
+    const batchRes = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(subscribeGoat2Thread(wire, { threadId: TID }), (item) => Queue.offer(q, item)),
+          );
+          yield* Queue.take(q);
+          yield* Queue.take(q);
+          const sub = host.sent.find((f) => f.type === "subscribe_thread");
+          if (!sub || sub.type !== "subscribe_thread") throw new Error("missing sub");
+
+          // Push 20 rapid chunks for ans-1 -> must coalesce into 1 turn-item.updated + 1 message.updated
+          for (let i = 0; i < 20; i++) {
+            host.push({
+              type: "text_append",
+              subId: sub.subId,
+              threadId: "t-1",
+              itemId: "ans-1",
+              offset: i,
+              text: String(i % 10),
+            });
+          }
+          const coalescedItem = yield* Queue.take(q);
+          const coalescedMsg = yield* Queue.take(q);
+
+          // Gap triggers immediate resync_item before 100ms timer
+          host.push({
+            type: "text_append",
+            subId: sub.subId,
+            threadId: "t-1",
+            itemId: "ans-1",
+            offset: 999,
+            text: "gap",
+          });
+          yield* Effect.yieldNow;
+          const resyncImmediate = host.sent.some((f) => f.type === "resync_item" && f.itemId === "ans-1");
+
+          // Push reasoning chunk + ans-1 chunk, then immediately complete ans-1:
+          // reasoning MUST flush synchronously before ans-1's item.completed, and ans-1 must NOT emit a redundant streaming update!
+          host.push({
+            type: "text_append",
+            subId: sub.subId,
+            threadId: "t-1",
+            itemId: "r-1",
+            streamKind: "reasoning_text",
+            offset: 0,
+            text: "thought",
+          });
+          host.push({
+            type: "text_append",
+            subId: sub.subId,
+            threadId: "t-1",
+            itemId: "ans-1",
+            offset: 20,
+            text: "!",
+          });
+          host.push({
+            type: "thread_event",
+            subId: sub.subId,
+            threadId: "t-1",
+            line: line(3, {
+              type: "item.completed",
+              runId: "run-1",
+              item: { ...baseItem("ans-1", 1, "run-1"), type: "assistant_message", messageId: "ans-1", text: "final answer", streaming: false },
+              engineLocator: null,
+              v: 1,
+              seq: 3,
+              at: AT2,
+            }),
+          });
+          const flushedReasoning = yield* Queue.take(q);
+          const completedItem = yield* Queue.take(q);
+          const completedMsg = yield* Queue.take(q);
+
+          yield* Fiber.interrupt(fiber);
+          return { coalescedItem, coalescedMsg, resyncImmediate, flushedReasoning, completedItem, completedMsg };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    expect(batchRes.coalescedItem).toMatchObject({
+      kind: "event",
+      event: { type: "turn-item.updated", payload: { type: "assistant_message", text: "01234567890123456789", streaming: true } },
+    });
+    expect(batchRes.coalescedMsg).toMatchObject({
+      kind: "event",
+      event: { type: "message.updated", payload: { text: "01234567890123456789", streaming: true } },
+    });
+    expect(batchRes.resyncImmediate).toBe(true);
+    expect(batchRes.flushedReasoning).toMatchObject({
+      kind: "event",
+      event: { type: "turn-item.updated", payload: { type: "reasoning", text: "thought", streaming: true } },
+    });
+    expect(batchRes.completedItem).toMatchObject({
+      kind: "event",
+      event: { type: "turn-item.updated", payload: { type: "assistant_message", text: "final answer", streaming: false } },
+    });
+    expect(batchRes.completedMsg).toMatchObject({
+      kind: "event",
+      event: { type: "message.updated", payload: { text: "final answer", streaming: false } },
+    });
+  });
+
+  it("caps thread cursor store with LRU eviction and guards against non-advancing read_page responses", async () => {
+    const store = createGoat2ThreadCursorStore(2);
+    const s1 = emptyThreadState("t-a");
+    const s2 = emptyThreadState("t-b");
+    const s3 = emptyThreadState("t-c");
+    store.set("env", "t-a", { cursor: { epoch: "e", seq: 1 }, state: s1, lastSequence: 1 });
+    store.set("env", "t-b", { cursor: { epoch: "e", seq: 2 }, state: s2, lastSequence: 2 });
+    // Touch t-a so t-b becomes LRU
+    expect(store.get("env", "t-a")?.lastSequence).toBe(1);
+    store.set("env", "t-c", { cursor: { epoch: "e", seq: 3 }, state: s3, lastSequence: 3 });
+    expect(store.get("env", "t-b")).toBeUndefined();
+    expect(store.get("env", "t-a")?.lastSequence).toBe(1);
+    expect(store.get("env", "t-c")?.lastSequence).toBe(3);
+
+    // Stuck page (hasMore: true with no older lines) returns explicit error instead of infinite loop
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(10, {
+              type: "item.completed",
+              runId: "run-1",
+              item: { ...baseItem("m-10", 0, "run-1"), type: "assistant_message", messageId: "m-10", text: "Tail", streaming: false },
+              engineLocator: null,
+              v: 1,
+              seq: 10,
+              at: AT2,
+            }),
+          },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-1", seq: 10 } },
+        ],
+      },
+      read: (frame) =>
+        frame.type === "read_page"
+          ? { type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: [], hasMore: true }
+          : undefined,
+    });
+    const stuckRes = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true }, { cursorStore: store }), (item) =>
+              Queue.offer(q, item),
+            ),
+          );
+          yield* Queue.take(q);
+          yield* Queue.take(q);
+          const r = yield* loadEarlierGoat2ThreadHistory(wire, { threadId: TID });
+          yield* Fiber.interrupt(fiber);
+          return r;
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(stuckRes).toEqual({ _tag: "error", message: "History did not advance." });
   });
 });

@@ -51,6 +51,12 @@ export function projectThreadContentPresentation(input: {
   };
 }
 
+export function canRetryThreadContentPresentation(
+  presentation: ThreadContentPresentation,
+): boolean {
+  return presentation.kind === "unavailable" && presentation.title !== "Thread unavailable";
+}
+
 export function threadSyncStatusLabel(
   status: EnvironmentThreadStatus,
   presentation: ThreadContentPresentation["kind"],

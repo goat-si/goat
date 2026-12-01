@@ -169,6 +169,8 @@ import {
 
 import { AppText as Text } from "../../components/ui/AppText";
 import {
+  shouldResetScrollUpLoadEarlierDwell,
+  shouldTriggerScrollUpLoadEarlier,
   ThreadFeedLoadEarlierControl,
   type ThreadFeedHistoryControls,
 } from "./ThreadFeedLoadEarlierControl";
@@ -213,7 +215,10 @@ import {
   type ThreadFeedLatestRun,
   messageFoldRunId,
 } from "../../lib/threadActivity";
-import type { ThreadContentPresentation } from "./threadContentPresentation";
+import {
+  canRetryThreadContentPresentation,
+  type ThreadContentPresentation,
+} from "./threadContentPresentation";
 import {
   resolveThreadFeedLiveFollow,
   resolveThreadFeedReflowAnchor,
@@ -349,6 +354,7 @@ export interface ThreadFeedProps {
   readonly contentBottomInset?: number;
   readonly placeholderKeyboardLift?: SharedValue<number>;
   readonly historyControls?: ThreadFeedHistoryControls;
+  readonly onRetryLoad?: () => void;
   readonly contentMaxWidth?: number;
   readonly contentSideInsets?: { readonly left: number; readonly right: number };
   readonly layoutVariant?: LayoutVariant;
@@ -1900,6 +1906,7 @@ export const ThreadFeed = memo(function ThreadFeed({
   const endFollowEnabledRef = useRef(true);
   // Only user scrolls from drag through momentum break follow; ignore MVCP and programmatic adjustments.
   const userScrollSessionRef = useRef(false);
+  const scrollUpLoadTriggerRef = useRef<{ readonly firstEntryId: string | null } | null>(null);
   const setEndFollow = (enabled: boolean) => {
     if (endFollowEnabledRef.current === enabled) {
       return;
@@ -2426,6 +2433,35 @@ export const ThreadFeed = memo(function ThreadFeed({
         isAtEnd: listState.isAtEnd,
         userScrollSessionActive: userScrollSessionRef.current,
       });
+      const historyControls = props.historyControls;
+      if (historyControls !== undefined) {
+        const contentOffsetY = event.nativeEvent.contentOffset.y;
+        const firstEntryId = props.feed[0]?.id ?? null;
+        if (
+          scrollUpLoadTriggerRef.current !== null &&
+          (scrollUpLoadTriggerRef.current.firstEntryId !== firstEntryId ||
+            shouldResetScrollUpLoadEarlierDwell({ contentOffsetY, anchorTopInset }))
+        ) {
+          scrollUpLoadTriggerRef.current = null;
+        }
+        if (
+          shouldTriggerScrollUpLoadEarlier({
+            hasMoreHistory: historyControls.hasMoreHistory,
+            loading: historyControls.loading,
+            error: historyControls.error,
+            userScrolling: userScrollSessionRef.current,
+            isAtEnd: listState.isAtEnd,
+            contentOffsetY,
+            anchorTopInset,
+            contentHeight: event.nativeEvent.contentSize.height,
+            viewportHeight: event.nativeEvent.layoutMeasurement.height,
+            alreadyTriggeredForDwell: scrollUpLoadTriggerRef.current !== null,
+          })
+        ) {
+          scrollUpLoadTriggerRef.current = { firstEntryId };
+          historyControls.onLoadEarlier();
+        }
+      }
     }
   };
   const clearUserScrollSettle = () => {
@@ -3062,10 +3098,34 @@ export const ThreadFeed = memo(function ThreadFeed({
   );
 
   if (props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0) {
+    const canRetry =
+      canRetryThreadContentPresentation(props.contentPresentation) &&
+      props.onRetryLoad !== undefined;
     return (
       <ThreadFeedPlaceholder
         title={props.contentPresentation.title}
         detail={props.contentPresentation.detail}
+        actionLabel={canRetry ? "Retry" : undefined}
+        onAction={canRetry ? props.onRetryLoad : undefined}
+        topInset={anchorTopInset}
+        bottomInset={bottomContentInset}
+        keyboardLift={props.placeholderKeyboardLift}
+        horizontalPadding={horizontalPadding}
+        contentSideInsets={props.contentSideInsets}
+      />
+    );
+  }
+
+  if (
+    props.contentPresentation.kind === "loading" &&
+    presentedFeed.length === 0 &&
+    props.queuedMessages.length === 0
+  ) {
+    return (
+      <ThreadFeedPlaceholder
+        loading
+        title="Syncing conversation…"
+        detail="Loading recent messages from the host."
         topInset={anchorTopInset}
         bottomInset={bottomContentInset}
         keyboardLift={props.placeholderKeyboardLift}

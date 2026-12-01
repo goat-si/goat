@@ -1,6 +1,8 @@
 import { clearDeletedThreadDraft } from "./clearDeletedThreadDraft";
+import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
 import { createDecisionInboxAtoms } from "@goat/client-runtime/state/decision-inbox";
 import { createChildThreadApprovalsAtom } from "@goat/client-runtime/state/thread-requests";
+import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { parseThreadKey, threadKey } from "@goat/client-runtime/state/entities";
 import {
@@ -9,13 +11,17 @@ import {
   createEnvironmentThreadStateAtoms,
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
+  type LoadEarlierThreadHistoryInput,
+  type ThreadHistoryLoadEarlierResult,
   createOlderSettledThreadAtoms,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@goat/client-runtime/state/threads";
 import { createSteadyShellAtoms } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
@@ -45,11 +51,74 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
   connectionAtomRuntime,
   environmentShell.stateAtom,
 );
-export const threadEnvironment = createThreadEnvironmentAtoms(
+const baseThreadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.statusAtom,
 );
+const loadEarlierHistory = createEnvironmentCommand(connectionAtomRuntime, {
+  label: baseThreadEnvironment.loadEarlierHistory.label,
+  concurrency: {
+    mode: "serial",
+    key: ({
+      environmentId,
+      input,
+    }: {
+      readonly environmentId: EnvironmentId;
+      readonly input: LoadEarlierThreadHistoryInput;
+    }) => `history:${JSON.stringify([environmentId, input.threadId])}`,
+  },
+  execute: Effect.fn("MobileThreads.loadEarlierHistory")(function* (
+    input: LoadEarlierThreadHistoryInput,
+    registry,
+    environmentId,
+  ) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    if (supervisor.target._tag === "Goat2PenConnectionTarget") {
+      const session = yield* SubscriptionRef.get(supervisor.session);
+      if (Option.isNone(session)) {
+        return {
+          _tag: "error",
+          message: "Environment is not connected.",
+        } satisfies ThreadHistoryLoadEarlierResult;
+      }
+      const loadMethod = (
+        session.value.client as unknown as Record<
+          string,
+          ((payload: unknown) => Effect.Effect<ThreadHistoryLoadEarlierResult, unknown>) | undefined
+        >
+      )["goat2.loadEarlierThreadHistory"];
+      if (typeof loadMethod !== "function") {
+        return {
+          _tag: "error",
+          message: "Earlier history loading is unavailable on this connection.",
+        } satisfies ThreadHistoryLoadEarlierResult;
+      }
+      return yield* loadMethod({
+        threadId: input.threadId,
+        ...(input.throughEntryId !== undefined ? { throughEntryId: input.throughEntryId } : {}),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.succeed({
+            _tag: "error",
+            message: error instanceof Error ? error.message : String(error),
+          } satisfies ThreadHistoryLoadEarlierResult),
+        ),
+      );
+    }
+    const result = yield* Effect.promise(() =>
+      baseThreadEnvironment.loadEarlierHistory.run(registry, { environmentId, input }),
+    );
+    if (result._tag === "Success") {
+      return result.value;
+    }
+    return yield* Effect.failCause(result.cause);
+  }),
+});
+export const threadEnvironment = {
+  ...baseThreadEnvironment,
+  loadEarlierHistory,
+};
 export const environmentThreads = createEnvironmentThreadStateAtoms(
   connectionAtomRuntime,
   (environmentId, threadId) => clearDeletedThreadDraft(scopedThreadKey(environmentId, threadId)),

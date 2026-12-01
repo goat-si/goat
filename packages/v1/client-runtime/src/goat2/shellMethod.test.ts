@@ -20,7 +20,7 @@ import * as Loader from "../state/shellSnapshotHttp.ts";
 import { makeEnvironmentShellState } from "../state/shell.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeGoat2Wire } from "./wire.ts";
-import { subscribeGoat2Shell } from "./shellMethod.ts";
+import { CARD_UPDATE_BATCH_MS, createGoat2ShellCursorStore, subscribeGoat2Shell } from "./shellMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 
 const at = "2026-11-01T00:00:00Z";
@@ -147,5 +147,323 @@ describe("GOAT 2 shell stream", () => {
     expect(Option.getOrThrow(result.updated.snapshot).threads[0]).toMatchObject({ status: "interrupted" });
     expect(host.sent.some(f => f.type === "subscribe_cards")).toBe(true);
     expect(ORCHESTRATION_V2_WS_METHODS.subscribeShell).toBeTruthy();
+  });
+
+  it("resumes subscribe_cards with saved cursor (exact resume, unexpected drop resume, no live CardCursor advance, and cards_reset fallback)", async () => {
+    const cursorStore = createGoat2ShellCursorStore();
+
+    // 1. Cold open + live card_changed(cardSeq: 5) that must NOT advance CardCursor beyond cards_caught_up(cardSeq: 1)
+    const host1 = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: { ...card("one"), cardSeq: 1 } },
+          { type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const firstRun = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host1.socket);
+          const q = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(subscribeGoat2Shell(wire, {}, { cursorStore, cardUpdateBatchMs: 20 }), (item) => Queue.offer(q, item)),
+          );
+          const snap = yield* Queue.take(q);
+          yield* Queue.take(q); // synchronized
+          const sub = host1.sent.find((f) => f.type === "subscribe_cards");
+          if (!sub || sub.type !== "subscribe_cards") throw new Error("missing sub");
+          host1.push({ type: "card_changed", subId: sub.subId, card: { ...card("one"), title: "Updated Live", cardSeq: 5 } });
+          const liveUpd = yield* Queue.take(q);
+          yield* Fiber.interrupt(fiber);
+          return { snap, liveUpd };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(firstRun.liveUpd).toMatchObject({ kind: "thread.updated", thread: { id: "one", title: "Updated Live" } });
+    const afterLiveSeq = firstRun.liveUpd.kind === "thread.updated" ? firstRun.liveUpd.sequence : -1;
+    // CardCursor must remain at cards_caught_up's cardSeq: 1 (NEVER advanced to 5 on live card_changed)
+    expect(cursorStore.get("machine")?.cursor).toEqual({ epoch: "ep-1", cardSeq: 1 });
+
+    // 2. Exact cursor resume with ZERO missed changes -> sends after: { epoch: "ep-1", cardSeq: 1 } and emits ONLY synchronized!
+    const host2 = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: (frame) => {
+          expect(frame.after).toEqual({ epoch: "ep-1", cardSeq: 1 });
+          return [{ type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 5 } }];
+        },
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const cleanItems = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host2.socket);
+          return yield* Stream.runCollect(
+            Stream.take(subscribeGoat2Shell(wire, { afterSequence: afterLiveSeq }, { cursorStore }), 1),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(Array.from(cleanItems)).toEqual([{ kind: "synchronized" }]);
+    expect(cursorStore.get("machine")?.cursor).toEqual({ epoch: "ep-1", cardSeq: 5 });
+
+    // 3. Exact cursor resume with missed delta card -> emits ONLY project.updated + thread.updated + synchronized (no full snapshot!)
+    const host3 = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: (frame) => {
+          expect(frame.after).toEqual({ epoch: "ep-1", cardSeq: 5 });
+          const two = card("two");
+          return [
+            { type: "card_changed", card: { ...two, cardSeq: 6, engine: { ...two.engine, cwd: "/other" } } },
+            { type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 6 } },
+          ];
+        },
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const deltaItems = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host3.socket);
+          const q = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Effect.flip(
+              Stream.runForEach(subscribeGoat2Shell(wire, { afterSequence: afterLiveSeq }, { cursorStore }), (item) => Queue.offer(q, item)),
+            ),
+          );
+          const p = yield* Queue.take(q);
+          const t = yield* Queue.take(q);
+          const s = yield* Queue.take(q);
+          // Unexpected transport drop marks disconnectedUnexpectedly = true
+          host3.drop(4001, "network lost");
+          const dropErr = yield* Fiber.join(fiber);
+          return { p, t, s, dropErr };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(deltaItems.p).toMatchObject({ kind: "project.updated", project: { id: "goat2-folder:/other" } });
+    expect(deltaItems.t).toMatchObject({ kind: "thread.updated", thread: { id: "two", projectId: "goat2-folder:/other" } });
+    expect(deltaItems.s.kind).toBe("synchronized");
+    expect(deltaItems.dropErr).toMatchObject({ code: 4001 });
+    expect(cursorStore.get("machine")?.disconnectedUnexpectedly).toBe(true);
+
+    // 4. Reconnect with afterSequence: undefined after unexpected drop -> STILL sends after: { epoch: "ep-1", cardSeq: 6 } over wire
+    //    and emits local snapshot (combining retained cards + wire delta) + synchronized!
+    const host4 = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: (frame) => {
+          expect(frame.after).toEqual({ epoch: "ep-1", cardSeq: 6 });
+          return [
+            { type: "card_changed", card: { ...card("three"), cardSeq: 7 } },
+            { type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 7 } },
+          ];
+        },
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const dropResume = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host4.socket);
+          return yield* Stream.runCollect(
+            Stream.take(subscribeGoat2Shell(wire, {}, { cursorStore }), 2),
+          );
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    const [reSnap, reSync] = Array.from(dropResume);
+    expect(reSnap?.kind).toBe("snapshot");
+    expect(reSync?.kind).toBe("synchronized");
+    if (reSnap?.kind === "snapshot") {
+      expect(reSnap.snapshot.threads.map((t) => t.id).sort()).toEqual(["one", "three", "two"]);
+    }
+
+    // 5. Host signals cards_reset (epoch_changed / invalid_cursor / too_far_behind / thread_missing) -> full snapshot fallback
+    for (const reason of ["epoch_changed", "invalid_cursor", "too_far_behind", "thread_missing"] as const) {
+      const seqNow = cursorStore.get("machine")?.lastSequence;
+      const hostReset = makeHostDouble({
+        subscriptions: {
+          subscribe_cards: (frame) => {
+            expect(frame.after).not.toBeNull();
+            return [
+              { type: "cards_reset", reason, epoch: `ep-${reason}` },
+              { type: "card_changed", card: { ...card(`fresh-${reason}`), cardSeq: 1 } },
+              { type: "cards_caught_up", cursor: { epoch: `ep-${reason}`, cardSeq: 1 } },
+            ];
+          },
+          subscribe_projects: [{ type: "projects", projects: [] }],
+          subscribe_inbox: [{ type: "inbox", items: [] }],
+        },
+      });
+      const resetItems = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(hostReset.socket);
+            return yield* Stream.runCollect(
+              Stream.take(
+                subscribeGoat2Shell(
+                  wire,
+                  seqNow !== undefined ? { afterSequence: seqNow } : {},
+                  { cursorStore },
+                ),
+                2,
+              ),
+            );
+          }),
+        ).pipe(Effect.timeout("10 seconds")),
+      );
+      const [rSnap, rSync] = Array.from(resetItems);
+      expect(rSnap?.kind).toBe("snapshot");
+      expect(rSync?.kind).toBe("synchronized");
+      if (rSnap?.kind === "snapshot") {
+        expect(rSnap.snapshot.threads.map((t) => t.id)).toEqual([`fresh-${reason}`]);
+      }
+    }
+  });
+
+  it("coalesces rapid card_changed bursts over 250ms (<= 4 UI updates/sec) and preserves folder-before-thread order", async () => {
+    expect(CARD_UPDATE_BATCH_MS).toBe(250);
+    const cursorStore = createGoat2ShellCursorStore();
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: { ...card("one"), cardSeq: 1 } },
+          { type: "cards_caught_up", cursor: { epoch: "ep-batch", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+
+    const res = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const emitted: Array<import("@goat/contracts").OrchestrationV2ShellStreamItem> = [];
+          const q = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(subscribeGoat2Shell(wire, {}, { cursorStore }), (item) =>
+              Effect.sync(() => { emitted.push(item); }).pipe(Effect.andThen(Queue.offer(q, item))),
+            ),
+          );
+          yield* Queue.take(q); // snapshot
+          yield* Queue.take(q); // synchronized
+          const sub = host.sent.find((f) => f.type === "subscribe_cards");
+          if (!sub || sub.type !== "subscribe_cards") throw new Error("missing sub");
+
+          // 20 rapid updates to card "one" including moving it from /repo -> /tmp -> /final
+          for (let i = 2; i <= 21; i++) {
+            const cwd = i === 21 ? "/final" : i % 2 === 0 ? "/tmp" : "/repo";
+            host.push({
+              type: "card_changed",
+              subId: sub.subId,
+              card: { ...card("one"), title: `v-${i}`, cardSeq: i, engine: { ...card("one").engine, cwd } },
+            });
+          }
+          // Expect exactly: project.updated(/final), thread.updated(one, v-21), project.removed(/repo)
+          const item1 = yield* Queue.take(q);
+          const item2 = yield* Queue.take(q);
+          const item3 = yield* Queue.take(q);
+
+          // Sustained burst: push updates every 30ms for ~600ms -> should emit <= 3 thread.updated batches!
+          const countBeforeSustained = emitted.length;
+          for (let step = 0; step < 18; step++) {
+            host.push({
+              type: "card_changed",
+              subId: sub.subId,
+              card: { ...card("one"), title: `sustained-${step}`, cardSeq: 22 + step, engine: { ...card("one").engine, cwd: "/final" } },
+            });
+            yield* Effect.sleep("30 millis");
+          }
+          // Wait one final batch window for the trailing update
+          yield* Effect.sleep("300 millis");
+          const sustainedUpdates = emitted.slice(countBeforeSustained).filter((i) => i.kind === "thread.updated");
+
+          yield* Fiber.interrupt(fiber);
+          return { item1, item2, item3, sustainedUpdates };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    expect(res.item1).toMatchObject({ kind: "project.updated", project: { id: "goat2-folder:/final" } });
+    expect(res.item2).toMatchObject({ kind: "thread.updated", thread: { id: "one", title: "v-21", projectId: "goat2-folder:/final" } });
+    expect(res.item3).toMatchObject({ kind: "project.removed", projectId: "goat2-folder:/repo" });
+    expect(res.sustainedUpdates.length).toBeGreaterThanOrEqual(1);
+    expect(res.sustainedUpdates.length).toBeLessThanOrEqual(4);
+    const lastSustained = res.sustainedUpdates[res.sustainedUpdates.length - 1];
+    expect(lastSustained).toMatchObject({ kind: "thread.updated", thread: { id: "one", title: "sustained-17" } });
+  });
+
+  it("flushes pending batched card changes before live cards_caught_up advances the saved cursor", async () => {
+    const cursorStore = createGoat2ShellCursorStore();
+    const envHello = {
+      type: "phone_hello",
+      hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+      environmentId: "env-live-caught-up-flush",
+      label: "Machine",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
+    };
+    const host1 = makeHostDouble({
+      hello: envHello,
+      subscriptions: {
+        subscribe_cards: [
+          { type: "card_changed", card: { ...card("one"), title: "Initial", cardSeq: 1 } },
+          { type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 1 } },
+        ],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+
+    const firstRes = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host1.socket);
+          const q = yield* Queue.unbounded<import("@goat/contracts").OrchestrationV2ShellStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Effect.flip(Stream.runForEach(subscribeGoat2Shell(wire, {}, { cursorStore }), (item) => Queue.offer(q, item))),
+          );
+          yield* Queue.take(q); // snapshot
+          yield* Queue.take(q); // synchronized
+          const sub = host1.sent.find((f) => f.type === "subscribe_cards");
+          if (!sub || sub.type !== "subscribe_cards") throw new Error("missing sub");
+
+          // Push a live card_changed followed immediately (before 250ms batch fires) by live cards_caught_up, then drop!
+          host1.push({ type: "card_changed", subId: sub.subId, card: { ...card("one"), title: "Before CaughtUp", cardSeq: 2 } });
+          host1.push({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "ep-1", cardSeq: 2 } });
+          const flushed = yield* Queue.take(q);
+          host1.drop(4001, "dropped right after caught_up");
+          yield* Fiber.join(fiber);
+          return flushed;
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+
+    expect(firstRes).toMatchObject({ kind: "thread.updated", thread: { id: "one", title: "Before CaughtUp" } });
+    // Reconnect resumes from cursor cardSeq: 2 and retains the flushed card without losing it.
+    const host2 = makeHostDouble({
+      hello: envHello,
+      subscriptions: {
+        subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 2 } }],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const resumed = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host2.socket);
+          return Array.from(yield* Stream.runCollect(Stream.take(subscribeGoat2Shell(wire, {}, { cursorStore }), 2)));
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(host2.sent.find((f) => f.type === "subscribe_cards")).toMatchObject({ after: { epoch: "ep-1", cardSeq: 2 } });
+    expect(resumed[0]).toMatchObject({ kind: "snapshot", snapshot: { threads: [expect.objectContaining({ id: "one", title: "Before CaughtUp" })] } });
   });
 });

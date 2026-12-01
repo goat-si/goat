@@ -11,6 +11,22 @@ import type { ThreadFeedHistoryControls } from "./ThreadFeed";
 
 type ThreadHistory = ReturnType<typeof useSelectedThreadDetailState>["history"];
 
+function decrementLoadingCount(
+  current: Readonly<Record<string, number>>,
+  key: string,
+): Readonly<Record<string, number>> {
+  const nextCount = (current[key] ?? 0) - 1;
+  if (nextCount > 0) {
+    return { ...current, [key]: nextCount };
+  }
+  if (!(key in current)) return current;
+  const rest: Record<string, number> = {};
+  for (const [entryKey, count] of Object.entries(current)) {
+    if (entryKey !== key) rest[entryKey] = count;
+  }
+  return rest;
+}
+
 /**
  * The Load earlier control for the selected thread, or nothing when it has no earlier history.
  * A load the command refuses never reaches the history, so its failure is kept here.
@@ -24,6 +40,7 @@ export function useThreadHistoryControls(
     reportFailure: false,
   });
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  const [loadingByKey, setLoadingByKey] = useState<Readonly<Record<string, number>>>({});
   const presses = useRef(0);
   const latestPressByThread = useRef(new Map<string, number>());
   const showing = useRef<string | null>(null);
@@ -45,6 +62,7 @@ export function useThreadHistoryControls(
     const press = ++presses.current;
     latestPressByThread.current.set(key, press);
     setFailure(null);
+    setLoadingByKey((current) => ({ ...current, [key]: (current[key] ?? 0) + 1 }));
     return loadEarlierHistory({
       environmentId: thread.environmentId,
       input:
@@ -52,10 +70,19 @@ export function useThreadHistoryControls(
           ? { threadId: thread.id }
           : { threadId: thread.id, throughEntryId },
     }).then((result) => {
+      setLoadingByKey((current) => decrementLoadingCount(current, key));
       const latest = latestPressByThread.current.get(key) === press;
       if (latest) latestPressByThread.current.delete(key);
-      if (result._tag === "Success")
+      if (result._tag === "Success") {
+        if (result.value._tag === "error") {
+          if (!latest || showing.current !== key) return false;
+          const message = result.value.message || "Could not load earlier activity.";
+          setFailure({ key, message });
+          if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(message);
+          return false;
+        }
         return result.value._tag === "loaded" || result.value._tag === "busy";
+      }
       if (isAtomCommandInterrupted(result)) return false;
       if (!latest || showing.current !== key) return false;
       const message = commandFailureText(result, "Could not load earlier activity.");
@@ -66,7 +93,7 @@ export function useThreadHistoryControls(
   };
   return {
     hasMoreHistory: history.hasMoreHistory,
-    loading: history.loading,
+    loading: history.loading || (loadingByKey[key] ?? 0) > 0,
     error: (failure?.key === key ? failure.message : null) ?? history.error,
     onLoadEarlier: () => void load(),
     onLoadThrough: load,

@@ -39,12 +39,12 @@ async function mountControls(initial: { thread?: typeof studio; error?: string |
   mocks.announce.mockReset();
   mocks.platform.OS = "android";
   let controls: ThreadFeedHistoryControls | undefined;
-  function Probe(props: { readonly thread: typeof studio; readonly error: string | null }) {
+  function Probe(props: { readonly thread: typeof studio | null; readonly error: string | null }) {
     controls = useThreadHistoryControls(props.thread, { ...history, error: props.error });
     return null;
   }
   const root = createRoot(document.createElement("div"));
-  const draw = (thread = initial.thread ?? studio, error = initial.error ?? null) =>
+  const draw = (thread: typeof studio | null = initial.thread ?? studio, error = initial.error ?? null) =>
     act(async () => root.render(<Probe thread={thread} error={error} />));
   await draw();
   return {
@@ -178,4 +178,62 @@ it("a failure for the thread the person came back to still shows, after a press 
   await view.draw(studio);
   await act(async () => first.resolve(offline()));
   expect(view.controls.error).toBe("Studio is not connected.");
+});
+
+it("reports local loading state while a GOAT 2 loadEarlierHistory command is in flight and scopes it per thread", async () => {
+  await using view = await mountControls();
+  const pending = Promise.withResolvers<Result>();
+  mocks.load.mockReturnValueOnce(pending.promise);
+  expect(view.controls.loading).toBe(false);
+  await view.press();
+  expect(view.controls.loading).toBe(true);
+  await view.draw({ environmentId: studio.environmentId, id: ThreadId.make("thread-2") });
+  expect(view.controls.loading).toBe(false);
+  await view.draw(studio);
+  expect(view.controls.loading).toBe(true);
+  await act(async () => pending.resolve(AsyncResult.success({ _tag: "loaded" })));
+  expect(view.controls.loading).toBe(false);
+});
+
+it("surfaces GOAT 2 error results returned on the Success channel and announces them on iOS", async () => {
+  await using view = await mountControls();
+  mocks.platform.OS = "ios";
+  mocks.load.mockResolvedValueOnce(
+    AsyncResult.success({ _tag: "error", message: "Host read_page failed." }),
+  );
+  let loaded = true;
+  await act(async () => {
+    loaded = await view.controls.onLoadThrough("entry-1");
+  });
+  expect(loaded).toBe(false);
+  expect(view.controls.error).toBe("Host read_page failed.");
+  expect(mocks.announce).toHaveBeenCalledExactlyOnceWith("Host read_page failed.");
+});
+
+it("returns true for loaded and busy results without setting an error", async () => {
+  await using view = await mountControls();
+  mocks.load
+    .mockResolvedValueOnce(AsyncResult.success({ _tag: "loaded" }))
+    .mockResolvedValueOnce(AsyncResult.success({ _tag: "busy" }));
+  let first = false;
+  let second = false;
+  await act(async () => {
+    first = await view.controls.onLoadThrough("entry-1");
+    second = await view.controls.onLoadThrough("entry-2");
+  });
+  expect(first).toBe(true);
+  expect(second).toBe(true);
+  expect(view.controls.error).toBeNull();
+});
+
+it("clears local loading counter even when thread briefly becomes null while a load is in flight", async () => {
+  await using view = await mountControls();
+  const pending = Promise.withResolvers<Result>();
+  mocks.load.mockReturnValueOnce(pending.promise);
+  await view.press();
+  expect(view.controls.loading).toBe(true);
+  await view.draw(null);
+  await act(async () => pending.resolve(AsyncResult.success({ _tag: "loaded" })));
+  await view.draw(studio);
+  expect(view.controls.loading).toBe(false);
 });

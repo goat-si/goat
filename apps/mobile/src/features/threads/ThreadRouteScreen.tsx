@@ -86,7 +86,8 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@goat/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@goat/client-runtime/state/thread-workflows";
-import { threadEnvironment } from "../../state/threads";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentThreads, threadEnvironment } from "../../state/threads";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@goat/client-runtime/state/threads";
 import {
   projectThreadContentPresentation,
@@ -435,6 +436,16 @@ function ThreadRouteContent(
   const selectedThreadDetailWorktreePath = selectedThreadDetail?.thread.worktreePath ?? null;
   const handleReconnectEnvironment = () => {
     if (!environmentId) {
+      return;
+    }
+    onReconnectEnvironment(environmentId);
+  };
+  const handleRetryLoad = () => {
+    if (!environmentId) {
+      return;
+    }
+    if (routeConnectionState === "connected" && selectedThread) {
+      appAtomRegistry.refresh(environmentThreads.stateAtom(environmentId, selectedThread.id));
       return;
     }
     onReconnectEnvironment(environmentId);
@@ -1080,6 +1091,7 @@ function ThreadRouteContent(
         onResumeQueue={composer.canResume ? handleResumeQueue : null}
         onSendMessage={composer.onSendMessage}
         onReconnectEnvironment={handleReconnectEnvironment}
+        onRetryLoad={handleRetryLoad}
         canSwitchThreadProvider={composer.canSwitchThreadProvider}
         onUpdateThreadModelSelection={composer.onUpdateModelSelection}
         onUpdateThreadRuntimeMode={composer.onUpdateRuntimeMode}
