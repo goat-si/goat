@@ -35,8 +35,11 @@ fn value(result: SurfaceResult) -> Value {
 #[tokio::test]
 async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path().join("data");
-    let root = tmp.path().join("repo");
+    // Canonical, so the paths the host reports compare equal on macOS too, where the temp
+    // folder /var/folders/... is reported as /private/var/folders/....
+    let base = tmp.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let root = base.join("repo");
     std::fs::create_dir_all(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
     git(&root, &["config", "user.email", "test@example.invalid"]);
