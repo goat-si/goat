@@ -216,6 +216,8 @@ describe("FleetSidebar stub cleanup", () => {
 
     expect(container.textContent).not.toContain("Cloud machines");
     expect(container.textContent).not.toContain("coming soon");
+    expect(container.textContent).toContain("This machine");
+    expect(container.textContent).not.toContain("This Mac");
 
     const buttons = [...container.querySelectorAll("button")];
     const settingsButton = buttons.find((button) => button.textContent?.includes("Machine settings"));
@@ -521,6 +523,218 @@ describe("Fleet graph fullscreen", () => {
       window.dispatchEvent(keyDownEvent("ㄹ", { code: "KeyF", isComposing: false }));
     });
     expect(document.querySelector('[data-fleet-graph-fullscreen="true"]')).toBeNull();
+    unmount();
+  });
+});
+
+describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filtering, and virtualization", () => {
+  function mountFluidFleet(options: {
+    readonly data?: FleetSnapshot;
+    readonly onOpenSettings?: (id: string) => void;
+    readonly onCordonMachine?: (id: string, cordoned: boolean) => void;
+    readonly onDrainMachine?: (id: string, draining: boolean) => void;
+  } = {}) {
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const shims = installGraphJsdomShims();
+    cleanupShims = shims.restore;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onOpenSettings = options.onOpenSettings ?? vi.fn();
+    const onCordonMachine = options.onCordonMachine ?? vi.fn();
+    const onDrainMachine = options.onDrainMachine ?? vi.fn();
+
+    const richSnapshot = (options.data ?? {
+      machines: [
+        {
+          status: { machine: { nodeId: "dev-1", name: "Studio Home" }, state: "online" as const, version: "1" },
+          sample,
+          relayBytesToday: 2 * 1024 * 1024,
+        },
+        {
+          status: { machine: { nodeId: "dev-2", name: "Build Linux" }, state: "offline" as const, version: "1" },
+          sample: null,
+          relayBytesToday: 512 * 1024,
+        },
+        {
+          status: { machine: { nodeId: "dev-3", name: "GPU Runner" }, state: "update_needed" as const, version: "1" },
+          sample,
+          relayBytesToday: 0,
+        },
+      ],
+    }) as unknown as FleetSnapshot;
+
+    act(() => {
+      root.render(
+        <V1I18n>
+          <FleetScreen
+            snapshot={richSnapshot}
+            unavailable={null}
+            live={true}
+            tab="table"
+            onTab={vi.fn()}
+            selectedMachineId={null}
+            onSelectMachine={vi.fn()}
+            onOpenSettings={onOpenSettings}
+            onCordonMachine={onCordonMachine}
+            onDrainMachine={onDrainMachine}
+          />
+        </V1I18n>,
+      );
+    });
+    act(() => {
+      shims.flushResize();
+    });
+
+    const unmount = () => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    };
+    activeUnmounts.push(unmount);
+    return { container, onOpenSettings, onCordonMachine, onDrainMachine, unmount };
+  }
+
+  function setInputValue(input: HTMLInputElement, value: string) {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    descriptor?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  it("renders full-width fluid layout, top summary strip, Home tag, and right-aligned relay bytes", () => {
+    const { container, unmount } = mountFluidFleet();
+
+    const content = container.querySelector<HTMLElement>("[data-fleet-screen-content]");
+    expect(content).not.toBeNull();
+    expect(content?.className).toContain("fleet-screen-content");
+    expect(content?.style.width).toBe("100%");
+    expect(content?.style.maxWidth).toBe("");
+
+    const graphCard = container.querySelector<HTMLElement>("[data-fleet-graph-card]");
+    expect(graphCard?.style.width).toBe("100%");
+
+    const summaryStrip = container.querySelector<HTMLElement>("[data-fleet-summary-strip]");
+    expect(summaryStrip?.textContent).toContain("Relay today");
+    expect(summaryStrip?.textContent).toContain("2.5 MB");
+    expect(summaryStrip?.textContent).toContain("Home:");
+    expect(summaryStrip?.textContent).toContain("Studio Home");
+
+    const homeRow = container.querySelector<HTMLElement>('[data-fleet-machine-row="dev-1"]');
+    expect(homeRow?.querySelector("[data-fleet-home-tag]")?.textContent).toBe("Home · fires routines");
+    const nonHomeRow = container.querySelector<HTMLElement>('[data-fleet-machine-row="dev-2"]');
+    expect(nonHomeRow?.querySelector("[data-fleet-home-tag]")).toBeNull();
+
+    const relayCell = container.querySelector<HTMLElement>('[data-fleet-host-relay="dev-1"]');
+    expect(relayCell?.textContent).toBe("2 MB");
+    expect(relayCell?.style.textAlign).toBe("right");
+    expect(relayCell?.style.fontVariantNumeric).toBe("tabular-nums");
+
+    unmount();
+  });
+
+  it("keeps Cordon and Drain strictly inside the per-host overflow menu and wires Settings", () => {
+    const onOpenSettings = vi.fn();
+    const onCordonMachine = vi.fn();
+    const onDrainMachine = vi.fn();
+    const { container, unmount } = mountFluidFleet({ onOpenSettings, onCordonMachine, onDrainMachine });
+
+    // Never inline Cordon or Drain buttons in the table before opening the overflow menu.
+    const inlineButtons = [...container.querySelectorAll("button")].map((btn) => btn.textContent?.trim());
+    expect(inlineButtons).not.toContain("Cordon");
+    expect(inlineButtons).not.toContain("Drain");
+
+    const menuTrigger = container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]');
+    expect(menuTrigger).not.toBeNull();
+    act(() => {
+      menuTrigger?.click();
+    });
+
+    const menu = container.querySelector<HTMLElement>('[role="menu"][data-fleet-host-menu="dev-1"]');
+    expect(menu).not.toBeNull();
+    const cordonItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]');
+    expect(cordonItem?.textContent).toBe("Cordon");
+
+    act(() => {
+      cordonItem?.click();
+    });
+    expect(onCordonMachine).toHaveBeenCalledWith("dev-1", true);
+    expect(container.querySelector('[data-fleet-control-tag="cordoned"]')?.textContent).toBe("Cordoned");
+    expect(container.querySelector("[data-fleet-action-feedback]")?.textContent).toContain("Studio Home cordoned");
+
+    // Re-open menu and trigger Drain.
+    act(() => {
+      menuTrigger?.click();
+    });
+    const drainItem = container.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="drain"]');
+    act(() => {
+      drainItem?.click();
+    });
+    expect(onDrainMachine).toHaveBeenCalledWith("dev-1", true);
+    expect(container.querySelector('[data-fleet-control-tag="draining"]')?.textContent).toBe("Draining");
+
+    // Re-open menu and trigger Settings…
+    act(() => {
+      menuTrigger?.click();
+    });
+    const settingsItem = container.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="settings"]');
+    act(() => {
+      settingsItem?.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledWith("dev-1");
+    unmount();
+  });
+
+  it("filters hosts by search query and status filter (All, Online, Offline, Attention)", () => {
+    const { container, unmount } = mountFluidFleet();
+    expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(3);
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="offline"]')?.click();
+    });
+    expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(1);
+    expect(container.querySelector('[data-fleet-machine-row="dev-2"]')).not.toBeNull();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="attention"]')?.click();
+    });
+    expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(1);
+    expect(container.querySelector('[data-fleet-machine-row="dev-3"]')).not.toBeNull();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="all"]')?.click();
+    });
+    const search = container.querySelector<HTMLInputElement>("[data-fleet-host-search]");
+    expect(search).not.toBeNull();
+    act(() => {
+      if (search) setInputValue(search, "GPU");
+    });
+    expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(1);
+    expect(container.querySelector('[data-fleet-machine-row="dev-3"]')).not.toBeNull();
+
+    unmount();
+  });
+
+  it("virtualizes rows when more than 12 hosts match", () => {
+    const { container, unmount } = mountFluidFleet({ data: makeDenseSnapshot(25) });
+    const viewport = container.querySelector<HTMLElement>("[data-fleet-virtual-viewport]");
+    expect(viewport).not.toBeNull();
+    expect(viewport?.getAttribute("data-fleet-virtualized")).toBe("true");
+    expect(viewport?.getAttribute("data-fleet-total-count")).toBe("25");
+
+    const renderedCount = container.querySelectorAll("[data-fleet-machine-row]").length;
+    expect(renderedCount).toBeGreaterThan(0);
+    expect(renderedCount).toBeLessThan(25);
+
+    // Scrolling updates the virtualized slice toward later hosts.
+    act(() => {
+      if (viewport) {
+        viewport.scrollTop = 720;
+        viewport.dispatchEvent(new Event("scroll"));
+      }
+    });
+    expect(container.querySelector('[data-fleet-machine-row="node-25"]')).not.toBeNull();
+    expect(container.querySelector('[data-fleet-machine-row="node-1"]')).toBeNull();
     unmount();
   });
 });

@@ -1259,7 +1259,7 @@ export declare const reviewComments: {
   readonly summary: (message: string) => string;
 };
 
-/** Fleet (lane R-E, Paper M7): the header, Table | Analysis tabs, v1's FleetGraph and the Machines table, over the host's fleet feed. */
+/** Fleet: the header, Table | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
 export type V1FleetTab = "table" | "analysis";
 export declare const V1FleetScreen: ComponentType<{
   readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
@@ -1271,10 +1271,14 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onSelectMachine: (machineId: string | null) => void;
   /** A machine row's "Settings…": Settings › Machines on that machine. */
   readonly onOpenSettings: (machineId: string) => void;
+  /** Optional host cordon toggle callback. */
+  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void) | undefined;
+  /** Optional host drain toggle callback. */
+  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void) | undefined;
   /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
   readonly alerts?: ReactNode;
 }>;
-/** The Machines sidebar beside Fleet (Paper M7): search, Overview, This Mac, Your machines, Cloud, Machine settings…. */
+/** The Machines sidebar beside Fleet: search, Overview, This machine, Your machines, Machine settings…. */
 /** v1's QR renderer (components/ui/qr-code.tsx, vendored Nayuki encoder): Settings › Machines' Pair a device. */
 export declare const V1QRCodeSvg: ComponentType<{ readonly value: string; readonly size?: number; readonly level?: "L" | "M" | "Q" | "H"; readonly marginSize?: number; readonly title?: string }>;
 export declare const V1FleetSidebar: ComponentType<{

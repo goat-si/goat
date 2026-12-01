@@ -28,14 +28,16 @@ const REMARK_PLUGINS = [remarkGfm];
 
 const MARKDOWN_COMPONENTS: Components = {
   h1: ({ children }) => (
-    <h1 style={{ ...text(18, INK, 600), margin: "0 0 10px" }}>{children}</h1>
+    <h1 style={{ ...text(18, INK, 600), lineHeight: 1.3, textWrap: "balance", margin: "0 0 12px" }}>{children}</h1>
   ),
   h2: ({ children }) => (
     <h2
       style={{
         ...text(15, INK, 600),
-        margin: "16px 0 8px",
-        paddingBottom: 4,
+        lineHeight: 1.35,
+        textWrap: "balance",
+        margin: "18px 0 10px",
+        paddingBottom: 6,
         borderBottom: `1px solid ${LINE}`,
       }}
     >
@@ -43,23 +45,23 @@ const MARKDOWN_COMPONENTS: Components = {
     </h2>
   ),
   h3: ({ children }) => (
-    <h3 style={{ ...text(14, INK, 600), margin: "12px 0 6px" }}>{children}</h3>
+    <h3 style={{ ...text(14, INK, 600), lineHeight: 1.4, textWrap: "balance", margin: "14px 0 6px" }}>{children}</h3>
   ),
   p: ({ children }) => (
-    <p style={{ ...text(13, INK), margin: "0 0 8px", overflowWrap: "anywhere" }}>{children}</p>
+    <p style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", margin: "0 0 10px", overflowWrap: "anywhere" }}>{children}</p>
   ),
   ul: ({ children }) => (
-    <ul style={{ margin: "0 0 10px", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 4 }}>
+    <ul style={{ margin: "0 0 12px", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6 }}>
       {children}
     </ul>
   ),
   ol: ({ children }) => (
-    <ol style={{ margin: "0 0 10px", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 4 }}>
+    <ol style={{ margin: "0 0 12px", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6 }}>
       {children}
     </ol>
   ),
   li: ({ children }) => (
-    <li style={{ ...text(13, INK), overflowWrap: "anywhere" }}>{children}</li>
+    <li style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", overflowWrap: "anywhere" }}>{children}</li>
   ),
   blockquote: ({ children }) => (
     <blockquote
@@ -70,6 +72,8 @@ const MARKDOWN_COMPONENTS: Components = {
         border: "1px solid var(--goat2-border)",
         borderRadius: 6,
         color: MUTED,
+        lineHeight: 1.55,
+        maxWidth: "65ch",
       }}
     >
       {children}

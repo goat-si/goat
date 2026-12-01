@@ -69,7 +69,7 @@
   --goat2-analysis-header: #FAFBFCF2;
   --goat2-analysis-rule: #E6EBEF;
   --goat2-analysis-dotted: #C9D3DA;
-  --goat2-analysis-bg: #FAFAFA;
+  --goat2-analysis-bg: var(--goat2-canvas);
   --goat2-fleet-accent: #0A84D6;
   --goat2-fleet-running: #2F80ED;
   --goat2-fleet-online: #34C759;
@@ -139,7 +139,7 @@ html.dark {
   --goat2-analysis-header: rgb(24 24 24 / 94%);
   --goat2-analysis-rule: rgb(255 255 255 / 10%);
   --goat2-analysis-dotted: rgb(255 255 255 / 18%);
-  --goat2-analysis-bg: #181818;
+  --goat2-analysis-bg: var(--goat2-canvas);
 }
 
 html[data-high-contrast="true"] {
@@ -296,3 +296,73 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
    header needs none of the 96px the board reserved for them on its right. */
 [data-thread-frame] [data-header-slot] > div { padding-right: 0 !important; }
 [data-thread-frame] [data-header-slot] { white-space: nowrap; }
+
+/* Fleet fluid full-width layout (1024px through 2560px+ ultrawide). */
+.fleet-screen-content {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  padding: 28px clamp(20px, 3vw, 40px) 24px;
+}
+
+.fleet-machines-grid {
+  align-items: center;
+  box-sizing: border-box;
+  display: grid;
+  gap: 12px;
+  grid-template-columns:
+    minmax(180px, 2.2fr)
+    minmax(60px, 0.5fr)
+    minmax(88px, 1fr)
+    minmax(88px, 1fr)
+    minmax(88px, 1fr)
+    minmax(76px, 0.65fr)
+    36px;
+  padding-inline: 14px;
+  width: 100%;
+}
+
+.fleet-analysis-grid {
+  box-sizing: border-box;
+  display: grid;
+  flex: 1 1 0%;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
+}
+
+.fleet-analysis-threads {
+  border-bottom: 1px solid var(--goat2-analysis-rule);
+}
+
+@media (min-width: 1100px) {
+  .fleet-analysis-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  }
+  .fleet-analysis-threads {
+    border-bottom: none;
+    border-right: 1px solid var(--goat2-analysis-rule);
+  }
+}
+
+@media (min-width: 1280px) {
+  .fleet-analysis-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  }
+}
+
+.fleet-analysis-host-grid {
+  align-items: center;
+  box-sizing: border-box;
+  display: grid;
+  gap: 10px;
+  grid-template-columns:
+    minmax(140px, 1.8fr)
+    minmax(100px, 1.2fr)
+    minmax(88px, 1fr)
+    52px
+    72px
+    32px;
+  width: 100%;
+}

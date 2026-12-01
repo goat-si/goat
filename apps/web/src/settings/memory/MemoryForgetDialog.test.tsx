@@ -1,0 +1,103 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MemoryForgetDialog, type MemoryForgetDialogTarget } from "./MemoryForgetDialog.tsx";
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+function mountDialog(options: {
+  readonly target: MemoryForgetDialogTarget | null;
+  readonly busy?: boolean;
+  readonly error?: string | null;
+}) {
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const onCancel = vi.fn();
+  const onConfirm = vi.fn();
+
+  act(() => {
+    root.render(
+      <MemoryForgetDialog
+        target={options.target}
+        busy={options.busy ?? false}
+        error={options.error ?? null}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />,
+    );
+  });
+
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  return { container, onCancel, onConfirm };
+}
+
+describe("MemoryForgetDialog anti-slop blockquote and modal interactions", () => {
+  it("renders sentence quote with full neutral 1px border perimeter and zero left accent bar", () => {
+    const target: MemoryForgetDialogTarget = {
+      kind: "sentence",
+      path: "USER.md",
+      sentence: "Prefers keyboard shortcuts for switching modes.",
+    };
+    const { container, onCancel, onConfirm } = mountDialog({ target });
+
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("Forget this history line?");
+
+    const quote = dialog?.querySelector<HTMLElement>("blockquote");
+    expect(quote).not.toBeNull();
+    expect(quote?.style.borderLeftWidth).not.toBe("2px");
+    expect(quote?.style.border).toContain("1px solid");
+    expect(quote?.style.borderRadius).toBe("8px");
+    expect(quote?.style.padding).toBe("10px 12px");
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>("[data-memory-forget-confirm]")?.click();
+    });
+    expect(onConfirm).toHaveBeenCalledWith(target);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders file forget confirmation, respects busy state, and displays errors", () => {
+    const target: MemoryForgetDialogTarget = {
+      kind: "file",
+      path: "projects/goat2.md",
+    };
+    const { container, onCancel } = mountDialog({
+      target,
+      busy: true,
+      error: "Host rejected request.",
+    });
+
+    expect(container.textContent).toContain("Forget this memory file?");
+    expect(container.textContent).toContain("projects/goat2.md");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Host rejected request.");
+
+    const confirmBtn = container.querySelector<HTMLButtonElement>("[data-memory-forget-confirm]");
+    expect(confirmBtn?.disabled).toBe(true);
+    expect(confirmBtn?.textContent).toContain("Forgetting…");
+
+    // Escape does not dismiss while busy.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+});

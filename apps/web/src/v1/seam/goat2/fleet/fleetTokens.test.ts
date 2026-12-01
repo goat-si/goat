@@ -26,7 +26,17 @@ const EXPECTED_ROOT_TOKENS = [
   ["--goat2-danger-strong", "#DC2626"],
 ] as const;
 
-describe("Fleet W7-3c CSS tokens", () => {
+const FLEET_UI_FILES = [
+  "FleetAnalysis.tsx",
+  "FleetScreen.tsx",
+  "FleetGraphCard.tsx",
+  "FleetMachinesTable.tsx",
+  "FleetSummaryStrip.tsx",
+  "FleetFilterBar.tsx",
+  "FleetHostMenu.tsx",
+] as const;
+
+describe("Fleet semantic tokens and anti-slop guards", () => {
   it("defines exact same-hex :root tokens in app.css with no html.dark overrides", () => {
     const appCss = fs.readFileSync(APP_CSS_PATH, "utf8");
     const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? "";
@@ -41,8 +51,8 @@ describe("Fleet W7-3c CSS tokens", () => {
     }
   });
 
-  it("leaves zero non-fallback raw hex literals in FleetAnalysis.tsx and FleetScreen.tsx", () => {
-    for (const filename of ["FleetAnalysis.tsx", "FleetScreen.tsx"]) {
+  it("leaves zero non-fallback raw hex literals in Fleet UI files", () => {
+    for (const filename of FLEET_UI_FILES) {
       const source = fs.readFileSync(path.join(FLEET_DIR, filename), "utf8");
       const cleaned = stripTokenFallbacksAndComments(source);
       const rawHexes = cleaned.match(/#[0-9a-fA-F]{3,8}\b/g);
@@ -50,7 +60,26 @@ describe("Fleet W7-3c CSS tokens", () => {
     }
   });
 
-  it("wires all semantic fleet tokens and uses a flat border hairline divider (FE-GRADIENT-STRIPE-01)", () => {
+  it("replaces banned cyan grid and radial glows in --goat2-analysis-bg with a flat semantic surface", () => {
+    const appCss = fs.readFileSync(APP_CSS_PATH, "utf8");
+    const analysisBgLines = appCss
+      .split("\n")
+      .filter((line) => line.includes("--goat2-analysis-bg:"));
+
+    expect(analysisBgLines.length).toBe(2);
+    for (const line of analysisBgLines) {
+      expect(line).not.toContain("linear-gradient");
+      expect(line).not.toContain("radial-gradient");
+      expect(line).toContain("var(--goat2-canvas)");
+    }
+
+    expect(appCss).toContain(".fleet-screen-content");
+    expect(appCss).toContain(".fleet-analysis-grid");
+    expect(appCss).toContain("@media (min-width: 1100px)");
+    expect(appCss).toContain("@media (min-width: 1280px)");
+  });
+
+  it("wires all semantic fleet tokens and removes linear-gradient divider, brackets, and Mac hardcoding", () => {
     const analysis = fs.readFileSync(path.join(FLEET_DIR, "FleetAnalysis.tsx"), "utf8");
     expect(analysis).toContain("var(--goat2-fleet-accent, #0A84D6)");
     expect(analysis).toContain("var(--goat2-fleet-warm, #D97706)");
@@ -61,9 +90,15 @@ describe("Fleet W7-3c CSS tokens", () => {
     expect(analysis).not.toContain("${ACCENT}00");
     expect(analysis).not.toContain("linear-gradient(");
     expect(analysis).toContain("var(--goat2-border)");
+    expect(analysis).not.toContain("<Bracket");
+    expect(analysis).not.toContain("THIS MAC");
 
     const screen = fs.readFileSync(path.join(FLEET_DIR, "FleetScreen.tsx"), "utf8");
     expect(screen).toContain("var(--goat2-fleet-online, #34C759)");
-    expect(screen).toContain("var(--goat2-fleet-running, #2F80ED)");
+    expect(screen).not.toContain("maxWidth: 760");
+    expect(screen).not.toContain("This Mac");
+
+    const graphCard = fs.readFileSync(path.join(FLEET_DIR, "FleetGraphCard.tsx"), "utf8");
+    expect(graphCard).toContain("var(--goat2-fleet-running, #2F80ED)");
   });
 });

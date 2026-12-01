@@ -463,8 +463,8 @@ export function ComputerUseSettingsMain({
         style={{
           boxSizing: "border-box",
           width: "100%",
-          maxWidth: 740,
-          padding: "28px 32px 48px",
+          maxWidth: 1180,
+          padding: "28px 36px 48px",
           display: "flex",
           flexDirection: "column",
           gap: 18,

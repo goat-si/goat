@@ -12,8 +12,10 @@ export type SettingsPagePath =
   | "/settings/providers"
   | "/settings/goat-bot"
   | "/settings/integrations"
+  | "/settings/channels"
   | "/settings/machines"
   | "/settings/projects"
+  | "/settings/source-control"
   | "/settings/storage"
   | "/settings/archived"
   | "/settings/developer"
@@ -579,14 +581,24 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     keywords: ["skills", "mcp", "servers", "tools", "integrations", "agent theme writes"],
   },
   {
+    id: "page-channels",
+    title: "Channels",
+    description: "Connect Slack, Telegram, and Discord channels and configure bot message routing.",
+    section: "Agents",
+    path: "/settings/channels",
+    pageLabel: "Channels",
+    scope: "page",
+    keywords: ["channels", "slack", "telegram", "discord", "messaging", "bot routing", "chat"],
+  },
+  {
     id: "page-machines",
     title: "Machines",
-    description: "Pair phones and manage connected machines in your GOAT fleet.",
+    description: "Pair phones and manage connected machines, Home quorum, and Relay transfer in your GOAT fleet.",
     section: "Machines",
     path: "/settings/machines",
     pageLabel: "Machines",
     scope: "page",
-    keywords: ["fleet", "remote", "devices", "pairing", "phone", "qr", "connections"],
+    keywords: ["fleet", "remote", "devices", "pairing", "phone", "qr", "connections", "home", "relay"],
   },
   {
     id: "page-projects",
@@ -597,6 +609,16 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     pageLabel: "Projects",
     scope: "page",
     keywords: ["workspace", "folder", "project model", "archive project", "remove project"],
+  },
+  {
+    id: "page-source-control",
+    title: "Source Control",
+    description: "Inspect detected Git forges, worktree remote origin defaults, and pull request preferences.",
+    section: "Data",
+    path: "/settings/source-control",
+    pageLabel: "Source Control",
+    scope: "page",
+    keywords: ["source control", "git", "github", "gitlab", "bitbucket", "forge", "pull request", "pr", "worktree", "origin", "branch"],
   },
   {
     id: "page-storage",

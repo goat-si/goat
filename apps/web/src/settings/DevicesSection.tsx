@@ -1,10 +1,7 @@
-// Settings › Machines › "Devices that can connect" (lane R-E slice H over R-D's phones contract, Paper M1): Pair a
-// device shows a QR (v1 components/ui/qr-code.tsx, v1 AuthorizedClientsSettings.tsx's QR + expiry countdown), a phone
-// that scanned it waits with its six-digit code until the person accepts or declines here, and paired phones are listed
-// with Remove and Revoke all others (one remove_phones frame). Live only while host_status.phones says the host serves
-// phones; otherwise the board's controls stay as drawn, Planned (owner rule: split features ship behind a switch).
-// The QR text carries the invite secret: it lives in this component's state only, never in UI state or logs.
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+// Settings › Machines › "Devices that can connect": Pair a device shows a QR code with expiry countdown,
+// a phone that scanned it waits with its six-digit code until accepted or declined here, and paired phones are
+// listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
@@ -87,8 +84,8 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
   );
 }
 
-/** The live section; `planned` is the board's disabled section, shown while the host serves no phones. */
-export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
+/** Live paired-devices and QR pairing section (never renders a Planned stub). */
+export function DevicesSection() {
   const client = useClient();
   const locale = useWebLocale();
   const webT = useWebT();
@@ -107,15 +104,12 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));
   const left = invite === null ? null : remaining(invite.expiresAt, now);
   useEffect(() => { if (invite !== null && (scanned || left === null)) setInvite(null); }, [invite, scanned, left]);
-  // A QR still on screen and not yet scanned is cancelled on the host (cancel_phone_invite, R-D b50a725e173) when the
-  // person presses Cancel or leaves the page, so it stops pairing at once (v1 AuthorizedClientsSettings revoked a pending
-  // link). A scanned one is never cancelled: that would end the phone's waiting pairing as expired.
+  // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
   const openInvite = useRef<string | null>(null);
   openInvite.current = invite !== null && !scanned && left !== null ? invite.inviteId : null;
   const cancelInvite = useCallback(() => {
     const inviteId = openInvite.current;
     openInvite.current = null;
-    // Fire and forget: the QR is gone either way; a host without phones answers not_available.
     if (inviteId !== null) void client.command({ type: "cancel_phone_invite", inviteId });
   }, [client]);
   useEffect(() => cancelInvite, [cancelInvite]);
@@ -126,12 +120,10 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   useEffect(() => {
     if (lastEnd !== undefined && shown.current.has(lastEnd.pairingId)) setNote(OUTCOME[lastEnd.outcome] ?? null);
   }, [lastEnd]);
-  // The host stopped serving phones: the QR goes too, so it never comes back if phones return.
-  useEffect(() => { if (feed.capacity === null) setInvite(null); }, [feed.capacity]);
 
-  if (feed.capacity === null) return <>{planned}</>;
   const phones = feed.phones ?? [];
-  const max = feed.capacity.max;
+  const max = feed.capacity?.max ?? null;
+  const atCapacity = max !== null && phones.length >= max;
   const run = async (key: string, send: () => Promise<CommandResult>) => {
     setNote(null);
     setBusy((s) => new Set(s).add(key));
@@ -149,20 +141,25 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
       if (confirmed) void run("remove", () => client.command({ type: "remove_phones", phoneIds: targets.map((p) => p.id) }));
     });
   };
+  const emptyLine = feed.capacity === null
+    ? (feed.unavailable ?? webT("settings.devices.readyToPair"))
+    : feed.phones === null
+      ? (feed.unavailable ?? webT("settings.devices.reading"))
+      : webT("settings.devices.empty");
   return (
     <section aria-label={webT("settings.devices.title")} data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
         <div style={{ alignItems: "baseline", display: "flex", gap: 8 }}>
           <div style={t(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>
-          <div style={t(12, 16, FAINT)}>{webT("settings.devices.countOfMax", { count: phones.length, max })}</div>
+          {max === null ? null : <div style={{ ...t(12, 16, FAINT), fontVariantNumeric: "tabular-nums" }}>{webT("settings.devices.countOfMax", { count: phones.length, max })}</div>}
         </div>
         <div style={{ display: "flex", gap: 6 }}>
           {phones.length > 0
             ? <button type="button" disabled={busy.has("remove")} style={{ ...BUTTON, ...t(13, 16, MUTED) }}
               onClick={() => remove(phones, phones.length === 1 ? webT("settings.devices.confirmRevokeOne") : webT("settings.devices.confirmRevokeMany", { count: phones.length }))}>{webT("settings.devices.revokeAllOthers")}</button>
             : null}
-          <button type="button" disabled={busy.has("invite") || phones.length >= max} onClick={pair}
-            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("invite") || phones.length >= max ? 0.5 : 1 }}>
+          <button type="button" data-devices-pair="" disabled={busy.has("invite") || atCapacity} onClick={pair}
+            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("invite") || atCapacity ? 0.5 : 1 }}>
             <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" /></svg>
             {webT("settings.devices.pairDevice")}
           </button>
@@ -175,7 +172,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
             <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
               <div style={t(13, 18, INK, 500)}>{webT("settings.devices.scanTitle")}</div>
               <div style={t(12, 16, MUTED)}>{webT("settings.devices.scanDetail")}</div>
-              <div role="timer" style={t(12, 16, FAINT)}>{webT("settings.devices.expiresIn", { time: left })}</div>
+              <div role="timer" style={{ ...t(12, 16, FAINT), fontVariantNumeric: "tabular-nums" }}>{webT("settings.devices.expiresIn", { time: left })}</div>
             </div>
             <button type="button" onClick={() => { cancelInvite(); setInvite(null); }} style={{ ...BUTTON, ...t(13, 16, MUTED) }}>{webT("settings.devices.cancel")}</button>
           </div>
@@ -196,7 +193,7 @@ export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
           </div>
         ))}
         {invite === null && feed.pairings.length === 0 && phones.length === 0
-          ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{feed.phones === null ? (feed.unavailable ?? webT("settings.devices.reading")) : webT("settings.devices.empty")}</div>
+          ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{emptyLine}</div>
           : null}
         {note === null ? null : <div role="alert" style={{ ...t(12, 16, SECURITY_RED), paddingBlock: 10, paddingInline: 14 }}>{note}</div>}
       </div>

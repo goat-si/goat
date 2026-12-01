@@ -140,3 +140,58 @@ describe("Fleet screen text with unknown counts (lane R-E slice F review)", () =
     expect(withOffline.snapshot.totals.machines).toBe(1);
   });
 });
+
+describe("GOAT 2 fleet adapter: Home host and relay transfer totals", () => {
+  const machine = (id: string, name: string, extra: Record<string, unknown> = {}) =>
+    ({
+      status: { machine: { nodeId: id, name }, state: "online", version: "1" },
+      ...extra,
+    }) as unknown as import("@goat2/contracts-rs").FleetMachine;
+
+  it("defaults Home to current machine and relay bytes to 0 when host omits optional fields", () => {
+    const view = createGoat2FleetAdapter(() => 1)({
+      machines: [machine("dev-1", "Studio"), machine("dev-2", "Worker")],
+    }, true);
+    expect(view.homeMachineId).toBe("dev-1");
+    expect(view.homeMachineName).toBe("Studio");
+    expect(view.relayBytesByMachine.get("dev-1")).toBe(0);
+    expect(view.relayBytesByMachine.get("dev-2")).toBe(0);
+    expect(view.relayTotalBytesToday).toBe(0);
+  });
+
+  it("reads optional additive Home designation and per-host/total relay bytes when reported", () => {
+    const snapshot = {
+      machines: [
+        machine("dev-1", "Studio", { relayBytesToday: 1024 * 512 }),
+        machine("dev-2", "Home Server", { isHome: true, relayBytesToday: 1024 * 1024 * 3 }),
+      ],
+    } as unknown as FleetSnapshot;
+    const view = createGoat2FleetAdapter(() => 1)(snapshot, true);
+    expect(view.homeMachineId).toBe("dev-2");
+    expect(view.homeMachineName).toBe("Home Server");
+    expect(view.relayBytesByMachine.get("dev-1")).toBe(524_288);
+    expect(view.relayBytesByMachine.get("dev-2")).toBe(3_145_728);
+    expect(view.relayTotalBytesToday).toBe(3_670_016);
+
+    const explicitTotal = {
+      homeMachineId: "dev-1",
+      relayTotalBytesToday: 9_000_000,
+      machines: [
+        machine("dev-1", "Studio", { relayBytesToday: 1_000_000 }),
+        machine("dev-2", "Home Server", { isHome: true, relayBytesToday: 2_000_000 }),
+      ],
+    } as unknown as FleetSnapshot;
+    const explicitView = createGoat2FleetAdapter(() => 2)(explicitTotal, true);
+    expect(explicitView.homeMachineId).toBe("dev-1");
+    expect(explicitView.homeMachineName).toBe("Studio");
+    expect(explicitView.relayTotalBytesToday).toBe(9_000_000);
+  });
+
+  it("handles an empty machine list with null Home and 0 relay bytes", () => {
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [] }, true);
+    expect(view.homeMachineId).toBeNull();
+    expect(view.homeMachineName).toBeNull();
+    expect(view.relayTotalBytesToday).toBe(0);
+    expect(view.relayBytesByMachine.size).toBe(0);
+  });
+});

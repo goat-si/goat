@@ -15,6 +15,10 @@ export const SETTINGS_KEYBINDINGS_PATH = "/settings/keybindings";
 /** Settings > Archived threads: v1's archived thread list with Unarchive (P5-T, settings/ArchivedThreadsPage.tsx). */
 export const SETTINGS_ARCHIVED_PATH = "/settings/archived";
 export const SETTINGS_PROJECTS_PATH = "/settings/projects";
+/** Settings > Source Control: forge provider discovery, worktree base ref, and Git/PR defaults. */
+export const SETTINGS_SOURCE_CONTROL_PATH = "/settings/source-control";
+/** Settings > Channels: messaging channel connectors (Slack, Telegram, Discord) and bot routing. */
+export const SETTINGS_CHANNELS_PATH = "/settings/channels";
 /** Settings > Storage: worktree retention, cleanup preview panel, and manual cleanup (Neon W8). */
 export const SETTINGS_STORAGE_PATH = "/settings/storage";
 /** Settings > Memory: markdown memory browser/editor, storage budget, and multi-device sync status (Lane MS-W). */

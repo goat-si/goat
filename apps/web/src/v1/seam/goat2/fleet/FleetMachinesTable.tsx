@@ -1,0 +1,286 @@
+import { useState, type CSSProperties } from "react";
+import type { HostSample } from "@goat2/contracts-rs";
+import type { FleetMachine } from "@goat/client-runtime/state/fleet";
+import type { Goat2FleetView } from "./fleetAdapter";
+import { FleetFilterBar } from "./FleetFilterBar";
+import { FleetHostMenu } from "./FleetHostMenu";
+import {
+  formatRelayBytes,
+  machineMatchesQuery,
+  machineMatchesStatusFilter,
+  type FleetHostControlState,
+  type FleetStatusFilter,
+} from "./fleetHelpers";
+import { HomeHostTag, HostControlTag } from "./FleetSummaryStrip";
+import { FleetVirtualList } from "./FleetVirtualList";
+
+const FONT = '"SF Pro", system-ui, sans-serif';
+const INK = "var(--goat2-ink, #0D0D0D)";
+const MUTED = "var(--goat2-muted, #5D5D5D)";
+const FAINT = "var(--goat2-faint, #8F8F8F)";
+
+const text = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
+  boxSizing: "border-box",
+  color,
+  fontFamily: FONT,
+  fontSize: size,
+  lineHeight: `${line}px`,
+  ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
+});
+
+function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly color?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0, display: "inline-block" }}>
+      <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5V16H4z" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2 18.5h20" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+const percent = (used: number, total: number) =>
+  total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 100))) : null;
+
+const loadPercent = (sample: HostSample) =>
+  sample.loadPerCore === null ? null : Math.min(100, Math.round(sample.loadPerCore * 100));
+
+function Bar({ value, dim }: { readonly value: number | null; readonly dim: boolean }) {
+  return (
+    <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 8, width: "100%", opacity: dim ? 0.55 : 1 }}>
+      <div style={{ backgroundColor: "var(--goat2-surface-muted, #EEEEEE)", borderRadius: 999, boxSizing: "border-box", flex: "1 1 0%", height: 4, minWidth: 0, overflow: "clip" }}>
+        <div style={{ backgroundColor: INK, boxSizing: "border-box", height: 4, width: `${value ?? 0}%` }} />
+      </div>
+      <div
+        data-fleet-percent=""
+        style={{
+          ...text(12, 17, MUTED),
+          flexShrink: 0,
+          fontVariantNumeric: "tabular-nums",
+          textAlign: "right",
+          whiteSpace: "nowrap",
+          width: 36,
+        }}
+      >
+        {value === null ? "—" : `${value}%`}
+      </div>
+    </div>
+  );
+}
+
+export interface FleetMachinesTableProps {
+  readonly view: Goat2FleetView;
+  readonly live: boolean;
+  readonly selected: string | null;
+  readonly hostControls: FleetHostControlState;
+  readonly statusNotice: string | null;
+  readonly onSelect: (id: string) => void;
+  readonly onOpenSettings: (machineId: string) => void;
+  readonly onToggleCordon: (machineId: string) => void;
+  readonly onToggleDrain: (machineId: string) => void;
+  readonly dotOf: (view: Goat2FleetView, id: string, live: boolean) => string;
+  readonly machineLine: (view: Goat2FleetView, machine: FleetMachine, live: boolean) => string;
+}
+
+export function FleetMachinesTable(props: FleetMachinesTableProps) {
+  const { view, live, hostControls, statusNotice } = props;
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
+
+  const allMachines = view.snapshot.machines;
+  const filteredMachines = allMachines.filter(
+    (machine) =>
+      machineMatchesQuery(machine.label, machine.id, query) &&
+      machineMatchesStatusFilter(view, machine.id, live, statusFilter),
+  );
+
+  const renderRow = (machine: FleetMachine) => {
+    const sample = view.samples.get(machine.id);
+    const answering = machine.answering && live;
+    const isHome = machine.id === view.homeMachineId;
+    const relayBytes = view.relayBytesByMachine.get(machine.id) ?? 0;
+    const controlMode = hostControls[machine.id] ?? "active";
+
+    return (
+      <div
+        key={machine.id}
+        role="row"
+        data-fleet-machine-row={machine.id}
+        aria-current={props.selected === machine.id || undefined}
+        tabIndex={0}
+        className="fleet-machines-grid"
+        onClick={() => props.onSelect(machine.id)}
+        onKeyDown={(event) => {
+          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            props.onSelect(machine.id);
+          }
+        }}
+        style={{
+          borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
+          paddingBlock: 10,
+          minHeight: 48,
+          cursor: "pointer",
+          backgroundColor:
+            props.selected === machine.id ? "var(--goat2-surface-subtle, #FAFAFA)" : undefined,
+        }}
+      >
+        <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 8, minWidth: 0 }}>
+          <div style={{ backgroundColor: props.dotOf(view, machine.id, live), borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
+          <LaptopGlyph size={15} />
+          <div style={{ ...text(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+            {machine.label}
+          </div>
+          {isHome ? <HomeHostTag /> : null}
+          <HostControlTag mode={controlMode} />
+        </div>
+
+        <div
+          role="cell"
+          data-fleet-running=""
+          style={{
+            ...text(13, 18, INK),
+            fontVariantNumeric: "tabular-nums",
+            opacity: answering ? 1 : 0.55,
+          }}
+        >
+          {machine.answering && view.runningKnownIds.has(machine.id) ? machine.running : "—"}
+        </div>
+
+        {sample === undefined ? (
+          <>
+            <div role="cell" style={text(12, 16, FAINT)}>
+              {props.machineLine(view, machine, live)}
+            </div>
+            <div role="cell" />
+            <div role="cell" />
+          </>
+        ) : (
+          <>
+            <div role="cell">
+              <Bar value={loadPercent(sample)} dim={!answering} />
+            </div>
+            <div role="cell">
+              <Bar value={percent(sample.memoryUsedBytes, sample.memoryTotalBytes)} dim={!answering} />
+            </div>
+            <div role="cell">
+              <Bar value={percent(sample.disk.totalBytes - sample.disk.availableBytes, sample.disk.totalBytes)} dim={!answering} />
+            </div>
+          </>
+        )}
+
+        <div
+          role="cell"
+          data-fleet-host-relay={machine.id}
+          style={{
+            ...text(12, 17, MUTED),
+            fontVariantNumeric: "tabular-nums",
+            textAlign: "right",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {formatRelayBytes(relayBytes)}
+        </div>
+
+        <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", justifyContent: "end" }}>
+          <FleetHostMenu
+            machineId={machine.id}
+            machineLabel={machine.label}
+            controlMode={controlMode}
+            onToggleCordon={props.onToggleCordon}
+            onToggleDrain={props.onToggleDrain}
+            onOpenSettings={props.onOpenSettings}
+          />
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <section
+      aria-label="Machines"
+      style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, width: "100%" }}
+    >
+      <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
+        <div style={text(13, 18, INK, 600)}>Machines</div>
+        <div style={text(12, 17, FAINT)}>Each machine reports on its own; rows update as they answer</div>
+      </div>
+
+      <FleetFilterBar
+        query={query}
+        onQueryChange={setQuery}
+        statusFilter={statusFilter}
+        onStatusFilterChange={setStatusFilter}
+        totalCount={allMachines.length}
+        matchedCount={filteredMachines.length}
+      />
+
+      {statusNotice ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-fleet-action-feedback=""
+          style={{
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            borderRadius: 8,
+            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            paddingBlock: 6,
+            paddingInline: 10,
+            ...text(12, 16, MUTED),
+          }}
+        >
+          {statusNotice}
+        </div>
+      ) : null}
+
+      <div
+        role="table"
+        data-fleet-machines-table=""
+        style={{
+          backgroundColor: "var(--goat2-surface, #FFFFFF)",
+          borderRadius: 12,
+          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+          boxSizing: "border-box",
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+          width: "100%",
+        }}
+      >
+        <div
+          role="row"
+          className="fleet-machines-grid"
+          style={{
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
+            borderTopLeftRadius: 12,
+            borderTopRightRadius: 12,
+            paddingBlock: 8,
+          }}
+        >
+          <div role="columnheader" style={text(12, 16, FAINT)}>Machine</div>
+          <div role="columnheader" style={text(12, 16, FAINT)}>Running</div>
+          <div role="columnheader" style={text(12, 16, FAINT)}>Load (1 min)</div>
+          <div role="columnheader" style={text(12, 16, FAINT)}>Memory</div>
+          <div role="columnheader" style={text(12, 16, FAINT)}>Disk</div>
+          <div role="columnheader" style={{ ...text(12, 16, FAINT), textAlign: "right" }}>Relay</div>
+          <div role="columnheader" aria-label="Actions" />
+        </div>
+
+        {filteredMachines.length === 0 ? (
+          <div
+            data-fleet-empty-filter=""
+            style={{ paddingBlock: 22, paddingInline: 14, textAlign: "center", ...text(12, 17, MUTED) }}
+          >
+            No hosts match this filter.
+          </div>
+        ) : (
+          <FleetVirtualList
+            items={filteredMachines}
+            rowHeight={48}
+            maxViewportHeight={520}
+            renderItem={(machine) => renderRow(machine)}
+          />
+        )}
+      </div>
+    </section>
+  );
+}

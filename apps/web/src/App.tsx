@@ -31,8 +31,10 @@ import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_SOURCE_CONTROL_PATH } from "./settings/SettingsMode.tsx";
 import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
+import { SourceControlSettingsMain } from "./settings/SourceControlSettingsPage.tsx";
+import { ChannelsSettingsMain } from "./settings/ChannelsSettingsPage.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { GeneralSettingsMain } from "./settings/GeneralSettingsPage.tsx";
@@ -797,7 +799,25 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AboutSettingsMain />} />
         : ui.settingsPath === SETTINGS_MACHINES_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar}
-              main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
+              main={<MachinesSettingsMain
+                machineId={ui.settingsSearch?.machine ?? null}
+                hash={settingsHash}
+                subpage={ui.settingsSearch?.subpage === "home" || ui.settingsSearch?.subpage === "relay" ? ui.settingsSearch.subpage : undefined}
+                onSelect={(machine) => { setSettingsHash(""); setUi({ settingsSearch: { machine } }); }}
+                onSubpageChange={(subpage) => {
+                  setSettingsHash(subpage ? `#${subpage}` : "");
+                  setUi((s) => {
+                    const nextSearch: Record<string, string> = {};
+                    if (s.settingsSearch?.machine) nextSearch.machine = s.settingsSearch.machine;
+                    if (subpage) nextSearch.subpage = subpage;
+                    return { settingsSearch: nextSearch };
+                  });
+                }}
+              />} />
+        : ui.settingsPath === SETTINGS_SOURCE_CONTROL_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SourceControlSettingsMain />} />
+        : ui.settingsPath === SETTINGS_CHANNELS_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ChannelsSettingsMain />} />
         : ui.settingsPath === SETTINGS_ARCHIVED_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ArchivedThreadsMain onDeleted={(threadId) => setUi((s) => (s.threadId === threadId ? { threadId: null } : {}))} />} />
         : ui.settingsPath === SETTINGS_PROJECTS_PATH

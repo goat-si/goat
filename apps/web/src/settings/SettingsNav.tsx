@@ -5,11 +5,11 @@
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
 import {
-  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, HardDriveIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, MonitorIcon, PaletteIcon,
+  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon,
   ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon, XIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
 import { normalizeSettingsQuery, SETTINGS_SEARCH_ENTRIES } from "./settingsSearch.ts";
@@ -40,10 +40,12 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
     { path: SETTINGS_PROVIDERS_PATH, label: "Providers", labelKey: "settings.section.providers", icon: BotIcon, live: true },
     { path: SETTINGS_GOAT_BOT_PATH, label: "Bots", labelKey: "settings.section.bots", icon: MessageCircleIcon, live: true },
     { path: SETTINGS_INTEGRATIONS_PATH, label: "Skills & MCP", labelKey: "settings.section.skillsMcp", icon: BlocksIcon, live: true },
+    { path: SETTINGS_CHANNELS_PATH, label: "Channels", labelKey: "settings.section.channels", icon: MessagesSquareIcon, live: true },
   ] },
   { label: "Machines", labelKey: "settings.group.machines", sections: [{ path: "/settings/machines", label: "Machines", labelKey: "settings.section.machines", icon: ServerIcon, live: true }] },
   { label: "Data", labelKey: "settings.group.data", sections: [
     { path: SETTINGS_PROJECTS_PATH, label: "Projects", labelKey: "settings.section.projects", icon: FolderIcon, live: true },
+    { path: SETTINGS_SOURCE_CONTROL_PATH, label: "Source Control", labelKey: "settings.section.sourceControl", icon: GitBranchIcon, live: true },
     { path: SETTINGS_STORAGE_PATH, label: "Storage", labelKey: "settings.section.storage", icon: HardDriveIcon, live: true },
     { path: SETTINGS_MEMORY_PATH, label: "Memory", labelKey: "settings.section.memory", icon: BrainIcon, live: true },
     { path: SETTINGS_ARCHIVED_PATH, label: "Archived threads", labelKey: "settings.section.archivedThreads", icon: ArchiveIcon, live: true },
@@ -200,6 +202,44 @@ const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
     pageLabel: "Storage",
     targetId: "storage-delete-now",
     keywords: ["cleanup", "delete now", "run now", "storage", "disk"],
+  },
+  {
+    id: "machines-home",
+    title: "Home & fleet voters",
+    description: "Designate the Home machine and manage fleet quorum voters.",
+    section: "Machines",
+    path: "/settings/machines",
+    pageLabel: "Machines",
+    targetId: "machines-home",
+    keywords: ["machines", "home", "voters", "quorum", "fleet", "sync"],
+  },
+  {
+    id: "machines-relay",
+    title: "Relay transfer",
+    description: "Inspect metered relay traffic and per-machine transfer breakdown.",
+    section: "Machines",
+    path: "/settings/machines",
+    pageLabel: "Machines",
+    targetId: "machines-relay",
+    keywords: ["machines", "relay", "transfer", "bandwidth", "quota", "fleet"],
+  },
+  {
+    id: "source-control-forge",
+    title: "Forge providers",
+    description: "Inspect GitHub, GitLab, and Git CLI discovery and authentication status.",
+    section: "Source Control",
+    path: SETTINGS_SOURCE_CONTROL_PATH,
+    pageLabel: "Source Control",
+    keywords: ["source control", "forge", "github", "gitlab", "bitbucket", "git", "pr", "pull requests"],
+  },
+  {
+    id: "channels-messaging",
+    title: "Slack, Telegram & Discord",
+    description: "Configure messaging channels and bot routing rules.",
+    section: "Channels",
+    path: SETTINGS_CHANNELS_PATH,
+    pageLabel: "Channels",
+    keywords: ["channels", "slack", "telegram", "discord", "messaging", "bots", "routing"],
   },
   {
     id: "page-memory",

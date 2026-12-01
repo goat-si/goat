@@ -532,9 +532,9 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
         style={{
           boxSizing: "border-box",
           width: "100%",
-          maxWidth: 960,
+          maxWidth: 1240,
           marginInline: "auto",
-          padding: "28px 32px 48px",
+          padding: "28px 36px 48px",
           display: "flex",
           flexDirection: "column",
           gap: 18,

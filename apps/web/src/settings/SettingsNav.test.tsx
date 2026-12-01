@@ -2,8 +2,16 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_MEMORY_PATH } from "./SettingsMode.tsx";
-import { SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
+import {
+  SETTINGS_ABOUT_PATH,
+  SETTINGS_APPEARANCE_PATH,
+  SETTINGS_CHANNELS_PATH,
+  SETTINGS_GENERAL_PATH,
+  SETTINGS_MEMORY_PATH,
+  SETTINGS_SOURCE_CONTROL_PATH,
+} from "./SettingsMode.tsx";
+import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
+import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -120,5 +128,57 @@ describe("SettingsNav keyword search & Planned badge", () => {
       setInputValue(input, "zzznonexistentsetting999");
     });
     expect(host.querySelector('[role="status"]')?.textContent).toBe("No setting matches.");
+  });
+
+  it("includes live Source Control and Channels nav sections, keeps a single Machines item, and indexes search keywords", () => {
+    const onOpen = vi.fn();
+    const host = render(createElement(SettingsNav, { path: SETTINGS_GENERAL_PATH, onOpen }));
+
+    const machinesGroup = SETTINGS_GROUPS.find((g) => g.label === "Machines");
+    expect(machinesGroup?.sections.map((s) => s.path)).toEqual(["/settings/machines"]);
+
+    expect(settingsSection(SETTINGS_SOURCE_CONTROL_PATH)?.live).toBe(true);
+    expect(settingsSection(SETTINGS_CHANNELS_PATH)?.live).toBe(true);
+
+    const scBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_SOURCE_CONTROL_PATH}"]`);
+    expect(scBtn).not.toBeNull();
+    expect(scBtn?.querySelector("[data-settings-planned]")).toBeNull();
+
+    const chBtn = host.querySelector<HTMLButtonElement>(`[data-settings-section="${SETTINGS_CHANNELS_PATH}"]`);
+    expect(chBtn).not.toBeNull();
+    expect(chBtn?.querySelector("[data-settings-planned]")).toBeNull();
+
+    expect(searchSettingsNav("source control").some((i) => i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
+    expect(searchSettingsNav("github").some((i) => i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
+    expect(searchSettingsNav("slack").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
+    expect(searchSettingsNav("telegram").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
+    expect(searchSettingsNav("discord").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
+    expect(searchSettingsNav("relay").some((i) => i.id === "machines-relay" && i.path === "/settings/machines")).toBe(true);
+    expect(searchSettingsNav("voters").some((i) => i.id === "machines-home" && i.path === "/settings/machines")).toBe(true);
+
+    act(() => {
+      scBtn?.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_SOURCE_CONTROL_PATH);
+
+    act(() => {
+      chBtn?.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(SETTINGS_CHANNELS_PATH);
+  });
+
+  it("renders ChannelsSettingsMain for Slack, Telegram, and Discord with interactive toggles and routing config", () => {
+    const host = render(createElement(ChannelsSettingsMain));
+    expect(host.querySelector('[data-channel-card="slack"]')).not.toBeNull();
+    expect(host.querySelector('[data-channel-card="telegram"]')).not.toBeNull();
+    expect(host.querySelector('[data-channel-card="discord"]')).not.toBeNull();
+
+    const slackSwitch = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Slack"]')!;
+    expect(slackSwitch.getAttribute("aria-checked")).toBe("false");
+    act(() => {
+      slackSwitch.click();
+    });
+    expect(slackSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).toContain("1 of 3 channels enabled");
   });
 });

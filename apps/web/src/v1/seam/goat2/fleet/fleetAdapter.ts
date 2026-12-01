@@ -38,6 +38,59 @@ export interface Goat2FleetView {
   readonly runningKnown: boolean;
   /** Machines whose running count is known (the host's counters, else its sample's run count). */
   readonly runningKnownIds: ReadonlySet<string>;
+  /** Machine designated as Home (runs scheduled routines), or null when the fleet is empty. */
+  readonly homeMachineId: string | null;
+  /** Display name of the Home machine, or null when the fleet is empty. */
+  readonly homeMachineName: string | null;
+  /** Relay bytes transferred today per machine id (0 when not reported by the host). */
+  readonly relayBytesByMachine: ReadonlyMap<string, number>;
+  /** Total relay bytes transferred today across the fleet (0 when not reported by the host). */
+  readonly relayTotalBytesToday: number;
+}
+
+interface FleetSnapshotExtras {
+  readonly homeMachineId?: unknown;
+  readonly relayTotalBytesToday?: unknown;
+  readonly relayBytesToday?: unknown;
+}
+
+interface FleetMachineExtras {
+  readonly isHome?: unknown;
+  readonly role?: unknown;
+  readonly relayBytesToday?: unknown;
+  readonly relayBytes?: unknown;
+  readonly status?: {
+    readonly isHome?: unknown;
+    readonly role?: unknown;
+    readonly relayBytesToday?: unknown;
+    readonly relayBytes?: unknown;
+  };
+}
+
+function readNonNegativeBytes(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return Math.floor(value);
+}
+
+function readMachineRelayBytes(record: Goat2FleetMachine): number {
+  const extras = record as unknown as FleetMachineExtras;
+  return (
+    readNonNegativeBytes(extras.relayBytesToday) ??
+    readNonNegativeBytes(extras.relayBytes) ??
+    readNonNegativeBytes(extras.status?.relayBytesToday) ??
+    readNonNegativeBytes(extras.status?.relayBytes) ??
+    0
+  );
+}
+
+function isRecordMarkedHome(record: Goat2FleetMachine): boolean {
+  const extras = record as unknown as FleetMachineExtras;
+  return (
+    extras.isHome === true ||
+    extras.role === "home" ||
+    extras.status?.isHome === true ||
+    extras.status?.role === "home"
+  );
 }
 
 /** Same reading: GOAT 2's HostSample has no time of its own, so a snapshot sent for a run-count change is not a new point. */
@@ -131,9 +184,12 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
     const samples = new Map<string, HostSample>();
     const records = new Map<string, Goat2FleetMachine>();
     const entries = new Map<string, HostStatusEntry>();
+    const relayBytesByMachine = new Map<string, number>();
     let running = 0;
     let attention = 0;
     let answering = 0;
+    let relaySum = 0;
+    let markedHomeId: string | null = null;
     const runningKnownIds = new Set<string>();
     let allRunningKnown = true;
     let allAttentionKnown = true;
@@ -142,6 +198,12 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       machines.push(machine);
       records.set(machine.id, record);
       connections.set(machine.id, connectionOf(record, live, refused));
+      const relayBytes = readMachineRelayBytes(record);
+      relayBytesByMachine.set(machine.id, relayBytes);
+      relaySum += relayBytes;
+      if (markedHomeId === null && isRecordMarkedHome(record)) {
+        markedHomeId = machine.id;
+      }
       if (record.sample != null) samples.set(machine.id, record.sample);
       const previous = lastView?.heat.get(machine.id);
       // A new snapshot is a new reading; a same snapshot seen again (reconnect) keeps its entry and time.
@@ -164,6 +226,22 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       }
     }
     const reads = [...entries].map(([id, entry]) => ({ environmentId: id as EnvironmentId, hosts: [entry] }));
+    const currentMachineId = machines[0]?.id ?? null;
+    const snapshotExtras = input as unknown as FleetSnapshotExtras;
+    const explicitHomeId =
+      typeof snapshotExtras.homeMachineId === "string" &&
+      machines.some((m) => m.id === snapshotExtras.homeMachineId)
+        ? snapshotExtras.homeMachineId
+        : null;
+    const homeMachineId = explicitHomeId ?? markedHomeId ?? currentMachineId;
+    const homeMachineName =
+      homeMachineId === null
+        ? null
+        : (machines.find((m) => m.id === homeMachineId)?.label ?? null);
+    const relayTotalBytesToday =
+      readNonNegativeBytes(snapshotExtras.relayTotalBytesToday) ??
+      readNonNegativeBytes(snapshotExtras.relayBytesToday) ??
+      relaySum;
     const view: Goat2FleetView = {
       snapshot: {
         machines,
@@ -176,7 +254,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       connections,
       heat,
       // Stage A: the fleet is this device alone (R-D brings the others).
-      currentMachineId: machines[0]?.id ?? null,
+      currentMachineId,
       samples,
       records,
       refused,
@@ -187,6 +265,10 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       attentionKnown: answering > 0 && allAttentionKnown,
       runningKnown: answering > 0 && allRunningKnown,
       runningKnownIds,
+      homeMachineId,
+      homeMachineName,
+      relayBytesByMachine,
+      relayTotalBytesToday,
     };
     lastInput = input;
     lastLive = live;

@@ -690,7 +690,7 @@ export function ProjectsSettingsMain({
                   aria-label={webT("settings.projects.projectLabel")}
                   value={project?.id ?? ""}
                   onChange={(e) => selectProject(e.target.value)}
-                  style={{ ...SELECT_STYLE, flex: "1 1 200px", maxWidth: 380, padding: "6px 10px", ...text(13, INK) }}
+                  style={{ ...SELECT_STYLE, flex: "1 1 200px", maxWidth: 480, padding: "6px 10px", ...text(13, INK) }}
                 >
                   {sortedProjects.map((item) => (
                     <option key={item.id} value={item.id}>

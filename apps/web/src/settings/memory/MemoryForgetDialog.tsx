@@ -73,36 +73,41 @@ export function MemoryForgetDialog({
           border: "1px solid var(--goat2-border, #ECECEC)",
           borderRadius: 12,
           boxShadow: "0 12px 32px rgba(0, 0, 0, 0.14)",
-          padding: "18px 20px",
+          padding: "20px 22px",
           display: "flex",
           flexDirection: "column",
-          gap: 12,
+          gap: 14,
         }}
       >
-        <h2 id={titleId} style={{ ...text(15, INK, 600), margin: 0 }}>
+        <h2 id={titleId} style={{ ...text(15, INK, 600), lineHeight: 1.35, textWrap: "balance", margin: 0 }}>
           {isFile ? "Forget this memory file?" : "Forget this history line?"}
         </h2>
 
         <div
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            border: "1px solid var(--goat2-border, #ECECEC)",
-            borderRadius: 8,
-            padding: "8px 10px",
             display: "flex",
             flexDirection: "column",
-            gap: 6,
+            gap: 8,
           }}
         >
-          <code
+          <div
             style={{
-              ...text(12, INK, 500),
-              fontFamily: "var(--font-mono, ui-monospace, monospace)",
-              overflowWrap: "anywhere",
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-border, #ECECEC)",
+              borderRadius: 8,
+              padding: "8px 10px",
             }}
           >
-            {target.path}
-          </code>
+            <code
+              style={{
+                ...text(12, INK, 500),
+                fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {target.path}
+            </code>
+          </div>
           {target.kind === "sentence" ? (
             <blockquote
               style={{
@@ -112,6 +117,8 @@ export function MemoryForgetDialog({
                 border: "1px solid var(--goat2-border)",
                 borderRadius: 6,
                 ...text(12, MUTED),
+                lineHeight: 1.55,
+                maxWidth: "65ch",
                 overflowWrap: "anywhere",
               }}
             >
@@ -120,13 +127,13 @@ export function MemoryForgetDialog({
           ) : null}
         </div>
 
-        <p style={{ ...text(13, INK), margin: 0 }}>
+        <p style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", margin: 0 }}>
           {isFile
             ? "This removes the file and its saved history from memory. This cannot be undone."
             : "This removes this line from the page and its saved history. This cannot be undone."}
         </p>
 
-        <p style={{ ...text(12, MUTED), margin: 0 }}>
+        <p style={{ ...text(12, MUTED), lineHeight: 1.55, maxWidth: "65ch", margin: 0 }}>
           Forgetting always works, even when memory storage is full.
         </p>
 
