@@ -6605,6 +6605,20 @@
           },
           "type": "array"
         },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSkill"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "slashCommands": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSlashCommand"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
         "status": {
           "$ref": "#/$defs/ServerProviderState"
         },
@@ -6613,6 +6627,13 @@
             "string",
             "null"
           ]
+        },
+        "workspaceSnapshots": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderWorkspaceSnapshot"
+          },
+          "maxItems": 32,
+          "type": "array"
         }
       },
       "required": [
@@ -8059,9 +8080,30 @@
             }
           ]
         },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSkill"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "slashCommands": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSlashCommand"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
         "usage": {
           "$ref": "#/$defs/ProviderWireUsage",
           "description": "Wire-only latest engine-reported usage for this instance, never persisted; absent until an\nengine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent), and\nabsent again after a settings write, sign-in or sign-out until the next report (the host\nforgets it whenever the instance's account may have changed). The\nhost keeps the latest snapshot per account in memory and serves it here with account_id\ncleared (goat2 d85eb094216). The host publishes the entire providers frame on changes;\naccount identifiers stay off the wire."
+        },
+        "workspaceSnapshots": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderWorkspaceSnapshot"
+          },
+          "maxItems": 32,
+          "type": "array"
         }
       },
       "required": [
@@ -8153,6 +8195,99 @@
       ],
       "type": "object"
     },
+    "ServerProviderSkill": {
+      "properties": {
+        "description": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "displayName": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "scope": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "shortDescription": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "userInvocable": {
+          "type": "boolean"
+        },
+        "userInvocationOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "ServerProviderSlashCommand": {
+      "properties": {
+        "description": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/ServerProviderSlashCommandInput"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ServerProviderSlashCommandInput": {
+      "description": "v1 server.ts:131-173. Skill paths identify local files; do not expose them through phone APIs.\nProvider frames may exceed HOST_FRAME_MAX_BYTES even with these per-field limits: the host\nrefuses oversized frames with payload_too_large, rather than truncating the inventory.",
+      "properties": {
+        "hint": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hint"
+      ],
+      "type": "object"
+    },
     "ServerProviderState": {
       "description": "v1 `ServerProviderState`.",
       "enum": [
@@ -8162,6 +8297,65 @@
         "disabled"
       ],
       "type": "string"
+    },
+    "ServerProviderWorkspaceSnapshot": {
+      "properties": {
+        "checkedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "cwd": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderModel"
+          },
+          "type": "array"
+        },
+        "modelsPending": {
+          "type": "boolean"
+        },
+        "optionDescriptors": {
+          "items": {
+            "$ref": "#/$defs/ProviderOptionDescriptor"
+          },
+          "type": "array"
+        },
+        "removedModels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSkill"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "slashCommands": {
+          "items": {
+            "$ref": "#/$defs/ServerProviderSlashCommand"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "slashCommandsPending": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cwd",
+        "checkedAt",
+        "slashCommands",
+        "skills"
+      ],
+      "type": "object"
     },
     "SessionCapabilities": {
       "description": "v1 `OrchestrationV2SessionCapabilities`. `sourceRestriction`, `executionLocation` and\n`followUp` decode with v1's defaults when missing and are always written.",
@@ -12556,6 +12750,17 @@
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
+        },
+        "builtInSkills": {
+          "description": "Built-in skill names, canonicalized to trimmed, sorted unique names; omitted when empty.",
+          "items": {
+            "maxLength": 128,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array",
+          "uniqueItems": true
         },
         "computerUsePermissions": {
           "description": "True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the\ncomputer-use driver can report its grants, macOS first). The UI shows Settings >\nPermissions' live grants only then. Omitted when false, as a host before this field sends.",

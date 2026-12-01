@@ -258,3 +258,6 @@ pub const ENGINE_MEMORY_WARN_PERCENT: u8 = 80;
 pub const DEFAULT_WORKTREE_KEEP_RECENT: u32 = 15;
 pub const DEFAULT_WORKTREE_AFTER_DAYS: u32 = 7;
 pub const DEFAULT_WORKTREE_SNAPSHOT_DAYS: u32 = 30;
+
+/// v1 server.ts: workspace inventory cache lifetime.
+pub const PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS: u64 = 5 * 60_000;

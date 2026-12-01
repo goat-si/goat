@@ -1144,6 +1144,33 @@ pub enum ClientFrame {
         item_id: ItemId,
         request: crate::mcp_app::McpAppRequestBody,
     },
+    /// Reserved read: every identical request rescans the provider workspace; reusing the key
+    /// with different arguments conflicts. A successful scan answers `command_result {}` and
+    /// publishes a providers frame containing the fresh snapshot for this cwd. A missing provider
+    /// refuses with `not_found` / `provider_instance_not_found`; a bad cwd is `invalid_request`.
+    /// Until an engine serves it the host answers `not_available` (passing).
+    #[serde(deserialize_with = "closed_refresh_provider_workspace")]
+    #[schemars(extend("additionalProperties" = false))]
+    RefreshProviderWorkspace {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        provider_instance_id: String,
+        #[serde(
+            deserialize_with = "refresh_workspace_cwd",
+            serialize_with = "serialize_refresh_workspace_cwd"
+        )]
+        #[schemars(
+            length(max = 4096),
+            regex(pattern = r"^(?:/|[A-Za-z]:[/\\]|\\\\)[^\x00]*$")
+        )]
+        cwd: String,
+    },
     RefreshProviders {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -2908,6 +2935,9 @@ impl ClientFrame {
             | Self::WorkspaceGitStatus {
                 client_request_id, ..
             }
+            | Self::RefreshProviderWorkspace {
+                client_request_id, ..
+            }
             | Self::RefreshProviders {
                 client_request_id, ..
             }
@@ -3308,6 +3338,16 @@ pub enum HostFrame {
         pressure: crate::HostPressure,
         disk: crate::HostDiskPressure,
         admission: crate::HostAdmission,
+        /// Built-in skill names, canonicalized to trimmed, sorted unique names; omitted when empty.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "built_in_skills",
+            serialize_with = "serialize_built_in_skills"
+        )]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        #[schemars(length(max = 64), extend("uniqueItems" = true, "items" = {"type": "string", "maxLength": 128, "pattern": "\\S"}))]
+        built_in_skills: Vec<String>,
         /// Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
         #[serde(
             default,
@@ -4121,6 +4161,63 @@ pub(crate) fn closed_optional_machine_ref<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<crate::MachineRef>, D::Error> {
     closed_machine_ref(d).map(Some)
 }
+fn refresh_workspace_cwd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let path = crate::AbsoluteWorktreePath::deserialize(d)
+        .map_err(|_| serde::de::Error::custom("invalid client frame"))?
+        .0;
+    if path.encode_utf16().count() > 4096 {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok(path)
+}
+fn serialize_refresh_workspace_cwd<S: serde::Serializer>(
+    path: &str,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    let valid = refresh_workspace_cwd(
+        serde::de::value::StrDeserializer::<serde::de::value::Error>::new(path),
+    )
+    .map_err(|_| serde::ser::Error::custom("invalid client frame"))?;
+    s.serialize_str(&valid)
+}
+closed_frame!(closed_refresh_provider_workspace, (String, String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] provider_instance_id: String,
+    #[serde(deserialize_with = "refresh_workspace_cwd")] cwd: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.provider_instance_id, r.cwd));
+
+fn canonical_built_in_skills(values: &[String]) -> Result<Vec<String>, &'static str> {
+    if values.len() > 64 {
+        return Err("invalid built-in skills");
+    }
+    let mut names = Vec::with_capacity(values.len());
+    for value in values {
+        let name = value.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+        if name.is_empty() || name.encode_utf16().count() > 128 {
+            return Err("invalid built-in skills");
+        }
+        names.push(name.to_owned());
+    }
+    names.sort();
+    if names.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err("invalid built-in skills");
+    }
+    Ok(names)
+}
+fn built_in_skills<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let values = Vec::<String>::deserialize(d)?;
+    canonical_built_in_skills(&values).map_err(serde::de::Error::custom)
+}
+fn serialize_built_in_skills<S: serde::Serializer>(
+    values: &[String],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    canonical_built_in_skills(values)
+        .map_err(serde::ser::Error::custom)?
+        .serialize(s)
+}
+
 closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));

@@ -1632,6 +1632,7 @@ async fn host_status(
                     admission: value.admission.clone(),
                     // R-D phones: set once this host serves phones (slices 3-4); until then R-E's controls stay Planned
                     phones: None,
+                    built_in_skills: Vec::new(),
                     // v1 KeepAwake.ts:27: capability depends on the host platform.
                     keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                         std::env::consts::OS,
@@ -9066,6 +9067,47 @@ mod tests {
             "the log holds frame content: {}",
             &log[..log.len().min(500)]
         );
+    }
+
+    #[test]
+    fn provider_inventory_over_frame_cap_is_refused_whole() {
+        let entry: goat2_contracts::ServerProviderEntry = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/server_provider_entry/codex.json"
+        ))
+        .unwrap();
+        let skill = goat2_contracts::ServerProviderSkill {
+            name: "s".into(),
+            path: "x".repeat(4096),
+            enabled: true,
+            description: None,
+            scope: None,
+            display_name: None,
+            short_description: None,
+            user_invocation_only: None,
+            user_invocable: None,
+        };
+        let snapshot = goat2_contracts::ServerProviderWorkspaceSnapshot {
+            cwd: "/work".into(),
+            checked_at: "2026-11-29T12:00:00Z".into(),
+            slash_commands: vec![],
+            slash_commands_pending: None,
+            skills: vec![skill; 500],
+            option_descriptors: None,
+            models: None,
+            removed_models: None,
+            models_pending: None,
+        };
+        let mut entry = entry;
+        entry.workspace_snapshots = Some(vec![snapshot; 5]);
+        let frame = HostFrame::Providers {
+            sub_id: "provider-sub".into(),
+            providers: vec![entry],
+            provider_handoff: false,
+        };
+        let text = serde_json::to_string(&frame).unwrap();
+        assert!(text.len() > limits::HOST_FRAME_MAX_BYTES);
+        let sent: Value = serde_json::from_str(&within_frame_cap(text)).unwrap();
+        assert_eq!(sent, over_cap_error("provider-sub"));
     }
 
     /// The fixed refusal of a subscription's frame over the host frame cap (C5-28).

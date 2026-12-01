@@ -207,6 +207,165 @@ pub struct ServerProviderModel {
     pub capabilities: Option<ModelCapabilities>,
 }
 
+/// v1 server.ts:131-173. Skill paths identify local files; do not expose them through phone APIs.
+/// Provider frames may exceed HOST_FRAME_MAX_BYTES even with these per-field limits: the host
+/// refuses oversized frames with payload_too_large, rather than truncating the inventory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderSlashCommandInput {
+    #[serde(with = "crate::provider_inventory_validation::s1024")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 1024), regex(pattern = r"\S"))]
+    pub hint: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderSlashCommand {
+    #[serde(with = "crate::provider_inventory_validation::s256")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 256), regex(pattern = r"\S"))]
+    pub name: String,
+    #[serde(
+        with = "crate::provider_inventory_validation::s1024_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 1024), regex(pattern = r"\S"))]
+    pub description: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ServerProviderSlashCommandInput")]
+    pub input: Option<ServerProviderSlashCommandInput>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderSkill {
+    #[serde(with = "crate::provider_inventory_validation::s256")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 256), regex(pattern = r"\S"))]
+    pub name: String,
+    #[serde(
+        with = "crate::provider_inventory_validation::s1024_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 1024), regex(pattern = r"\S"))]
+    pub description: Option<String>,
+    #[serde(with = "crate::provider_inventory_validation::s4096")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 4096), regex(pattern = r"\S"))]
+    pub path: String,
+    #[serde(
+        with = "crate::provider_inventory_validation::s256_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 256), regex(pattern = r"\S"))]
+    pub scope: Option<String>,
+    pub enabled: bool,
+    #[serde(
+        with = "crate::provider_inventory_validation::s256_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 256), regex(pattern = r"\S"))]
+    pub display_name: Option<String>,
+    #[serde(
+        with = "crate::provider_inventory_validation::s1024_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(min = 1, max = 1024), regex(pattern = r"\S"))]
+    pub short_description: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub user_invocation_only: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub user_invocable: Option<bool>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderWorkspaceSnapshot {
+    #[serde(with = "crate::provider_inventory_validation::s4096")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 4096), regex(pattern = r"\S"))]
+    pub cwd: String,
+    #[serde(
+        deserialize_with = "crate::phone::read_time",
+        serialize_with = "crate::phone::write_time"
+    )]
+    #[schemars(regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+    pub checked_at: String,
+    #[serde(with = "crate::provider_inventory_validation::list500")]
+    #[ts(as = "Vec<ServerProviderSlashCommand>")]
+    #[schemars(with = "Vec<ServerProviderSlashCommand>", length(max = 500))]
+    pub slash_commands: Vec<ServerProviderSlashCommand>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub slash_commands_pending: Option<bool>,
+    #[serde(with = "crate::provider_inventory_validation::list500")]
+    #[ts(as = "Vec<ServerProviderSkill>")]
+    #[schemars(with = "Vec<ServerProviderSkill>", length(max = 500))]
+    pub skills: Vec<ServerProviderSkill>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<ProviderOptionDescriptor>")]
+    pub option_descriptors: Option<Vec<ProviderOptionDescriptor>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<ServerProviderModel>")]
+    pub models: Option<Vec<ServerProviderModel>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>")]
+    pub removed_models: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nonnull",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub models_pending: Option<bool>,
+}
+
 /// What `EngineFactory::probe()` returns: the v1 `ServerProvider` fields a probe can know
 /// (install, version, auth, models). The host adds instance identity and settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -238,4 +397,28 @@ pub struct ProviderProbeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub message: Option<String>,
+    #[serde(
+        with = "crate::provider_inventory_validation::list500_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<Vec<ServerProviderSlashCommand>>")]
+    #[schemars(with = "Vec<ServerProviderSlashCommand>", length(max = 500))]
+    pub slash_commands: Option<Vec<ServerProviderSlashCommand>>,
+    #[serde(
+        with = "crate::provider_inventory_validation::list500_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<Vec<ServerProviderSkill>>")]
+    #[schemars(with = "Vec<ServerProviderSkill>", length(max = 500))]
+    pub skills: Option<Vec<ServerProviderSkill>>,
+    #[serde(
+        with = "crate::provider_inventory_validation::list32_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<Vec<ServerProviderWorkspaceSnapshot>>")]
+    #[schemars(with = "Vec<ServerProviderWorkspaceSnapshot>", length(max = 32))]
+    pub workspace_snapshots: Option<Vec<ServerProviderWorkspaceSnapshot>>,
 }

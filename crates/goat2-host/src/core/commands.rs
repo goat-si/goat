@@ -900,6 +900,13 @@ async fn handle_merge_back_inner(
             "storage cleanup is not available on this host yet",
         ));
     }
+    if matches!(frame, Command::RefreshProviderWorkspace { .. }) {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Err(command_error(
+            Reason::NotAvailable,
+            "provider workspace refresh is not available on this host yet",
+        ));
+    }
     // C5-38: a read (the key is reserved with its arguments as above, and each identical use asks
     // the driver again, so a grant turned on since is never hidden behind a cached answer).
     if matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves() {
@@ -1811,6 +1818,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CreatePhoneInvite { .. }
         | Command::GetThreadWorkspaceStatus { .. }
         | Command::ListWorktrees { .. }
+        | Command::RefreshProviderWorkspace { .. }
         | Command::RemoveWorktree { .. }
         | Command::RemovePhones { .. }
         | Command::RespondWorktreeCleanupPreview { .. }
@@ -2279,6 +2287,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         | Command::RespondWorktreeCleanupPreview { .. }
         | Command::GetThreadWorkspaceStatus { .. }
         | Command::ListWorktrees { .. }
+        | Command::RefreshProviderWorkspace { .. }
         | Command::RemoveWorktree { .. }
         | Command::RestoreThreadWorkspace { .. } => Err(Refused::passing(
             Reason::NotAvailable,
@@ -4438,6 +4447,50 @@ mod dedupe_tests {
             entry.reply.is_ok(),
             "reads must not retain the refusal as a cached reply"
         );
+    }
+
+    #[tokio::test]
+    async fn provider_workspace_refresh_reserves_key_and_retries() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let frame = |cwd: &str| {
+            serde_json::from_value::<Command>(serde_json::json!({
+            "type":"refresh_provider_workspace", "reqId":"r", "clientRequestId":"refresh-key", "providerInstanceId":"codex", "cwd":cwd
+        })).unwrap()
+        };
+        assert_eq!(
+            host.command(frame("/one")).await.unwrap_err().reason,
+            "not_available"
+        );
+        assert_eq!(
+            host.command(frame("/one")).await.unwrap_err().reason,
+            "not_available"
+        );
+        assert_eq!(
+            host.command(frame("/two")).await.unwrap_err().reason,
+            "idempotency_conflict"
+        );
+        let entry = host
+            .inner
+            .dedupe
+            .lock()
+            .unwrap()
+            .get("refresh-key")
+            .unwrap();
+        assert!(entry.rerun && entry.reply.is_ok());
     }
 
     /// C5-36 review P1: a start recovered from the log after a restart matches a resend only when

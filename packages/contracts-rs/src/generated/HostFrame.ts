@@ -52,6 +52,10 @@ import type { TurnItem } from "./TurnItem.ts";
  */
 export type HostFrame = { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
+ * Built-in skill names, canonicalized to trimmed, sorted unique names; omitted when empty.
+ */
+builtInSkills?: Array<string>,
+/**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */
 phones?: PhoneCapacity,

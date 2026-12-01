@@ -39,6 +39,7 @@ pub mod project;
 pub mod project_ops;
 pub mod project_search;
 pub mod provider;
+mod provider_inventory_validation;
 pub mod screen;
 pub mod screen_relay;
 pub mod screen_run;

@@ -144,3 +144,42 @@ fn typescript_requires_nullable_fields() {
     let a = &generated["packages/contracts-rs/src/generated/HostAdmission.ts"];
     assert!(a.contains("maxRuns: number | null"));
 }
+
+#[test]
+fn built_in_skills_are_canonical_and_absent_only() {
+    use goat2_contracts::HostFrame;
+    let legacy: HostFrame =
+        serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
+    assert_eq!(
+        serde_json::to_string(&legacy).unwrap(),
+        include_str!("fixtures/c542_old_status_compact.txt")
+    );
+    let legacy_json = serde_json::to_value(&legacy).unwrap();
+    assert!(legacy_json.get("builtInSkills").is_none());
+    let mut value = legacy_json.clone();
+    value["builtInSkills"] = json!([" zeta ", "alpha"]);
+    let decoded: HostFrame = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        serde_json::to_value(decoded).unwrap()["builtInSkills"],
+        json!(["alpha", "zeta"])
+    );
+    for invalid in [
+        json!(null),
+        json!([" "]),
+        json!(["a", " a "]),
+        json!(["😀".repeat(65)]),
+        json!(vec!["a"; 65]),
+    ] {
+        let mut value = legacy_json.clone();
+        value["builtInSkills"] = invalid;
+        assert!(serde_json::from_value::<HostFrame>(value).is_err());
+    }
+    let mut empty = legacy_json;
+    empty["builtInSkills"] = json!([]);
+    assert!(
+        serde_json::to_value(serde_json::from_value::<HostFrame>(empty).unwrap())
+            .unwrap()
+            .get("builtInSkills")
+            .is_none()
+    );
+}

@@ -1,0 +1,59 @@
+{
+  "installed": true,
+  "version": "0.4.2",
+  "cli": "present",
+  "status": "warning",
+  "auth": {
+    "status": "unauthenticated",
+    "action": {
+      "elicitationId": "elic-1",
+      "url": "https://auth.example.com/device?code=ABCD",
+      "message": "Open the link to sign in to Kimi",
+      "createdAt": "2026-11-28T13:00:00Z",
+      "expiresAt": "2026-11-28T13:10:00Z"
+    }
+  },
+  "models": [],
+  "checkedAt": "2026-11-28T13:00:00Z",
+  "message": "Sign-in required",
+  "slashCommands": [
+    {
+      "name": "review",
+      "description": "Review changes",
+      "input": {
+        "hint": "files"
+      }
+    }
+  ],
+  "skills": null,
+  "workspaceSnapshots": [
+    {
+      "cwd": "/work/repo",
+      "checkedAt": "2026-11-29T12:00:00Z",
+      "slashCommands": [
+        {
+          "name": "review",
+          "description": "Review changes",
+          "input": {
+            "hint": "files"
+          }
+        }
+      ],
+      "skills": [
+        {
+          "name": "review",
+          "description": "Review changes",
+          "path": "/home/user/.skills/review/SKILL.md",
+          "scope": "user",
+          "enabled": true,
+          "displayName": "Review",
+          "shortDescription": "Review code",
+          "userInvocationOnly": true,
+          "userInvocable": false
+        }
+      ],
+      "slashCommandsPending": false,
+      "modelsPending": true
+    }
+  ]
+}

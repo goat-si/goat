@@ -399,6 +399,9 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
         _ => {
             return (
                 ProviderProbeResult {
+                    slash_commands: None,
+                    skills: None,
+                    workspace_snapshots: None,
                     installed: false,
                     version: None,
                     installed_version: None,
@@ -459,6 +462,9 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
     };
     (
         ProviderProbeResult {
+            slash_commands: None,
+            skills: None,
+            workspace_snapshots: None,
             installed: true,
             models: manifest_models(version.as_deref()),
             version,

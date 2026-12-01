@@ -1,0 +1,7 @@
+{
+  "type": "refresh_provider_workspace",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "providerInstanceId": "codex",
+  "cwd": "relative"
+}

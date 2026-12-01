@@ -624,7 +624,7 @@ export class FakeHost implements Transport {
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "list_worktrees") {
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "list_worktrees" || frame.type === "refresh_provider_workspace") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
@@ -765,6 +765,8 @@ export class FakeHost implements Transport {
         }
         return this.ok({});
       }
+      case "refresh_provider_workspace":
+        return this.fail("not_available", "Provider workspace refresh is not available on this host yet.");
       case "list_worktrees":
       case "remove_worktree":
         return this.fail("not_available", "Worktree inventory is not available on this host yet.");

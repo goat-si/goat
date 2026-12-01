@@ -1,0 +1,34 @@
+{
+  "type": "host_status",
+  "subId": "status",
+  "pressure": {
+    "level": "elevated",
+    "since": "2026-11-29T00:00:00Z",
+    "reasons": [
+      {
+        "signal": "cpu",
+        "level": "elevated",
+        "message": "CPU busy"
+      }
+    ],
+    "loadPerCore": 1.5,
+    "eventLoopDelayMs": null
+  },
+  "disk": {
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "availableBytes": 100,
+    "totalBytes": 200
+  },
+  "admission": {
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ],
+    "maxRuns": null
+  },
+  "builtInSkills": [
+    " "
+  ]
+}

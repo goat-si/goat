@@ -384,6 +384,9 @@ impl Snapshot {
         models: Option<Vec<ServerProviderModel>>,
     ) -> ProviderProbeResult {
         ProviderProbeResult {
+            slash_commands: None,
+            skills: None,
+            workspace_snapshots: None,
             installed,
             version,
             installed_version: None,

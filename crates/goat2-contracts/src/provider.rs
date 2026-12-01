@@ -489,6 +489,31 @@ pub struct ServerProviderEntry {
     pub setup: Option<ProviderSetup>,
     pub capabilities: ProviderCapabilities,
     pub probe: ProviderProbeResult,
+    #[serde(
+        with = "crate::provider_inventory_validation::list500_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::ServerProviderSlashCommand>>")]
+    #[schemars(with = "Vec<crate::ServerProviderSlashCommand>", length(max = 500))]
+    pub slash_commands: Option<Vec<crate::ServerProviderSlashCommand>>,
+    #[serde(
+        with = "crate::provider_inventory_validation::list500_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::ServerProviderSkill>>")]
+    #[schemars(with = "Vec<crate::ServerProviderSkill>", length(max = 500))]
+    pub skills: Option<Vec<crate::ServerProviderSkill>>,
+    #[serde(
+        with = "crate::provider_inventory_validation::list32_opt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::ServerProviderWorkspaceSnapshot>>")]
+    #[schemars(with = "Vec<crate::ServerProviderWorkspaceSnapshot>", length(max = 32))]
+    pub workspace_snapshots: Option<Vec<crate::ServerProviderWorkspaceSnapshot>>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub auth_flow: Option<ProviderAuthState>,

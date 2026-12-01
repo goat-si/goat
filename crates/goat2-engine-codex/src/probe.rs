@@ -820,6 +820,9 @@ fn from_snapshot(
         (Some(_), None) => (status, None),
     };
     ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        workspace_snapshots: None,
         installed: true,
         version: snapshot.version,
         installed_version: None,
@@ -1658,6 +1661,9 @@ fn failed(
     message: String,
 ) -> ProviderProbeResult {
     ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        workspace_snapshots: None,
         installed,
         version,
         installed_version: None,

@@ -3317,6 +3317,44 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Reserved read: every identical request rescans the provider workspace; reusing the key\nwith different arguments conflicts. A successful scan answers `command_result {}` and\npublishes a providers frame containing the fresh snapshot for this cwd. A missing provider\nrefuses with `not_found` / `provider_instance_not_found`; a bad cwd is `invalid_request`.\nUntil an engine serves it the host answers `not_available` (passing).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "maxLength": 4096,
+          "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+          "type": "string"
+        },
+        "providerInstanceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "refresh_provider_workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "providerInstanceId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

@@ -1130,6 +1130,14 @@ export const client_frame__read_page = {
   "type": "read_page"
 } satisfies ClientFrame;
 
+export const client_frame__refresh_provider_workspace = {
+  "clientRequestId": "c",
+  "cwd": "/workspace",
+  "providerInstanceId": "codex",
+  "reqId": "r",
+  "type": "refresh_provider_workspace"
+} satisfies ClientFrame;
+
 export const client_frame__refresh_providers = {
   "clientRequestId": "c",
   "instanceId": "codex",
@@ -3377,6 +3385,42 @@ export const host_frame__host_status = {
       "thread-1"
     ]
   },
+  "disk": {
+    "availableBytes": 100,
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "totalBytes": 200
+  },
+  "pressure": {
+    "eventLoopDelayMs": null,
+    "level": "elevated",
+    "loadPerCore": 1.5,
+    "reasons": [
+      {
+        "level": "elevated",
+        "message": "CPU busy",
+        "signal": "cpu"
+      }
+    ],
+    "since": "2026-11-29T00:00:00Z"
+  },
+  "subId": "status",
+  "type": "host_status"
+} satisfies HostFrame;
+
+export const host_frame__host_status_built_in_skills = {
+  "admission": {
+    "maxRuns": null,
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ]
+  },
+  "builtInSkills": [
+    "alpha",
+    "zeta"
+  ],
   "disk": {
     "availableBytes": 100,
     "level": "ok",
@@ -8650,6 +8694,78 @@ export const provider_capabilities__example = {
   }
 } satisfies ProviderCapabilities;
 
+export const provider_probe_result__c542_inventory = {
+  "auth": {
+    "action": {
+      "createdAt": "2026-11-28T13:00:00Z",
+      "elicitationId": "elic-1",
+      "expiresAt": "2026-11-28T13:10:00Z",
+      "message": "Open the link to sign in to Kimi",
+      "url": "https://auth.example.com/device?code=ABCD"
+    },
+    "status": "unauthenticated"
+  },
+  "checkedAt": "2026-11-28T13:00:00Z",
+  "cli": "present",
+  "installed": true,
+  "message": "Sign-in required",
+  "models": [],
+  "skills": [
+    {
+      "description": "Review changes",
+      "displayName": "Review",
+      "enabled": true,
+      "name": "review",
+      "path": "/home/user/.skills/review/SKILL.md",
+      "scope": "user",
+      "shortDescription": "Review code",
+      "userInvocable": false,
+      "userInvocationOnly": true
+    }
+  ],
+  "slashCommands": [
+    {
+      "description": "Review changes",
+      "input": {
+        "hint": "files"
+      },
+      "name": "review"
+    }
+  ],
+  "status": "warning",
+  "version": "0.4.2",
+  "workspaceSnapshots": [
+    {
+      "checkedAt": "2026-11-29T12:00:00Z",
+      "cwd": "/work/repo",
+      "modelsPending": true,
+      "skills": [
+        {
+          "description": "Review changes",
+          "displayName": "Review",
+          "enabled": true,
+          "name": "review",
+          "path": "/home/user/.skills/review/SKILL.md",
+          "scope": "user",
+          "shortDescription": "Review code",
+          "userInvocable": false,
+          "userInvocationOnly": true
+        }
+      ],
+      "slashCommands": [
+        {
+          "description": "Review changes",
+          "input": {
+            "hint": "files"
+          },
+          "name": "review"
+        }
+      ],
+      "slashCommandsPending": false
+    }
+  ]
+} satisfies ProviderProbeResult;
+
 export const provider_probe_result__claude_ready = {
   "auth": {
     "canLogout": true,
@@ -9106,6 +9222,236 @@ export const server_owner_log_line__example = {
   "pid": 1,
   "started_at_ms": 2
 } satisfies ServerOwnerLogLine;
+
+export const server_provider_entry__c542_inventory = {
+  "capabilities": {
+    "approvals": {
+      "approvalCallbacksAreLiveOnly": true,
+      "approvalsCanOriginateFromSubagents": true,
+      "approvalsHaveNativeRequestIds": true,
+      "supportsApplyPatchApproval": true,
+      "supportsCommandApproval": true,
+      "supportsFileChangeApproval": true,
+      "supportsFileReadApproval": false
+    },
+    "checkpointing": {
+      "appCanCheckpointFilesystem": true,
+      "providerCanReadConversationSnapshot": true,
+      "providerCanRollbackConversation": true,
+      "providerRollbackReturnsSnapshot": false,
+      "supportsNestedCheckpointScopes": false
+    },
+    "context": {
+      "acceptsDeveloperContext": true,
+      "acceptsSyntheticUserContext": true,
+      "acceptsSystemContext": false,
+      "canConsumeHandoffSummaries": true,
+      "canGenerateSummaries": true,
+      "maxRecommendedHandoffChars": null,
+      "supportsDeltaHandoff": true,
+      "supportsFullThreadHandoff": true
+    },
+    "identity": {
+      "nativeItemIds": "strong",
+      "nativeRequestIds": "strong",
+      "nativeThreadIds": "strong",
+      "nativeTurnIds": "strong"
+    },
+    "memory": {
+      "generateMemorySummary": true,
+      "mcp": true,
+      "resolveMemoryConflict": true,
+      "snapshot": true
+    },
+    "planning": {
+      "emitsPlanUpdated": true,
+      "emitsProposedPlan": true,
+      "emitsTodoList": true,
+      "planDeltasHaveItemIds": true,
+      "supportsStructuredQuestions": true
+    },
+    "runtimePolicy": {
+      "enforcement": "client-boundary"
+    },
+    "sessions": {
+      "executionLocation": "local",
+      "followUp": {
+        "reason": "available",
+        "supported": true
+      },
+      "ownsProcess": true,
+      "pendingRequestsSurviveRestart": false,
+      "sourceRestriction": "published-ref",
+      "supportsModelSwitchInSession": true,
+      "supportsMultipleProviderThreadsPerSession": false,
+      "supportsProviderSwitchingViaHandoff": false,
+      "supportsRuntimeModeSwitchInSession": true
+    },
+    "streaming": {
+      "emitsMessageCompleted": true,
+      "streamsAssistantText": true,
+      "streamsPlanText": true,
+      "streamsReasoning": true,
+      "streamsToolOutput": true
+    },
+    "subagents": {
+      "canCloseSubagents": true,
+      "canForkSubagentThread": false,
+      "canWaitForSubagents": true,
+      "emitsSubagentLifecycle": true,
+      "exposesSubagentThreadIds": true,
+      "supportsSubagents": true
+    },
+    "threads": {
+      "canCreateEmptyThread": true,
+      "canForkFromSubagentThread": false,
+      "canForkFromTurn": false,
+      "canForkThread": true,
+      "canForkWhileSourceRunning": true,
+      "canReadThreadSnapshot": true,
+      "canRollbackThread": true,
+      "exposesNativeThreadId": true,
+      "forkHonorsTargetCwd": true
+    },
+    "tools": {
+      "emitsToolCompleted": true,
+      "emitsToolOutput": true,
+      "emitsToolStarted": true,
+      "exposesToolItemIds": true,
+      "supportsDynamicToolCallbacks": true,
+      "supportsMcpTools": true
+    },
+    "turns": {
+      "activeSteeringAcceptsAttachments": true,
+      "activeSteeringDuringCompaction": true,
+      "activeSteeringInterruptsTools": true,
+      "emitsTurnCompleted": true,
+      "emitsTurnStarted": true,
+      "exposesNativeTurnId": true,
+      "supportsActiveSteering": true,
+      "supportsInterrupt": true,
+      "supportsNativeGoals": true,
+      "supportsNativeResume": true,
+      "supportsQueuedMessages": true,
+      "supportsSteeringByInterruptRestart": true,
+      "terminalStatusQuality": "strong"
+    }
+  },
+  "driver": "codex",
+  "enabled": true,
+  "instanceId": "codex",
+  "probe": {
+    "auth": {
+      "canLogout": true,
+      "email": "user@example.com",
+      "label": "Claude Max",
+      "status": "authenticated",
+      "type": "subscription"
+    },
+    "binaryPath": "/opt/homebrew/bin/claude",
+    "checkedAt": "2026-11-28T13:00:00Z",
+    "cli": "present",
+    "installed": true,
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": [
+            {
+              "currentValue": "high",
+              "id": "effort",
+              "label": "Effort",
+              "options": [
+                {
+                  "id": "high",
+                  "isDefault": true,
+                  "label": "High"
+                },
+                {
+                  "id": "max",
+                  "label": "Max"
+                }
+              ],
+              "role": "reasoning",
+              "type": "select"
+            },
+            {
+              "currentValue": false,
+              "id": "fastMode",
+              "label": "Fast mode",
+              "type": "boolean"
+            }
+          ]
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Claude Opus 5.5",
+        "shortName": "Opus 5.5",
+        "slug": "claude-opus-5-5"
+      },
+      {
+        "badge": "new",
+        "capabilities": null,
+        "isCustom": false,
+        "name": "Claude Sonnet 5",
+        "slug": "claude-sonnet-5"
+      }
+    ],
+    "status": "ready",
+    "version": "2.1.4"
+  },
+  "skills": [
+    {
+      "description": "Review changes",
+      "displayName": "Review",
+      "enabled": true,
+      "name": "review",
+      "path": "/home/user/.skills/review/SKILL.md",
+      "scope": "user",
+      "shortDescription": "Review code",
+      "userInvocable": false,
+      "userInvocationOnly": true
+    }
+  ],
+  "slashCommands": [
+    {
+      "description": "Review changes",
+      "input": {
+        "hint": "files"
+      },
+      "name": "review"
+    }
+  ],
+  "workspaceSnapshots": [
+    {
+      "checkedAt": "2026-11-29T12:00:00Z",
+      "cwd": "/work/repo",
+      "modelsPending": true,
+      "skills": [
+        {
+          "description": "Review changes",
+          "displayName": "Review",
+          "enabled": true,
+          "name": "review",
+          "path": "/home/user/.skills/review/SKILL.md",
+          "scope": "user",
+          "shortDescription": "Review code",
+          "userInvocable": false,
+          "userInvocationOnly": true
+        }
+      ],
+      "slashCommands": [
+        {
+          "description": "Review changes",
+          "input": {
+            "hint": "files"
+          },
+          "name": "review"
+        }
+      ],
+      "slashCommandsPending": false
+    }
+  ]
+} satisfies ServerProviderEntry;
 
 export const server_provider_entry__codex = {
   "capabilities": {

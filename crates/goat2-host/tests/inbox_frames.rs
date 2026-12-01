@@ -378,6 +378,10 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
             json!({"type":"start_thread","reqId":"remote-start","clientRequestId":"rc2-start","kind":"user","machine":{"nodeId":"remote","name":"Remote"}}),
         ),
         (
+            "provider-workspace",
+            json!({"type":"refresh_provider_workspace","reqId":"provider-workspace","clientRequestId":"c542-workspace","providerInstanceId":"codex","cwd":"/workspace"}),
+        ),
+        (
             "project-start",
             json!({"type":"start_thread","reqId":"project-start","clientRequestId":"c522-project","kind":"user","modelSelection":{"instanceId":"codex","model":"example"},"projectId":"proj-1"}),
         ),
@@ -409,6 +413,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         different["reqId"] = json!(format!("{req}-different"));
         if different.get("machine").is_some() {
             different["machine"]["name"] = json!("sentinel-secret-arguments");
+        } else if req == "provider-workspace" {
+            different["cwd"] = json!("/different");
         } else {
             different["projectId"] = json!("sentinel-secret-arguments");
         }

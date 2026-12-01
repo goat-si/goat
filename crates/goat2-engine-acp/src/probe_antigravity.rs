@@ -561,6 +561,9 @@ pub fn check_antigravity_provider_with(
                   binary_path: Option<String>,
                   status: ServerProviderState,
                   message: String| ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        workspace_snapshots: None,
         installed,
         version: None,
         installed_version: None,

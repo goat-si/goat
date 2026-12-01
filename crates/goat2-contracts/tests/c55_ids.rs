@@ -27,6 +27,11 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
 
     for (frame, fields) in [
         (
+            json!({"type":"refresh_provider_workspace","reqId":"r","clientRequestId":"c","providerInstanceId":"codex","cwd":"/w"}),
+            vec!["reqId", "clientRequestId", "providerInstanceId"],
+        ),
+        (json!({"type":"subscribe_inbox","subId":"s"}), vec!["subId"]),
+        (
             json!({"type":"create_project","reqId":"r","clientRequestId":"c","title":"t"}),
             vec!["reqId", "clientRequestId"],
         ),
@@ -183,4 +188,28 @@ fn workspace_file_command_ids_obey_the_same_bounds() {
             }
         }
     }
+}
+
+#[test]
+fn refresh_provider_workspace_is_closed_and_does_not_echo_invalid_input() {
+    let good = json!({"type":"refresh_provider_workspace", "reqId":"r", "clientRequestId":"c", "providerInstanceId":"codex", "cwd":"/workspace"});
+    assert!(serde_json::from_value::<ClientFrame>(good.clone()).is_ok());
+    for cwd in [
+        "relative".to_owned(),
+        format!("/{}", "😀".repeat(2048)),
+        "/bad\0sentinel".to_owned(),
+    ] {
+        let mut bad = good.clone();
+        bad["cwd"] = json!(cwd);
+        let error = serde_json::from_value::<ClientFrame>(bad)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("sentinel"));
+    }
+    let mut extra = good;
+    extra["sentinel"] = json!("secret");
+    let error = serde_json::from_value::<ClientFrame>(extra)
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("sentinel") && !error.contains("secret"));
 }

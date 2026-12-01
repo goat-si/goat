@@ -274,6 +274,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DecisionEscalateInput>(&cfg)?;
         export::<DecisionItem>(&cfg)?;
         export::<DecisionRequestInput>(&cfg)?;
+        export::<ServerProviderSlashCommandInput>(&cfg)?;
+        export::<ServerProviderSlashCommand>(&cfg)?;
+        export::<ServerProviderSkill>(&cfg)?;
+        export::<ServerProviderWorkspaceSnapshot>(&cfg)?;
         export::<ProviderProbeResult>(&cfg)?;
         export::<ServerProviderEntry>(&cfg)?;
         export::<ClientFrame>(&cfg)?;
@@ -450,6 +454,7 @@ pub fn render_limits() -> String {
         BROWSE_ENTRIES_MAX,
         WORKSPACE_GIT_STATUS_MAX_ENTRIES,
         WORKSPACE_GIT_STATUS_MAX_PATH_BYTES,
+        PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
         ATTACHMENT_UPLOAD_URL_TTL_MS,
         PENDING_ATTACHMENT_MAX_AGE_MS,
         ATTACHMENT_IMAGE_MAX_BYTES,

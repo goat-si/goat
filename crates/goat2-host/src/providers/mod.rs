@@ -1806,6 +1806,9 @@ impl Providers {
                 acp_agent_id: instance.acp_agent_id.clone(),
                 setup: Some(self.setup_of(instance, factory.as_ref())),
                 capabilities: factory.capabilities(),
+                slash_commands: probe.slash_commands.clone(),
+                skills: probe.skills.clone(),
+                workspace_snapshots: probe.workspace_snapshots.clone(),
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
                 install: state.installs.get(&instance.driver).cloned(),
@@ -1887,6 +1890,9 @@ async fn probe(
 /// row does not know (v1 shows these as "needs attention").
 fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeResult {
     ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        workspace_snapshots: None,
         installed: true,
         version: None,
         installed_version: None,
@@ -2740,6 +2746,9 @@ mod model_elsewhere_tests {
                 "models": models, "checkedAt": "2026-11-29T00:00:00Z"
             }))
             .unwrap(),
+            slash_commands: None,
+            skills: None,
+            workspace_snapshots: None,
             auth_flow: None,
             install: None,
             usage: None,

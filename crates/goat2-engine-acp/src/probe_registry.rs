@@ -766,6 +766,9 @@ fn base_snapshot(
         models = with_learned_model_options(&models, &probe.learned_model_options);
     }
     ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
+        workspace_snapshots: None,
         installed,
         version,
         installed_version: None,

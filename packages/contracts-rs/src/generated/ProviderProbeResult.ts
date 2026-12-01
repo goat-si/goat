@@ -2,7 +2,10 @@
 import type { ServerProviderAuth } from "./ServerProviderAuth.ts";
 import type { ServerProviderCli } from "./ServerProviderCli.ts";
 import type { ServerProviderModel } from "./ServerProviderModel.ts";
+import type { ServerProviderSkill } from "./ServerProviderSkill.ts";
+import type { ServerProviderSlashCommand } from "./ServerProviderSlashCommand.ts";
 import type { ServerProviderState } from "./ServerProviderState.ts";
+import type { ServerProviderWorkspaceSnapshot } from "./ServerProviderWorkspaceSnapshot.ts";
 
 /**
  * What `EngineFactory::probe()` returns: the v1 `ServerProvider` fields a probe can know
@@ -20,4 +23,4 @@ binaryPath?: string, status: ServerProviderState, auth: ServerProviderAuth, mode
 /**
  * RFC 3339 UTC timestamp of this probe.
  */
-checkedAt: string, message?: string, };
+checkedAt: string, message?: string, slashCommands?: Array<ServerProviderSlashCommand>, skills?: Array<ServerProviderSkill>, workspaceSnapshots?: Array<ServerProviderWorkspaceSnapshot>, };
