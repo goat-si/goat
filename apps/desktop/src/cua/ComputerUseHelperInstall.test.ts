@@ -3,9 +3,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 
 import {
+  acquireHelperPeerLock,
+  HELPER_PEER_LOCKS_DIR,
   type HelperInstallDependencies,
   makeHelperInstaller,
   runBounded,
@@ -50,6 +52,11 @@ async function fixture() {
   const copies: string[] = [];
   /** While set, every hello waits for it, so a test can hold one install in the middle. */
   let helloGate: Promise<void> | undefined;
+  let onHelloEnter: (() => void) | undefined;
+  let grantsGate: Promise<void> | undefined;
+  let onGrantsEnter: (() => void) | undefined;
+  let bootTime = 0;
+  const livePids = new Set<number>();
   const dependencies: HelperInstallDependencies = {
     signature: async (path) => {
       const signature = await read(path);
@@ -68,16 +75,21 @@ async function fixture() {
       await NodeFSP.cp(from, to, { recursive: true });
     },
     probe: async (path) => {
+      onHelloEnter?.();
       await helloGate;
       if ((await read(path))?.hello === false) throw new Error("no hello");
     },
     sameDriver: async (path, other) =>
       ((await read(path))?.driver ?? "d1") === ((await read(other))?.driver ?? "d1"),
     grants: async (path) => {
+      onGrantsEnter?.();
+      await grantsGate;
       const signature = await read(path);
       const granted = signature?.granted ?? true;
       return signature?.grants ?? { accessibility: granted, screenRecording: granted };
     },
+    isProcessAlive: (pid) => livePids.has(pid),
+    bootTimeMs: () => bootTime,
   };
   return {
     [Symbol.asyncDispose]: () => NodeFSP.rm(dir, { recursive: true, force: true }),
@@ -85,7 +97,16 @@ async function fixture() {
     app,
     root,
     copies,
+    livePids,
+    dependencies,
     install: makeHelperInstaller(dependencies),
+    setBootTimeMs: (ms: number) => {
+      bootTime = ms;
+    },
+    holdGrants: (gate: Promise<void> | undefined, onEnter?: () => void) => {
+      grantsGate = gate;
+      onGrantsEnter = onEnter;
+    },
     ship: (signature: Omit<FakeSignature, "team"> & { readonly team?: string }) =>
       NodeFSP.rm(source, { recursive: true, force: true }).then(() =>
         bundle(source, { team: TEAM, ...signature }),
@@ -98,9 +119,15 @@ async function fixture() {
         (names) => names.sort(),
         () => [],
       ),
+    locks: () =>
+      NodeFSP.readdir(NodePath.join(root, HELPER_PEER_LOCKS_DIR)).then(
+        (names) => names.sort(),
+        () => [],
+      ),
     fresh: () => makeHelperInstaller(dependencies),
-    holdHello: (gate: Promise<void> | undefined) => {
+    holdHello: (gate: Promise<void> | undefined, onEnter?: () => void) => {
       helloGate = gate;
+      onHelloEnter = onEnter;
     },
     bundleAt: (generation: string) => NodePath.join(root, "generations", generation, APP),
     active: NodePath.join(root, APP),
@@ -319,5 +346,164 @@ describe("ComputerUseHelperInstall", () => {
     await using g = await fixture();
     await g.ship({ cdhash: "g1", identifier: "si.goat.desktop.nightly.computer-use" });
     assert.equal((await g.install(g.input())).kind, "unusable");
+  });
+
+  it("defers the swap while an active peer holds a lock, then swaps once the peer releases it", async () => {
+    await using f = await fixture();
+    await f.ship({ cdhash: "g1" });
+    await f.install(f.input());
+    await f.ship({ cdhash: "g2" });
+
+    f.livePids.add(4242);
+    const lock = await acquireHelperPeerLock(f.root, { pid: 4242, owner: "goat2" });
+    const deferred = await f.install(f.input());
+    assert.equal(deferred.kind, "found");
+    if (deferred.kind === "found") {
+      assert.equal(deferred.path, f.active);
+      assert.match(deferred.note ?? "", /Deferred updating .*goat2, pid 4242/);
+    }
+    assert.equal(await f.running(), "g1");
+    assert.lengthOf(f.copies, 1);
+
+    await lock.release();
+    const swapped = await f.install(f.input());
+    assert.deepEqual(swapped, { kind: "found", path: f.active });
+    assert.equal(await f.running(), "g2");
+    assert.equal(await f.link("previous"), "g1");
+  });
+
+  it("cleans up a stale peer lock and proceeds with the swap", async () => {
+    await using f = await fixture();
+    await f.ship({ cdhash: "g1" });
+    await f.install(f.input());
+    await f.ship({ cdhash: "g2" });
+
+    // PID 9999 is not in livePids, so its lock is stale.
+    await acquireHelperPeerLock(f.root, { pid: 9999, owner: "goat2" });
+    assert.lengthOf(await f.locks(), 1);
+
+    const swapped = await f.install(f.input());
+    assert.deepEqual(swapped, { kind: "found", path: f.active });
+    assert.equal(await f.running(), "g2");
+    assert.equal(await f.link("previous"), "g1");
+    assert.deepEqual(await f.locks(), []);
+  });
+
+  it("defers the swap if a peer acquires a lock while a new build is staging", async () => {
+    await using f = await fixture();
+    await f.ship({ cdhash: "g1" });
+    await f.install(f.input());
+    await f.ship({ cdhash: "g2" });
+
+    let enteredProbe!: () => void;
+    const probeStarted = new Promise<void>((resolve) => (enteredProbe = resolve));
+    let releaseProbe!: () => void;
+    f.holdHello(new Promise<void>((resolve) => (releaseProbe = resolve)), enteredProbe);
+
+    const pendingInstall = f.install(f.input());
+    await probeStarted;
+
+    f.livePids.add(5150);
+    const lock = await acquireHelperPeerLock(f.root, { pid: 5150, owner: "goat2" });
+    releaseProbe();
+    f.holdHello(undefined);
+
+    const result = await pendingInstall;
+    assert.equal(result.kind, "found");
+    if (result.kind === "found") {
+      assert.equal(result.path, f.active);
+      assert.match(result.note ?? "", /Deferred updating .*goat2, pid 5150/);
+    }
+    assert.equal(await f.running(), "g1");
+    assert.deepEqual(await f.generations(), []);
+    await lock.release();
+  });
+
+  it("fails safe and defers the swap when a peer lock file cannot be parsed", async () => {
+    await using f = await fixture();
+    await f.ship({ cdhash: "g1" });
+    await f.install(f.input());
+    await f.ship({ cdhash: "g2" });
+
+    const locksDir = NodePath.join(f.root, HELPER_PEER_LOCKS_DIR);
+    await NodeFSP.mkdir(locksDir, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(locksDir, "corrupt.lock"), "not-a-pid");
+
+    const deferred = await f.install(f.input());
+    assert.equal(deferred.kind, "found");
+    if (deferred.kind === "found") {
+      assert.equal(deferred.path, f.active);
+      assert.match(deferred.note ?? "", /Deferred updating .*holds its lock/);
+    }
+    assert.equal(await f.running(), "g1");
+    assert.deepEqual(await f.locks(), ["corrupt.lock"]);
+  });
+
+  it("defers grant-loss rollback if a peer acquires a lock during helper grant probes", async () => {
+    await using f = await fixture();
+    await f.ship({ cdhash: "g1", granted: true });
+    await f.install(f.input());
+    await f.ship({ cdhash: "g2", granted: false });
+
+    let enteredGrants!: () => void;
+    const grantsStarted = new Promise<void>((resolve) => (enteredGrants = resolve));
+    let releaseGrants!: () => void;
+    f.holdGrants(new Promise<void>((resolve) => (releaseGrants = resolve)), enteredGrants);
+
+    const pendingInstall = f.install(f.input());
+    await grantsStarted;
+
+    f.livePids.add(6160);
+    const lock = await acquireHelperPeerLock(f.root, { pid: 6160, owner: "goat2" });
+    releaseGrants();
+    f.holdGrants(undefined);
+
+    const result = await pendingInstall;
+    assert.equal(result.kind, "found");
+    if (result.kind === "found") {
+      assert.equal(result.path, f.active);
+      assert.match(result.note ?? "", /Deferred updating .*goat2, pid 6160/);
+    }
+    assert.equal(await f.running(), "g2");
+    assert.isUndefined(await f.link("rejected"));
+    await lock.release();
+  });
+
+  it("prunes peer locks written before the last system boot even when the PID is reused", async () => {
+    await using f = await fixture();
+    await f.ship({ cdhash: "g1" });
+    await f.install(f.input());
+    await f.ship({ cdhash: "g2" });
+
+    f.livePids.add(4242);
+    const lock = await acquireHelperPeerLock(f.root, { pid: 4242, owner: "goat2" });
+    // Simulate a lock written at epoch 1_000_000s before a reboot at 2_000_000s.
+    await NodeFSP.utimes(lock.path, 1_000_000, 1_000_000);
+    f.setBootTimeMs(2_000_000_000);
+
+    const swapped = await f.install(f.input());
+    assert.deepEqual(swapped, { kind: "found", path: f.active });
+    assert.equal(await f.running(), "g2");
+    assert.deepEqual(await f.locks(), []);
+  });
+
+  it("treats EPERM from default signal-0 liveness probing as a stale recycled PID", async () => {
+    await using f = await fixture();
+    await f.ship({ cdhash: "g1" });
+    await f.install(f.input());
+    await f.ship({ cdhash: "g2" });
+
+    await acquireHelperPeerLock(f.root, { pid: 1, owner: "goat2" });
+    const eperm = Object.assign(new Error("Operation not permitted"), { code: "EPERM" });
+    using _killSpy = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw eperm;
+    });
+    const { isProcessAlive: _ignored, ...depsWithDefaultProbe } = f.dependencies;
+    const installWithDefaultProbe = makeHelperInstaller(depsWithDefaultProbe);
+
+    const swapped = await installWithDefaultProbe(f.input());
+    assert.deepEqual(swapped, { kind: "found", path: f.active });
+    assert.equal(await f.running(), "g2");
+    assert.deepEqual(await f.locks(), []);
   });
 });
