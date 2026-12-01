@@ -1,11 +1,9 @@
 # Shared: v1 packages/contracts/src, every runtime .ts (tests, testkits, fixtures, test-snapshots, testing/ left out), byte-identical. Lane F owns this list; P2-M and lane F both build on it.
 packages/contracts/src/acpRegistry.ts
 packages/contracts/src/actionOutcomeSafety.ts
-packages/contracts/src/adoptLegacyEnv.ts
 packages/contracts/src/agentSessions.ts
 packages/contracts/src/agentSurface/callArguments.ts
 packages/contracts/src/agentSurface/callText.ts
-packages/contracts/src/agentSurface/descriptionBudget.ts
 packages/contracts/src/agentSurface/entries/attachment.ts
 packages/contracts/src/agentSurface/entries/background.ts
 packages/contracts/src/agentSurface/entries/browser_claim.ts
@@ -57,11 +55,9 @@ packages/contracts/src/agentSurface/entries/worktree.ts
 packages/contracts/src/agentSurface/entry.ts
 packages/contracts/src/agentSurface/envelope.ts
 packages/contracts/src/agentSurface/eval.ts
-packages/contracts/src/agentSurface/hosts.ts
 packages/contracts/src/agentSurface/html.ts
 packages/contracts/src/agentSurface/idempotencyReasons.ts
 packages/contracts/src/agentSurface/listing.ts
-packages/contracts/src/agentSurface/llms.ts
 packages/contracts/src/agentSurface/notes.ts
 packages/contracts/src/agentSurface/operation.ts
 packages/contracts/src/agentSurface/operations.ts
@@ -69,7 +65,6 @@ packages/contracts/src/agentSurface/providerEntries.ts
 packages/contracts/src/agentSurface/registry.ts
 packages/contracts/src/agentSurface/resolve.ts
 packages/contracts/src/agentSurface/settingsAccess.ts
-packages/contracts/src/agentSurface/signature.ts
 packages/contracts/src/agentSurface/surfaceEntries.ts
 packages/contracts/src/agentSurface/types.ts
 packages/contracts/src/agentTerminal.ts
@@ -191,7 +186,6 @@ packages/contracts/src/mcpApps.ts
 packages/contracts/src/mcpClampedInt.ts
 packages/contracts/src/mcpServers.ts
 packages/contracts/src/memory.ts
-packages/contracts/src/memory.typecheck.ts
 packages/contracts/src/memoryAdministrationTools.ts
 packages/contracts/src/memoryCheckpointValidation.ts
 packages/contracts/src/memoryCodec.ts

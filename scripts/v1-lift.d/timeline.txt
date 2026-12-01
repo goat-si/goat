@@ -99,7 +99,6 @@ apps/web/src/components/chat/TimelineV2EventRow.logic.ts
 apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx
 apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
 apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx
-apps/web/src/components/chat/ApprovalDockBanners.tsx
 # SecretRequestCard: next step (sign-in dock over provider_auth_respond)
 apps/web/src/components/chat/ComposerPrimaryActions.tsx
 apps/web/src/composerPlaceholder.ts

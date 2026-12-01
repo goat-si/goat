@@ -28,8 +28,6 @@ apps/web/src/components/files/fileTreeExpansion.ts
 apps/web/src/lib/diffCollapse.ts
 apps/web/src/lib/relativeHeaderPaths.ts
 apps/web/src/lib/baseRefChoices.ts
-apps/web/src/lib/gitDiffPreviewInput.ts
-apps/web/src/lib/diffFileContents.ts
 apps/web/src/hooks/useLiveRefresh.ts
 apps/web/src/diffFileActions.ts
 apps/web/src/pierre-tree-theme.ts

@@ -58,13 +58,6 @@ apps/web/src/components/media/OpenMediaLink.tsx
 apps/web/src/lib/videoFirstFrame.ts
 apps/web/src/components/files/FontViewer.tsx
 packages/client-runtime/src/filePreview.ts
-apps/web/src/components/files/DocumentPages.tsx
-apps/web/src/components/files/NotebookPreview.tsx
-apps/web/src/components/files/PreviewImage.tsx
-apps/web/src/components/files/binaryPreviewProtocol.ts
-apps/web/src/components/files/officePreviewProtocol.ts
-apps/web/src/components/files/readBinaryPreview.ts
-apps/web/src/components/files/PreviewImageContent.tsx
 apps/web/src/components/files/projectFilesQueryState.ts
 apps/web/src/components/files/AudioPreview.tsx
 apps/web/src/components/files/pdf/usePdfViewState.ts

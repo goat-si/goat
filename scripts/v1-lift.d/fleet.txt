@@ -5,8 +5,6 @@
 adapted:apps/web/src/components/fleet/FleetGraph.tsx 01826552b59f715d4d59ec0cf12c276afe4507c4a185493f32c55fe08b196790
 apps/web/src/components/fleet/FleetConnectionGlyph.tsx
 apps/web/src/components/fleet/fleetConnection.ts
-apps/web/src/components/fleet/fleetCount.ts
-apps/web/src/components/fleet/FleetUncountedHosts.tsx
 apps/web/src/components/fleet/fleetDrag.ts
 pkg:@goat/client-runtime/state/fleet-heat
 pkg:@goat/client-runtime/state/fleet-layout

@@ -2,11 +2,11 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "file-lines-over-1000": {
-      "max": 16,
+      "max": 15,
       "description": "Authored TS/JS files exceeding 1000 lines (goat/code-budget)"
     },
     "non-null-assertions": {
-      "max": 324,
+      "max": 320,
       "description": "Non-null assertions (x!) outside tests (goat/code-budget)"
     },
     "casts-to-any": {
@@ -14,7 +14,7 @@
       "description": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)"
     },
     "react-effect-hooks": {
-      "max": 195,
+      "max": 194,
       "description": "Unjustified React effect hooks in apps/web (goat/react-effect-budget)"
     },
     "manual-memo-directives": {
@@ -22,11 +22,11 @@
       "description": "React Compiler memo directives in apps/web (goat/no-manual-memo)"
     },
     "manual-memo-hooks": {
-      "max": 182,
+      "max": 169,
       "description": "Manual useMemo/useCallback calls in apps/web (goat/no-manual-memo)"
     },
     "native-title-tooltips": {
-      "max": 50,
+      "max": 49,
       "description": "Native HTML title attributes in apps/web JSX (goat/no-native-title-tooltip)"
     },
     "raw-resize-observer": {

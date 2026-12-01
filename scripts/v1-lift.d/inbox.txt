@@ -1,14 +1,5 @@
 # lane F (goat2_ui): needs-you inbox (gap G6, structure/71) — v1 decision inbox
 packages/client-runtime/src/state/decisionInbox.ts
-apps/web/src/components/decisions/DecisionInbox.tsx
-apps/web/src/components/decisions/useDecisionInbox.ts
-apps/web/src/components/decisions/DecisionUserInputForm.tsx
-apps/web/src/components/decisions/DecisionDurableForm.tsx
-apps/web/src/components/decisions/DecisionInboxSidebarRow.tsx
-apps/web/src/pendingUserInputAnswers.ts
-apps/web/src/questionAttachmentDrafts.ts
-apps/web/src/components/chat/PendingUserInputQuestionBody.tsx
-apps/web/src/components/WorkspacePageHeader.tsx
 apps/web/src/threadRoutes.ts
 apps/web/src/components/sideChat/sideChat.logic.ts
 packages/client-runtime/src/state/unsentQuestionAnswers.ts

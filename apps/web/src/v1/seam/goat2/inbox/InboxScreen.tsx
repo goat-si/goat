@@ -9,7 +9,7 @@
 // v1 also lists the inbox first in the thread sidebar (DecisionInboxSidebarRow, Sidebar.tsx:3131); GOAT 2 lists decisions
 // only in the rail Inbox (owner 2026-11-29), so that row is not mounted. The rail count is v1's summary count.
 import { useAtomValue } from "@effect/atom-react";
-import { orderDecisionQueue, type DecisionItem } from "@goat/client-runtime/state/decision-inbox";
+import { orderDecisionQueue, type DecisionItem } from "../../../packages/client-runtime/src/state/decisionInbox";
 import { WorkspacePageContainer } from "../../../components/WorkspacePageContainer";
 import { SidebarInset } from "../../../components/ui/sidebar";
 import { decisionInbox } from "../../state/decisionInbox";

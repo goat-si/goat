@@ -137,9 +137,6 @@
       "@goat/client-runtime/state/context-window": [
         "./src/v1/packages/client-runtime/src/state/contextWindow.ts"
       ],
-      "@goat/client-runtime/state/decision-inbox": [
-        "./src/v1/packages/client-runtime/src/state/decisionInbox.ts"
-      ],
       "@goat/client-runtime/state/environment-hue": [
         "./src/v1/packages/client-runtime/src/state/environmentHue.ts"
       ],
@@ -301,9 +298,6 @@
       ],
       "@goat/client-runtime/worktree-setup": [
         "./src/v1/packages/client-runtime/src/worktreeSetup.ts"
-      ],
-      "@goat/client-runtime/zip/bounded-zip": [
-        "./src/v1/seam/packages/client-runtime/src/zip/boundedZip.ts"
       ],
       "@goat/contracts": [
         "./src/v1/packages/contracts/src/index.ts"
@@ -529,12 +523,6 @@
       ],
       "@goat/shared/quotaVerdict": [
         "./src/v1/packages/shared/src/quotaVerdict.ts"
-      ],
-      "@goat/shared/relayAuth": [
-        "./src/v1/packages/shared/src/relayAuth.ts"
-      ],
-      "@goat/shared/relayUrl": [
-        "./src/v1/packages/shared/src/relayUrl.ts"
       ],
       "@goat/shared/searchRanking": [
         "./src/v1/packages/shared/src/searchRanking.ts"

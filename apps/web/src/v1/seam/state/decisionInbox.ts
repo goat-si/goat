@@ -10,7 +10,7 @@
 // is empty. A thread the bridge does not watch (past its limit) has nothing pending here, so it never shows as loading.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { DecisionFeed, EnvironmentId, Handoff, ScopedThreadRef } from "@goat/contracts";
-import { createDecisionInboxAtoms } from "@goat/client-runtime/state/decision-inbox";
+import { createDecisionInboxAtoms } from "../../packages/client-runtime/src/state/decisionInbox";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
 import type { EnvironmentThreadStatus } from "@goat/client-runtime/state/threads";

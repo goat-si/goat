@@ -278,11 +278,6 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
             </div>
           </button>
         ))}</> : null}
-        {group("Cloud")}
-        <div style={{ alignItems: "center", display: "flex", gap: 10, height: 40, paddingInline: 8 }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          <div style={t(12, 16, FAINT)}>Cloud machines · coming soon</div>
-        </div>
       </div>
       <button type="button" disabled {...plannedProps("machines-add")}
         style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center", opacity: 0.5, cursor: "default" }}>
