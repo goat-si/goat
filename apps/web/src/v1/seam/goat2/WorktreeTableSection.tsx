@@ -18,6 +18,7 @@ const refusalText = {
   busy: msg("A thread is using this worktree."), main_checkout: msg("The main checkout cannot be removed."),
   project_folder: msg("The project folder cannot be removed."), unsaved_work: msg("This worktree has unsaved work."),
   in_use: msg("This worktree is in use."), not_a_worktree: msg("This folder is no longer a worktree."),
+  default_branch: msg("The default branch cannot be deleted."),
 } satisfies Record<WorktreeRefusal, unknown>;
 
 function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { client: HostClient; removalUnavailable: boolean; setRemovalUnavailable: (value: boolean) => void }) {
@@ -76,9 +77,9 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
     <AlertDialog open={confirmation !== null} onOpenChange={open => { if (!open) setConfirmation(null); }}>
       <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{confirmation?.force ? gt("Remove anyway?") : gt("Remove worktree?")}</AlertDialogTitle><AlertDialogDescription>{confirmation?.force
         ? (confirmation.row.dirtyCount === null
-          ? gt("This worktree has uncommitted changes. They are lost when it is removed.")
-          : gt("This worktree has {count} uncommitted changes. They are lost when it is removed.", { count: confirmation.row.dirtyCount }))
-        : gt("The folder {path} is deleted. Branches and thread history are kept.", { path: confirmation?.row.path ?? "" })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (confirmation) void removeRow(confirmation.row, confirmation.force); }}>{confirmation?.force ? gt("Remove anyway") : gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
+          ? gt("This worktree has uncommitted changes. A snapshot of them is saved first, and you can restore the worktree from its thread.")
+          : gt("This worktree has {count} uncommitted changes. A snapshot of them is saved first, and you can restore the worktree from its thread.", { count: confirmation.row.dirtyCount }))
+        : gt("The folder {path} moves to GOAT's trash folder. A snapshot of any uncommitted changes is saved first, and you can restore a worktree from its thread. Branches and thread history are kept.", { path: confirmation?.row.path ?? "" })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (confirmation) void removeRow(confirmation.row, confirmation.force); }}>{confirmation?.force ? gt("Remove anyway") : gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
     </AlertDialog>
   </SettingsSection>;
 }

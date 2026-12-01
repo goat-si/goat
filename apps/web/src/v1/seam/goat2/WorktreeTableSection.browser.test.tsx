@@ -44,6 +44,8 @@ for (const theme of ["light", "dark"] as const) {
       // Plain removal wording (lane F review): not v1's thread-delete "Delete the worktree too?".
       await expect.element(page.getByRole("alertdialog").getByText("Remove worktree?")).toBeVisible();
       await expect.element(page.getByRole("alertdialog").getByText("Branches and thread history are kept.", { exact: false })).toBeVisible();
+      // goat2-host moves the folder to <data dir>/trash/worktrees and keeps a restorable snapshot (P5-W 1d5eb272e0f); v1 WorktreeCleanupPreviewPanel.tsx:44 wording.
+      await expect.element(page.getByRole("alertdialog").getByText("moves to GOAT's trash folder", { exact: false })).toBeVisible();
       await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
       await expect.poll(() => row("/demo/project/clean")).toBeNull();
       const dirtyRemove = row("/demo/project/dirty")?.querySelector<HTMLButtonElement>("button");
