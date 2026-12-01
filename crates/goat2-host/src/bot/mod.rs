@@ -100,7 +100,7 @@ pub(crate) fn input_mode(
     from: &InputSource,
     requested: Option<InputMode>,
 ) -> Option<InputMode> {
-    if card.kind != ThreadKind::Bot || !matches!(from, InputSource::User) {
+    if card.kind != ThreadKind::Bot || !from.is_human() {
         return requested;
     }
     match requested {
@@ -115,7 +115,7 @@ pub(crate) fn input_mode(
 
 /// Hook (accept, after the input is on disk): a person's message to a bot starts its guard.
 pub(crate) fn input_accepted(host: &Host, card: &ThreadCard, input: &InputId, from: &InputSource) {
-    if card.kind == ThreadKind::Bot && matches!(from, InputSource::User) {
+    if card.kind == ThreadKind::Bot && from.is_human() {
         guards::watch(host, &card.id, input);
     }
 }

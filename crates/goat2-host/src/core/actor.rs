@@ -885,7 +885,7 @@ pub(crate) const TUI_OPEN_FAILED: &str = "Could not open the session's terminal 
 /// Whose run waits for a slot: a person's input goes first, a child's result next, the rest last.
 fn priority_of(source: &InputSource) -> Priority {
     match source {
-        InputSource::User => Priority::Human,
+        InputSource::User | InputSource::Slack { .. } => Priority::Human,
         InputSource::Child { .. } => Priority::Child,
         InputSource::System => Priority::Background,
     }
@@ -1033,7 +1033,7 @@ impl Actor {
     /// Stop sent) and a new run would be admitted now. A child's result waits for its coalesce window, so it is queued.
     /// v1 decided the same from its run state (Orchestrator.ts:5680-5694 @916b5ccc1b2).
     fn admits_start(&self, from: &InputSource, mode: &InputMode, held: bool) -> bool {
-        if !matches!(from, InputSource::User | InputSource::System)
+        if !(from.is_human() || matches!(from, InputSource::System))
             || matches!(mode, InputMode::Collect)
             || held
             || !self.fork_holds.is_empty()
@@ -1877,7 +1877,7 @@ impl Actor {
         }
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
-        let releases_hold = matches!(input.from, InputSource::User | InputSource::System)
+        let releases_hold = (input.from.is_human() || matches!(input.from, InputSource::System))
             && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
             && input.kind != Some(InputKind::MergeBack);
         let input_id = InputId::new(new_id("in"));
@@ -2002,7 +2002,7 @@ impl Actor {
                 ));
             }
             // Only a person's first message triggers an automatic title; merge-back is System.
-            let title_candidate = accepted.from == InputSource::User
+            let title_candidate = accepted.from.is_human()
                 && !automatic
                 && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
                 && crate::thread_actions::title::never_used(&card);
@@ -2111,7 +2111,7 @@ impl Actor {
         .await;
         self.apply_turn_skills_and_sender(&cwd, std::slice::from_ref(q), &mut inputs)
             .await;
-        if matches!(q.source, InputSource::User) {
+        if q.source.is_human() {
             crate::bot::frame_steer(&self.host, &self.id, &mut inputs);
         }
         // Bound before the engine can answer for it (the steer window).
@@ -3720,10 +3720,11 @@ impl Actor {
                         0
                     };
                     let leading_prefix = &eng_text[..prefix_len];
-                    // Only authored user or explicit agent-sent prompts may trigger `$skill`
-                    // injection; child completion wakes (`InputSource::Child`) and host-generated
-                    // system wakes (`InputSource::System` with `created_by: None`) embed untrusted
-                    // summaries and must never expand `$skill` tokens.
+                    // Only locally authored user prompts (`InputSource::User`) or explicit
+                    // agent-sent prompts may trigger `$skill` injection; remote Slack messages
+                    // (`InputSource::Slack`), child completion wakes (`InputSource::Child`), and
+                    // host-generated system wakes (`InputSource::System` with `created_by: None`)
+                    // embed untrusted text and must never expand `$skill` tokens.
                     let allow_skills = matches!(q.source, InputSource::User)
                         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent));
                     let with_skills = if allow_skills {

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Which channels a Slack connection accepts inbound messages from.",
+  "oneOf": [
+    {
+      "const": "all",
+      "description": "Every channel the Slack bot is a member of.",
+      "type": "string"
+    },
+    {
+      "const": "listed",
+      "description": "Only channel IDs explicitly listed in `allowedChannelIds`.",
+      "type": "string"
+    }
+  ],
+  "title": "SlackChannelScope"
+}

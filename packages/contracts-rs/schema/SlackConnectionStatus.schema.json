@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Runtime lifecycle status of a Slack Socket Mode connection.",
+  "enum": [
+    "disabled",
+    "connecting",
+    "connected",
+    "reconnecting",
+    "error"
+  ],
+  "title": "SlackConnectionStatus",
+  "type": "string"
+}

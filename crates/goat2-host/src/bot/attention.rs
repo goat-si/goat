@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use goat2_contracts::{InputSource, LogEvent, LogLine, ThreadCard, ThreadId, TurnItemBody};
+use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadId, TurnItemBody};
 use serde_json::{Map, Value};
 
 use crate::core::Host;
@@ -48,7 +48,7 @@ pub fn is_news(line: &LogLine) -> bool {
             !matches!(done.item.body, TurnItemBody::UserMessage { .. })
         }
         LogEvent::UserNotified(_) | LogEvent::RequestOpened(_) => true,
-        LogEvent::InputAccepted(i) => !matches!(i.from, InputSource::User),
+        LogEvent::InputAccepted(i) => !i.from.is_human(),
         _ => false,
     }
 }

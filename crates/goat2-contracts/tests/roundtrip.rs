@@ -178,6 +178,16 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "appearance_theme_set_result" => roundtrip::<AppearanceThemeSetResult>(value),
         "machine_color_set_input" => roundtrip::<MachineColorSetInput>(value),
         "machine_color_set_result" => roundtrip::<MachineColorSetResult>(value),
+        "reply_address" => roundtrip::<ReplyAddress>(value),
+        "slack_auth_mode" => roundtrip::<SlackAuthMode>(value),
+        "slack_bot_binding" => roundtrip::<SlackBotBinding>(value),
+        "slack_channel_scope" => roundtrip::<SlackChannelScope>(value),
+        "slack_connection_config" => roundtrip::<SlackConnectionConfig>(value),
+        "slack_connection_status" => roundtrip::<SlackConnectionStatus>(value),
+        "slack_delivery_error" => roundtrip::<SlackDeliveryError>(value),
+        "slack_lease_state" => roundtrip::<SlackLeaseState>(value),
+        "slack_outbox_entry" => roundtrip::<SlackOutboxEntry>(value),
+        "slack_outbox_status" => roundtrip::<SlackOutboxStatus>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -349,6 +359,16 @@ fn schema(root: &str) -> Value {
         "appearance_theme_set_result" => s!(AppearanceThemeSetResult),
         "machine_color_set_input" => s!(MachineColorSetInput),
         "machine_color_set_result" => s!(MachineColorSetResult),
+        "reply_address" => s!(ReplyAddress),
+        "slack_auth_mode" => s!(SlackAuthMode),
+        "slack_bot_binding" => s!(SlackBotBinding),
+        "slack_channel_scope" => s!(SlackChannelScope),
+        "slack_connection_config" => s!(SlackConnectionConfig),
+        "slack_connection_status" => s!(SlackConnectionStatus),
+        "slack_delivery_error" => s!(SlackDeliveryError),
+        "slack_lease_state" => s!(SlackLeaseState),
+        "slack_outbox_entry" => s!(SlackOutboxEntry),
+        "slack_outbox_status" => s!(SlackOutboxStatus),
         _ => panic!("unknown root {root}"),
     }
 }

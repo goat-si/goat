@@ -5125,6 +5125,49 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "description": "A human message received from a Slack channel or thread.",
+          "properties": {
+            "channelId": {
+              "type": "string"
+            },
+            "connectionId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "slack",
+              "type": "string"
+            },
+            "messageTs": {
+              "type": "string"
+            },
+            "replyAddress": {
+              "$ref": "#/$defs/ReplyAddress"
+            },
+            "teamId": {
+              "type": "string"
+            },
+            "threadTs": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "userId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "connectionId",
+            "teamId",
+            "channelId",
+            "userId",
+            "messageTs",
+            "replyAddress"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -9323,6 +9366,34 @@
       "required": [
         "nodeId",
         "omittedCards"
+      ],
+      "type": "object"
+    },
+    "ReplyAddress": {
+      "description": "Destination address for replying back to a Slack channel or thread.",
+      "properties": {
+        "channelId": {
+          "type": "string"
+        },
+        "replyBroadcast": {
+          "default": false,
+          "type": "boolean"
+        },
+        "teamId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadTs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channelId"
       ],
       "type": "object"
     },

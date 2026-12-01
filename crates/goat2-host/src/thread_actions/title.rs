@@ -20,9 +20,9 @@
 use std::time::Duration;
 
 use goat2_contracts::{
-    InputSource, LastTitleRegeneration, LogEvent, ProviderOptionSelectionValue, RequestId,
-    ThreadCard, ThreadChanged, ThreadId, ThreadKind, TitleRegeneration, TitleRegenerationOutcome,
-    TitleSource, TurnItemBody,
+    LastTitleRegeneration, LogEvent, ProviderOptionSelectionValue, RequestId, ThreadCard,
+    ThreadChanged, ThreadId, ThreadKind, TitleRegeneration, TitleRegenerationOutcome, TitleSource,
+    TurnItemBody,
 };
 use goat2_engine_api::TextGenerationRequest;
 
@@ -712,7 +712,7 @@ pub fn title_messages(
                         edits.entry(change.input_id).or_insert(text);
                     }
                 }
-                LogEvent::InputAccepted(input) if input.from == InputSource::User => {
+                LogEvent::InputAccepted(input) if input.from.is_human() => {
                     if let Some(at) = delivered.remove(&input.input_id) {
                         let text = cut_ends(edits.remove(&input.input_id).unwrap_or(input.text));
                         users += min_cost(Role::User, &text, !input.attachments.is_empty());
@@ -795,7 +795,7 @@ pub fn title_messages(
             }
             for line in window {
                 match line.event {
-                    LogEvent::InputAccepted(input) if input.from == InputSource::User => {
+                    LogEvent::InputAccepted(input) if input.from.is_human() => {
                         queued.insert(
                             input.input_id,
                             TitleMessage {

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Destination address for replying back to a Slack channel or thread.",
+  "properties": {
+    "channelId": {
+      "type": "string"
+    },
+    "replyBroadcast": {
+      "default": false,
+      "type": "boolean"
+    },
+    "teamId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "threadTs": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "channelId"
+  ],
+  "title": "ReplyAddress",
+  "type": "object"
+}

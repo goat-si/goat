@@ -4,7 +4,7 @@ import type { ThreadView } from "./store.ts";
 import { askAnswer } from "./askAnswer.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 
-export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: "user" | "system" | "child" }
+export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: "user" | "system" | "child" | "slack" }
 export interface TranscriptBot { kind: "bot"; key: string; text: string; at: string; streaming: boolean }
 export interface WorkStep { key: string; verb: string; detail: string; extra?: string; status: TurnItem["status"] }
 export interface TranscriptWork { kind: "work"; key: string; runId: string; startedAt: string; finishedAt: string | null; outcome: string | null; steps: WorkStep[] }

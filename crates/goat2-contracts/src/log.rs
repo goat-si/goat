@@ -434,6 +434,25 @@ pub enum InputSource {
         thread_id: ThreadId,
     },
     System,
+    /// A human message received from a Slack channel or thread.
+    Slack {
+        connection_id: String,
+        team_id: String,
+        channel_id: String,
+        user_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread_ts: Option<String>,
+        message_ts: String,
+        reply_address: crate::slack::ReplyAddress,
+    },
+}
+
+impl InputSource {
+    /// Returns `true` for inputs authored directly by a person (local UI or Slack).
+    pub fn is_human(&self) -> bool {
+        matches!(self, Self::User | Self::Slack { .. })
+    }
 }
 
 crate::open_enum! {

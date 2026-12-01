@@ -1,0 +1,24 @@
+{
+  "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Maps a Slack channel ID to a specific GOAT bot.",
+  "properties": {
+    "botId": {
+      "$ref": "#/$defs/BotId"
+    },
+    "channelId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "channelId",
+    "botId"
+  ],
+  "title": "SlackBotBinding",
+  "type": "object"
+}

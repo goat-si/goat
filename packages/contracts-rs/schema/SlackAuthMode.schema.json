@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Identity authorization policy for inbound Slack messages.\n\nDefaults to [`SlackAuthMode::Linked`] so unlinked Slack users are denied unless a workspace\nowner explicitly opts into [`SlackAuthMode::Workspace`].",
+  "oneOf": [
+    {
+      "const": "linked",
+      "description": "Only Slack users whose account has been linked to GOAT may start or continue work.",
+      "type": "string"
+    },
+    {
+      "const": "workspace",
+      "description": "Any user in the connected Slack workspace may start work up to\n`unlinkedRuntimeModeCeiling`.",
+      "type": "string"
+    }
+  ],
+  "title": "SlackAuthMode"
+}

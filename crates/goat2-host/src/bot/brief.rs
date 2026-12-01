@@ -19,8 +19,7 @@
 use std::collections::HashMap;
 
 use goat2_contracts::{
-    BotId, BotProfile, EngineRef, InputSource, LogEvent, ThreadCard, ThreadId, ThreadKind,
-    ThreadStatus,
+    BotId, BotProfile, EngineRef, LogEvent, ThreadCard, ThreadId, ThreadKind, ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -436,7 +435,7 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
         for line in lines.into_iter().rev() {
             let said = match line.event {
                 LogEvent::InputAccepted(i)
-                    if matches!(i.from, InputSource::User) && !exclude.contains(&i.input_id) =>
+                    if i.from.is_human() && !exclude.contains(&i.input_id) =>
                 {
                     Said::Person(i.text)
                 }

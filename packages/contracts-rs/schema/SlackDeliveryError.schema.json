@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Most recent outbound Slack delivery failure (without secrets or raw Slack payloads).",
+  "properties": {
+    "at": {
+      "description": "RFC 3339 UTC timestamp.",
+      "type": "string"
+    },
+    "channelId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "code": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "at"
+  ],
+  "title": "SlackDeliveryError",
+  "type": "object"
+}

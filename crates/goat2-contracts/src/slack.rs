@@ -1,0 +1,384 @@
+//! Slack channel wire and persistence contracts.
+//!
+//! Credentials (app token, bot token, signing secret) are write-only and never appear in
+//! [`SlackConnectionConfig`]; responses expose only boolean presence flags.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::ids::BotId;
+use crate::model::RuntimeMode;
+
+/// Maximum number of Slack channel-to-bot bindings permitted on one connection.
+pub const SLACK_BOT_BINDING_LIMIT: usize = 100;
+
+/// Identity authorization policy for inbound Slack messages.
+///
+/// Defaults to [`SlackAuthMode::Linked`] so unlinked Slack users are denied unless a workspace
+/// owner explicitly opts into [`SlackAuthMode::Workspace`].
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum SlackAuthMode {
+    /// Only Slack users whose account has been linked to GOAT may start or continue work.
+    #[default]
+    Linked,
+    /// Any user in the connected Slack workspace may start work up to
+    /// `unlinkedRuntimeModeCeiling`.
+    Workspace,
+}
+
+/// Which channels a Slack connection accepts inbound messages from.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum SlackChannelScope {
+    /// Every channel the Slack bot is a member of.
+    #[default]
+    All,
+    /// Only channel IDs explicitly listed in `allowedChannelIds`.
+    Listed,
+}
+
+impl SlackChannelScope {
+    /// Resolves an optional scope field: an explicit value wins, otherwise a non-empty allowlist
+    /// implies [`SlackChannelScope::Listed`] and an empty one implies [`SlackChannelScope::All`].
+    pub fn resolve(scope: Option<Self>, allowed_channel_ids: &[String]) -> Self {
+        match scope {
+            Some(explicit) => explicit,
+            None if !allowed_channel_ids.is_empty() => Self::Listed,
+            None => Self::All,
+        }
+    }
+}
+
+/// Runtime lifecycle status of a Slack Socket Mode connection.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum SlackConnectionStatus {
+    #[default]
+    Disabled,
+    Connecting,
+    Connected,
+    Reconnecting,
+    Error,
+}
+
+/// Maps a Slack channel ID to a specific GOAT bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackBotBinding {
+    pub channel_id: String,
+    pub bot_id: BotId,
+}
+
+/// Most recent outbound Slack delivery failure (without secrets or raw Slack payloads).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackDeliveryError {
+    pub code: String,
+    /// RFC 3339 UTC timestamp.
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel_id: Option<String>,
+}
+
+/// Destination address for replying back to a Slack channel or thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyAddress {
+    pub channel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_ts: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub team_id: Option<String>,
+    #[serde(default)]
+    pub reply_broadcast: bool,
+}
+
+/// Control-plane Socket Mode ownership lease for a Slack connection (`slack.socket/<connectionId>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackLeaseState {
+    pub connection_id: String,
+    /// Canonical control lease key: `slack.socket/<connectionId>`.
+    pub lease_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub holder_machine_id: Option<String>,
+    /// Strictly monotonic fencing token issued by the control record.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub lease_seq: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub acquired_at_ms: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub expires_at_ms: Option<u64>,
+    pub active: bool,
+}
+
+/// Default ceiling for unlinked workspace users when [`SlackAuthMode::Workspace`] is enabled.
+pub fn default_unlinked_runtime_mode_ceiling() -> RuntimeMode {
+    RuntimeMode::ApprovalRequired
+}
+
+/// Public configuration and status snapshot for a Slack connection.
+///
+/// Tokens are write-only and never included in this struct.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackConnectionConfig {
+    pub connection_id: String,
+    pub enabled: bool,
+    pub has_app_token: bool,
+    pub has_bot_token: bool,
+    pub has_signing_secret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub team_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_user_id: Option<String>,
+    #[serde(default)]
+    pub auth_mode: SlackAuthMode,
+    #[serde(default = "default_unlinked_runtime_mode_ceiling")]
+    pub unlinked_runtime_mode_ceiling: RuntimeMode,
+    #[serde(default)]
+    pub channel_scope: SlackChannelScope,
+    #[serde(default)]
+    pub allowed_channel_ids: Vec<String>,
+    #[serde(default)]
+    pub bot_bindings: Vec<SlackBotBinding>,
+    #[serde(default)]
+    pub status: SlackConnectionStatus,
+    /// Redacted error summary; never contains raw credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_delivery_error: Option<SlackDeliveryError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lease: Option<SlackLeaseState>,
+}
+
+/// Lifecycle state of an outbound Slack message in the durable outbox ledger.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SlackOutboxStatus {
+    #[default]
+    Pending,
+    InFlight,
+    Delivered,
+    Failed,
+    DeadLetter,
+}
+
+/// One durable outbound Slack reply record tracked by the host outbox ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackOutboxEntry {
+    pub outbox_id: String,
+    pub connection_id: String,
+    pub idempotency_key: String,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub lease_seq: u64,
+    pub reply_address: ReplyAddress,
+    pub text: String,
+    pub status: SlackOutboxStatus,
+    pub attempts: u32,
+    pub max_attempts: u32,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub next_attempt_at_ms: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub created_at_ms: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub updated_at_ms: u64,
+    /// Redacted failure summary; never contains raw credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub slack_message_ts: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limits::MAX_SAFE_WIRE_INTEGER;
+    use crate::log::InputSource;
+    use serde_json::json;
+
+    #[test]
+    fn auth_mode_defaults_to_linked_and_roundtrips() {
+        assert_eq!(SlackAuthMode::default(), SlackAuthMode::Linked);
+        assert_eq!(
+            serde_json::to_value(SlackAuthMode::Linked).unwrap(),
+            json!("linked")
+        );
+        assert_eq!(
+            serde_json::to_value(SlackAuthMode::Workspace).unwrap(),
+            json!("workspace")
+        );
+    }
+
+    #[test]
+    fn connection_config_defaults_and_omits_tokens() {
+        let raw = json!({
+            "connectionId": "slack-aabbccddeeff",
+            "enabled": true,
+            "hasAppToken": true,
+            "hasBotToken": true,
+            "hasSigningSecret": false
+        });
+        let cfg: SlackConnectionConfig = serde_json::from_value(raw).unwrap();
+        assert_eq!(cfg.auth_mode, SlackAuthMode::Linked);
+        assert_eq!(
+            cfg.unlinked_runtime_mode_ceiling,
+            RuntimeMode::ApprovalRequired
+        );
+        assert_eq!(cfg.channel_scope, SlackChannelScope::All);
+        assert_eq!(cfg.status, SlackConnectionStatus::Disabled);
+        assert!(cfg.allowed_channel_ids.is_empty());
+        assert!(cfg.bot_bindings.is_empty());
+
+        let encoded = serde_json::to_value(&cfg).unwrap();
+        let obj = encoded.as_object().unwrap();
+        assert!(!obj.contains_key("appToken"));
+        assert!(!obj.contains_key("botToken"));
+        assert!(!obj.contains_key("signingSecret"));
+        assert_eq!(obj["authMode"], json!("linked"));
+        assert_eq!(
+            obj["unlinkedRuntimeModeCeiling"],
+            json!("approval-required")
+        );
+    }
+
+    #[test]
+    fn channel_scope_resolve_prefers_explicit_and_infers_listed_for_nonempty() {
+        assert_eq!(
+            SlackChannelScope::resolve(None, &[]),
+            SlackChannelScope::All
+        );
+        assert_eq!(
+            SlackChannelScope::resolve(None, &["C123".into()]),
+            SlackChannelScope::Listed
+        );
+        assert_eq!(
+            SlackChannelScope::resolve(Some(SlackChannelScope::All), &["C123".into()]),
+            SlackChannelScope::All
+        );
+    }
+
+    #[test]
+    fn lease_state_and_outbox_enforce_safe_u64() {
+        let lease = SlackLeaseState {
+            connection_id: "slack-1".into(),
+            lease_key: "slack.socket/slack-1".into(),
+            holder_machine_id: Some("mac-1".into()),
+            lease_seq: 42,
+            acquired_at_ms: Some(1_700_000_000_000),
+            expires_at_ms: Some(1_700_000_015_000),
+            active: true,
+        };
+        let encoded = serde_json::to_value(&lease).unwrap();
+        assert_eq!(
+            serde_json::from_value::<SlackLeaseState>(encoded).unwrap(),
+            lease
+        );
+
+        let too_large = SlackLeaseState {
+            lease_seq: MAX_SAFE_WIRE_INTEGER + 1,
+            ..lease
+        };
+        assert!(serde_json::to_value(&too_large).is_err());
+
+        let outbox = SlackOutboxEntry {
+            outbox_id: "outbox-1".into(),
+            connection_id: "slack-1".into(),
+            idempotency_key: "idem-1".into(),
+            lease_seq: 42,
+            reply_address: ReplyAddress {
+                channel_id: "C123".into(),
+                thread_ts: Some("1700000000.000100".into()),
+                team_id: Some("T123".into()),
+                reply_broadcast: false,
+            },
+            text: "hello".into(),
+            status: SlackOutboxStatus::DeadLetter,
+            attempts: 5,
+            max_attempts: 5,
+            next_attempt_at_ms: 1_700_000_050_000,
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_050_000,
+            last_error: Some("rate limited".into()),
+            slack_message_ts: None,
+        };
+        let encoded_outbox = serde_json::to_value(&outbox).unwrap();
+        assert_eq!(encoded_outbox["status"], json!("dead_letter"));
+        assert_eq!(
+            serde_json::from_value::<SlackOutboxEntry>(encoded_outbox).unwrap(),
+            outbox
+        );
+    }
+
+    #[test]
+    fn input_source_slack_roundtrips_and_is_human() {
+        let src = InputSource::Slack {
+            connection_id: "slack-1".into(),
+            team_id: "T123".into(),
+            channel_id: "C456".into(),
+            user_id: "U789".into(),
+            thread_ts: Some("1700000000.000100".into()),
+            message_ts: "1700000001.000200".into(),
+            reply_address: ReplyAddress {
+                channel_id: "C456".into(),
+                thread_ts: Some("1700000000.000100".into()),
+                team_id: Some("T123".into()),
+                reply_broadcast: false,
+            },
+        };
+        assert!(src.is_human());
+        assert!(InputSource::User.is_human());
+        assert!(!InputSource::System.is_human());
+
+        let encoded = serde_json::to_value(&src).unwrap();
+        assert_eq!(encoded["kind"], json!("slack"));
+        assert_eq!(encoded["connectionId"], json!("slack-1"));
+        assert_eq!(encoded["replyAddress"]["channelId"], json!("C456"));
+        assert_eq!(serde_json::from_value::<InputSource>(encoded).unwrap(), src);
+    }
+}

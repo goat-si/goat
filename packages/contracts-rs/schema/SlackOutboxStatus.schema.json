@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Lifecycle state of an outbound Slack message in the durable outbox ledger.",
+  "enum": [
+    "pending",
+    "in_flight",
+    "delivered",
+    "failed",
+    "dead_letter"
+  ],
+  "title": "SlackOutboxStatus",
+  "type": "string"
+}

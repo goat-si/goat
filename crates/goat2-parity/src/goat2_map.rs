@@ -35,7 +35,7 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
             thread,
             input: e.input_id.to_string(),
             from: match &e.from {
-                InputSource::User => Origin::User,
+                InputSource::User | InputSource::Slack { .. } => Origin::User,
                 InputSource::Child { .. } => Origin::Child,
                 InputSource::System => Origin::System,
             },
@@ -438,7 +438,7 @@ impl AliasMap {
         }
         // Activity as the card folds it (goat2-thread-store fold.rs `record_activity`).
         let activity = matches!(event, LogEvent::RunStarted(_) | LogEvent::RunFinished(_))
-            || matches!(event, LogEvent::InputAccepted(e) if e.from == InputSource::User);
+            || matches!(event, LogEvent::InputAccepted(e) if e.from.is_human());
         if let Some(ms) = at.and_then(time_ms).filter(|_| activity) {
             self.last_activity = Some(self.last_activity.map_or(ms, |last| last.max(ms)));
         }

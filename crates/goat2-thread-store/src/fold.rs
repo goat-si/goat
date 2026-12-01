@@ -385,7 +385,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::InputAccepted(e) => {
-            if e.from == InputSource::User {
+            if e.from.is_human() {
                 record_activity(card, &line.at);
             }
             fold.counters.inputs += 1;

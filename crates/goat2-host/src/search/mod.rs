@@ -38,8 +38,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_contracts::{
-    Actor, DeliveryOutcome, InputSource, LogEvent, LogLine, ProjectId, ThreadCard, ThreadId,
-    ThreadSearchSource, ThreadStatus, TurnItemBody,
+    Actor, DeliveryOutcome, LogEvent, LogLine, ProjectId, ThreadCard, ThreadId, ThreadSearchSource,
+    ThreadStatus, TurnItemBody,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -718,7 +718,7 @@ pub fn delivered_texts(fold: &goat2_contracts::Fold) -> Delivered {
     fold.queued_inputs
         .iter()
         .chain(&fold.pending_steers)
-        .filter(|q| q.source == InputSource::User)
+        .filter(|q| q.source.is_human())
         .map(|q| (q.input_id.to_string(), q.text.clone()))
         .collect()
 }
@@ -757,7 +757,7 @@ fn ops_of(
     Ok(match &line.event {
         // Kept even when it is a placeholder: a queued edit can still give it text; the
         // delivery decides.
-        LogEvent::InputAccepted(input) if input.from == InputSource::User => vec![Op::Accept {
+        LogEvent::InputAccepted(input) if input.from.is_human() => vec![Op::Accept {
             id: input.input_id.to_string(),
             text: rules::indexed_text(&input.text),
         }],

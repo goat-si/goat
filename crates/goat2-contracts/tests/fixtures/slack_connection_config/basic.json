@@ -1,0 +1,31 @@
+{
+  "allowedChannelIds": [
+    "C01234567"
+  ],
+  "authMode": "linked",
+  "botBindings": [
+    {
+      "botId": "bot-main",
+      "channelId": "C01234567"
+    }
+  ],
+  "botUserId": "U0BOTUSER",
+  "channelScope": "listed",
+  "connectionId": "slack-aabbccddeeff",
+  "enabled": true,
+  "hasAppToken": true,
+  "hasBotToken": true,
+  "hasSigningSecret": true,
+  "lease": {
+    "acquiredAtMs": 1700000000000,
+    "active": true,
+    "connectionId": "slack-aabbccddeeff",
+    "expiresAtMs": 1700000015000,
+    "holderMachineId": "machine-home",
+    "leaseKey": "slack.socket/slack-aabbccddeeff",
+    "leaseSeq": 7
+  },
+  "status": "connected",
+  "teamId": "T01234567",
+  "unlinkedRuntimeModeCeiling": "approval-required"
+}

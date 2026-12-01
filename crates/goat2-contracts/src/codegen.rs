@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 159] = [
+pub const ROOTS: [&str; 169] = [
     "WorktreeInventory",
     "WorktreeInventoryRow",
     "WorktreeInventoryThread",
@@ -188,6 +188,16 @@ pub const ROOTS: [&str; 159] = [
     "AppearanceThemeSetResult",
     "MachineColorSetInput",
     "MachineColorSetResult",
+    "ReplyAddress",
+    "SlackAuthMode",
+    "SlackBotBinding",
+    "SlackChannelScope",
+    "SlackConnectionConfig",
+    "SlackConnectionStatus",
+    "SlackDeliveryError",
+    "SlackLeaseState",
+    "SlackOutboxEntry",
+    "SlackOutboxStatus",
 ];
 
 const HEADER: &str =
@@ -433,6 +443,16 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<AppearanceThemeSetResult>(&cfg)?;
         export::<MachineColorSetInput>(&cfg)?;
         export::<MachineColorSetResult>(&cfg)?;
+        export::<ReplyAddress>(&cfg)?;
+        export::<SlackAuthMode>(&cfg)?;
+        export::<SlackBotBinding>(&cfg)?;
+        export::<SlackChannelScope>(&cfg)?;
+        export::<SlackConnectionConfig>(&cfg)?;
+        export::<SlackConnectionStatus>(&cfg)?;
+        export::<SlackDeliveryError>(&cfg)?;
+        export::<SlackLeaseState>(&cfg)?;
+        export::<SlackOutboxEntry>(&cfg)?;
+        export::<SlackOutboxStatus>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -793,6 +813,16 @@ pub fn render_json_schemas() -> Files {
     schema_file::<AppearanceThemeSetResult>(&mut files, "AppearanceThemeSetResult");
     schema_file::<MachineColorSetInput>(&mut files, "MachineColorSetInput");
     schema_file::<MachineColorSetResult>(&mut files, "MachineColorSetResult");
+    schema_file::<ReplyAddress>(&mut files, "ReplyAddress");
+    schema_file::<SlackAuthMode>(&mut files, "SlackAuthMode");
+    schema_file::<SlackBotBinding>(&mut files, "SlackBotBinding");
+    schema_file::<SlackChannelScope>(&mut files, "SlackChannelScope");
+    schema_file::<SlackConnectionConfig>(&mut files, "SlackConnectionConfig");
+    schema_file::<SlackConnectionStatus>(&mut files, "SlackConnectionStatus");
+    schema_file::<SlackDeliveryError>(&mut files, "SlackDeliveryError");
+    schema_file::<SlackLeaseState>(&mut files, "SlackLeaseState");
+    schema_file::<SlackOutboxEntry>(&mut files, "SlackOutboxEntry");
+    schema_file::<SlackOutboxStatus>(&mut files, "SlackOutboxStatus");
     files
 }
 
@@ -998,6 +1028,16 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "appearance_theme_set_result",
         "machine_color_set_input",
         "machine_color_set_result",
+        "reply_address",
+        "slack_auth_mode",
+        "slack_bot_binding",
+        "slack_channel_scope",
+        "slack_connection_config",
+        "slack_connection_status",
+        "slack_delivery_error",
+        "slack_lease_state",
+        "slack_outbox_entry",
+        "slack_outbox_status",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

@@ -5244,7 +5244,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
                 if let LogEvent::InputAccepted(input) = line.event {
                     let first_input = !seen_input;
                     seen_input = true;
-                    if matches!(input.from, InputSource::User) {
+                    if input.from.is_human() {
                         let rebuilt = RebuiltInput {
                             thread_id: id.clone(),
                             text: input.text,

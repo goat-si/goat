@@ -1,0 +1,9 @@
+{
+  "acquiredAtMs": 1700000000000,
+  "active": true,
+  "connectionId": "slack-aabbccddeeff",
+  "expiresAtMs": 1700000015000,
+  "holderMachineId": "machine-home",
+  "leaseKey": "slack.socket/slack-aabbccddeeff",
+  "leaseSeq": 7
+}

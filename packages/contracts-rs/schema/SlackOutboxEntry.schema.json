@@ -1,0 +1,130 @@
+{
+  "$defs": {
+    "ReplyAddress": {
+      "description": "Destination address for replying back to a Slack channel or thread.",
+      "properties": {
+        "channelId": {
+          "type": "string"
+        },
+        "replyBroadcast": {
+          "default": false,
+          "type": "boolean"
+        },
+        "teamId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadTs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channelId"
+      ],
+      "type": "object"
+    },
+    "SlackOutboxStatus": {
+      "description": "Lifecycle state of an outbound Slack message in the durable outbox ledger.",
+      "enum": [
+        "pending",
+        "in_flight",
+        "delivered",
+        "failed",
+        "dead_letter"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One durable outbound Slack reply record tracked by the host outbox ledger.",
+  "properties": {
+    "attempts": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "connectionId": {
+      "type": "string"
+    },
+    "createdAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "idempotencyKey": {
+      "type": "string"
+    },
+    "lastError": {
+      "description": "Redacted failure summary; never contains raw credentials.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "leaseSeq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "maxAttempts": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "nextAttemptAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "outboxId": {
+      "type": "string"
+    },
+    "replyAddress": {
+      "$ref": "#/$defs/ReplyAddress"
+    },
+    "slackMessageTs": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/SlackOutboxStatus"
+    },
+    "text": {
+      "type": "string"
+    },
+    "updatedAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "outboxId",
+    "connectionId",
+    "idempotencyKey",
+    "leaseSeq",
+    "replyAddress",
+    "text",
+    "status",
+    "attempts",
+    "maxAttempts",
+    "nextAttemptAtMs",
+    "createdAtMs",
+    "updatedAtMs"
+  ],
+  "title": "SlackOutboxEntry",
+  "type": "object"
+}

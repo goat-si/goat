@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Control-plane Socket Mode ownership lease for a Slack connection (`slack.socket/<connectionId>`).",
+  "properties": {
+    "acquiredAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "active": {
+      "type": "boolean"
+    },
+    "connectionId": {
+      "type": "string"
+    },
+    "expiresAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "holderMachineId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "leaseKey": {
+      "description": "Canonical control lease key: `slack.socket/<connectionId>`.",
+      "type": "string"
+    },
+    "leaseSeq": {
+      "description": "Strictly monotonic fencing token issued by the control record.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "connectionId",
+    "leaseKey",
+    "leaseSeq",
+    "active"
+  ],
+  "title": "SlackLeaseState",
+  "type": "object"
+}
