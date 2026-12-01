@@ -41,6 +41,12 @@ export interface Goat2BrowserTab {
   readonly url: string | null;
   readonly title: string | null;
   readonly favicon: DesktopPreviewFavicon | null;
+  /**
+   * Session-only runtime tab id used by the desktop preview manager when it differs from the local panel's
+   * default `goat2-local` key (e.g. an agent tab request whose host threadKey carried a node_id environment).
+   * Never persisted to localStorage.
+   */
+  readonly runtimeTabId?: string;
 }
 
 export interface Goat2ThreadBrowserState {
@@ -64,12 +70,22 @@ export const useGoat2BrowserTabsStore = create<Goat2BrowserTabsState>()(
     name: GOAT2_BROWSER_TABS_STORAGE_KEY,
     version: 1,
     storage: createJSONStorage(() => localStorage),
-    // Only the tab list is kept on this device; live desktop state and viewports belong to this app session.
+    // Only the tab list is kept on this device; live desktop state, viewports and session runtimeTabId belong to this app session.
     partialize: (state) => ({
       byThreadKey: Object.fromEntries(
         Object.entries(state.byThreadKey)
           .filter(([, thread]) => Object.keys(thread.tabs).length > 0)
-          .map(([key, thread]) => [key, { tabs: thread.tabs }]),
+          .map(([key, thread]) => [
+            key,
+            {
+              tabs: Object.fromEntries(
+                Object.entries(thread.tabs).map(([tabId, { runtimeTabId: _runtimeTabId, ...persistedTab }]) => [
+                  tabId,
+                  persistedTab,
+                ]),
+              ),
+            },
+          ]),
       ),
     }),
     merge: (persisted, current) => {
@@ -120,11 +136,37 @@ export function useGoat2ThreadBrowser(ref: ScopedThreadRef): Goat2ThreadBrowserS
 }
 
 /** A new Browser tab, about to load url (the address bar's first submit on a "browser:new" surface). */
-export function openGoat2BrowserTab(ref: ScopedThreadRef, tabId: string, url: string | null): void {
+export function openGoat2BrowserTab(
+  ref: ScopedThreadRef,
+  tabId: string,
+  url: string | null,
+  runtimeTabId?: string,
+): void {
   updateThread(scopedThreadKey(ref), (current) => ({
     ...current,
-    tabs: { ...current.tabs, [tabId]: { tabId, url, title: null, favicon: null } },
+    tabs: {
+      ...current.tabs,
+      [tabId]: {
+        tabId,
+        url,
+        title: null,
+        favicon: null,
+        ...(runtimeTabId !== undefined ? { runtimeTabId } : {}),
+      },
+    },
   }));
+}
+
+/** Resolves the desktop runtime tab id for a tab, honoring any session-specific override from an agent open. */
+export function resolveGoat2RuntimeTabId(
+  threadRef: ScopedThreadRef,
+  tab: Pick<Goat2BrowserTab, "tabId" | "runtimeTabId"> | null | undefined,
+  defaultFn: (ref: ScopedThreadRef, tabId: string) => string,
+  fallbackTabId?: string | null,
+): string | null {
+  if (tab?.runtimeTabId !== undefined) return tab.runtimeTabId;
+  const resolvedTabId = tab?.tabId ?? fallbackTabId;
+  return resolvedTabId ? defaultFn(threadRef, resolvedTabId) : null;
 }
 
 /** Drops tabs whose right panel surface closed (the host calls this; v1's server closes the session instead). */
@@ -173,6 +215,7 @@ export function applyPreviewDesktopState(
             url: page.url,
             title: page.title.trim().length > 0 ? page.title : tab.url === page.url ? tab.title : null,
             favicon: overlay?.favicon ?? (tab.url !== null && sameOrigin(tab.url, page.url) ? tab.favicon : null),
+            ...(tab.runtimeTabId !== undefined ? { runtimeTabId: tab.runtimeTabId } : {}),
           }
         : tab;
     const tabChanged =

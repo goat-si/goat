@@ -19,7 +19,7 @@
 // - v1's app root provides appAtomRegistry (rpc/atomRegistry.ts) to every atom hook; GOAT 2's root does not, so the host
 //   provides it here (as V1ThreadTerminal does): HostedBrowserWebview reads the recording index browserRecording.ts
 //   publishes there (keeps a recording tab painting while hidden).
-import { parseScopedThreadKey, scopedThreadKey } from "@goat/client-runtime/environment";
+import { parseScopedThreadKey, scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { type DesktopPreviewOpenLinkEvent, FILL_PREVIEW_VIEWPORT, type ScopedThreadRef } from "@goat/contracts";
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -38,9 +38,19 @@ import {
   useGoat2BrowserTabsStore,
 } from "../../previewStateStore";
 import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
+import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { isViewedRightPanelThread } from "../rightPanel/viewedRightPanelThreads";
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
 const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string> }>()(() => ({ shown: new Set<string>() }));
+
+/** Threads for which an agent has opened at least one browser tab in this session (auto-reveal on closed panel applies only to the first). */
+const agentOpenedThreads = new Set<string>();
+
+/** Test helper: clears per-session agent-tab auto-reveal memory. */
+export function resetAgentOpenedThreadsForTests(): void {
+  agentOpenedThreads.clear();
+}
 
 function markShown(runtimeTabIds: ReadonlyArray<string>): void {
   const { shown } = useShownBrowserTabs.getState();
@@ -82,7 +92,7 @@ function hostedBrowserTabs(
     if (!threadRef) return [];
     const open = openByThreadKey(threadKey);
     return Object.values(state.tabs)
-      .map((tab) => ({ threadRef, tab, runtimeTabId: goat2RuntimeTabId(threadRef, tab.tabId) }))
+      .map((tab) => ({ threadRef, tab, runtimeTabId: tab.runtimeTabId ?? goat2RuntimeTabId(threadRef, tab.tabId) }))
       .filter(({ tab, runtimeTabId }) => shown.has(runtimeTabId) && open.has(tab.tabId))
       .map((entry) => ({
         ...entry,
@@ -103,7 +113,9 @@ function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEve
   for (const [threadKey, state] of Object.entries(byThreadKey)) {
     const threadRef = parseScopedThreadKey(threadKey);
     if (!threadRef) continue;
-    const source = Object.values(state.tabs).find((tab) => goat2RuntimeTabId(threadRef, tab.tabId) === tabId);
+    const source = Object.values(state.tabs).find(
+      (tab) => (tab.runtimeTabId ?? goat2RuntimeTabId(threadRef, tab.tabId)) === tabId,
+    );
     if (!source) continue;
     const newTabId = randomUUID();
     openGoat2BrowserTab(threadRef, newTabId, url);
@@ -120,31 +132,66 @@ function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEve
 }
 
 /**
- * The desktop automation port opens or closes an agent tab (GOAT 2, P3-B). Open: a Browser tab of that thread, added
- * in the background (the person's current tab, their new-tab placeholder and the panel's open/closed state stay as
- * they are) and hosted at once, so its guest starts without the person having to show it. Close: its Browser surface closes, which closes the tab like a person's close.
+ * The desktop automation port opens or closes an agent tab (GOAT 2, P3-B / Wave A-2).
+ * - Always resolves the right-panel room under `GOAT2_ENVIRONMENT_ID` ("goat2-local") while preserving the exact
+ *   `runtimeTabId` derived from `request.threadKey` so desktop `AutomationPorts` and Web never drift into a ghost room.
+ * - Auto-reveal (P1-1):
+ *   (a) Viewed thread with active `"browser:new"` placeholder while open -> replace placeholder & activate.
+ *   (b) Viewed thread with closed right panel on the first agent tab in this session -> open panel & activate.
+ *   (c) User viewing another non-empty tab, closed panel after a prior agent tab, or background thread -> append quietly.
+ * - Hosted at once so its guest attaches without waiting for user presentation. Close: closes its Browser surface.
  */
 function handleAgentTab(request: Goat2AgentTabRequest): void {
-  const threadRef = parseScopedThreadKey(request.threadKey);
-  if (!threadRef) return;
+  const rawRef = parseScopedThreadKey(request.threadKey);
+  if (!rawRef) return;
+  const panelRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, rawRef.threadId);
+  const panelKey = scopedThreadKey(panelRef);
+  const runtimeTabId = goat2RuntimeTabId(rawRef, request.tabId);
   const store = useRightPanelStore.getState();
-  const surfaces = selectThreadRightPanelState(store.byThreadKey, threadRef);
+  const surfaces = selectThreadRightPanelState(store.byThreadKey, panelRef);
   if (request.action === "close") {
     const surface = surfaces.surfaces.find((each) => each.kind === "preview" && each.resourceId === request.tabId);
-    if (surface) store.closeSurface(threadRef, surface.id);
+    if (surface) store.closeSurface(panelRef, surface.id);
     return;
   }
-  openGoat2BrowserTab(threadRef, request.tabId, request.url);
-  // Appended as a background surface (review P1/P2 on ba281b4): openBrowser would drop the person's "browser:new" tab,
-  // activate the agent's tab and open a closed panel. Nothing here changes the active surface or isOpen.
+  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId);
+  const isViewed = isViewedRightPanelThread(panelKey);
+  const isFirstAgentTab = !agentOpenedThreads.has(panelKey);
+  agentOpenedThreads.add(panelKey);
   const surfaceId = `browser:${request.tabId}` as const;
   useRightPanelStore.setState((state) => {
-    const current = selectThreadRightPanelState(state.byThreadKey, threadRef);
+    const current = selectThreadRightPanelState(state.byThreadKey, panelRef);
     if (current.surfaces.some((surface) => surface.id === surfaceId)) return state;
     const surface: RightPanelSurface = { id: surfaceId, kind: "preview", resourceId: request.tabId };
-    return { byThreadKey: { ...state.byThreadKey, [scopedThreadKey(threadRef)]: { ...current, surfaces: [...current.surfaces, surface] } } };
+    if (isViewed && current.isOpen && current.activeSurfaceId === "browser:new") {
+      const nextSurfaces = current.surfaces.map((entry) => (entry.id === "browser:new" ? surface : entry));
+      return {
+        byThreadKey: {
+          ...state.byThreadKey,
+          [panelKey]: { ...current, isOpen: true, activeSurfaceId: surfaceId, surfaces: nextSurfaces },
+        },
+      };
+    }
+    if (isViewed && !current.isOpen && isFirstAgentTab) {
+      const hasNewPlaceholder = current.surfaces.some((entry) => entry.id === "browser:new");
+      const nextSurfaces = hasNewPlaceholder
+        ? current.surfaces.map((entry) => (entry.id === "browser:new" ? surface : entry))
+        : [...current.surfaces, surface];
+      return {
+        byThreadKey: {
+          ...state.byThreadKey,
+          [panelKey]: { ...current, isOpen: true, activeSurfaceId: surfaceId, surfaces: nextSurfaces },
+        },
+      };
+    }
+    return {
+      byThreadKey: {
+        ...state.byThreadKey,
+        [panelKey]: { ...current, surfaces: [...current.surfaces, surface] },
+      },
+    };
   });
-  markShown([goat2RuntimeTabId(threadRef, request.tabId)]);
+  markShown([runtimeTabId]);
 }
 
 /** App-lifetime work: shown tabs, closed tabs, guest links, agent tabs (v1 startElectronBrowserHost). */
@@ -165,6 +212,7 @@ function useBrowserHostLifetime(): void {
       for (const [threadKey, before] of Object.entries(previous.byThreadKey)) {
         const after = state.byThreadKey[threadKey];
         if (after === before) continue;
+        if (after === undefined) agentOpenedThreads.delete(threadKey);
         const kept = new Set(
           (after?.surfaces ?? []).flatMap((surface) =>
             surface.kind === "preview" && surface.resourceId ? [surface.resourceId] : [],
@@ -174,8 +222,13 @@ function useBrowserHostLifetime(): void {
           surface.kind === "preview" && surface.resourceId && !kept.has(surface.resourceId) ? [surface.resourceId] : [],
         );
         if (closed.length === 0) continue;
+        const currentTabs = useGoat2BrowserTabsStore.getState().byThreadKey[threadKey]?.tabs ?? {};
         const threadRef = parseScopedThreadKey(threadKey);
-        if (threadRef) forgetShown(closed.map((tabId) => goat2RuntimeTabId(threadRef, tabId)));
+        if (threadRef) {
+          forgetShown(
+            closed.map((tabId) => currentTabs[tabId]?.runtimeTabId ?? goat2RuntimeTabId(threadRef, tabId)),
+          );
+        }
         removeGoat2BrowserTabs(threadKey, closed);
       }
     });

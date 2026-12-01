@@ -60,9 +60,10 @@ async fn real_child_runs_reuses_state_and_refuses_targets() {
         .await
         .unwrap();
     assert_eq!(result["status"], "failed", "{result}");
+    assert_eq!(result["error"]["code"], "browser_unavailable");
     assert_eq!(
         result["error"]["message"],
-        "screen targets are not connected yet"
+        "No GOAT desktop browser is attached to this host; nothing was sent."
     );
     assert_eq!(result["error"]["effectStarted"], false);
     child.kill().await;

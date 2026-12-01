@@ -348,4 +348,45 @@ describe("PreviewManager artifacts", () => {
     kit.artifacts.loadImage.mock.mockImplementationOnce(() => ({ isEmpty: () => true, toPNG: () => Buffer.alloc(0) }));
     await assert.rejects(kit.manager.copyArtifactToClipboard("/tmp/t3/dev/browser-artifacts/b.png"), (error: unknown) => (error as { _tag?: string })._tag === "PreviewArtifactImageLoadError");
   });
+
+  it("resizes Retina 2x and >1280px automation captures via captureRedactedPng while reporting CSS viewport size", async () => {
+    const makePngHeader = (width: number, height: number): Buffer => {
+      const buf = Buffer.alloc(33);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+      buf.writeUInt32BE(13, 8);
+      buf.write("IHDR", 12, "ascii");
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf;
+    };
+    const resizableImage = (pxW: number, pxH: number, dipW: number, dipH: number) => ({
+      toPNG: () => makePngHeader(pxW, pxH),
+      getSize: () => ({ width: dipW, height: dipH }),
+      resize: ({ width, height }: { width?: number; height?: number }) => {
+        const w = width ?? dipW;
+        const h = height ?? dipH;
+        return { toPNG: () => makePngHeader(w, h), getSize: () => ({ width: w, height: h }) };
+      },
+    });
+    const kit = makeManager();
+    let currentImage = resizableImage(800, 536, 400, 268);
+    const guest = makeCaptureGuest({ capturePage: async () => currentImage });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_retina", guest);
+
+    // 2x Retina 800x536 (400x268 CSS) resizes to 400x268 CSS pixels
+    const retinaShot = await kit.manager.screencast.captureRedactedPng("tab_retina");
+    assert.deepEqual(
+      { width: retinaShot.width, height: retinaShot.height, cssWidth: retinaShot.cssWidth, cssHeight: retinaShot.cssHeight },
+      { width: 400, height: 268, cssWidth: 400, cssHeight: 268 },
+    );
+
+    // Wide 1920x1080 CSS (3840x2160 Retina) caps at 1280x720 while preserving cssWidth/cssHeight = 1920x1080
+    currentImage = resizableImage(3840, 2160, 1920, 1080);
+    const wideShot = await kit.manager.screencast.captureRedactedPng("tab_retina");
+    assert.deepEqual(
+      { width: wideShot.width, height: wideShot.height, cssWidth: wideShot.cssWidth, cssHeight: wideShot.cssHeight },
+      { width: 1280, height: 720, cssWidth: 1920, cssHeight: 1080 },
+    );
+  });
 });

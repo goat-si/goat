@@ -41,6 +41,7 @@ import {
   type ObservationLimits,
 } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
+import { createAutomationActions } from "./AutomationActions.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -104,6 +105,47 @@ export interface AutomationTabSource {
   navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
   goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
   goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
+  /** Redacted PNG capture through CaptureRedaction (in-memory, no disk write). */
+  captureRedactedPng?(
+    runtimeTabId: string,
+  ): Promise<
+    | { readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number }
+    | "devtools_open"
+    | "redaction_refused"
+    | "unavailable"
+    | null
+  >;
+  /** Safe internal DOM/action helpers gated by Manager.sessionFor. */
+  querySelector?(
+    runtimeTabId: string,
+    selector: string,
+  ): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null>;
+  uploadFiles?(
+    runtimeTabId: string,
+    backendNodeId: number,
+    files: ReadonlyArray<string>,
+  ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  selectOption?(
+    runtimeTabId: string,
+    backendNodeId: number,
+    opts: { readonly value?: string; readonly label?: string },
+  ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  selectTextInNode?(
+    runtimeTabId: string,
+    backendNodeId: number,
+    opts: {
+      readonly text: string;
+      readonly occurrence?: number;
+      readonly prefix?: string;
+      readonly suffix?: string;
+      readonly selection?: "text" | "cursor_before" | "cursor_after";
+    },
+  ): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  evaluateExpression?(
+    runtimeTabId: string,
+    expression: string,
+    timeoutMs: number,
+  ): Promise<{ readonly value: unknown } | "devtools_open" | "unavailable" | "expired" | null>;
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
@@ -178,6 +220,8 @@ interface AgentTab {
   webContentsId: number | null;
   url: string | null;
   closed: boolean;
+  kept: boolean;
+  keptReason?: string;
 }
 
 export type AutomationPorts = ReturnType<typeof createAutomationPorts>;
@@ -278,7 +322,7 @@ export function createAutomationPorts(deps: {
   /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
 
-  const refOf = (runtimeTabId: string, tab: AgentTab): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
+  const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
   const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason) => {
     const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
     const event: AutomationEvent = {
@@ -414,6 +458,19 @@ export function createAutomationPorts(deps: {
       }
     };
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
+    const actions = createAutomationActions({
+      threadKey,
+      tabs: deps.tabs,
+      agentTabs,
+      sessions,
+      now,
+      isDisposed: () => disposed || destroyed,
+      refOf,
+      live,
+      ledger: threadLedger,
+      emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
+      effect,
+    });
 
     const port: AutomationPort = {
       version: AUTOMATION_PORT_VERSION,
@@ -443,7 +500,7 @@ export function createAutomationPorts(deps: {
           threadLedger().settleOpen(requestId, refused);
           return refused;
         }
-        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", webContentsId: null, url: null, closed: false };
+        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", webContentsId: null, url: null, closed: false, kept: false };
         agentTabs.set(runtimeTabId, tab);
         const opened = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve)).then((settled) => {
           const ref = refOf(runtimeTabId, settled);
@@ -642,9 +699,7 @@ export function createAutomationPorts(deps: {
         if ("kind" in delivery) return delivery;
         return { ...logs, delivery };
       },
-      async capture() {
-        return { receipt: notYet("capture()") };
-      },
+      ...actions,
       async fillSecret() {
         return notYet("fillSecret()");
       },

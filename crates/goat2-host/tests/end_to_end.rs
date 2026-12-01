@@ -243,7 +243,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
     )
     .await;
     assert_eq!(
-        failed["result"]["structuredContent"]["value"]["error"]["code"], "unavailable",
+        failed["result"]["structuredContent"]["value"]["error"]["code"], "browser_unavailable",
         "{failed}"
     );
     let (_, sent) = mcp(&ready.mcp_url, &token, "tools/call", json!({"name":"goat_call","arguments":{"path":"user.send","args":{"kind":"ack","text":"on it"}}})).await;

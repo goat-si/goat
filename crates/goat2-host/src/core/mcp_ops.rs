@@ -5426,7 +5426,7 @@ mod handoff_tests {
         let value = screen_value(&host,&caller,"await screen.list_apps(); let error; try { await screen.listTabs() } catch(e) { error={code:e.code,nothingSent:e.nothingSent} } await screen.list_windows(); return error").await;
         assert_eq!(
             value,
-            serde_json::json!({"code":"unavailable","nothingSent":true})
+            serde_json::json!({"code":"browser_unavailable","nothingSent":true})
         );
         assert_eq!(
             app.calls().iter().map(|c| c.method).collect::<Vec<_>>(),
@@ -5737,6 +5737,18 @@ mod handoff_tests {
         );
         relay.detach(desktop.seq);
         assert!(!host.host_status().unwrap().screen_relay_ready);
+    }
+
+    #[tokio::test]
+    async fn host_initializes_screen_relay_with_local_environment_id_immediately() {
+        use crate::screen::relay::TabPort;
+        let (_dir, host, _thread, _caller) = test_host();
+        let key = host
+            .inner
+            .screen_relay
+            .thread_key(&ThreadId::new("t1"))
+            .expect("screen_relay must have goat2-local environment set at host creation");
+        assert_eq!(key.as_str(), "goat2-local:t1");
     }
 
     #[tokio::test]

@@ -6,10 +6,17 @@
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { createControlSessions } from "./ControlSession.ts";
 import { createGuestInput } from "./Input.ts";
+import { createAutomationDomHelpers } from "./automation/AutomationDomHelpers.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
 import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
-import { PreviewAutomationDevToolsOpenError } from "./ManagerErrors.ts";
+import {
+  PreviewAutomationDevToolsOpenError,
+  PreviewCaptureRedactionError,
+  PreviewTabNotFoundError,
+  PreviewWebContentsNotFoundError,
+  PreviewWebviewNotInitializedError,
+} from "./ManagerErrors.ts";
 import type { DesktopPreviewAgentTabRequest, DesktopPreviewTabDefaults, PreviewForwardedShortcut } from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
@@ -74,6 +81,15 @@ export const createPreviewManager = (
   const emitAgentTab = (request: DesktopPreviewAgentTabRequest): void => {
     for (const listener of [...agentTabListeners]) listener(request);
   };
+  const domHelpers = createAutomationDomHelpers(async (tabId) => {
+    const found = await sessionFor(tabId);
+    if (found === null || typeof found === "string") return found;
+    return {
+      isDestroyed: () => found.wc.isDestroyed(),
+      isDevToolsOpened: () => found.wc.isDevToolsOpened(),
+      send: (method, params) => found.session.debugger.sendCommand(method, params),
+    };
+  });
   const automation = createAutomationPorts({
     tabs: {
       state: (tabId) => store.get().get(tabId) ?? null,
@@ -81,6 +97,26 @@ export const createPreviewManager = (
       navigate: (tabId, url, deadlineAt) => tabs.navigate(tabId, url, deadlineAt),
       goBack: async (tabId, deadlineAt) => void (await tabs.goBack(tabId, deadlineAt)),
       goForward: async (tabId, deadlineAt) => void (await tabs.goForward(tabId, deadlineAt)),
+      captureRedactedPng: async (tabId) => {
+        const found = await sessionFor(tabId);
+        if (found === null || typeof found === "string") return found;
+        try {
+          return await screencast.captureRedactedPng(tabId);
+        } catch (error) {
+          if (error instanceof PreviewCaptureRedactionError) return "redaction_refused";
+          if (error instanceof PreviewAutomationDevToolsOpenError || found.wc.isDevToolsOpened()) return "devtools_open";
+          if (
+            error instanceof PreviewTabNotFoundError ||
+            error instanceof PreviewWebContentsNotFoundError ||
+            error instanceof PreviewWebviewNotInitializedError ||
+            found.wc.isDestroyed()
+          ) {
+            return null;
+          }
+          return "unavailable";
+        }
+      },
+      ...domHelpers,
       // The lease and observe() ride the tab's shared ControlSession (one debugger per guest); DevTools is a refusal.
       cdp: async (tabId) => {
         const found = await sessionFor(tabId);

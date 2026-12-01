@@ -51,6 +51,9 @@ pub enum TabSend {
 /// The desktop's capability to show the macOS permission guide (C5-44).
 pub const PERMISSION_GUIDE_CAPABILITY: &str = "permission_guide";
 
+/// Local environment id shared by host screen_relay and web's right-panel preview (`GOAT2_ENVIRONMENT_ID`).
+pub const LOCAL_SCREEN_ENVIRONMENT_ID: &str = "goat2-local";
+
 /// Longest a ClosePermissionGuide frame may take to write before the connection is dropped (it
 /// carries no deadline of its own).
 const CLOSE_WRITE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -377,8 +380,32 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::Navigate { tab_ref, .. }
         | ScreenTabRequest::History { tab_ref, .. }
         | ScreenTabRequest::Observe { tab_ref, .. }
-        | ScreenTabRequest::Logs { tab_ref, .. } => Some(tab_ref),
-        _ => None,
+        | ScreenTabRequest::Logs { tab_ref, .. }
+        | ScreenTabRequest::Click { tab_ref, .. }
+        | ScreenTabRequest::Hover { tab_ref, .. }
+        | ScreenTabRequest::TypeText { tab_ref, .. }
+        | ScreenTabRequest::PressKey { tab_ref, .. }
+        | ScreenTabRequest::Scroll { tab_ref, .. }
+        | ScreenTabRequest::SetValue { tab_ref, .. }
+        | ScreenTabRequest::Drag { tab_ref, .. }
+        | ScreenTabRequest::SelectText { tab_ref, .. }
+        | ScreenTabRequest::VerifyState { tab_ref, .. }
+        | ScreenTabRequest::Screenshot { tab_ref }
+        | ScreenTabRequest::Claim { tab_ref }
+        | ScreenTabRequest::Keep { tab_ref, .. }
+        | ScreenTabRequest::Reload { tab_ref, .. }
+        | ScreenTabRequest::Status { tab_ref }
+        | ScreenTabRequest::ReadPage { tab_ref, .. }
+        | ScreenTabRequest::Select { tab_ref, .. }
+        | ScreenTabRequest::WaitFor { tab_ref, .. }
+        | ScreenTabRequest::Evaluate { tab_ref, .. }
+        | ScreenTabRequest::Dialog { tab_ref, .. }
+        | ScreenTabRequest::Upload { tab_ref, .. } => Some(tab_ref),
+        ScreenTabRequest::Open { .. }
+        | ScreenTabRequest::ListTabs {}
+        | ScreenTabRequest::SelectTab { .. }
+        | ScreenTabRequest::Receipt { .. }
+        | ScreenTabRequest::Unknown(_) => None,
     }
 }
 
@@ -1804,6 +1831,67 @@ mod tests {
             woken.load(std::sync::atomic::Ordering::SeqCst),
             2,
             "a stale detach changes nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_or_stale_tab_is_refused_pre_send_for_click_and_screenshot() {
+        use goat2_contracts::screen_relay::{ScreenRelaySelector, ScreenTabTarget};
+        let relay = relay();
+        let desktop = FakeDesktop::attach(&relay, |_| Some(ok()));
+        let key = ScreenRelayThreadKey::new("env:t").unwrap();
+        // Record generation 2 (open) then closed on tab-1, and generation 3 on tab-2.
+        assert!(relay.event(
+            desktop.seq,
+            &key,
+            &tab("env:t", "tab-1", 2),
+            &ScreenTabEventKind::State,
+            Some(&ScreenTabReset::Closed),
+        ));
+        assert!(relay.event(
+            desktop.seq,
+            &key,
+            &tab("env:t", "tab-2", 3),
+            &ScreenTabEventKind::State,
+            Some(&ScreenTabReset::GuestReplaced),
+        ));
+        let click = ScreenTabRequest::Click {
+            tab_ref: tab("env:t", "tab-1", 2),
+            target: ScreenTabTarget::Selector {
+                selector: ScreenRelaySelector::new("button").unwrap(),
+            },
+            button: None,
+            count: None,
+            modifiers: None,
+        };
+        let shot = ScreenTabRequest::Screenshot {
+            tab_ref: tab("env:t", "tab-2", 2),
+        };
+        let r1 = relay.send(&ThreadId::new("t"), click, soon()).await;
+        assert!(
+            matches!(
+                r1,
+                TabSend::Answered(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::TabClosed,
+                    ..
+                })
+            ),
+            "{r1:?}"
+        );
+        let r2 = relay.send(&ThreadId::new("t"), shot, soon()).await;
+        assert!(
+            matches!(
+                r2,
+                TabSend::Answered(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::StaleGeneration,
+                    ..
+                })
+            ),
+            "{r2:?}"
+        );
+        assert!(
+            desktop.requests().is_empty(),
+            "neither closed nor stale request may leave the host"
         );
     }
 

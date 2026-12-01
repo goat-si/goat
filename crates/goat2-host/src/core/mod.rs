@@ -871,6 +871,7 @@ impl Host {
         let (secret_events, _) = broadcast::channel(256);
         let app_engine = opts.app_engine.clone();
         let screen_relay = Arc::new(crate::screen::relay::TabRelay::new());
+        screen_relay.set_environment(crate::screen::relay::LOCAL_SCREEN_ENVIRONMENT_ID.into());
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
             .map(Arc::new)
             .map_err(|e| {
@@ -3018,12 +3019,6 @@ impl Host {
             };
             if let Err(reason) = &machine {
                 tracing::warn!(%reason, "fleet feed off");
-            }
-            if let Ok(machine) = &machine {
-                named
-                    .inner
-                    .screen_relay
-                    .set_environment(machine.node_id.clone());
             }
             let _ = named.inner.machine.set(machine);
             named.inner.sched.touch();

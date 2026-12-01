@@ -157,7 +157,7 @@ mod tests {
         let app = Arc::new(FakeApp::new());
         let s = Supervisor::with_app_engine(path(), Some(app.clone()));
         let result = cell(&s,"t","a", "await screen.list_apps(); let code; try { await screen.listTabs() } catch(e) { code=e.code } await screen.list_windows(); return code",false).await;
-        assert_eq!(result.frame["value"], "unavailable");
+        assert_eq!(result.frame["value"], "browser_unavailable");
         assert_eq!(
             app.calls()
                 .iter()
@@ -710,10 +710,14 @@ impl CellActions {
     pub(super) fn note_tab(&mut self, method: super::tabs::TabMethod) {
         use super::tabs::TabMethod::*;
         match method {
-            Open | Navigate => self.open = true,
-            Back | Forward => self.input = true,
-            // Closing a tab ends what the cell opened; it is not input of its own.
-            Close | Observe | Logs => {}
+            Open | Navigate | Reload => self.open = true,
+            Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
+            | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate => {
+                self.input = true;
+            }
+            // Closing, reading, and managing tabs are not input of their own.
+            Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
+            | Claim | Keep | Status | ReadPage => {}
         }
     }
 

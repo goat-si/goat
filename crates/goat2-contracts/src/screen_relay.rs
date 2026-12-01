@@ -35,6 +35,16 @@ pub const SCREEN_RELAY_THREAD_KEY_MAX_CHARS: usize = 513;
 pub const SCREEN_RELAY_TAB_ID_MAX_CHARS: usize = 256;
 /// Longest machine label in an attach.
 pub const SCREEN_RELAY_MACHINE_MAX_CHARS: usize = 256;
+/// Longest multiline text in a request (type_text / set_value / evaluate / etc.).
+pub const SCREEN_RELAY_TEXT_MAX_CHARS: usize = 65_536;
+/// Longest CSS / role selector in a request.
+pub const SCREEN_RELAY_SELECTOR_MAX_CHARS: usize = 2_048;
+/// Longest key name in a press_key request.
+pub const SCREEN_RELAY_KEY_MAX_CHARS: usize = 64;
+/// Longest short text label (frame id, keep reason, condition state).
+pub const SCREEN_RELAY_SHORT_TEXT_MAX_CHARS: usize = 256;
+/// Longest file path in an upload request.
+pub const SCREEN_RELAY_FILE_PATH_MAX_CHARS: usize = 4_096;
 /// Longest serialized reply value (observe / logs payloads); leaves room for the envelope
 /// under [crate::limits::WS_MAX_CLIENT_MESSAGE_BYTES].
 pub const SCREEN_RELAY_VALUE_MAX_BYTES: usize =
@@ -63,6 +73,11 @@ fn is_digits(text: &str, max: usize) -> bool {
 
 fn no_controls(text: &str) -> bool {
     !text.chars().any(char::is_control)
+}
+
+fn allow_multiline_controls(text: &str) -> bool {
+    text.chars()
+        .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
 }
 
 /// A validated text value: built only through new() or deserialization, so a serialized value
@@ -162,6 +177,52 @@ relay_text!(
     ScreenRelayMachine,
     |t| (1..=SCREEN_RELAY_MACHINE_MAX_CHARS).contains(&t.chars().count()) && no_controls(t),
     length(min = 1, max = 256)
+);
+
+relay_text!(
+    /// Text payload for tab interactions (0..=65536 chars; allows \n, \r, \t, forbids other control chars).
+    /// Custom Debug prints only byte length so typed text and evaluate source stay out of logs.
+    ScreenRelayText,
+    |t| t.chars().count() <= SCREEN_RELAY_TEXT_MAX_CHARS && allow_multiline_controls(t),
+    length(max = 65536)
+);
+
+impl std::fmt::Debug for ScreenRelayText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ScreenRelayText(<{} bytes>)", self.0.len())
+    }
+}
+
+relay_text!(
+    /// A CSS or role selector for tab interactions (1..=2048 chars, no control chars).
+    #[derive(Debug)]
+    ScreenRelaySelector,
+    |t| (1..=SCREEN_RELAY_SELECTOR_MAX_CHARS).contains(&t.chars().count()) && no_controls(t),
+    length(min = 1, max = 2048)
+);
+
+relay_text!(
+    /// A key name for press_key (1..=64 chars, no control chars).
+    #[derive(Debug)]
+    ScreenRelayKey,
+    |t| (1..=SCREEN_RELAY_KEY_MAX_CHARS).contains(&t.chars().count()) && no_controls(t),
+    length(min = 1, max = 64)
+);
+
+relay_text!(
+    /// A short single-line text value (1..=256 chars, no control chars).
+    #[derive(Debug)]
+    ScreenRelayShortText,
+    |t| (1..=SCREEN_RELAY_SHORT_TEXT_MAX_CHARS).contains(&t.chars().count()) && no_controls(t),
+    length(min = 1, max = 256)
+);
+
+relay_text!(
+    /// A local file path for tab uploads (1..=4096 chars, no control chars).
+    #[derive(Debug)]
+    ScreenRelayFilePath,
+    |t| (1..=SCREEN_RELAY_FILE_PATH_MAX_CHARS).contains(&t.chars().count()) && no_controls(t),
+    length(min = 1, max = 4096)
 );
 
 relay_text!(
@@ -416,7 +477,154 @@ pub struct ScreenTabObserveLimits {
     pub total_chars: Option<u32>,
 }
 
+/// Mouse button for tab click operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenTabMouseButton {
+    Left,
+    Right,
+}
+
+/// Keyboard modifier for click and press_key operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenTabModifier {
+    Alt,
+    #[serde(rename = "ctrl")]
+    Control,
+    Meta,
+    Shift,
+}
+
+/// Selection placement for select_text operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenTabTextSelection {
+    Text,
+    CursorBefore,
+    CursorAfter,
+}
+
+/// An observed DOM element reference inside a tab.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenTabElementRef {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenRelayShortText")]
+    pub frame_id: Option<ScreenRelayShortText>,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub backend_node_id: u64,
+}
+
+/// Viewport point coordinates inside a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenTabPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// How an action identifies an element or location inside a tab.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ScreenTabTarget {
+    Ref { element_ref: ScreenTabElementRef },
+    Selector { selector: ScreenRelaySelector },
+    Point { point: ScreenTabPoint },
+}
+
+/// State condition checked by verify_state and wait_for.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenTabCondition {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenRelayText")]
+    pub text: Option<ScreenRelayText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenRelayUrl")]
+    pub url_includes: Option<ScreenRelayUrl>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenRelayUrl")]
+    pub url_glob: Option<ScreenRelayUrl>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenTabNavPhase")]
+    pub load_state: Option<ScreenTabNavPhase>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenTabTarget")]
+    pub target: Option<ScreenTabTarget>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub enabled: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub checked: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub selected: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenRelayShortText")]
+    pub state: Option<ScreenRelayShortText>,
+}
+
 /// What the host asks the desktop to do with a thread's tabs, tagged by op.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
     tag = "op",
@@ -466,14 +674,306 @@ pub enum ScreenTabRequest {
     },
     /// Ask again for an earlier request's receipt after a lost reply (receipt).
     Receipt { request_id: ScreenRelayRequestId },
+    /// Click an element, selector, or viewport point.
+    Click {
+        tab_ref: ScreenTabRef,
+        target: ScreenTabTarget,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabMouseButton")]
+        button: Option<ScreenTabMouseButton>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u8")]
+        count: Option<u8>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<ScreenTabModifier>")]
+        modifiers: Option<Vec<ScreenTabModifier>>,
+    },
+    /// Hover the pointer over an element, selector, or viewport point.
+    Hover {
+        tab_ref: ScreenTabRef,
+        target: ScreenTabTarget,
+    },
+    /// Type text into the focused element or an optional target.
+    TypeText {
+        tab_ref: ScreenTabRef,
+        text: ScreenRelayText,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabTarget")]
+        target: Option<ScreenTabTarget>,
+    },
+    /// Press a key with optional modifiers.
+    PressKey {
+        tab_ref: ScreenTabRef,
+        key: ScreenRelayKey,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<ScreenTabModifier>")]
+        modifiers: Option<Vec<ScreenTabModifier>>,
+    },
+    /// Scroll the viewport or an optional target.
+    Scroll {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabTarget")]
+        target: Option<ScreenTabTarget>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "i32")]
+        delta_x: Option<i32>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "i32")]
+        delta_y: Option<i32>,
+    },
+    /// Replace an input field's value directly.
+    SetValue {
+        tab_ref: ScreenTabRef,
+        target: ScreenTabTarget,
+        text: ScreenRelayText,
+    },
+    /// Drag from one target to another.
+    Drag {
+        tab_ref: ScreenTabRef,
+        from: ScreenTabTarget,
+        to: ScreenTabTarget,
+    },
+    /// Select text or place a caret inside a target.
+    SelectText {
+        tab_ref: ScreenTabRef,
+        target: ScreenTabTarget,
+        text: ScreenRelayText,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        occurrence: Option<u32>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayText")]
+        prefix: Option<ScreenRelayText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayText")]
+        suffix: Option<ScreenRelayText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabTextSelection")]
+        selection: Option<ScreenTabTextSelection>,
+    },
+    /// Check a tab condition immediately without waiting.
+    VerifyState {
+        tab_ref: ScreenTabRef,
+        condition: Box<ScreenTabCondition>,
+    },
+    /// Capture a PNG screenshot of the tab.
+    Screenshot { tab_ref: ScreenTabRef },
+    /// List open tabs for this thread.
+    ListTabs {},
+    /// Select an existing tab by id or url.
+    SelectTab {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayTabId")]
+        tab_id: Option<ScreenRelayTabId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayUrl")]
+        url: Option<ScreenRelayUrl>,
+    },
+    /// Claim agent control over a tab.
+    Claim { tab_ref: ScreenTabRef },
+    /// Mark a tab to keep open after the turn ends.
+    Keep {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayShortText")]
+        reason: Option<ScreenRelayShortText>,
+    },
+    /// Reload the tab.
+    Reload {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        ignore_cache: Option<bool>,
+    },
+    /// Read current tab status (url, title, nav phase, controller).
+    Status { tab_ref: ScreenTabRef },
+    /// Extract readable page text.
+    ReadPage {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        max_chars: Option<u32>,
+    },
+    /// Choose an option in a select control.
+    Select {
+        tab_ref: ScreenTabRef,
+        target: ScreenTabTarget,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayText")]
+        value: Option<ScreenRelayText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayText")]
+        label: Option<ScreenRelayText>,
+    },
+    /// Wait for a tab condition to be met.
+    WaitFor {
+        tab_ref: ScreenTabRef,
+        condition: Box<ScreenTabCondition>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        timeout_ms: Option<u32>,
+    },
+    /// Evaluate a JavaScript expression in the tab.
+    Evaluate {
+        tab_ref: ScreenTabRef,
+        expression: ScreenRelayText,
+    },
+    /// Accept or dismiss an open JavaScript dialog.
+    Dialog {
+        tab_ref: ScreenTabRef,
+        accept: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayText")]
+        prompt_text: Option<ScreenRelayText>,
+    },
+    /// Attach local files to a file input element.
+    Upload {
+        tab_ref: ScreenTabRef,
+        target: ScreenTabTarget,
+        files: Vec<ScreenRelayFilePath>,
+    },
     /// An op from a newer host, preserved unchanged. The desktop answers refused
     /// unsupported_op without doing anything.
     #[serde(untagged)]
     Unknown(ScreenTabRequestUnknown),
 }
 
-const KNOWN_OPS: [&str; 7] = [
-    "open", "close", "navigate", "history", "observe", "logs", "receipt",
+const KNOWN_OPS: [&str; 29] = [
+    "open",
+    "close",
+    "navigate",
+    "history",
+    "observe",
+    "logs",
+    "receipt",
+    "click",
+    "hover",
+    "type_text",
+    "press_key",
+    "scroll",
+    "set_value",
+    "drag",
+    "select_text",
+    "verify_state",
+    "screenshot",
+    "list_tabs",
+    "select_tab",
+    "claim",
+    "keep",
+    "reload",
+    "status",
+    "read_page",
+    "select",
+    "wait_for",
+    "evaluate",
+    "dialog",
+    "upload",
 ];
 
 /// An unrecognised op and its uninterpreted fields.
@@ -773,6 +1273,18 @@ mod tests {
         json!({"threadId":"t","tabId":"a","generation":1})
     }
 
+    fn target_ref() -> serde_json::Value {
+        json!({"kind":"ref","elementRef":{"frameId":"f1","backendNodeId":42}})
+    }
+
+    fn target_selector() -> serde_json::Value {
+        json!({"kind":"selector","selector":"button.submit"})
+    }
+
+    fn target_point() -> serde_json::Value {
+        json!({"kind":"point","point":{"x":10,"y":20}})
+    }
+
     /// The hand-kept KNOWN_OPS / KNOWN_OUTCOMES lists match the variants' wire tags, and the
     /// Unknown / Other fallbacks refuse every one of them.
     #[test]
@@ -785,12 +1297,36 @@ mod tests {
             json!({"op":"observe","tabRef":tab()}),
             json!({"op":"logs","tabRef":tab()}),
             json!({"op":"receipt","requestId":"0123456789abcdef0123456789abcdef.host0123456789abcdef-1:1"}),
+            json!({"op":"click","tabRef":tab(),"target":target_ref(),"button":"left","count":2,"modifiers":["ctrl","shift"]}),
+            json!({"op":"hover","tabRef":tab(),"target":target_selector()}),
+            json!({"op":"type_text","tabRef":tab(),"text":"hello\nworld","target":target_ref()}),
+            json!({"op":"press_key","tabRef":tab(),"key":"Enter","modifiers":["meta","alt"]}),
+            json!({"op":"scroll","tabRef":tab(),"target":target_point(),"deltaX":0,"deltaY":300}),
+            json!({"op":"set_value","tabRef":tab(),"target":target_selector(),"text":""}),
+            json!({"op":"drag","tabRef":tab(),"from":target_ref(),"to":target_point()}),
+            json!({"op":"select_text","tabRef":tab(),"target":target_ref(),"text":"foo","occurrence":1,"prefix":"pre","suffix":"suf","selection":"cursor_after"}),
+            json!({"op":"verify_state","tabRef":tab(),"condition":{"text":"ready","loadState":"loaded","enabled":true}}),
+            json!({"op":"screenshot","tabRef":tab()}),
+            json!({"op":"list_tabs"}),
+            json!({"op":"select_tab","tabId":"tab-1","url":"https://example.com"}),
+            json!({"op":"claim","tabRef":tab()}),
+            json!({"op":"keep","tabRef":tab(),"reason":"deliverable"}),
+            json!({"op":"reload","tabRef":tab(),"ignoreCache":true}),
+            json!({"op":"status","tabRef":tab()}),
+            json!({"op":"read_page","tabRef":tab(),"maxChars":4000}),
+            json!({"op":"select","tabRef":tab(),"target":target_selector(),"value":"v","label":"L"}),
+            json!({"op":"wait_for","tabRef":tab(),"condition":{"urlIncludes":"example","target":target_selector(),"checked":false,"selected":true,"state":"visible"},"timeoutMs":5000}),
+            json!({"op":"evaluate","tabRef":tab(),"expression":"1 + 1"}),
+            json!({"op":"dialog","tabRef":tab(),"accept":true,"promptText":"ok"}),
+            json!({"op":"upload","tabRef":tab(),"target":target_selector(),"files":["/tmp/a.txt"]}),
         ];
         assert_eq!(ops.len(), KNOWN_OPS.len());
         for op in ops {
             let request: ScreenTabRequest = serde_json::from_value(op.clone()).unwrap();
             assert!(!matches!(request, ScreenTabRequest::Unknown(_)), "{op}");
-            let tag = serde_json::to_value(&request).unwrap()["op"].clone();
+            let serialized = serde_json::to_value(&request).unwrap();
+            assert_eq!(serialized, op);
+            let tag = serialized["op"].clone();
             assert!(KNOWN_OPS.contains(&tag.as_str().unwrap()), "{tag}");
             assert!(serde_json::from_value::<ScreenTabRequestUnknown>(json!({"op": tag})).is_err());
         }
@@ -810,12 +1346,48 @@ mod tests {
     }
 
     #[test]
+    fn relay_text_types_enforce_bounds_and_control_rules() {
+        // ScreenRelayText allows empty and multiline (\n, \r, \t) up to 65536 chars, rejects other controls.
+        assert!(ScreenRelayText::new("").is_some());
+        assert!(ScreenRelayText::new("a\nb\rc\td").is_some());
+        assert!(ScreenRelayText::new("a".repeat(65_536)).is_some());
+        assert!(ScreenRelayText::new("a".repeat(65_537)).is_none());
+        assert!(ScreenRelayText::new("bad\x00null").is_none());
+        assert!(ScreenRelayText::new("bad\x1besc").is_none());
+
+        // Single-line no-controls text types reject empty and controls including \n.
+        assert!(ScreenRelaySelector::new("").is_none());
+        assert!(ScreenRelaySelector::new("a\nb").is_none());
+        assert!(ScreenRelaySelector::new("a".repeat(2048)).is_some());
+        assert!(ScreenRelaySelector::new("a".repeat(2049)).is_none());
+
+        assert!(ScreenRelayKey::new("").is_none());
+        assert!(ScreenRelayKey::new("Enter").is_some());
+        assert!(ScreenRelayKey::new("a".repeat(65)).is_none());
+
+        assert!(ScreenRelayShortText::new("").is_none());
+        assert!(ScreenRelayShortText::new("a".repeat(256)).is_some());
+        assert!(ScreenRelayShortText::new("a".repeat(257)).is_none());
+
+        assert!(ScreenRelayFilePath::new("").is_none());
+        assert!(ScreenRelayFilePath::new("/tmp/a.png").is_some());
+        assert!(ScreenRelayFilePath::new("a".repeat(4096)).is_some());
+        assert!(ScreenRelayFilePath::new("a".repeat(4097)).is_none());
+    }
+
+    #[test]
     fn values_print_only_their_size_and_thread_keys_refuse_feff() {
         let value = ScreenRelayValue::new(json!({"secret page text": "hunter2"})).unwrap();
         let printed = format!("{value:?}");
         assert!(
             !printed.contains("hunter2") && printed.contains("bytes"),
             "{printed}"
+        );
+        let text = ScreenRelayText::new("typed-secret-hunter2").unwrap();
+        let printed_text = format!("{text:?}");
+        assert!(
+            !printed_text.contains("hunter2") && printed_text.contains("bytes"),
+            "{printed_text}"
         );
         assert!(ScreenRelayThreadKey::new("a:\u{feff}b").is_none());
         assert!(ScreenRelayThreadKey::new("a:b").is_some());

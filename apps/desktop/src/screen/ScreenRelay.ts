@@ -24,6 +24,7 @@
 // (input operations carry the cell's remaining budget to the browser broker). No Electron imports: runs under
 // node --test.
 import { deadlineClock, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
+import { EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp, type ScreenTabOutcome } from "./ScreenTabOps.ts";
 
 // C5-44 guide frames; v1 MacPermissions.ts:31-43 and ipc/methods/cua.ts @ 916b5ccc1b2.
 type GuideResult = { shown: true } | { already_granted: true } | { refused: true; reason: "unsupported" | "not_authorized" | "unavailable" | "expired" };
@@ -76,10 +77,7 @@ export interface ScreenRelayDeps {
   readonly retryMs?: { readonly min: number; readonly max: number };
 }
 
-type Outcome =
-  | { readonly kind: "ok"; readonly tabRef?: AgentTabRef; readonly value?: unknown; readonly receipt?: { readonly kind: "dispatched"; readonly requestId: string } }
-  | { readonly kind: "refused"; readonly reason: string }
-  | { readonly kind: "unknown"; readonly reason: string };
+type Outcome = ScreenTabOutcome;
 
 const refused = (reason: string): Outcome => ({ kind: "refused", reason });
 
@@ -134,11 +132,10 @@ export async function serveRequest(port: AutomationPort, id: string, request: Re
   const op = request["op"];
   const tabRef = request["tabRef"];
   const url = request["url"];
-  const known = ["open", "close", "navigate", "history", "observe", "logs", "receipt"];
-  if (typeof op !== "string" || !known.includes(op)) return refused("unsupported_op");
+  if (typeof op !== "string" || !KNOWN_OPS.has(op)) return refused("unsupported_op");
   // The last check before anything is dispatched: past the cell's budget nothing is sent.
   if (now() >= deadline) return refused("expired");
-  const effecting = op === "open" || op === "close" || op === "navigate" || op === "history";
+  const effecting = EFFECTING_OPS.has(op);
   try {
     switch (op) {
       case "open": {
@@ -152,6 +149,11 @@ export async function serveRequest(port: AutomationPort, id: string, request: Re
         const requestId = request["requestId"];
         if (typeof requestId !== "string") return refused("params_not_allowed");
         return receiptOutcome(port.receipt(requestId));
+      }
+      case "list_tabs":
+      case "select_tab": {
+        const tabless = await serveTablessOp(port, op, request, SCREEN_RELAY_VALUE_MAX_BYTES);
+        return tabless ?? refused("unsupported_op");
       }
     }
     if (!isTabRef(tabRef)) return refused("params_not_allowed");
@@ -177,13 +179,24 @@ export async function serveRequest(port: AutomationPort, id: string, request: Re
         const value = readValue(observed as unknown as Record<string, unknown>);
         return value === null ? refused("unavailable") : { kind: "ok", value };
       }
-      default: {
+      case "logs": {
         const since = request["since"];
         const logs = await port.logs(tabRef, Number.isSafeInteger(since) ? (since as number) : 0);
         if (isRefusal(logs)) return refused(logs.reason);
         const value = readValue(logs as unknown as Record<string, unknown>);
         return value === null ? refused("unavailable") : { kind: "ok", value };
       }
+      default:
+        return await serveExtendedTabOp({
+          port,
+          op,
+          id,
+          tabRef,
+          request,
+          deadline,
+          now,
+          maxReplyBytes: SCREEN_RELAY_VALUE_MAX_BYTES,
+        });
     }
   } catch {
     // Dispatch may have begun: an effect may have landed; a read changed nothing.

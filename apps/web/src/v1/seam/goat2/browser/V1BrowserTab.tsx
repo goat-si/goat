@@ -38,7 +38,12 @@ import {
   recordVisitForThread,
   useThreadRecentHistory,
 } from "../../browserHistoryStore";
-import { goat2PreviewSnapshot, openGoat2BrowserTab, useGoat2ThreadBrowser } from "../../previewStateStore";
+import {
+  goat2PreviewSnapshot,
+  openGoat2BrowserTab,
+  resolveGoat2RuntimeTabId,
+  useGoat2ThreadBrowser,
+} from "../../previewStateStore";
 import { goat2RuntimeTabId } from "./Goat2BrowserHost";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { PreviewUnreachable } from "./PreviewUnreachable";
@@ -107,7 +112,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD,
   );
   const tab = tabId ? (browser.tabs[tabId] ?? null) : null;
-  const runtimeTabId = tabId ? goat2RuntimeTabId(threadRef, tabId) : null;
+  const runtimeTabId = resolveGoat2RuntimeTabId(threadRef, tab, goat2RuntimeTabId, tabId);
   // v1 PreviewView.tsx:127, :162-167.
   const activeRecordingTabIds = useActiveBrowserRecordingTabIds();
   const recordingRuntimeTabId =

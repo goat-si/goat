@@ -68,9 +68,11 @@ import { cardShell } from "../sidebar/cardShell";
 import { sideChatParentStatus } from "../../../components/sideChat/sideChat.logic";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useSideChatUnread } from "./sideChatUnread";
+import { retainViewedRightPanelThread } from "./viewedRightPanelThreads";
 import {
   goat2PreviewSnapshot,
   openGoat2BrowserTab,
+  resolveGoat2RuntimeTabId,
   setGoat2BrowserTabViewport,
   useGoat2ThreadBrowser,
 } from "../../previewStateStore";
@@ -293,10 +295,13 @@ export function closeThreadRightPanelTab(threadId: string | null): boolean {
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
   const panel = useThreadRightPanel(props.threadId);
+  const panelKey = scopedThreadKey(panel.ref);
+  // ratchet-allow react-effect-hooks -- tracks the currently viewed thread so Goat2BrowserHost auto-reveals agent tabs only for the active thread
+  useEffect(() => retainViewedRightPanelThread(panelKey), [panelKey]);
   const { active: animationsActive, durationMs } = usePanelAnimationSettings();
   // v1 ChatView.tsx:996-1003,4115: the panel stays mounted only while open and for its close animation, so a closed
   // panel keeps no tab row, resize observers or surface mounted.
-  const presence = usePanelPresence(panel.open, true, animationsActive, scopedThreadKey(panel.ref), durationMs);
+  const presence = usePanelPresence(panel.open, true, animationsActive, panelKey, durationMs);
   if (!presence.present) return null;
   return <PresentRightPanel {...props} panel={panel} animationsActive={animationsActive} durationMs={durationMs} />;
 }
@@ -376,7 +381,9 @@ function PresentRightPanel(
     }
     return sessions;
   }, [browser, ref.threadId]);
-  const previewRuntimeTabId = useStableCallback((tabId: string) => goat2RuntimeTabId(ref, tabId));
+  const previewRuntimeTabId = useStableCallback(
+    (tabId: string) => resolveGoat2RuntimeTabId(ref, browser.tabs[tabId], goat2RuntimeTabId, tabId) ?? goat2RuntimeTabId(ref, tabId),
+  );
   const getShortcutContext = useStableCallback(
     (): ShortcutMatchContext => ({
       // v1 ChatView.tsx:2741 (terminalFocus: getTerminalFocusOwner() !== null): any focused terminal, drawer or panel tab,

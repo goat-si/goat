@@ -171,6 +171,29 @@ export interface CaptureResult {
   readonly artifact?: { readonly path: string; readonly mimeType: "image/png"; readonly sizeBytes: number };
 }
 
+export interface CapturePngResult {
+  readonly png: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+  readonly cssWidth?: number;
+  readonly cssHeight?: number;
+  readonly mimeType: "image/png";
+}
+
+export interface AgentTabSummary {
+  readonly tabId: string;
+  readonly url: string;
+  readonly title: string;
+  readonly loading: boolean;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly controller: AutomationController;
+  readonly navPhase: AutomationNavState["phase"];
+  readonly surfaceGeneration: number;
+  readonly kept: boolean;
+  readonly keptReason?: string;
+}
+
 export interface AutomationPort {
   readonly version: typeof AUTOMATION_PORT_VERSION;
   /**
@@ -221,6 +244,68 @@ export interface AutomationPort {
    * (redaction_refused) writes nothing (P3-S prerequisite 1).
    */
   capture(requestId: string, ref: AgentTabRef): Promise<CaptureResult>;
+  /** In-memory redacted PNG capture through CaptureRedaction (used by screen relay `screenshot`). */
+  capturePng(ref: AgentTabRef, options?: { readonly deadlineAt?: number }): Promise<CapturePngResult | AutomationRefusal>;
+  /** Lists this thread's open agent tabs with masked URLs and titles. */
+  listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
+  /** Finds an open agent tab for this thread by tabId or url (masked URL/title). */
+  selectTab(query: {
+    readonly tabId?: string;
+    readonly url?: string;
+  }): Promise<{ readonly tabRef: AgentTabRef; readonly owner: string; readonly url: string; readonly title: string } | AutomationRefusal>;
+  /** Claims agent control of a tab (refuses user_in_control while human holds control). */
+  claimTab(
+    requestId: string,
+    ref: AgentTabRef,
+    options?: { readonly deadlineAt?: number },
+  ): Promise<{ readonly receipt: AutomationReceipt; readonly claimed?: true; readonly controller?: "agent" }>;
+  /** Marks a tab as kept open with an optional reason. */
+  keepTab(
+    requestId: string,
+    ref: AgentTabRef,
+    reason?: string,
+    options?: { readonly deadlineAt?: number },
+  ): Promise<{ readonly receipt: AutomationReceipt; readonly kept?: true; readonly reason?: string }>;
+  /** Reads live tab status with masked URL and title. */
+  tabStatus(ref: AgentTabRef): Promise<AgentTabSummary | AutomationRefusal>;
+  /** Resolves a CSS selector inside a tab to a backendNodeId without running page JS. */
+  querySelector(ref: AgentTabRef, selector: string): Promise<{ readonly backendNodeId: number | null } | AutomationRefusal>;
+  /** Selects an <option> inside a <select> element by value or label. */
+  selectOption(
+    requestId: string,
+    ref: AgentTabRef,
+    backendNodeId: number,
+    options: { readonly value?: string; readonly label?: string; readonly deadlineAt?: number },
+  ): Promise<AutomationReceipt>;
+  /** Selects text or places the caret inside a target element. */
+  selectText(
+    requestId: string,
+    ref: AgentTabRef,
+    backendNodeId: number,
+    options: {
+      readonly text: string;
+      readonly occurrence?: number;
+      readonly prefix?: string;
+      readonly suffix?: string;
+      readonly selection?: "text" | "cursor_before" | "cursor_after";
+      readonly deadlineAt?: number;
+    },
+  ): Promise<AutomationReceipt>;
+  /** Attaches local files to a verified <input type="file"> element. */
+  uploadFiles(
+    requestId: string,
+    ref: AgentTabRef,
+    backendNodeId: number,
+    files: ReadonlyArray<string>,
+    options?: { readonly deadlineAt?: number },
+  ): Promise<AutomationReceipt>;
+  /** Evaluates a bounded JS expression (<= 16 KiB, <= 5000 ms) with every string leaf masked & admitted. */
+  evaluate(
+    requestId: string,
+    ref: AgentTabRef,
+    expression: string,
+    options?: { readonly timeoutMs?: number; readonly deadlineAt?: number },
+  ): Promise<{ readonly receipt: AutomationReceipt; readonly result?: unknown }>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */
   fillSecret(
     requestId: string,

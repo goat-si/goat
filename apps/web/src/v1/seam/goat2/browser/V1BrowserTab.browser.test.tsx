@@ -50,7 +50,7 @@ const fakePreview = Object.freeze({
 const { useRightPanelStore } = await import("../../../rightPanelStore");
 const { V1Boundary } = await import("../../V1Boundary");
 const { rightPanelThreadRef, V1ThreadRightPanel } = await import("../rightPanel/V1ThreadRightPanel");
-const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost");
+const { Goat2BrowserHost, goat2RuntimeTabId, resetAgentOpenedThreadsForTests } = await import("./Goat2BrowserHost");
 const { openGoat2BrowserTab, readGoat2ThreadBrowser } = await import("../../previewStateStore");
 
 const THREAD = "p3b-browser-tab";
@@ -59,10 +59,11 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   useRightPanelStore.getState().removeThread(ref);
+  resetAgentOpenedThreadsForTests();
   calls.length = 0;
 });
 
-async function mount(onAsk?: (page: { url: string; title: string }) => void) {
+async function mount(onAsk?: (page: { url: string; title: string }) => void, options?: { waitForTabbar?: boolean }) {
   const row = document.createElement("div");
   row.style.cssText = "display:flex;width:1100px;height:600px";
   document.body.append(row);
@@ -77,7 +78,11 @@ async function mount(onAsk?: (page: { url: string; title: string }) => void) {
       <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3b" container={row} onAsk={onAsk} />
     </V1Boundary>,
   );
-  await expect.poll(() => document.querySelector("[data-right-panel-tabbar]")).not.toBeNull();
+  if (options?.waitForTabbar !== false) {
+    await expect.poll(() => document.querySelector("[data-right-panel-tabbar]")).not.toBeNull();
+  } else {
+    await expect.poll(() => document.querySelector("[data-goat2-browser-host]")).not.toBeNull();
+  }
   return row;
 }
 
@@ -199,20 +204,93 @@ it("opens an agent tab from the desktop in the background, hosts its guest at on
   expect(readGoat2ThreadBrowser(ref).tabs["agent-1"]).toBeUndefined();
 });
 
-it("an agent open keeps the person's new-tab placeholder active and a closed panel closed (review P1/P2 on ba281b4)", async () => {
+it("replaces browser:new when viewing the thread, opens a closed panel on the first agent tab, and respects a user-closed panel after that", async () => {
   useRightPanelStore.getState().openBrowser(ref, null);
   await mount();
   await expect.poll(addressInput).not.toBeNull();
   const threadKey = `${ref.environmentId}:${ref.threadId}`;
-  const panel = () => useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!;
+  const panel = () => useRightPanelStore.getState().byThreadKey[`${ref.environmentId}:${ref.threadId}`]!;
+
+  // Case (a): active "browser:new" placeholder on the viewed thread is replaced by the agent tab and activated.
   for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-2", url: "https://agent.test/" });
   await expect.poll(() => webviews().length).toBe(1);
-  expect(panel().activeSurfaceId).toBe("browser:new");
-  expect(panel().surfaces.map((surface) => surface.id)).toEqual(["browser:new", "browser:agent-2"]);
+  expect(panel().isOpen).toBe(true);
+  expect(panel().activeSurfaceId).toBe("browser:agent-2");
+  expect(panel().surfaces.map((surface) => surface.id)).toEqual(["browser:agent-2"]);
 
+  // After the user closes the panel, a subsequent agent tab does NOT force the panel back open.
   useRightPanelStore.getState().close(ref);
   expect(panel().isOpen).toBe(false);
   for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-3", url: "https://agent3.test/" });
+  await expect.poll(() => webviews().length).toBe(2);
   expect(panel().isOpen).toBe(false);
   expect(panel().surfaces.some((surface) => surface.id === "browser:agent-3")).toBe(true);
+});
+
+it("auto-opens a closed right panel for the first agent tab on the viewed thread, then respects closing", async () => {
+  await mount(undefined, { waitForTabbar: false });
+  const threadKey = `${ref.environmentId}:${ref.threadId}`;
+  const panel = () => useRightPanelStore.getState().byThreadKey[threadKey]!;
+
+  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-first", url: "https://first.test/" });
+  await expect.poll(() => document.querySelector("[data-right-panel-tabbar]")).not.toBeNull();
+  await expect.poll(() => webviews().length).toBe(1);
+  expect(panel().isOpen).toBe(true);
+  expect(panel().activeSurfaceId).toBe("browser:agent-first");
+
+  useRightPanelStore.getState().close(ref);
+  expect(panel().isOpen).toBe(false);
+  for (const listener of agentTabListeners) listener({ action: "open", threadKey, tabId: "agent-second", url: "https://second.test/" });
+  await expect.poll(() => webviews().length).toBe(2);
+  expect(panel().isOpen).toBe(false);
+  expect(panel().surfaces.some((surface) => surface.id === "browser:agent-second")).toBe(true);
+});
+
+it("lands an agent tab with a non-goat2-local environmentId in the viewed thread panel with matching runtimeTabId and clean close", async () => {
+  useRightPanelStore.getState().openBrowser(ref, null);
+  await mount();
+  await expect.poll(addressInput).not.toBeNull();
+
+  const uuidNodeEnv = "node-550e8400-e29b-41d4-a716-446655440000";
+  const remoteThreadKey = `${uuidNodeEnv}:${THREAD}`;
+  const expectedRuntimeTabId = JSON.stringify([uuidNodeEnv, THREAD, null, "agent-uuid"]);
+  const panelKey = `${ref.environmentId}:${ref.threadId}`;
+
+  for (const listener of agentTabListeners) {
+    listener({ action: "open", threadKey: remoteThreadKey, tabId: "agent-uuid", url: "https://remote-env.test/" });
+  }
+  await expect.poll(() => webviews().length).toBe(1);
+  // Visible in the local panel room (NOT a ghost room under uuidNodeEnv), replacing browser:new.
+  const panelState = useRightPanelStore.getState().byThreadKey[panelKey]!;
+  expect(panelState.isOpen).toBe(true);
+  expect(panelState.activeSurfaceId).toBe("browser:agent-uuid");
+  expect(panelState.surfaces.map((surface) => surface.id)).toEqual(["browser:agent-uuid"]);
+  expect(useRightPanelStore.getState().byThreadKey[remoteThreadKey]).toBeUndefined();
+
+  // Guest webview and preview bridge use the exact runtimeTabId derived from request.threadKey.
+  expect(webviews()[0]!.getAttribute("data-preview-tab")).toBe(expectedRuntimeTabId);
+  await expect.poll(() => calls.some(([name, id]) => name === "createTab" && id === expectedRuntimeTabId)).toBe(true);
+
+  // Clicking the tab's real x close button propagates closeTab with that exact runtimeTabId.
+  const closeButton = document.querySelector<HTMLButtonElement>('[data-right-panel-tabbar] button[aria-label^="Close "]');
+  expect(closeButton).not.toBeNull();
+  await userEvent.click(closeButton!);
+  await expect.poll(() => webviews().length).toBe(0);
+  await expect.poll(() => calls.some(([name, id]) => name === "closeTab" && id === expectedRuntimeTabId)).toBe(true);
+  expect(readGoat2ThreadBrowser(ref).tabs["agent-uuid"]).toBeUndefined();
+});
+
+it("does not open or hijack a background (non-viewed) thread when an agent opens a tab there", async () => {
+  await mount(undefined, { waitForTabbar: false });
+  const bgRef = rightPanelThreadRef("p3b-background-thread");
+  const bgKey = `${bgRef.environmentId}:${bgRef.threadId}`;
+  cleanups.push(() => useRightPanelStore.getState().removeThread(bgRef));
+
+  for (const listener of agentTabListeners) {
+    listener({ action: "open", threadKey: bgKey, tabId: "bg-agent-1", url: "https://bg.test/" });
+  }
+  await expect.poll(() => webviews().length).toBe(1);
+  const bgPanel = useRightPanelStore.getState().byThreadKey[bgKey]!;
+  expect(bgPanel.isOpen).toBe(false);
+  expect(bgPanel.surfaces.some((surface) => surface.id === "browser:bg-agent-1")).toBe(true);
 });

@@ -9821,16 +9821,45 @@
       ],
       "type": "object"
     },
+    "ScreenRelayFilePath": {
+      "description": "A local file path for tab uploads (1..=4096 chars, no control chars).",
+      "maxLength": 4096,
+      "minLength": 1,
+      "type": "string"
+    },
+    "ScreenRelayKey": {
+      "description": "A key name for press_key (1..=64 chars, no control chars).",
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+    },
     "ScreenRelayRequestId": {
       "description": "\"<32 lowercase hex epoch>.host<16 hex start>-<attachSeq>:<seq>\": the epoch is the desktop\nautomation port's (a new desktop process starts a new namespace); the client names this\nhost start (random per start, not secret) and attachment, so a restarted host never reuses\nan id the desktop's ledger still holds. seq has at most 15 digits (P3-B's port\nREQUEST_ID_PATTERN).",
       "maxLength": 128,
       "pattern": "^[0-9a-f]{32}\\.host[0-9a-f]{16}-[0-9]{1,20}:[0-9]{1,15}$",
       "type": "string"
     },
+    "ScreenRelaySelector": {
+      "description": "A CSS or role selector for tab interactions (1..=2048 chars, no control chars).",
+      "maxLength": 2048,
+      "minLength": 1,
+      "type": "string"
+    },
+    "ScreenRelayShortText": {
+      "description": "A short single-line text value (1..=256 chars, no control chars).",
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
     "ScreenRelayTabId": {
       "description": "The desktop's tab id.",
       "maxLength": 256,
       "minLength": 1,
+      "type": "string"
+    },
+    "ScreenRelayText": {
+      "description": "Text payload for tab interactions (0..=65536 chars; allows \\n, \\r, \\t, forbids other control chars).\nCustom Debug prints only byte length so typed text and evaluate source stay out of logs.",
+      "maxLength": 65536,
       "type": "string"
     },
     "ScreenRelayThreadKey": {
@@ -9863,6 +9892,59 @@
         }
       ]
     },
+    "ScreenTabCondition": {
+      "additionalProperties": false,
+      "description": "State condition checked by verify_state and wait_for.",
+      "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "loadState": {
+          "$ref": "#/$defs/ScreenTabNavPhase"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/ScreenRelayShortText"
+        },
+        "target": {
+          "$ref": "#/$defs/ScreenTabTarget"
+        },
+        "text": {
+          "$ref": "#/$defs/ScreenRelayText"
+        },
+        "urlGlob": {
+          "$ref": "#/$defs/ScreenRelayUrl"
+        },
+        "urlIncludes": {
+          "$ref": "#/$defs/ScreenRelayUrl"
+        }
+      },
+      "type": "object"
+    },
+    "ScreenTabElementRef": {
+      "additionalProperties": false,
+      "description": "An observed DOM element reference inside a tab.",
+      "properties": {
+        "backendNodeId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frameId": {
+          "$ref": "#/$defs/ScreenRelayShortText"
+        }
+      },
+      "required": [
+        "backendNodeId"
+      ],
+      "type": "object"
+    },
     "ScreenTabHistoryDirection": {
       "description": "Back or forward in a tab's history.",
       "enum": [
@@ -9870,6 +9952,40 @@
         "forward"
       ],
       "type": "string"
+    },
+    "ScreenTabModifier": {
+      "description": "Keyboard modifier for click and press_key operations.",
+      "enum": [
+        "alt",
+        "ctrl",
+        "meta",
+        "shift"
+      ],
+      "type": "string"
+    },
+    "ScreenTabMouseButton": {
+      "description": "Mouse button for tab click operations.",
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "ScreenTabNavPhase": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "loading",
+            "loaded",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ScreenTabObserveLimits": {
       "additionalProperties": false,
@@ -9888,6 +10004,25 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "ScreenTabPoint": {
+      "additionalProperties": false,
+      "description": "Viewport point coordinates inside a tab.",
+      "properties": {
+        "x": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "y": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
       "type": "object"
     },
     "ScreenTabRef": {
@@ -10060,6 +10195,548 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Click an element, selector, or viewport point.",
+          "properties": {
+            "button": {
+              "$ref": "#/$defs/ScreenTabMouseButton"
+            },
+            "count": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "items": {
+                "$ref": "#/$defs/ScreenTabModifier"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "click",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Hover the pointer over an element, selector, or viewport point.",
+          "properties": {
+            "op": {
+              "const": "hover",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Type text into the focused element or an optional target.",
+          "properties": {
+            "op": {
+              "const": "type_text",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "text": {
+              "$ref": "#/$defs/ScreenRelayText"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Press a key with optional modifiers.",
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/ScreenRelayKey"
+            },
+            "modifiers": {
+              "items": {
+                "$ref": "#/$defs/ScreenTabModifier"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "press_key",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Scroll the viewport or an optional target.",
+          "properties": {
+            "deltaX": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "deltaY": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "op": {
+              "const": "scroll",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Replace an input field's value directly.",
+          "properties": {
+            "op": {
+              "const": "set_value",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "text": {
+              "$ref": "#/$defs/ScreenRelayText"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Drag from one target to another.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "op": {
+              "const": "drag",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "to": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Select text or place a caret inside a target.",
+          "properties": {
+            "occurrence": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "select_text",
+              "type": "string"
+            },
+            "prefix": {
+              "$ref": "#/$defs/ScreenRelayText"
+            },
+            "selection": {
+              "$ref": "#/$defs/ScreenTabTextSelection"
+            },
+            "suffix": {
+              "$ref": "#/$defs/ScreenRelayText"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "text": {
+              "$ref": "#/$defs/ScreenRelayText"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Check a tab condition immediately without waiting.",
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/ScreenTabCondition"
+            },
+            "op": {
+              "const": "verify_state",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "condition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Capture a PNG screenshot of the tab.",
+          "properties": {
+            "op": {
+              "const": "screenshot",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "List open tabs for this thread.",
+          "properties": {
+            "op": {
+              "const": "list_tabs",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Select an existing tab by id or url.",
+          "properties": {
+            "op": {
+              "const": "select_tab",
+              "type": "string"
+            },
+            "tabId": {
+              "$ref": "#/$defs/ScreenRelayTabId"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Claim agent control over a tab.",
+          "properties": {
+            "op": {
+              "const": "claim",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Mark a tab to keep open after the turn ends.",
+          "properties": {
+            "op": {
+              "const": "keep",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/ScreenRelayShortText"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reload the tab.",
+          "properties": {
+            "ignoreCache": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "reload",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read current tab status (url, title, nav phase, controller).",
+          "properties": {
+            "op": {
+              "const": "status",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Extract readable page text.",
+          "properties": {
+            "maxChars": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "read_page",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Choose an option in a select control.",
+          "properties": {
+            "label": {
+              "$ref": "#/$defs/ScreenRelayText"
+            },
+            "op": {
+              "const": "select",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            },
+            "value": {
+              "$ref": "#/$defs/ScreenRelayText"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Wait for a tab condition to be met.",
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/ScreenTabCondition"
+            },
+            "op": {
+              "const": "wait_for",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "timeoutMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "condition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Evaluate a JavaScript expression in the tab.",
+          "properties": {
+            "expression": {
+              "$ref": "#/$defs/ScreenRelayText"
+            },
+            "op": {
+              "const": "evaluate",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "expression"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Accept or dismiss an open JavaScript dialog.",
+          "properties": {
+            "accept": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "dialog",
+              "type": "string"
+            },
+            "promptText": {
+              "$ref": "#/$defs/ScreenRelayText"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "accept"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Attach local files to a file input element.",
+          "properties": {
+            "files": {
+              "items": {
+                "$ref": "#/$defs/ScreenRelayFilePath"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "upload",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "target",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -10081,7 +10758,29 @@
               "history",
               "observe",
               "logs",
-              "receipt"
+              "receipt",
+              "click",
+              "hover",
+              "type_text",
+              "press_key",
+              "scroll",
+              "set_value",
+              "drag",
+              "select_text",
+              "verify_state",
+              "screenshot",
+              "list_tabs",
+              "select_tab",
+              "claim",
+              "keep",
+              "reload",
+              "status",
+              "read_page",
+              "select",
+              "wait_for",
+              "evaluate",
+              "dialog",
+              "upload"
             ]
           },
           "type": "string"
@@ -10091,6 +10790,71 @@
         "op"
       ],
       "type": "object"
+    },
+    "ScreenTabTarget": {
+      "description": "How an action identifies an element or location inside a tab.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "elementRef": {
+              "$ref": "#/$defs/ScreenTabElementRef"
+            },
+            "kind": {
+              "const": "ref",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "elementRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "selector",
+              "type": "string"
+            },
+            "selector": {
+              "$ref": "#/$defs/ScreenRelaySelector"
+            }
+          },
+          "required": [
+            "kind",
+            "selector"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "point",
+              "type": "string"
+            },
+            "point": {
+              "$ref": "#/$defs/ScreenTabPoint"
+            }
+          },
+          "required": [
+            "kind",
+            "point"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScreenTabTextSelection": {
+      "description": "Selection placement for select_text operations.",
+      "enum": [
+        "text",
+        "cursor_before",
+        "cursor_after"
+      ],
+      "type": "string"
     },
     "SearchSnippet": {
       "maxLength": 240,

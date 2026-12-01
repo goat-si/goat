@@ -44,6 +44,8 @@ import type { TabStore } from "./TabLife.ts";
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 1_000;
+/** Cap automation screenshots at 1280px CSS width (GOAT 1 parity: ServerBrowserPage.ts) to keep DPR 2x under budget. */
+const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
 
 /** "recording" or a symbol per still image. */
 export type FrameCaptureConsumer = "recording" | symbol;
@@ -56,6 +58,27 @@ interface FrameCaptureSession {
 
 interface CapturedImage {
   toPNG(): Uint8Array;
+  getSize?(): { width: number; height: number };
+  resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): CapturedImage;
+}
+
+/** Reads width/height from a valid PNG's IHDR chunk (bytes 16..24, big-endian uint32), or null. */
+function readPngDimensions(png: Uint8Array): { readonly width: number; readonly height: number } | null {
+  if (png.byteLength < 24) return null;
+  if (
+    png[0] !== 0x89 ||
+    png[1] !== 0x50 ||
+    png[2] !== 0x4e ||
+    png[3] !== 0x47 ||
+    png[4] !== 0x0d ||
+    png[5] !== 0x0a ||
+    png[6] !== 0x1a ||
+    png[7] !== 0x0a
+  ) {
+    return null;
+  }
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  return { width: view.getUint32(16, false), height: view.getUint32(20, false) };
 }
 
 export type Screencast = ReturnType<typeof createScreencast>;
@@ -316,52 +339,123 @@ export const createScreencast = (deps: {
   };
   const artifactDirectory = (): string => path.resolve(requireArtifacts("resolveArtifactPath").directory);
 
+  /** Runs the full redacted capture pipeline (caller holds withCaptureLock(tabId)). */
+  const captureRedactedUnlocked = async (
+    tabId: string,
+    options?: { readonly readLayoutMetrics?: boolean },
+  ): Promise<{
+    readonly wc: Electron.WebContents;
+    readonly image: CapturedImage;
+    readonly cssWidth?: number;
+    readonly cssHeight?: number;
+  }> => {
+    const wc = deps.requireWebContents(tabId);
+    const errorContext = { operation: "captureScreenshot.capturePage", tabId, webContentsId: wc.id };
+    const capture = () => capturePageWithRetry(errorContext, tabId, wc);
+    const consumer = Symbol("still-image");
+    await startFrameCapture(tabId, consumer);
+    let image: CapturedImage;
+    let cssWidth: number | undefined;
+    let cssHeight: number | undefined;
+    try {
+      const control = deps.control.get(wc.id);
+      // No control session (DevTools open, another debugger): the page cannot be masked, so nothing is taken.
+      if (!control) throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
+      const redaction = await prepareCaptureRedaction({
+        debuggee: control.debugger as unknown as RedactionDebuggee,
+        tabId,
+        webContentsId: wc.id,
+        log: port.log,
+      });
+      try {
+        const [confirmed] = await Promise.all([
+          confirmPreviewPaint(control.debugger, port),
+          capture().catch((cause: unknown) => {
+            port.log(`Preview screenshot warmup failed. tabId=${tabId} cause=${String(cause)}`);
+          }),
+        ]);
+        if (!confirmed)
+          port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
+        // Masks are checked again on the painted page, immediately before the pixels are taken.
+        await redaction.verify();
+        image = await capture();
+        // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
+        await redaction.verify();
+        if (options?.readLayoutMetrics) {
+          const metrics = (await control.debugger.sendCommand("Page.getLayoutMetrics", {}).catch(() => null)) as {
+            readonly cssLayoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
+            readonly layoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
+          } | null;
+          const viewport = metrics?.cssLayoutViewport ?? metrics?.layoutViewport;
+          if (typeof viewport?.clientWidth === "number" && viewport.clientWidth > 0) cssWidth = viewport.clientWidth;
+          if (typeof viewport?.clientHeight === "number" && viewport.clientHeight > 0) cssHeight = viewport.clientHeight;
+        }
+      } finally {
+        await redaction.cleanup();
+      }
+    } finally {
+      await stopFrameCapture(tabId, consumer);
+    }
+    return {
+      wc,
+      image,
+      ...(cssWidth !== undefined ? { cssWidth } : {}),
+      ...(cssHeight !== undefined ? { cssHeight } : {}),
+    };
+  };
+
+  /** Redacted in-memory PNG capture (automation screenshot path): same CaptureRedaction pipeline, no disk write. */
+  const captureRedactedPng = (
+    tabId: string,
+  ): Promise<{
+    readonly png: Uint8Array;
+    readonly width: number;
+    readonly height: number;
+    readonly cssWidth?: number;
+    readonly cssHeight?: number;
+  }> =>
+    withCaptureLock(tabId, async () => {
+      const { image, cssWidth: metricsCssWidth, cssHeight: metricsCssHeight } = await captureRedactedUnlocked(tabId, {
+        readLayoutMetrics: true,
+      });
+      let png = image.toPNG();
+      const dipSize = image.getSize?.();
+      let size = readPngDimensions(png) ?? dipSize ?? { width: 0, height: 0 };
+      const cssWidth = metricsCssWidth ?? (dipSize && dipSize.width > 0 ? dipSize.width : size.width);
+      const cssHeight = metricsCssHeight ?? (dipSize && dipSize.height > 0 ? dipSize.height : size.height);
+      if (image.resize && cssWidth > 0 && cssHeight > 0) {
+        const targetWidth = Math.min(Math.round(cssWidth), MAX_AUTOMATION_SCREENSHOT_WIDTH);
+        const targetHeight = Math.max(1, Math.round(cssHeight * (targetWidth / cssWidth)));
+        if (size.width > targetWidth || size.height > targetHeight) {
+          const resized = image.resize({ width: targetWidth, height: targetHeight });
+          const resizedPng = resized.toPNG();
+          const resizedSize = readPngDimensions(resizedPng) ?? resized.getSize?.();
+          if (resizedSize && resizedSize.width > 0 && resizedSize.height > 0) {
+            png = resizedPng;
+            size = resizedSize;
+          }
+        }
+      }
+      return {
+        png,
+        width: size.width,
+        height: size.height,
+        ...(cssWidth > 0 ? { cssWidth } : {}),
+        ...(cssHeight > 0 ? { cssHeight } : {}),
+      };
+    });
+
   const captureScreenshot = (tabId: string): Promise<DesktopPreviewScreenshotArtifact> =>
     withCaptureLock(tabId, async () => {
       const artifacts = requireArtifacts("captureScreenshot");
-      const wc = deps.requireWebContents(tabId);
-      const errorContext = { operation: "captureScreenshot.capturePage", tabId, webContentsId: wc.id };
-      const capture = () => capturePageWithRetry(errorContext, tabId, wc);
-      const consumer = Symbol("still-image");
-      await startFrameCapture(tabId, consumer);
-      let image: CapturedImage;
-      try {
-        const control = deps.control.get(wc.id);
-        // No control session (DevTools open, another debugger): the page cannot be masked, so nothing is taken.
-        if (!control) throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
-        const redaction = await prepareCaptureRedaction({
-          debuggee: control.debugger as unknown as RedactionDebuggee,
-          tabId,
-          webContentsId: wc.id,
-          log: port.log,
-        });
-        try {
-          const [confirmed] = await Promise.all([
-            confirmPreviewPaint(control.debugger, port),
-            capture().catch((cause: unknown) => {
-              port.log(`Preview screenshot warmup failed. tabId=${tabId} cause=${String(cause)}`);
-            }),
-          ]);
-          if (!confirmed)
-            port.log(`Saving available preview pixels because fresh paint could not be confirmed. tabId=${tabId}`);
-          // Masks are checked again on the painted page, immediately before the pixels are taken.
-          await redaction.verify();
-          image = await capture();
-          // And after: a frame that navigated or a mask that broke while the pixels were taken voids them.
-          await redaction.verify();
-        } finally {
-          await redaction.cleanup();
-        }
-      } finally {
-        await stopFrameCapture(tabId, consumer);
-      }
+      const { wc, image } = await captureRedactedUnlocked(tabId);
+      const data = image.toPNG();
       const createdAt = store.nowIso();
       const millis = port.now();
       const uuid = artifacts.randomUUID();
       const id = `browser-screenshot-${artifactSiteSlug(wc.getURL())}-${millis.toString(36)}-${uuid.slice(0, 8)}`;
       const directory = path.resolve(artifacts.directory);
       const artifactPath = path.join(directory, `${id}.png`);
-      const data = image.toPNG();
       await attemptPromise(
         { operation: "captureScreenshot.makeDirectory", tabId, webContentsId: wc.id, artifactPath },
         () => artifacts.makeDirectory(directory),
@@ -434,6 +528,7 @@ export const createScreencast = (deps: {
     isRecording: (tabId: string): boolean => sessions.get(tabId)?.consumers.has("recording") ?? false,
     recordingInputOptions: (tabId: string): RecordingInputOptions | undefined => sessions.get(tabId)?.recordingInputOptions,
     captureScreenshot,
+    captureRedactedPng,
     resolveArtifactPath,
     revealArtifact,
     copyArtifactToClipboard,

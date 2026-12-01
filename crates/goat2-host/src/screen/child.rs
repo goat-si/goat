@@ -434,6 +434,7 @@ impl ScreenChild {
                                 turn_id,
                                 deadline,
                                 return_bytes: app_limits.return_bytes as usize,
+                                image_bytes: app_limits.image_bytes as usize,
                             };
                             let (body, may_have_landed) = super::tabs::call(
                                 tab_port.as_deref(),
@@ -441,6 +442,7 @@ impl ScreenChild {
                                 method,
                                 &frame,
                                 &bindings,
+                                &images,
                             )
                             .await;
                             if !may_have_landed {
