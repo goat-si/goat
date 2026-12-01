@@ -29,9 +29,39 @@ import {
   syncGlobalSkillsSettingsFromHost,
   useGlobalSkillsFeed,
 } from "../globalSkillsFeed.ts";
+import {
+  __resetComposerSkillCatalogFeedForTests,
+  COMPOSER_SKILL_CATALOG_TTL_MS,
+  ensureComposerSkillCatalogLoaded,
+  useComposerSkillCatalogFeed,
+} from "../composerSkillCatalogFeed.ts";
+import {
+  __resetComputerUseTargetsFeedForTests,
+  COMPUTER_USE_TARGETS_TTL_MS,
+  ensureComputerUseTargetsLoaded,
+  useComputerUseTargetsFeed,
+} from "../computerUseTargetsFeed.ts";
+import type {
+  ComposerSkillEntry,
+  ComputerUseTargets,
+} from "../../../../composer/composerCatalogTypes.ts";
+import {
+  parseMentionQuery,
+  shouldFetchComputerUseTargets,
+} from "../../../../composer/mentionSections.ts";
+import {
+  __resetMentionUsageStoreForTests,
+  getAllMentionUsage,
+  getMentionUsage,
+  subscribeMentionUsageStore,
+} from "../../../../composer/mentionUsageStore.ts";
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
+import {
+  buildUnifiedAtMentionItems,
+  type UnifiedMentionItem,
+} from "./composerUnifiedMentions.ts";
 import {
   buildProviderSlashCommandItems,
   buildSkillTriggerItems,
@@ -97,45 +127,7 @@ export interface ComposerPullRequestSuggestion {
 }
 
 export type ComposerTriggerItem =
-  | {
-      readonly id: string;
-      readonly kind: "path";
-      readonly category: "Files & folders";
-      readonly path: string;
-      readonly pathKind: "file" | "directory";
-      readonly label: string;
-      readonly description: string;
-    }
-  | {
-      readonly id: string;
-      readonly kind: "tab";
-      readonly category: "Open tabs";
-      readonly tabId: string;
-      readonly title: string;
-      readonly url: string;
-      readonly label: string;
-      readonly description: string;
-    }
-  | {
-      readonly id: string;
-      readonly kind: "thread";
-      readonly category: "Threads";
-      readonly threadId: string;
-      readonly title: string;
-      readonly label: string;
-      readonly description: string;
-    }
-  | {
-      readonly id: string;
-      readonly kind: "model";
-      readonly category: "Models";
-      readonly instanceId: string;
-      readonly model: string;
-      readonly driver: string;
-      readonly label: string;
-      readonly description: string;
-    }
-  | ComposerSkillTriggerItem
+  | UnifiedMentionItem
   | ComposerSlashCommandTriggerItem
   | ComposerProviderSlashCommandTriggerItem
   | {
@@ -189,6 +181,9 @@ const workspaceIndexCache = new Map<string, CachedWorkspaceIndex>();
 export function __resetComposerTriggerCachesForTests(): void {
   workspaceIndexCache.clear();
   __resetGlobalSkillsFeedForTests();
+  __resetComposerSkillCatalogFeedForTests();
+  __resetComputerUseTargetsFeedForTests();
+  __resetMentionUsageStoreForTests();
 }
 
 export type WorkspaceListDirFn = (
@@ -676,6 +671,8 @@ export interface UseComposerTriggerSourcesInput {
   /** Optional overrides for deterministic unit/component tests. */
   readonly cardsOverride?: Readonly<Record<string, ThreadCard>> | null | undefined;
   readonly globalSkillsOverride?: ReadonlyArray<GlobalSkillEntry> | null | undefined;
+  readonly composerSkillsOverride?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
+  readonly computerUseTargetsOverride?: ComputerUseTargets | null | undefined;
   readonly disabledGlobalSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly disabledBuiltInSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly showSkillsInSlashMenuOverride?: boolean | undefined;
@@ -738,6 +735,8 @@ export function useComposerTriggerSources(
     pullRequests,
     cardsOverride,
     globalSkillsOverride,
+    composerSkillsOverride,
+    computerUseTargetsOverride,
     disabledGlobalSkillsOverride,
     disabledBuiltInSkillsOverride,
     showSkillsInSlashMenuOverride,
@@ -751,6 +750,13 @@ export function useComposerTriggerSources(
     },
   });
   const globalSkillsFeed = useGlobalSkillsFeed(client);
+  const composerSkillsFeed = useComposerSkillCatalogFeed(client, cwd);
+  const computerUseFeed = useComputerUseTargetsFeed(client, threadId);
+  const mentionUsageSnapshot = useSyncExternalStore(
+    subscribeMentionUsageStore,
+    getAllMentionUsage,
+    getAllMentionUsage,
+  );
   const storedShowSkillsInSlashMenu = useClientSettings((s) => s.showSkillsInSlashMenu);
   const showSkillsInSlashMenu = showSkillsInSlashMenuOverride ?? storedShowSkillsInSlashMenu;
 
@@ -784,10 +790,14 @@ export function useComposerTriggerSources(
   const [pathLoading, setPathLoading] = useState(false);
 
   const isPathTrigger = trigger?.kind === "path";
-  const pathQuery = isPathTrigger ? trigger.query : "";
+  const parsedAtQuery = isPathTrigger ? parseMentionQuery(trigger.query) : null;
+  const shouldSearchFiles =
+    isPathTrigger &&
+    (parsedAtQuery?.prefix === null || parsedAtQuery?.prefix === "file");
+  const pathQuery = shouldSearchFiles ? (parsedAtQuery?.query ?? "") : "";
 
   useEffect(() => {
-    if (!isPathTrigger || !cwd || !activePort) {
+    if (!shouldSearchFiles || !cwd || !activePort) {
       setPathEntries([]);
       setPathLoading(false);
       return;
@@ -817,21 +827,56 @@ export function useComposerTriggerSources(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [isPathTrigger, cwd, pathQuery, activePort]);
+  }, [shouldSearchFiles, cwd, pathQuery, activePort]);
 
   const needsSkills =
-    trigger?.kind === "skill" || (trigger?.kind === "slash-command" && showSkillsInSlashMenu);
+    trigger?.kind === "skill" ||
+    trigger?.kind === "path" ||
+    (trigger?.kind === "slash-command" && showSkillsInSlashMenu);
+  const needsComputerUseTargets =
+    isPathTrigger && shouldFetchComputerUseTargets(trigger.query);
 
-  // Trigger a lazy rescan via the shared reactive globalSkillsFeed when a skill menu opens.
+  // Lazy-refresh skill catalogs (30s TTL) and CUA targets (5s TTL, NEVER on bare `@`).
   useEffect(() => {
-    if (globalSkillsOverride !== undefined && globalSkillsOverride !== null) {
-      return;
+    if (!client) return;
+    if (needsSkills && globalSkillsOverride === undefined && composerSkillsOverride === undefined) {
+      void ensureComposerSkillCatalogLoaded(client, cwd, {
+        threadId,
+        maxAgeMs: COMPOSER_SKILL_CATALOG_TTL_MS,
+      });
+      void ensureGlobalSkillsLoaded(client, { maxAgeMs: WORKSPACE_CACHE_TTL_MS });
     }
-    if (!needsSkills || !client) {
-      return;
+    if (needsComputerUseTargets && computerUseTargetsOverride === undefined) {
+      void ensureComputerUseTargetsLoaded(client, threadId, {
+        maxAgeMs: COMPUTER_USE_TARGETS_TTL_MS,
+      });
     }
-    void ensureGlobalSkillsLoaded(client, { maxAgeMs: WORKSPACE_CACHE_TTL_MS });
-  }, [needsSkills, client, globalSkillsOverride]);
+  }, [
+    needsSkills,
+    needsComputerUseTargets,
+    client,
+    cwd,
+    threadId,
+    globalSkillsOverride,
+    composerSkillsOverride,
+    computerUseTargetsOverride,
+  ]);
+
+  const effectiveCatalogSkills =
+    composerSkillsOverride !== undefined
+      ? composerSkillsOverride
+      : globalSkillsOverride !== undefined
+        ? null
+        : composerSkillsFeed.supported && composerSkillsFeed.skills.length > 0
+          ? composerSkillsFeed.skills
+          : null;
+
+  const effectiveComputerUseTargets =
+    computerUseTargetsOverride !== undefined
+      ? computerUseTargetsOverride
+      : needsComputerUseTargets
+        ? computerUseFeed.targets
+        : null;
 
   const effectiveGlobalSkills = globalSkillsOverride ?? globalSkillsFeed.skills;
   const disabledGlobalSkills =
@@ -847,26 +892,31 @@ export function useComposerTriggerSources(
 
   const items = useMemo<ReadonlyArray<ComposerTriggerItem>>(() => {
     if (!trigger) return [];
+    const usageLookup = (id: string) => mentionUsageSnapshot[id] ?? getMentionUsage(id);
     switch (trigger.kind) {
-      case "path": {
-        const fileItems: Array<Extract<ComposerTriggerItem, { kind: "path" }>> = pathEntries.map(
-          (entry) => ({
-            id: `path:${entry.path}`,
-            kind: "path",
-            category: "Files & folders",
-            path: entry.path,
-            pathKind: entry.kind,
-            label: basenameForChipPath(entry.path),
-            description: entry.path,
-          }),
-        );
-        const tabItems = buildBrowserTabMentionItems(browserTabs, trigger.query);
-        const threadItems = buildThreadMentionItems(cards, threadId, trigger.query);
-        const modelItems = buildModelMentionItems(providers, trigger.query);
-        return [...fileItems, ...tabItems, ...threadItems, ...modelItems];
-      }
+      case "path":
+        return buildUnifiedAtMentionItems({
+          rawQuery: trigger.query,
+          cwd,
+          threadId,
+          pathEntries,
+          browserTabs,
+          cards,
+          providers,
+          catalogSkills: effectiveCatalogSkills,
+          globalSkills: effectiveGlobalSkills,
+          disabledGlobalSkills,
+          disabledBuiltInSkills,
+          providerDriver,
+          providerSkills,
+          deliveredBuiltInSkills,
+          computerUseTargets: effectiveComputerUseTargets,
+          getUsage: usageLookup,
+        });
       case "skill":
         return buildSkillTriggerItems({
+          catalogSkills: effectiveCatalogSkills,
+          getUsage: usageLookup,
           globalSkills: effectiveGlobalSkills,
           disabledGlobalSkills,
           disabledBuiltInSkills,
@@ -884,6 +934,8 @@ export function useComposerTriggerSources(
           canFork,
           planModeUiEnabled,
           showSkillsInSlashMenu,
+          catalogSkills: effectiveCatalogSkills,
+          getUsage: usageLookup,
           globalSkills: effectiveGlobalSkills,
           disabledGlobalSkills,
           disabledBuiltInSkills,
@@ -897,11 +949,14 @@ export function useComposerTriggerSources(
     }
   }, [
     trigger,
+    cwd,
     pathEntries,
     browserTabs,
     cards,
     threadId,
     providers,
+    effectiveCatalogSkills,
+    effectiveComputerUseTargets,
     effectiveGlobalSkills,
     disabledGlobalSkills,
     disabledBuiltInSkills,
@@ -914,15 +969,20 @@ export function useComposerTriggerSources(
     planModeUiEnabled,
     showSkillsInSlashMenu,
     pullRequests,
+    mentionUsageSnapshot,
   ]);
 
   const skillsLoading =
-    globalSkillsOverride === undefined || globalSkillsOverride === null
-      ? globalSkillsFeed.loading
-      : false;
+    composerSkillsOverride !== undefined || globalSkillsOverride !== undefined
+      ? false
+      : composerSkillsFeed.loading || globalSkillsFeed.loading;
+  const cuaLoading =
+    computerUseTargetsOverride !== undefined
+      ? false
+      : needsComputerUseTargets && computerUseFeed.loading;
 
   const isLoading =
-    (trigger?.kind === "path" && pathLoading) || (needsSkills && skillsLoading);
+    (shouldSearchFiles && pathLoading) || (needsSkills && skillsLoading) || cuaLoading;
 
   const emptyMessage = defaultEmptyMessage(
     trigger?.kind ?? null,

@@ -1,0 +1,399 @@
+// Codecs mapping the host wire onto the unified `$` / `@` composer catalog (G37 + D-2026-12-01-Q):
+// `rescan_global_skills` with `threadId`/`cwd`/`includeBuiltIn` answers the multi-root `globalSkills`
+// inventory (`source`, `slug`) behind `$`, and zero-prompt `list_desktop_apps` answers `desktopApps`
+// behind `@` Computer Use targets. Older hosts degrade to "unsupported" instead of failing.
+import type {
+  CommandError,
+  DesktopAppsListing,
+  DesktopAppsUnavailableReason,
+  GlobalSkillEntry,
+} from "@goat2/contracts-rs";
+import type {
+  ComposerSkillCatalog,
+  ComposerSkillEntry,
+  ComputerUseTargets,
+  CuApp,
+  CuWindow,
+  SkillSourceKind,
+} from "../composer/composerCatalogTypes.ts";
+
+export type ComposerSkillCatalogAnswer =
+  | { readonly ok: true; readonly value: ComposerSkillCatalog }
+  | { readonly ok: false; readonly unsupported: boolean; readonly error?: CommandError | undefined };
+
+export type ComputerUseTargetsAnswer =
+  | { readonly ok: true; readonly value: ComputerUseTargets }
+  | { readonly ok: false; readonly unsupported: boolean; readonly error?: CommandError | undefined };
+
+const VALID_SKILL_SOURCES: ReadonlySet<string> = new Set<SkillSourceKind>([
+  "workspace",
+  "goat",
+  "antigravity",
+  "codex",
+  "claude",
+  "agents",
+  "builtIn",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizeSkillSource(value: unknown): SkillSourceKind | null {
+  if (typeof value !== "string") return null;
+  if (VALID_SKILL_SOURCES.has(value)) return value as SkillSourceKind;
+  const lower = value.toLowerCase();
+  if (lower === "builtin" || lower === "built_in" || lower === "built-in") return "builtIn";
+  if (VALID_SKILL_SOURCES.has(lower)) return lower as SkillSourceKind;
+  return null;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+/** One `GlobalSkillEntry`; disabled and model-only (`userInvocable: false`) skills never reach `$`. */
+function parseSkillEntry(value: unknown): ComposerSkillEntry | null {
+  if (!isRecord(value)) return null;
+  if (value.enabled === false || value.userInvocable === false) return null;
+  // `slug` is the exact `$` token the send path resolves; hosts before it only send `name`.
+  const token = nonEmptyString(value.slug) ?? nonEmptyString(value.name);
+  if (!token) return null;
+  const source = normalizeSkillSource(value.source) ?? normalizeSkillSource(value.scope);
+  if (!source) return null;
+  const displayName = nonEmptyString(value.displayName);
+  const description = nonEmptyString(value.description);
+  return {
+    name: token,
+    ...(displayName !== undefined ? { displayName } : {}),
+    ...(description !== undefined ? { description } : {}),
+    source,
+    path: typeof value.path === "string" ? value.path : "",
+  };
+}
+
+/**
+ * Maps a `rescan_global_skills` result (`{ globalSkills: GlobalSkillsInventory }`) onto the composer
+ * catalog. The host already resolves precedence (workspace > goat > antigravity > codex > claude >
+ * agents > builtin) and dedupes by slug; a repeated token still keeps its first entry and records the
+ * later source as shadowed.
+ */
+export function parseComposerSkillCatalog(value: unknown, cwd?: string | null): ComposerSkillCatalog | null {
+  if (!isRecord(value)) return null;
+  const inventory = isRecord(value.globalSkills) ? value.globalSkills : value;
+  if (!Array.isArray(inventory.skills)) return null;
+  const skills: ComposerSkillEntry[] = [];
+  const indexByName = new Map<string, number>();
+  for (const item of inventory.skills) {
+    const parsed = parseSkillEntry(item);
+    if (!parsed) continue;
+    const existing = indexByName.get(parsed.name);
+    if (existing === undefined) {
+      indexByName.set(parsed.name, skills.length);
+      skills.push(parsed);
+      continue;
+    }
+    const first = skills[existing];
+    if (first && first.source !== parsed.source && !first.shadowed?.includes(parsed.source)) {
+      skills[existing] = { ...first, shadowed: [...(first.shadowed ?? []), parsed.source] };
+    }
+  }
+  return { ...(cwd ? { cwd } : {}), skills };
+}
+
+const UNAVAILABLE_REASON_TEXT: Readonly<Record<DesktopAppsUnavailableReason, string>> = {
+  computer_use_disabled: "Computer use is off. Turn it on in Settings to mention apps.",
+  unsupported_platform: "Computer use is not available on this machine.",
+  permissions_needed: "Computer use needs Accessibility and Screen Recording permission.",
+  helper_unavailable: "The computer use helper is not running.",
+};
+
+function parseDesktopWindow(value: unknown): CuWindow | null {
+  if (!isRecord(value)) return null;
+  const rawId = value.windowId;
+  const windowId =
+    typeof rawId === "number" && Number.isFinite(rawId) ? String(rawId) : nonEmptyString(rawId);
+  if (windowId === undefined || typeof value.title !== "string") return null;
+  return { windowId, title: value.title };
+}
+
+function parseTimestampMs(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== "string") return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** One `DesktopAppEntry`: `id` (bundle id, or the name/executable fallback) is the CUA target id. */
+function parseDesktopApp(value: unknown): CuApp | null {
+  if (!isRecord(value)) return null;
+  const id = nonEmptyString(value.id) ?? nonEmptyString(value.bundleId);
+  const name = nonEmptyString(value.name);
+  if (!id || !name) return null;
+  const aliases = Array.isArray(value.aliases)
+    ? value.aliases.filter((a): a is string => typeof a === "string" && a.trim().length > 0)
+    : [];
+  const windows = Array.isArray(value.windows)
+    ? value.windows.map(parseDesktopWindow).filter((w): w is CuWindow => w !== null)
+    : [];
+  const lastUsedAt = parseTimestampMs(value.lastUsedAt);
+  const useCount =
+    typeof value.useCount === "number" && Number.isFinite(value.useCount) ? value.useCount : undefined;
+  return {
+    bundleId: id,
+    name,
+    ...(aliases.length > 0 ? { aliases } : {}),
+    running: value.running === true,
+    ...(value.frontmost === true ? { frontmostBeforeGoat: true } : {}),
+    ...(typeof value.alwaysAllowed === "boolean" ? { alwaysAllowed: value.alwaysAllowed } : {}),
+    ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
+    ...(useCount !== undefined ? { useCount } : {}),
+    ...(windows.length > 0 ? { windows } : {}),
+  };
+}
+
+/**
+ * Maps a `list_desktop_apps` result (`{ desktopApps: DesktopAppsListing }`) onto `@` targets. A typed
+ * `unavailableReason` (or Computer Use switched off) becomes the calm inline notice; the apps the host
+ * still listed stay mentionable.
+ */
+export function parseComputerUseTargets(value: unknown): ComputerUseTargets | null {
+  if (!isRecord(value)) return null;
+  const listing = isRecord(value.desktopApps) ? value.desktopApps : value;
+  if (!Array.isArray(listing.apps) || typeof listing.computerUseEnabled !== "boolean") return null;
+  const apps = listing.apps.map(parseDesktopApp).filter((a): a is CuApp => a !== null);
+  const code =
+    nonEmptyString(listing.unavailableReason) ??
+    (listing.computerUseEnabled ? undefined : "computer_use_disabled");
+  if (code === undefined) return { status: "available", apps };
+  return {
+    status: "unavailable",
+    reason:
+      UNAVAILABLE_REASON_TEXT[code as DesktopAppsUnavailableReason] ??
+      "Computer use is unavailable on this host.",
+    settingsAction: code,
+    apps,
+  };
+}
+
+export function isUnsupportedCommandError(error: CommandError | undefined): boolean {
+  if (!error) return false;
+  const code = error.code.toLowerCase();
+  const reason = error.reason.toLowerCase();
+  const msg = error.message.toLowerCase();
+  return (
+    code === "not_available" ||
+    code === "unknown_command" ||
+    code === "bad_frame" ||
+    reason === "not_available" ||
+    reason === "unknown_command" ||
+    reason === "unsupported" ||
+    reason === "bad_frame" ||
+    msg.includes("unknown variant") ||
+    msg.includes("unknown command") ||
+    msg.includes("not supported") ||
+    msg.includes("bad_frame")
+  );
+}
+
+/** Rich default demo/test skills catalog for `fakeHost.ts`. */
+export const DEFAULT_FAKE_COMPOSER_SKILLS: ReadonlyArray<ComposerSkillEntry> = [
+  {
+    name: "workspace-lint",
+    displayName: "Workspace Lint",
+    description: "Run repo typecheck and static ratchets",
+    source: "workspace",
+    path: ".agents/skills/workspace-lint/SKILL.md",
+  },
+  {
+    name: "goat:review-pr",
+    displayName: "Review PR",
+    description: "Review pull request diffs with GOAT checklist",
+    source: "goat",
+    path: "~/.goat2/skills/review-pr/SKILL.md",
+  },
+  {
+    name: "cxc-loop",
+    displayName: "cxc-loop",
+    description: "Scoped HOTL completion loops & PABCD discipline",
+    source: "antigravity",
+    path: "~/.antigravity/skills/cxc-loop/SKILL.md",
+  },
+  {
+    name: "aside-jun",
+    displayName: "aside-jun",
+    description: "Use Aside's signed-in browser session",
+    source: "codex",
+    path: "~/.codex/skills/aside-jun/SKILL.md",
+    shadowed: ["claude"],
+  },
+  {
+    name: "claude-review",
+    displayName: "Claude Review",
+    description: "Deep architecture and security review",
+    source: "claude",
+    path: "~/.claude/skills/claude-review/SKILL.md",
+  },
+  {
+    name: "agents-sync",
+    displayName: "Agents Sync",
+    description: "Synchronize shared agent skills across tools",
+    source: "agents",
+    path: "~/.agents/skills/agents-sync/SKILL.md",
+  },
+  {
+    name: "goat-discipline",
+    displayName: "Development discipline",
+    description: "GOAT development verification and safety discipline",
+    source: "builtIn",
+    path: "goat:builtin/goat-discipline",
+  },
+  {
+    name: "goat-docs",
+    displayName: "GOAT docs",
+    description: "Search and cite GOAT documentation",
+    source: "builtIn",
+    path: "goat:builtin/goat-docs",
+  },
+];
+
+/** Rich default demo/test Computer Use targets for `fakeHost.ts`. */
+export const DEFAULT_FAKE_COMPUTER_USE_TARGETS: ComputerUseTargets = {
+  status: "available",
+  apps: [
+    {
+      bundleId: "com.microsoft.VSCode",
+      name: "Visual Studio Code",
+      aliases: ["VSCode", "Code"],
+      running: true,
+      frontmostBeforeGoat: true,
+      alwaysAllowed: true,
+      useCount: 48,
+      windows: [
+        {
+          windowId: "w-vsc-1",
+          title: "goat2 — mentionRanking.ts",
+          onScreen: true,
+        },
+      ],
+    },
+    {
+      bundleId: "com.vscodium",
+      name: "VSCodium",
+      running: false,
+      useCount: 2,
+    },
+    {
+      bundleId: "com.google.Chrome",
+      name: "Google Chrome",
+      aliases: ["Chrome"],
+      running: true,
+      useCount: 64,
+      windows: [
+        {
+          windowId: "w-chr-123",
+          title: "PR #123: Unified composer mentions",
+          onScreen: true,
+        },
+        {
+          windowId: "w-chr-docs",
+          title: "GOAT 2 PRD — Unified Composer",
+          onScreen: true,
+        },
+      ],
+    },
+    {
+      bundleId: "org.chromium.Chromium",
+      name: "Chromium",
+      running: false,
+      useCount: 1,
+    },
+    {
+      bundleId: "com.apple.Notes",
+      name: "Notes",
+      localizedName: "메모",
+      aliases: ["Notes", "Apple Notes"],
+      running: false,
+      useCount: 18,
+    },
+    {
+      bundleId: "com.apple.iCal",
+      name: "Calendar",
+      running: false,
+      useCount: 12,
+    },
+    {
+      bundleId: "com.apple.calculator",
+      name: "Calculator",
+      running: false,
+      useCount: 10,
+    },
+  ],
+};
+
+/** The wire `GlobalSkillEntry` a host sends for one composer catalog entry (fakeHost scenes). */
+export function composerSkillToWire(skill: ComposerSkillEntry): GlobalSkillEntry {
+  const source = skill.source === "builtIn" ? "builtin" : skill.source;
+  return {
+    name: skill.name,
+    path: skill.path,
+    scope: source,
+    enabled: true,
+    ...(skill.displayName !== undefined ? { displayName: skill.displayName } : {}),
+    ...(skill.description !== undefined ? { description: skill.description } : {}),
+    source,
+    slug: skill.name,
+  };
+}
+
+/** Rich default zero-prompt `list_desktop_apps` answer for `fakeHost.ts` (wire shape). */
+export const DEFAULT_FAKE_DESKTOP_APPS: DesktopAppsListing = {
+  platform: "macos",
+  computerUseEnabled: true,
+  windowTitlesAvailable: true,
+  apps: [
+    {
+      id: "com.microsoft.VSCode",
+      name: "Visual Studio Code",
+      bundleId: "com.microsoft.VSCode",
+      aliases: ["Visual Studio Code", "VSCode", "Code", "com.microsoft.VSCode"],
+      running: true,
+      frontmost: true,
+      installed: true,
+      alwaysAllowed: true,
+      useCount: 48,
+      windows: [{ windowId: 101, title: "goat2 — mentionRanking.ts" }],
+    },
+    { id: "com.vscodium", name: "VSCodium", bundleId: "com.vscodium", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 2 },
+    {
+      id: "com.google.Chrome",
+      name: "Google Chrome",
+      bundleId: "com.google.Chrome",
+      aliases: ["Google Chrome", "Chrome", "com.google.Chrome"],
+      running: true,
+      frontmost: false,
+      installed: true,
+      alwaysAllowed: false,
+      lastUsedAt: "2026-12-01T09:30:00Z",
+      useCount: 64,
+      windows: [
+        { windowId: 201, title: "PR #123: Unified composer mentions" },
+        { windowId: 202, title: "GOAT 2 PRD — Unified Composer" },
+      ],
+    },
+    { id: "org.chromium.Chromium", name: "Chromium", bundleId: "org.chromium.Chromium", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 1 },
+    {
+      id: "com.apple.Notes",
+      name: "메모",
+      bundleId: "com.apple.Notes",
+      aliases: ["메모", "Notes", "com.apple.Notes"],
+      running: false,
+      frontmost: false,
+      installed: true,
+      alwaysAllowed: false,
+      useCount: 18,
+    },
+    { id: "com.apple.iCal", name: "Calendar", bundleId: "com.apple.iCal", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 12 },
+    { id: "com.apple.calculator", name: "Calculator", bundleId: "com.apple.calculator", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 10 },
+  ],
+};

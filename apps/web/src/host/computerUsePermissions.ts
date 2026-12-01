@@ -41,15 +41,20 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
   return value as unknown as ComputerUsePermissions;
 }
 
-/** Host capability flags advertised on `host_status` (absent or false keeps split features disabled). */
+/** Host capability flags advertised on `host_status` (absent or false keeps split features disabled), plus
+ * `hostStatus`: true once the host answered at all, for reads every goat2 host serves. */
 export type HostCapabilityField =
   | "computerUsePermissions"
   | "computerUseApps"
   | "desktopApps"
   | "keepAwakeWhileAgentsWork"
-  | "forge";
+  | "forge"
+  | "hostStatus";
 
-type HostCapabilityFrame = Pick<Extract<HostFrame, { type: "host_status" }>, HostCapabilityField>;
+type HostCapabilityFrame = Pick<
+  Extract<HostFrame, { type: "host_status" }>,
+  Exclude<HostCapabilityField, "hostStatus">
+>;
 
 const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   computerUsePermissions: null,
@@ -57,6 +62,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   desktopApps: null,
   keepAwakeWhileAgentsWork: null,
   forge: null,
+  hostStatus: null,
 };
 
 /** A shared status subscription owned by its active watchers; reconnects reset the capability. */
@@ -97,6 +103,7 @@ export class HostCapabilityFeed {
       desktopApps: value === null ? null : value.desktopApps === true,
       keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,
       forge: value === null ? null : value.forge === true,
+      hostStatus: value === null ? null : true,
     };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);
   }

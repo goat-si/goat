@@ -8,12 +8,19 @@ import type {
   ServerProviderSlashCommand,
 } from "../../../packages/contracts/src/server.ts";
 import {
+  createAppChipAttrs,
   createMentionChipAttrs,
   createModelChipAttrs,
   createSkillChipAttrs,
   createTabChipAttrs,
   createThreadChipAttrs,
 } from "./composerChipNodes.tsx";
+import type {
+  ComposerSkillEntry,
+  ComputerUseTargets,
+} from "../../../../composer/composerCatalogTypes.ts";
+import { parseMentionQuery } from "../../../../composer/mentionSections.ts";
+import { recordMentionPick } from "../../../../composer/mentionUsageStore.ts";
 import type {
   ComposerEditorHandle,
   ComposerTriggerEditorEvent,
@@ -41,6 +48,7 @@ export interface UseComposerTriggersInput {
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
   readonly onOpenModelPicker?: (() => void) | undefined;
   readonly onForkThread?: (() => void) | undefined;
+  readonly onOpenComputerUseSettings?: ((settingsAction?: string) => void) | undefined;
   /** Optional interaction-mode switch handler; `/plan` and `/default` appear only when both `planModeUiEnabled` and this handler are set. */
   readonly planModeUiEnabled?: boolean | undefined;
   readonly onSwitchInteractionMode?: ((mode: "plan" | "default") => void) | undefined;
@@ -54,6 +62,8 @@ export interface UseComposerTriggersInput {
   readonly pullRequests?: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
   readonly cardsOverride?: Readonly<Record<string, ThreadCard>> | null | undefined;
   readonly globalSkillsOverride?: ReadonlyArray<GlobalSkillEntry> | null | undefined;
+  readonly composerSkillsOverride?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
+  readonly computerUseTargetsOverride?: ComputerUseTargets | null | undefined;
   readonly disabledGlobalSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly disabledBuiltInSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly showSkillsInSlashMenuOverride?: boolean | undefined;
@@ -84,6 +94,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     editorRef,
     onOpenModelPicker,
     onForkThread,
+    onOpenComputerUseSettings,
     planModeUiEnabled = false,
     onSwitchInteractionMode,
     providerDriver,
@@ -94,6 +105,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     pullRequests,
     cardsOverride,
     globalSkillsOverride,
+    composerSkillsOverride,
+    computerUseTargetsOverride,
     disabledGlobalSkillsOverride,
     disabledBuiltInSkillsOverride,
     showSkillsInSlashMenuOverride,
@@ -121,6 +134,8 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     ...(pullRequests !== undefined ? { pullRequests } : {}),
     ...(cardsOverride !== undefined ? { cardsOverride } : {}),
     ...(globalSkillsOverride !== undefined ? { globalSkillsOverride } : {}),
+    ...(composerSkillsOverride !== undefined ? { composerSkillsOverride } : {}),
+    ...(computerUseTargetsOverride !== undefined ? { computerUseTargetsOverride } : {}),
     ...(disabledGlobalSkillsOverride !== undefined ? { disabledGlobalSkillsOverride } : {}),
     ...(disabledBuiltInSkillsOverride !== undefined ? { disabledBuiltInSkillsOverride } : {}),
     ...(showSkillsInSlashMenuOverride !== undefined ? { showSkillsInSlashMenuOverride } : {}),
@@ -150,14 +165,25 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     });
   }, [items.length]);
 
+  const sectionStarts: number[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const cur = items[i];
+    const prev = i > 0 ? items[i - 1] : undefined;
+    if (cur && (!prev || prev.category !== cur.category)) {
+      sectionStarts.push(i);
+    }
+  }
+
   const stateRef = useRef({
     suspended,
     open,
     activeTrigger,
     items,
+    sectionStarts,
     highlightedIndex,
     onOpenModelPicker,
     onForkThread,
+    onOpenComputerUseSettings,
     onSwitchInteractionMode,
   });
   stateRef.current = {
@@ -165,9 +191,11 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     open,
     activeTrigger,
     items,
+    sectionStarts,
     highlightedIndex,
     onOpenModelPicker,
     onForkThread,
+    onOpenComputerUseSettings,
     onSwitchInteractionMode,
   };
 
@@ -176,33 +204,69 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
       const current = triggerState.getActiveTrigger() ?? stateRef.current.activeTrigger;
       if (!current) return;
       const editor = editorRef.current;
+      const latchQuery =
+        current.kind === "path" ? parseMentionQuery(current.query).query : current.query;
 
       switch (item.kind) {
+        case "category":
+          // Category row inserts its type prefix without a trailing space so the menu stays open narrowed.
+          editor?.replaceTriggerWithText(current, item.prefix, {
+            appendSpace: false,
+            keepTriggerOpen: true,
+          });
+          setHighlightedIndex(0);
+          return;
+        case "cua-notice":
+          editor?.clearTrigger(current);
+          stateRef.current.onOpenComputerUseSettings?.(item.settingsAction);
+          break;
+        case "app":
+          recordMentionPick(item.id, latchQuery);
+          editor?.replaceTriggerWithChip(current, {
+            type: "composer-app",
+            attrs: createAppChipAttrs(item.bundleId, item.name),
+          });
+          break;
+        case "window":
+          recordMentionPick(item.id, latchQuery);
+          editor?.replaceTriggerWithChip(current, {
+            type: "composer-app",
+            attrs: createAppChipAttrs(item.bundleId, item.appName, {
+              windowId: item.windowId,
+              title: item.windowTitle,
+            }),
+          });
+          break;
         case "path":
+          recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-mention",
             attrs: createMentionChipAttrs(item.path, item.pathKind),
           });
           break;
         case "skill":
+          recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-skill",
             attrs: createSkillChipAttrs(item.name, item.displayName),
           });
           break;
         case "model":
+          recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-model",
             attrs: createModelChipAttrs(item.instanceId, item.model, item.label),
           });
           break;
         case "tab":
+          recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-tab",
             attrs: createTabChipAttrs(item.tabId, item.title, item.url),
           });
           break;
         case "thread":
+          recordMentionPick(item.id, latchQuery);
           editor?.replaceTriggerWithChip(current, {
             type: "composer-thread",
             attrs: createThreadChipAttrs(item.threadId, item.title),
@@ -271,6 +335,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         event,
         itemCount: s.items.length,
         highlightedIndex: s.highlightedIndex,
+        sectionStarts: s.sectionStarts,
       });
       if (!action) return false;
 

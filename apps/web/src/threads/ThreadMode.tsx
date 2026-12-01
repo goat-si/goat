@@ -19,7 +19,7 @@ import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
-import { SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
+import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -547,7 +547,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (
             <V1SideChatSurface key={id} parent={selected} threadId={id} cards={snap.cards}
-              renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={snap.cards[sideId] ?? null} onStarted={open} sideChatOf={selected} empty={empty} />} />
+              renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={snap.cards[sideId] ?? null} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} sideChatOf={selected} empty={empty} />} />
           ) : null}
           onCloseSideChats={sideChats.closeSideChats} onOpenSideChatThread={open}
           onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
@@ -604,8 +604,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
           : selected === null
-          ? <NewThreadCanvas key="new"><ThreadColumn card={null} onStarted={open} /></NewThreadCanvas>
-          : <ThreadColumn key={selected.id} card={selected} onStarted={open} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+          ? <NewThreadCanvas key="new"><ThreadColumn card={null} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
+          : <ThreadColumn key={selected.id} card={selected} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
           {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
             // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
             if (prompt === "") { sideChats.showSideChat(); return true; }
@@ -655,8 +655,8 @@ const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef }: {
-  card: ThreadCard | null; onStarted: (id: string) => void; sideChatOf?: ThreadCard; empty?: ReactNode;
+export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef }: {
+  card: ThreadCard | null; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onSideCommand?: (prompt: string) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
   hidden?: boolean;
   /** The banners and composer below the timeline: one box the terminal drawer measures (v1's composer overlay). */
@@ -935,6 +935,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
     editorRef: inputRef,
     onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
+    ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     onForkThread: () => {
       if (!card || card.sideChatOf) return;
       void run({ type: "fork_thread", threadId: card.id }).then((r) => {

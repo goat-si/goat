@@ -1,0 +1,524 @@
+// Unified `@` mention assembly bridging GOAT 2's pure ranking & section engines with live composer sources:
+// Skills + Computer Use Apps/Windows + Open Browser Tabs + Workspace Files + Threads + Models.
+import type {
+  GlobalSkillEntry,
+  ServerProviderEntry,
+  ServerProviderModel,
+  ThreadCard,
+} from "@goat2/contracts-rs";
+import type {
+  ComposerSkillEntry,
+  ComputerUseTargets,
+  CuApp,
+  MentionUsageMetadata,
+  SkillSourceKind,
+} from "../../../../composer/composerCatalogTypes.ts";
+import {
+  SECONDARY_WEIGHT_DESCRIPTION,
+  SECONDARY_WEIGHT_PATH_OR_URL,
+  type RankingCandidate,
+} from "../../../../composer/mentionRanking.ts";
+import {
+  buildMentionSections,
+  dedupeComposerSkills,
+  MENTION_SECTION_LABEL,
+  parseMentionQuery,
+  skillEntryToCandidate,
+  type WindowCandidatePayload,
+} from "../../../../composer/mentionSections.ts";
+import { resolveModelShortName } from "../../../packages/client-runtime/src/modelShortName.ts";
+import type { ServerProviderSkill } from "../../../packages/contracts/src/server.ts";
+import type { Goat2BrowserTab } from "../../previewStateStore.ts";
+import { basenameForChipPath } from "./composerChipNodes.tsx";
+import {
+  buildSkillTriggerItems,
+  skillItemIdForCatalogEntry,
+  type ComposerSkillTriggerItem,
+} from "./composerSkillSlashSources.ts";
+
+export interface UnifiedPathItem {
+  readonly id: string;
+  readonly kind: "path";
+  readonly category: "Files & folders" | "Recent";
+  readonly path: string;
+  readonly pathKind: "file" | "directory";
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface UnifiedTabItem {
+  readonly id: string;
+  readonly kind: "tab";
+  readonly category: "Open tabs" | "Recent";
+  readonly tabId: string;
+  readonly title: string;
+  readonly url: string;
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface UnifiedThreadItem {
+  readonly id: string;
+  readonly kind: "thread";
+  readonly category: "Threads" | "Recent";
+  readonly threadId: string;
+  readonly title: string;
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface UnifiedModelItem {
+  readonly id: string;
+  readonly kind: "model";
+  readonly category: "Models" | "Recent";
+  readonly instanceId: string;
+  readonly model: string;
+  readonly driver: string;
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface UnifiedAppItem {
+  readonly id: string;
+  readonly kind: "app";
+  readonly category: "Apps" | "Recent";
+  readonly bundleId: string;
+  readonly name: string;
+  readonly localizedName?: string | undefined;
+  readonly running: boolean;
+  readonly frontmostBeforeGoat?: boolean | undefined;
+  readonly alwaysAllowed?: boolean | undefined;
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface UnifiedWindowItem {
+  readonly id: string;
+  readonly kind: "window";
+  readonly category: "Apps" | "Windows";
+  readonly bundleId: string;
+  readonly appName: string;
+  readonly windowId: string;
+  readonly windowTitle: string;
+  readonly nested: boolean;
+  readonly running: boolean;
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface UnifiedCategoryItem {
+  readonly id: string;
+  readonly kind: "category";
+  readonly category: "Categories";
+  readonly prefix: "@skill:" | "@app:" | "@file:" | "@thread:" | "@tab:";
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface UnifiedCuaNoticeItem {
+  readonly id: string;
+  readonly kind: "cua-notice";
+  readonly category: "Apps";
+  readonly reason: string;
+  readonly settingsAction?: string | undefined;
+  readonly label: string;
+  readonly description: string;
+}
+
+export type UnifiedAtSkillItem = Omit<ComposerSkillTriggerItem, "category"> & {
+  readonly category: ComposerSkillTriggerItem["category"] | "Recent";
+};
+
+export type UnifiedMentionItem =
+  | UnifiedPathItem
+  | UnifiedTabItem
+  | UnifiedThreadItem
+  | UnifiedModelItem
+  | UnifiedAppItem
+  | UnifiedWindowItem
+  | UnifiedCategoryItem
+  | UnifiedCuaNoticeItem
+  | UnifiedAtSkillItem;
+
+type CandidatePayload =
+  | { readonly itemType: "path"; readonly item: UnifiedPathItem }
+  | { readonly itemType: "tab"; readonly item: UnifiedTabItem }
+  | { readonly itemType: "thread"; readonly item: UnifiedThreadItem }
+  | { readonly itemType: "model"; readonly item: UnifiedModelItem }
+  | { readonly itemType: "skill"; readonly item: UnifiedAtSkillItem }
+  | CuApp;
+
+export interface BuildUnifiedAtMentionItemsInput {
+  readonly rawQuery: string;
+  readonly cwd: string | null;
+  readonly threadId: string | null;
+  readonly pathEntries: ReadonlyArray<{ readonly path: string; readonly kind: "file" | "directory" }>;
+  readonly browserTabs: Readonly<Record<string, Goat2BrowserTab>> | null | undefined;
+  readonly cards: Readonly<Record<string, ThreadCard>> | null | undefined;
+  readonly providers: ReadonlyArray<ServerProviderEntry> | null | undefined;
+  readonly catalogSkills: ReadonlyArray<ComposerSkillEntry> | null | undefined;
+  readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
+  readonly disabledGlobalSkills: ReadonlyArray<string>;
+  readonly disabledBuiltInSkills: ReadonlyArray<string>;
+  readonly providerDriver?: string | null | undefined;
+  readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
+  readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
+  readonly computerUseTargets: ComputerUseTargets | null | undefined;
+  readonly getUsage?: ((id: string) => MentionUsageMetadata | null | undefined) | undefined;
+  readonly now?: number | undefined;
+}
+
+function catalogSourceToProviderKind(source: SkillSourceKind): ComposerSkillTriggerItem["sourceKind"] {
+  switch (source) {
+    case "workspace":
+      return "repo";
+    case "goat":
+      return "goat";
+    case "builtIn":
+      return "builtin";
+    case "antigravity":
+    case "codex":
+    case "claude":
+    case "agents":
+      return "personal";
+  }
+}
+
+function isCuAppPayload(value: unknown): value is CuApp {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    "bundleId" in value &&
+    typeof (value as { bundleId?: unknown }).bundleId === "string"
+  );
+}
+
+function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent"): UnifiedAppItem {
+  const displayName = app.localizedName?.trim() || app.name;
+  const secondaryParts: string[] = [];
+  if (app.localizedName?.trim() && app.localizedName.trim() !== app.name) {
+    secondaryParts.push(app.name);
+  }
+  secondaryParts.push(app.running ? "Running" : "Installed");
+  return {
+    id: `app:${app.bundleId}`,
+    kind: "app",
+    category,
+    bundleId: app.bundleId,
+    name: displayName,
+    ...(app.localizedName ? { localizedName: app.localizedName } : {}),
+    running: app.running,
+    ...(app.frontmostBeforeGoat ? { frontmostBeforeGoat: true } : {}),
+    ...(app.alwaysAllowed ? { alwaysAllowed: true } : {}),
+    label: displayName,
+    description: secondaryParts.join(" · "),
+  };
+}
+
+function windowItemFromPayload(
+  payload: WindowCandidatePayload,
+  nested: boolean,
+): UnifiedWindowItem {
+  const appName = payload.app.localizedName?.trim() || payload.app.name;
+  return {
+    id: `window:${payload.app.bundleId}:${payload.window.windowId}`,
+    kind: "window",
+    category: nested ? "Apps" : "Windows",
+    bundleId: payload.app.bundleId,
+    appName,
+    windowId: payload.window.windowId,
+    windowTitle: payload.window.title,
+    nested,
+    running: payload.app.running,
+    label: payload.window.title,
+    description: appName,
+  };
+}
+
+/**
+ * Builds the unified `@` suggestion list using GOAT 2's ranking formula & section grouping.
+ */
+export function buildUnifiedAtMentionItems(
+  input: BuildUnifiedAtMentionItemsInput,
+): ReadonlyArray<UnifiedMentionItem> {
+  const parsed = parseMentionQuery(input.rawQuery);
+  const candidates: RankingCandidate<CandidatePayload>[] = [];
+
+  // 1. Skills (from full catalog when available, else fallback global/provider/built-in skills)
+  if (input.catalogSkills && input.catalogSkills.length > 0) {
+    const disabledGlobal = new Set(input.disabledGlobalSkills);
+    const disabledBuiltIn = new Set(input.disabledBuiltInSkills);
+    const deduped = dedupeComposerSkills(input.catalogSkills).filter((skill) => {
+      if (skill.source === "goat" && disabledGlobal.has(skill.name)) return false;
+      if (skill.source === "builtIn" && disabledBuiltIn.has(skill.name)) return false;
+      return true;
+    });
+    for (const skill of deduped) {
+      const id = skillItemIdForCatalogEntry(skill);
+      const displayName = skill.displayName?.trim() || skill.name;
+      const baseCand = skillEntryToCandidate(skill, id);
+      const skillItem: UnifiedAtSkillItem = {
+        id,
+        kind: "skill",
+        category: "Skills",
+        name: skill.name,
+        displayName,
+        sourceKind: catalogSourceToProviderKind(skill.source),
+        catalogSource: skill.source,
+        ...(skill.shadowed && skill.shadowed.length > 0 ? { shadowed: skill.shadowed } : {}),
+        label: displayName,
+        description: skill.description?.trim() ?? "",
+      };
+      candidates.push({
+        ...baseCand,
+        data: { itemType: "skill", item: skillItem },
+      });
+    }
+  } else {
+    const fallbackSkills = buildSkillTriggerItems({
+      globalSkills: input.globalSkills,
+      disabledGlobalSkills: input.disabledGlobalSkills,
+      disabledBuiltInSkills: input.disabledBuiltInSkills,
+      providerDriver: input.providerDriver,
+      providerSkills: input.providerSkills,
+      deliveredBuiltInSkills: input.deliveredBuiltInSkills,
+      query: "",
+    });
+    for (const skill of fallbackSkills) {
+      const aliases = skill.name !== skill.displayName ? [skill.name] : [];
+      if (skill.name.startsWith("goat:")) {
+        aliases.push(skill.name.slice("goat:".length));
+      }
+      candidates.push({
+        id: skill.id,
+        kind: "skill",
+        primary: skill.displayName,
+        aliases,
+        secondary: skill.description
+          ? [{ text: skill.description, weight: SECONDARY_WEIGHT_DESCRIPTION }]
+          : undefined,
+        label: skill.displayName,
+        data: { itemType: "skill", item: { ...skill, category: "Skills" } },
+      });
+    }
+  }
+
+  // 2. Workspace files & folders
+  for (const entry of input.pathEntries) {
+    const label = basenameForChipPath(entry.path);
+    const pathItem: UnifiedPathItem = {
+      id: `path:${entry.path}`,
+      kind: "path",
+      category: "Files & folders",
+      path: entry.path,
+      pathKind: entry.kind,
+      label,
+      description: entry.path,
+    };
+    candidates.push({
+      id: pathItem.id,
+      kind: "file",
+      primary: label,
+      secondary: [{ text: entry.path, weight: SECONDARY_WEIGHT_PATH_OR_URL }],
+      label,
+      data: { itemType: "path", item: pathItem },
+    });
+  }
+
+  // 3. Open browser tabs (attached to current thread -> +4 state bonus)
+  if (input.browserTabs) {
+    for (const tab of Object.values(input.browserTabs)) {
+      const url = tab.url?.trim();
+      if (!url) continue;
+      const title = tab.title?.trim() || url;
+      const tabItem: UnifiedTabItem = {
+        id: `tab:${tab.tabId}`,
+        kind: "tab",
+        category: "Open tabs",
+        tabId: tab.tabId,
+        title,
+        url,
+        label: title,
+        description: url,
+      };
+      candidates.push({
+        id: tabItem.id,
+        kind: "tab",
+        primary: title,
+        secondary: [{ text: url, weight: SECONDARY_WEIGHT_PATH_OR_URL }],
+        label: title,
+        state: { tabAttachedToThread: true },
+        data: { itemType: "tab", item: tabItem },
+      });
+    }
+  }
+
+  // 4. Threads (excluding active thread, bots, archived, side chats)
+  if (input.cards) {
+    const activeProjectId =
+      input.threadId && input.cards[input.threadId]
+        ? input.cards[input.threadId]?.projectId ?? null
+        : null;
+    for (const card of Object.values(input.cards)) {
+      if (card.id === input.threadId) continue;
+      if (card.kind === "bot") continue;
+      if (card.archivedAt) continue;
+      if (card.sideChatOf) continue;
+      const title = card.title?.trim() || card.id;
+      const cwdBase = card.engine?.cwd ? basenameForChipPath(card.engine.cwd) : "";
+      const threadItem: UnifiedThreadItem = {
+        id: `thread:${card.id}`,
+        kind: "thread",
+        category: "Threads",
+        threadId: card.id,
+        title,
+        label: title,
+        description: cwdBase || "Thread",
+      };
+      const updatedMs = card.updatedAt ? Date.parse(card.updatedAt) : NaN;
+      const inCurrentProject = Boolean(
+        (activeProjectId && card.projectId === activeProjectId) ||
+          (input.cwd && card.engine?.cwd === input.cwd),
+      );
+      candidates.push({
+        id: threadItem.id,
+        kind: "thread",
+        primary: title,
+        aliases: cwdBase ? [cwdBase] : undefined,
+        secondary: [{ text: card.id, weight: SECONDARY_WEIGHT_PATH_OR_URL }],
+        label: title,
+        state: { threadInCurrentProject: inCurrentProject },
+        usage: Number.isFinite(updatedMs) ? { lastUsedAt: updatedMs } : undefined,
+        data: { itemType: "thread", item: threadItem },
+      });
+    }
+  }
+
+  // 5. Models (enabled, non-disabled probe, non-legacy, >= 2 query chars)
+  const effectiveQuery = parsed.query.trim();
+  if (input.providers && parsed.prefix === null && effectiveQuery.length >= 2) {
+    for (const entry of input.providers) {
+      if (!entry.enabled || entry.probe.status === "disabled") continue;
+      const providerLabel = entry.displayName?.trim() || entry.instanceId;
+      for (const model of entry.probe.models as ReadonlyArray<ServerProviderModel>) {
+        if (model.isLegacy) continue;
+        const shortName = resolveModelShortName(model, entry.driver) ?? model.name;
+        const modelItem: UnifiedModelItem = {
+          id: `model:${entry.instanceId}/${model.slug}`,
+          kind: "model",
+          category: "Models",
+          instanceId: entry.instanceId,
+          model: model.slug,
+          driver: entry.driver,
+          label: shortName,
+          description: `${providerLabel} · ${model.slug}`,
+        };
+        const aliases = [model.name, model.slug].filter((v) => v !== shortName);
+        candidates.push({
+          id: modelItem.id,
+          kind: "model",
+          primary: shortName,
+          aliases,
+          secondary: [
+            { text: providerLabel, weight: SECONDARY_WEIGHT_DESCRIPTION },
+            ...(model.subProvider
+              ? [{ text: model.subProvider, weight: SECONDARY_WEIGHT_DESCRIPTION }]
+              : []),
+          ],
+          label: shortName,
+          data: { itemType: "model", item: modelItem },
+        });
+      }
+    }
+  }
+
+  const sectionResult = buildMentionSections<CandidatePayload>({
+    rawQuery: input.rawQuery,
+    candidates,
+    apps: input.computerUseTargets?.apps ?? [],
+    computerUseStatus: input.computerUseTargets?.status,
+    computerUseReason: input.computerUseTargets?.reason,
+    computerUseSettingsAction: input.computerUseTargets?.settingsAction,
+    now: input.now,
+    getUsage: input.getUsage,
+  });
+
+  const out: UnifiedMentionItem[] = [];
+  for (const section of sectionResult.sections) {
+    const isRecent = section.kind === "recent";
+    for (const entry of section.items) {
+      if (entry.entryType === "category") {
+        out.push({
+          id: entry.category.id,
+          kind: "category",
+          category: "Categories",
+          prefix: entry.category.prefix,
+          label: entry.category.label,
+          description: entry.category.description,
+        });
+        continue;
+      }
+      if (entry.entryType === "cua-notice") {
+        out.push({
+          id: entry.notice.id,
+          kind: "cua-notice",
+          category: "Apps",
+          reason: entry.notice.reason,
+          ...(entry.notice.settingsAction
+            ? { settingsAction: entry.notice.settingsAction }
+            : {}),
+          label: "Computer use unavailable",
+          description: entry.notice.reason,
+        });
+        continue;
+      }
+      if (entry.entryType === "window") {
+        const payload = entry.ranked.candidate.data;
+        if (payload) {
+          out.push(windowItemFromPayload(payload, section.kind !== "window"));
+        }
+        continue;
+      }
+      const payload = entry.ranked.candidate.data;
+      if (!payload) continue;
+      if (isCuAppPayload(payload)) {
+        out.push(appItemFromCuApp(payload, isRecent ? "Recent" : "Apps"));
+        continue;
+      }
+      switch (payload.itemType) {
+        case "path":
+          out.push({
+            ...payload.item,
+            category: isRecent ? "Recent" : MENTION_SECTION_LABEL.file as "Files & folders",
+          });
+          break;
+        case "tab":
+          out.push({
+            ...payload.item,
+            category: isRecent ? "Recent" : "Open tabs",
+          });
+          break;
+        case "thread":
+          out.push({
+            ...payload.item,
+            category: isRecent ? "Recent" : "Threads",
+          });
+          break;
+        case "model":
+          out.push({
+            ...payload.item,
+            category: isRecent ? "Recent" : "Models",
+          });
+          break;
+        case "skill":
+          out.push({
+            ...payload.item,
+            category: isRecent ? "Recent" : "Skills",
+          });
+          break;
+      }
+    }
+  }
+
+  return out;
+}

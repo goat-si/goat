@@ -15,6 +15,8 @@ import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
 import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
 import { demoFolderExists, demoListing, demoSearchEntries } from "./fakeWorkspace.ts";
+import { composerSkillToWire, DEFAULT_FAKE_COMPOSER_SKILLS, DEFAULT_FAKE_DESKTOP_APPS } from "./composerCatalogRpc.ts";
+import type { ComposerSkillEntry } from "../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
   BotProfile, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem,
@@ -356,6 +358,19 @@ export class FakeHost implements Transport {
   disableComputerUseAppsScene() {
     this.computerUseAppsByThread = null;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** G37 multi-root skills (workspace, user-global roots, built-ins) that `rescan_global_skills` lists next to
+   * `<dataDir>/skills`; null serves a host before multi-root listing (goat skills only). */
+  private composerSkillRoots: GlobalSkillEntry[] | null = null;
+  setComposerSkills(skills: ReadonlyArray<ComposerSkillEntry> | null) {
+    this.composerSkillRoots = skills === null ? null : skills.map(composerSkillToWire);
+  }
+  enableComposerCatalogScene(
+    skills: ReadonlyArray<ComposerSkillEntry> = DEFAULT_FAKE_COMPOSER_SKILLS,
+    listing: DesktopAppsListing = DEFAULT_FAKE_DESKTOP_APPS,
+  ) {
+    this.setComposerSkills(skills);
+    this.enableDesktopAppsScene(listing);
   }
   raiseIdentityAlerts() {
     this.fleetAlerts = true;
@@ -1522,7 +1537,27 @@ export class FakeHost implements Transport {
       }
       case "rescan_global_skills": {
         const disabled = new Set(this.settings.disabledGlobalSkills);
-        const skills = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
+        const goat = this.globalSkills.map((s) => ({ ...s, enabled: !disabled.has(s.name) }));
+        if (this.composerSkillRoots === null) {
+          return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills: goat } });
+        }
+        // Send-path precedence as goat2-host lists it: workspace (with threadId/cwd) > goat > user-global roots >
+        // built-ins (with includeBuiltIn), deduped by slug.
+        const roots = this.composerSkillRoots;
+        const scoped = frame.threadId !== undefined || frame.cwd !== undefined;
+        const ordered = [
+          ...(scoped ? roots.filter((s) => s.source === "workspace") : []),
+          ...goat,
+          ...roots.filter((s) => s.source !== "workspace" && s.source !== "builtin"),
+          ...(frame.includeBuiltIn === true ? roots.filter((s) => s.source === "builtin") : []),
+        ];
+        const seen = new Set<string>();
+        const skills = ordered.filter((s) => {
+          const slug = s.slug ?? s.name;
+          if (seen.has(slug)) return false;
+          seen.add(slug);
+          return true;
+        });
         return this.ok({ globalSkills: { globalSkillsDir: this.globalSkillsDir, skills } });
       }
       case "remove_global_skill": {

@@ -41,11 +41,92 @@ export interface EditorTriggerMatch extends ComposerTrigger {
  * Preserves `isPathWord` (suppresses `/` inside paths like `foo/bar` or `/usr/bin`)
  * and `isCurrencyAmountQuery` (ignores `$5`, `$10k`, `$9.99`).
  */
+const SKILL_TOKEN_START_PATTERN = /^[\p{L}_]/u;
+const MENTION_MULTI_TOKEN_MAX_CHARS = 32;
+const MENTION_MULTI_TOKEN_MAX_SPACES = 2;
+
+function isTriggerBoundaryBefore(text: string, index: number): boolean {
+  if (index <= 0) return true;
+  const ch = text[index - 1] ?? "";
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "(";
+}
+
+/**
+ * GOAT 2 unified composer trigger detection:
+ * - `@` and `$` trigger ONLY at start of input, after whitespace, or after `(` (prevents `a@b.com`, `foo$bar`)
+ * - `$` requires empty query (just typed `$`) or letter/valid skill token start (rejects `$5`, `$10k`, `$9.99`, `($5)`)
+ * - `@` supports bounded multi-token queries (e.g. `@pr 123`) while rejecting newlines and double spaces
+ * - Preserves lifted `/` path guard and `#` pull-request trigger detection
+ */
 export function detectComposerTriggerAtCursor(
   text: string,
-  cursor: number,
+  cursorInput: number,
 ): ComposerTrigger | null {
-  return detectComposerTrigger(text, cursor);
+  const cursor = Number.isFinite(cursorInput)
+    ? Math.max(0, Math.min(text.length, Math.floor(cursorInput)))
+    : text.length;
+  if (cursor <= 0) return null;
+
+  // 1. Check for `@` trigger, allowing up to 2 spaces for multi-token queries (e.g. `@pr 123`).
+  let scan = cursor - 1;
+  let spacesSeen = 0;
+  let prevWasSpace = false;
+  while (scan >= 0 && cursor - scan <= MENTION_MULTI_TOKEN_MAX_CHARS + 1) {
+    const ch = text[scan] ?? "";
+    if (ch === "\n" || ch === "\r" || ch === "\t") break;
+    if (ch === " ") {
+      if (prevWasSpace) break; // double space terminates mention query
+      spacesSeen += 1;
+      if (spacesSeen > MENTION_MULTI_TOKEN_MAX_SPACES) break;
+      prevWasSpace = true;
+      scan -= 1;
+      continue;
+    }
+    prevWasSpace = false;
+    if (ch === "@" && isTriggerBoundaryBefore(text, scan)) {
+      const query = text.slice(scan + 1, cursor);
+      if (!query.includes("  ")) {
+        return {
+          kind: "path",
+          query,
+          rangeStart: scan,
+          rangeEnd: cursor,
+        };
+      }
+      break;
+    }
+    scan -= 1;
+  }
+
+  // 2. Check current whitespace/paren-delimited token for `$` (including `($cxc`).
+  let tokStart = cursor - 1;
+  while (tokStart >= 0) {
+    const ch = text[tokStart] ?? "";
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "(") break;
+    tokStart -= 1;
+  }
+  const tokenStart = tokStart + 1;
+  const token = text.slice(tokenStart, cursor);
+  const currencyPrefix = /^\p{Sc}/u.exec(token);
+  if (currencyPrefix && isTriggerBoundaryBefore(text, tokenStart)) {
+    const query = token.slice(currencyPrefix[0].length);
+    if (isCurrencyAmountQuery(query)) return null;
+    if (query.length > 0 && !SKILL_TOKEN_START_PATTERN.test(query)) return null;
+    return {
+      kind: "skill",
+      query,
+      rangeStart: tokenStart,
+      rangeEnd: cursor,
+    };
+  }
+
+  // 3. Delegate `/` and `#` to lifted `detectComposerTrigger`.
+  const fallback = detectComposerTrigger(text, cursor);
+  if (!fallback) return null;
+  if (fallback.kind === "path" || fallback.kind === "skill") {
+    return null;
+  }
+  return fallback;
 }
 
 /**
@@ -138,7 +219,7 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
   const localCursor = caretOffset - runStartOffset;
   if (localCursor <= 0 || localCursor > runText.length) return null;
 
-  const detected = detectComposerTrigger(runText, localCursor);
+  const detected = detectComposerTriggerAtCursor(runText, localCursor);
   if (!detected) return null;
 
   const pmFrom = parentStart + runStartOffset + detected.rangeStart;
@@ -309,11 +390,36 @@ export function routeTriggerMenuKeyDown(input: {
   readonly event: TriggerKeyEventLike;
   readonly itemCount: number;
   readonly highlightedIndex: number;
+  /** Optional indices where each visual section starts, enabling Option+Up / Option+Down section jumps. */
+  readonly sectionStarts?: ReadonlyArray<number> | undefined;
 }): TriggerKeyAction | null {
-  const { open, event, itemCount, highlightedIndex } = input;
+  const { open, event, itemCount, highlightedIndex, sectionStarts } = input;
   if (!open) return null;
   if (event.isComposing || event.keyCode === 229) return null;
-  if (event.metaKey || event.ctrlKey || event.altKey) return null;
+  if (event.metaKey || event.ctrlKey) return null;
+
+  // Option+ArrowDown / Option+ArrowUp jumps between sections when multiple sections exist.
+  if (event.altKey) {
+    if (event.shiftKey || itemCount === 0) return null;
+    const starts =
+      sectionStarts && sectionStarts.length > 0 ? sectionStarts : [0];
+    if (event.key === "ArrowDown") {
+      const next = starts.find((idx) => idx > highlightedIndex);
+      return { type: "highlight", nextIndex: next ?? starts[0] ?? 0 };
+    }
+    if (event.key === "ArrowUp") {
+      let prev: number | undefined;
+      for (let i = starts.length - 1; i >= 0; i -= 1) {
+        const s = starts[i];
+        if (s !== undefined && s < highlightedIndex) {
+          prev = s;
+          break;
+        }
+      }
+      return { type: "highlight", nextIndex: prev ?? starts.at(-1) ?? 0 };
+    }
+    return null;
+  }
 
   if (event.key === "Escape" && !event.shiftKey) {
     return { type: "dismiss" };

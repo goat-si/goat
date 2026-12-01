@@ -313,6 +313,30 @@ function tryChipFromMarkdownLink(
       };
     }
   }
+  // Computer Use app / window chip: [@Name](app:<bundleId>) or [@Name · WindowTitle](app:<bundleId>:<windowId>)
+  if (href.startsWith("app:") && rawLabel.startsWith("@")) {
+    const rest = href.slice("app:".length);
+    if (rest.length > 0) {
+      const colonIdx = rest.indexOf(":");
+      const bundleId = safeDecodeURIComponent(colonIdx >= 0 ? rest.slice(0, colonIdx) : rest);
+      const windowId = colonIdx >= 0 ? safeDecodeURIComponent(rest.slice(colonIdx + 1)) : "";
+      const decodedLabel = unescapeReadableLinkLabel(rawLabel.slice(1));
+      const sepIdx = windowId ? decodedLabel.indexOf(" · ") : -1;
+      const name = sepIdx >= 0 ? decodedLabel.slice(0, sepIdx) : decodedLabel;
+      const windowTitle = sepIdx >= 0 ? decodedLabel.slice(sepIdx + 3) : "";
+      return {
+        type: "composer-app",
+        attrs: {
+          bundleId,
+          name: name || bundleId,
+          windowId,
+          windowTitle,
+          label: decodedLabel || bundleId,
+          source: fullMatch,
+        },
+      };
+    }
+  }
   // Ordinary HTTP(S) Markdown links stay editable text on re-hydration rather than hijacking into composer-tab chips.
   if (/^https?:\/\//i.test(href)) {
     return null;

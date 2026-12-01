@@ -6,16 +6,22 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSPr
 import { createPortal } from "react-dom";
 import {
   BlocksIcon,
+  BotIcon,
+  BrowserIcon,
+  CodeIcon,
   CpuIcon,
   FileIcon,
   FolderIcon,
   GitForkIcon,
   GitPullRequestArrowIcon,
   GlobeIcon,
+  LayersIcon,
   LoaderCircleIcon,
   MessagesSquareIcon,
+  MonitorIcon,
   PackageIcon,
   SettingsIcon,
+  ShieldAlertIcon,
   SparklesIcon,
   StarIcon,
   TerminalIcon,
@@ -24,6 +30,10 @@ import {
 } from "../../../components/solar";
 import { Badge } from "../../../components/ui/badge";
 import { cn } from "../../../lib/utils";
+import {
+  SKILL_SOURCE_LABELS,
+  type SkillSourceKind,
+} from "../../../../composer/composerCatalogTypes.ts";
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
 import type { ComposerTriggerKind } from "./composerTriggerEngine.ts";
 import type {
@@ -67,10 +77,20 @@ const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string> = {
   other: "Provider",
 };
 
+const CATALOG_SKILL_ICON_BY_SOURCE: Record<SkillSourceKind, IconComponent> = {
+  workspace: FolderIcon,
+  goat: StarIcon,
+  antigravity: SparklesIcon,
+  codex: CodeIcon,
+  claude: BotIcon,
+  agents: LayersIcon,
+  builtIn: SparklesIcon,
+};
+
 function menuAriaLabel(kind: ComposerTriggerKind | null): string {
   switch (kind) {
     case "path":
-      return "Mention files, tabs, threads, or models";
+      return "Mention skills, apps, files, tabs, threads, or models";
     case "skill":
       return "Insert skill";
     case "slash-command":
@@ -91,6 +111,37 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
       ) : (
         <FileIcon className={iconClass} aria-hidden="true" />
       );
+    case "app":
+      return (
+        <span className="relative inline-flex shrink-0 items-center justify-center">
+          <MonitorIcon className={iconClass} aria-hidden="true" />
+          {item.running ? (
+            <span
+              data-app-running="true"
+              className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-emerald-500 ring-1 ring-popover"
+              aria-hidden="true"
+            />
+          ) : null}
+        </span>
+      );
+    case "window":
+      return <BrowserIcon className={iconClass} aria-hidden="true" />;
+    case "category":
+      switch (item.prefix) {
+        case "@skill:":
+          return <SparklesIcon className={iconClass} aria-hidden="true" />;
+        case "@app:":
+          return <MonitorIcon className={iconClass} aria-hidden="true" />;
+        case "@file:":
+          return <FolderIcon className={iconClass} aria-hidden="true" />;
+        case "@thread:":
+          return <MessagesSquareIcon className={iconClass} aria-hidden="true" />;
+        case "@tab:":
+          return <GlobeIcon className={iconClass} aria-hidden="true" />;
+      }
+      return <LayersIcon className={iconClass} aria-hidden="true" />;
+    case "cua-notice":
+      return <ShieldAlertIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />;
     case "tab":
       return <GlobeIcon className={iconClass} aria-hidden="true" />;
     case "thread":
@@ -98,7 +149,9 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
     case "model":
       return <CpuIcon className={iconClass} aria-hidden="true" />;
     case "skill": {
-      const SkillIcon = SKILL_SOURCE_ICON_BY_KIND[item.sourceKind];
+      const SkillIcon = item.catalogSource
+        ? CATALOG_SKILL_ICON_BY_SOURCE[item.catalogSource]
+        : SKILL_SOURCE_ICON_BY_KIND[item.sourceKind];
       return <SkillIcon className={iconClass} aria-hidden="true" />;
     }
     case "slash-command":
@@ -118,8 +171,23 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
 
 function SkillSourceBadge(props: {
   readonly kind: ProviderSkillSourceKind;
+  readonly catalogSource?: SkillSourceKind | undefined;
   readonly showSkillSuffix: boolean;
 }) {
+  if (props.catalogSource) {
+    const Icon = CATALOG_SKILL_ICON_BY_SOURCE[props.catalogSource];
+    return (
+      <Badge
+        className="ms-auto shrink-0"
+        size="sm"
+        variant="secondary"
+        data-skill-source-badge={props.catalogSource}
+      >
+        <Icon aria-hidden="true" className="text-current" />
+        {SKILL_SOURCE_LABELS[props.catalogSource]}
+      </Badge>
+    );
+  }
   const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
   return (
     <Badge
@@ -323,9 +391,18 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                 {group.entries.map(({ item, flatIndex }) => {
                   const isHighlighted = flatIndex === highlightedIndex;
                   const isSlashSkill = triggerKind === "slash-command" && item.kind === "skill";
-                  const showDescription = Boolean(
-                    item.description && item.description !== item.label,
-                  );
+                  const isNestedWindow = item.kind === "window" && item.nested;
+                  const shadowedHint =
+                    item.kind === "skill" && item.shadowed && item.shadowed.length > 0
+                      ? `also in ${item.shadowed.map((s) => SKILL_SOURCE_LABELS[s]).join(", ")}`
+                      : "";
+                  const secondaryText =
+                    item.kind === "skill" && shadowedHint
+                      ? item.description
+                        ? `${item.description} · ${shadowedHint}`
+                        : shadowedHint
+                      : item.description;
+                  const showDescription = Boolean(secondaryText && secondaryText !== item.label);
                   return (
                     <button
                       key={item.id}
@@ -336,8 +413,11 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                       data-composer-item-kind={item.kind}
                       data-trigger-option-index={flatIndex}
                       data-highlighted={isHighlighted ? "true" : undefined}
+                      data-window-nested={isNestedWindow ? "true" : undefined}
+                      data-composer-cua-notice={item.kind === "cua-notice" ? "true" : undefined}
                       className={cn(
                         "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors outline-none",
+                        isNestedWindow && "ps-6",
                         isHighlighted
                           ? "bg-accent text-accent-foreground"
                           : "text-foreground hover:bg-accent/60",
@@ -382,14 +462,41 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                             item.kind === "skill" ? "flex-1" : "max-w-[55%]",
                           )}
                         >
-                          {item.description}
+                          {secondaryText}
                         </span>
                       ) : null}
                       {item.kind === "skill" ? (
                         <SkillSourceBadge
                           kind={item.sourceKind}
+                          catalogSource={item.catalogSource}
                           showSkillSuffix={triggerKind === "skill"}
                         />
+                      ) : null}
+                      {item.kind === "app" && item.alwaysAllowed ? (
+                        <Badge
+                          className="ms-auto shrink-0"
+                          size="sm"
+                          variant="secondary"
+                          data-app-always-allowed="true"
+                        >
+                          Always allowed
+                        </Badge>
+                      ) : null}
+                      {item.kind === "category" ? (
+                        <span className="ms-auto shrink-0 font-mono text-[11px] text-muted-foreground">
+                          {item.prefix}
+                        </span>
+                      ) : null}
+                      {item.kind === "cua-notice" ? (
+                        <Badge
+                          className="ms-auto shrink-0"
+                          size="sm"
+                          variant="secondary"
+                          data-cua-settings-link="true"
+                        >
+                          <SettingsIcon aria-hidden="true" className="text-current" />
+                          Settings
+                        </Badge>
                       ) : null}
                     </button>
                   );

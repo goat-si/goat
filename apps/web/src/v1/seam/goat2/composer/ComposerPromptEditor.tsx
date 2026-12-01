@@ -35,6 +35,9 @@ import {
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 
+export const ENTER_PICK_SUBMIT_GUARD_MS = 500;
+export const IME_COMPOSITION_GRACE_MS = 150;
+
 export interface ComposerTriggerEditorEvent {
   readonly type: "edit" | "caret" | "reset";
   readonly trigger: EditorTriggerMatch | null;
@@ -52,7 +55,7 @@ export interface ComposerEditorHandle {
   readonly replaceTriggerWithText: (
     trigger: EditorTriggerMatch,
     text: string,
-    options?: { readonly appendSpace?: boolean },
+    options?: { readonly appendSpace?: boolean; readonly keepTriggerOpen?: boolean },
   ) => void;
   readonly clearTrigger: (trigger: EditorTriggerMatch) => void;
 }
@@ -191,6 +194,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const pasteAsTextArmRef = useRef(createPasteAsTextArm());
     const lastSerializedRef = useRef(value);
     const syncingExternalRef = useRef(false);
+    const lastMenuEnterPickAtRef = useRef(0);
+    const lastCompositionEndAtRef = useRef(0);
 
     const extensions = useMemo(
       () => buildExtensions(richText, enableInlineChips, extraExtensions),
@@ -267,15 +272,33 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             "data-goat2-composer-editor": "true",
             "data-composer-rich-text": richText ? "true" : "false",
           },
+          handleDOMEvents: {
+            compositionend() {
+              lastCompositionEndAtRef.current = Date.now();
+              return false;
+            },
+          },
           handleKeyDown(view, event) {
             const cb = callbacksRef.current;
+            const now = Date.now();
             // Never intercept keys during IME composition (CJK / dead keys).
             if (event.isComposing || event.keyCode === 229 || view.composing) {
               return false;
             }
 
+            // 150 ms IME grace after compositionend: swallow stray confirming Enter/Tab completely so it
+            // never splits paragraphs, moves focus, misfires a trigger pick, or submits the draft.
+            const inImeGrace = now - lastCompositionEndAtRef.current < IME_COMPOSITION_GRACE_MS;
+            if (inImeGrace && (event.key === "Enter" || event.key === "Tab")) {
+              event.preventDefault();
+              return true;
+            }
+
             // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
             if (!cb.disabled && cb.onEditorKeyDown?.(event)) {
+              if (event.key === "Enter") {
+                lastMenuEnterPickAtRef.current = now;
+              }
               return true;
             }
 
@@ -317,6 +340,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             // Enter submission (honors sendShortcut setting & one-shot opposite follow-up chord; Shift+Enter inserts newline).
             if (event.key === "Enter") {
               if (cb.disabled) {
+                event.preventDefault();
+                return true;
+              }
+              // 500 ms Enter-pick submit guard: blocks accidental send right after accepting a menu item with Enter
+              // while still allowing explicit Shift+Enter newlines.
+              if (
+                !event.shiftKey &&
+                now - lastMenuEnterPickAtRef.current < ENTER_PICK_SUBMIT_GUARD_MS
+              ) {
                 event.preventDefault();
                 return true;
               }
@@ -619,7 +651,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         replaceTriggerWithText: (
           trigger: EditorTriggerMatch,
           text: string,
-          options?: { readonly appendSpace?: boolean },
+          options?: { readonly appendSpace?: boolean; readonly keepTriggerOpen?: boolean },
         ) => {
           if (!editor) return;
           const { state } = editor;
@@ -635,7 +667,14 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           const nextCursor = Math.min(tr.doc.content.size, from + insertion.length);
           tr.setSelection(TextSelection.create(tr.doc, nextCursor));
           editor.view.dispatch(tr);
-          callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
+          if (options?.keepTriggerOpen) {
+            callbacksRef.current.onTriggerEvent?.({
+              type: "edit",
+              trigger: detectTriggerInEditorState(editor.state),
+            });
+          } else {
+            callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
+          }
           editor.view.focus();
         },
         clearTrigger: (trigger: EditorTriggerMatch) => {

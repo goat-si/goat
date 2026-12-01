@@ -1,0 +1,629 @@
+// @vitest-environment jsdom
+import { act, createElement, useRef, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "../../../../host/client.ts";
+import { FakeHost } from "../../../../host/fakeHost.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import { DEFAULT_FAKE_COMPOSER_SKILLS, DEFAULT_FAKE_COMPUTER_USE_TARGETS } from "../../../../host/composerCatalogRpc.ts";
+import type { ComposerSkillEntry } from "../../../../composer/composerCatalogTypes.ts";
+import {
+  ComposerPromptEditor,
+  ENTER_PICK_SUBMIT_GUARD_MS,
+  IME_COMPOSITION_GRACE_MS,
+  type ComposerEditorHandle,
+} from "./ComposerPromptEditor.tsx";
+import { ComposerTriggerMenu } from "./ComposerTriggerMenu.tsx";
+import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
+import { useComposerTriggers } from "./useComposerTriggers.ts";
+import {
+  __resetComposerTriggerCachesForTests,
+  type WorkspacePathSearchPort,
+} from "./useComposerTriggerSources.ts";
+import { createAppChipAttrs } from "./composerChipNodes.tsx";
+import { parseMarkdownToTiptapContent, serializeComposerDoc } from "./composerMarkdown.ts";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { COMPOSER_CHIP_EXTENSIONS } from "./composerChipNodes.tsx";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let hostEl: HTMLDivElement;
+let root: Root;
+
+function clearPortalRoot(): void {
+  document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  __resetComposerTriggerCachesForTests();
+  clearPortalRoot();
+  if (typeof window.matchMedia !== "function") {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+  }
+  hostEl = document.createElement("div");
+  document.body.appendChild(hostEl);
+  root = createRoot(hostEl);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  hostEl.remove();
+  clearPortalRoot();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function typeText(handle: ComposerEditorHandle | null, text: string): void {
+  if (!handle) throw new Error("Editor handle missing");
+  act(() => {
+    handle.insertText(text);
+  });
+}
+
+function setText(handle: ComposerEditorHandle | null, text: string): void {
+  if (!handle) throw new Error("Editor handle missing");
+  act(() => {
+    handle.setValue(text, { focus: false });
+  });
+}
+
+function createFakeHostClient(): { client: HostClient; fakeHost: FakeHost } {
+  const fakeHost = new FakeHost(
+    { threads: {}, bots: [], projects: [] },
+    { now: () => "2026-12-01T12:00:00Z" },
+  );
+  const client = new HostClient(fakeHost, {
+    outbox: memoryStorage(),
+    cache: null,
+    demo: "test",
+  });
+  return { client, fakeHost };
+}
+
+function createPathPort(): WorkspacePathSearchPort {
+  const entries = [
+    { path: "src/gd.rs", kind: "file" as const },
+    { path: "src/App.tsx", kind: "file" as const },
+    { path: "src/cxcHelper.ts", kind: "file" as const },
+  ];
+  return {
+    async search({ query }) {
+      const q = query.trim().toLowerCase();
+      return {
+        entries: q ? entries.filter((e) => e.path.toLowerCase().includes(q)) : entries,
+        truncated: false,
+      };
+    },
+  };
+}
+
+describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q)", () => {
+  it("$cxc -> cxc-loop · Antigravity (ungated by driver), shadowed hint, @cx -> Skills chip, @vsc -> VS Code app chip, @pr 123 -> nested Chrome window, @ㅁㅁ -> 메모", async () => {
+    let editorHandle: ComposerEditorHandle | null = null;
+    let latestValue = "";
+    const submitted: string[] = [];
+    const pathPort = createPathPort();
+
+    function Harness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-1",
+        sideChatAvailable: true,
+        canFork: true,
+        // Prove catalog skills are NOT gated by BUILTIN_SKILL_PROVIDER_DRIVERS
+        providerDriver: "muse",
+        editorRef: ref,
+        pathSearchPort: pathPort,
+        composerSkillsOverride: DEFAULT_FAKE_COMPOSER_SKILLS as ReadonlyArray<ComposerSkillEntry>,
+        computerUseTargetsOverride: DEFAULT_FAKE_COMPUTER_USE_TARGETS,
+      });
+
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        picker: createElement("div"),
+        send: createElement("button", { type: "button" }, "Send"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open,
+          triggerKind: triggers.trigger?.kind ?? null,
+          items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex,
+          isLoading: triggers.isLoading,
+          emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex,
+          onSelect: triggers.selectItem,
+          onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            ref.current = inst;
+            editorHandle = inst;
+          },
+          value,
+          placeholder: "Ask anything",
+          sendShortcut: "enter",
+          richTextEnabled: true,
+          onChange: (next) => {
+            latestValue = next;
+            setValue(next);
+          },
+          onSubmit: () => submitted.push(latestValue),
+          onTriggerEvent: triggers.onTriggerEvent,
+          onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+
+    act(() => root.render(createElement(Harness)));
+    const textbox = hostEl.querySelector<HTMLElement>('[role="textbox"]')!;
+
+    // 1. $cxc -> cxc-loop with Antigravity badge (even under non-builtin providerDriver "muse")
+    typeText(editorHandle, "$cxc");
+    const cxcMenu = document.querySelector<HTMLElement>('[data-composer-trigger-menu="true"]');
+    expect(cxcMenu).not.toBeNull();
+    const firstSkill = cxcMenu!.querySelector<HTMLElement>('[role="option"]');
+    expect(firstSkill?.dataset.composerItemId).toBe("skill:catalog:antigravity:cxc-loop");
+    expect(
+      firstSkill?.querySelector('[data-skill-source-badge="antigravity"]')?.textContent,
+    ).toContain("Antigravity");
+
+    // Accept with Enter -> inserts $cxc-loop chip
+    await act(async () => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(latestValue).toBe("$cxc-loop ");
+    expect(hostEl.querySelector('[data-composer-chip="skill"]')).not.toBeNull();
+    expect(submitted).toEqual([]);
+
+    // 2. $aside -> shows Codex badge and "also in Claude" shadowed hint
+    setText(editorHandle, "");
+    typeText(editorHandle, "$aside");
+    const asideOption = document.querySelector<HTMLElement>(
+      '[data-composer-item-id="skill:catalog:codex:aside-jun"]',
+    );
+    expect(asideOption).not.toBeNull();
+    expect(asideOption?.querySelector('[data-skill-source-badge="codex"]')?.textContent).toContain(
+      "Codex",
+    );
+    expect(asideOption?.textContent).toContain("also in Claude");
+
+    // 3. @cx -> unified @ includes Skills section and inserts the exact same $cxc-loop chip!
+    setText(editorHandle, "");
+    typeText(editorHandle, "@cx");
+    const atCxMenu = document.querySelector<HTMLElement>('[data-composer-trigger-menu="true"]');
+    expect(atCxMenu?.querySelector('[data-composer-trigger-group="Skills"]')).not.toBeNull();
+    const atCxcOpt = atCxMenu?.querySelector<HTMLElement>(
+      '[data-composer-item-id="skill:catalog:antigravity:cxc-loop"]',
+    );
+    expect(atCxcOpt).not.toBeNull();
+    await act(async () => {
+      atCxcOpt!.click();
+      await Promise.resolve();
+    });
+    expect(latestValue).toBe("$cxc-loop ");
+    expect(hostEl.querySelector('[data-composer-chip="skill"]')).not.toBeNull();
+
+    // 4. @vsc -> Visual Studio Code (running green dot + Always allowed pill) beats VSCodium
+    setText(editorHandle, "");
+    typeText(editorHandle, "@vsc");
+    const vscOptions = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    );
+    expect(vscOptions[0]?.dataset.composerItemId).toBe("app:com.microsoft.VSCode");
+    expect(vscOptions[0]?.querySelector('[data-app-running="true"]')).not.toBeNull();
+    expect(vscOptions[0]?.querySelector('[data-app-always-allowed="true"]')?.textContent).toContain(
+      "Always allowed",
+    );
+    expect(vscOptions.some((o) => o.dataset.composerItemId === "app:com.vscodium")).toBe(true);
+    await act(async () => {
+      vscOptions[0]!.click();
+      await Promise.resolve();
+    });
+    expect(latestValue).toBe("[@Visual Studio Code](app:com.microsoft.VSCode) ");
+    expect(hostEl.querySelector('[data-composer-chip="app"]')).not.toBeNull();
+
+    // 5. @pr 123 -> Chrome window "PR #123: Unified composer mentions" nests under Chrome
+    setText(editorHandle, "");
+    typeText(editorHandle, "@pr 123");
+    const prWindowOpt = document.querySelector<HTMLElement>(
+      '[data-composer-item-id="window:com.google.Chrome:w-chr-123"]',
+    );
+    expect(prWindowOpt).not.toBeNull();
+    expect(prWindowOpt?.dataset.windowNested).toBe("true");
+    await act(async () => {
+      prWindowOpt!.click();
+      await Promise.resolve();
+    });
+    expect(latestValue).toBe(
+      "[@Google Chrome · PR #123: Unified composer mentions](app:com.google.Chrome:w-chr-123) ",
+    );
+
+    // 6. @ㅁㅁ -> 메모 (Notes) via Hangul Choseong initials
+    setText(editorHandle, "");
+    typeText(editorHandle, "@ㅁㅁ");
+    const notesOpt = document.querySelector<HTMLElement>(
+      '[data-composer-item-id="app:com.apple.Notes"]',
+    );
+    expect(notesOpt).not.toBeNull();
+    expect(notesOpt?.textContent).toContain("메모");
+    await act(async () => {
+      notesOpt!.click();
+      await Promise.resolve();
+    });
+    expect(latestValue).toBe("[@메모](app:com.apple.Notes) ");
+  });
+
+  it("enforces trigger boundaries (a@b.com, $5 rejected; (@vsc, ($cxc accepted), 500ms Enter-pick guard, 150ms IME grace, and Option+Arrow section jump", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-12-01T12:00:00Z"));
+    let editorHandle: ComposerEditorHandle | null = null;
+    let latestValue = "";
+    const submitted: string[] = [];
+    const pathPort = createPathPort();
+
+    function Harness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-1",
+        sideChatAvailable: true,
+        canFork: true,
+        editorRef: ref,
+        pathSearchPort: pathPort,
+        composerSkillsOverride: DEFAULT_FAKE_COMPOSER_SKILLS as ReadonlyArray<ComposerSkillEntry>,
+        computerUseTargetsOverride: DEFAULT_FAKE_COMPUTER_USE_TARGETS,
+      });
+
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        picker: createElement("div"),
+        send: createElement("button", { type: "button" }, "Send"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open,
+          triggerKind: triggers.trigger?.kind ?? null,
+          items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex,
+          isLoading: triggers.isLoading,
+          emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex,
+          onSelect: triggers.selectItem,
+          onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            ref.current = inst;
+            editorHandle = inst;
+          },
+          value,
+          placeholder: "Ask anything",
+          sendShortcut: "enter",
+          richTextEnabled: true,
+          onChange: (next) => {
+            latestValue = next;
+            setValue(next);
+          },
+          onSubmit: () => submitted.push(latestValue),
+          onTriggerEvent: triggers.onTriggerEvent,
+          onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+
+    act(() => root.render(createElement(Harness)));
+    const textbox = hostEl.querySelector<HTMLElement>('[role="textbox"]')!;
+
+    // Reject a@b.com and $5
+    typeText(editorHandle, "email a@b.com costs $5");
+    expect(document.querySelector('[data-composer-trigger-menu="true"]')).toBeNull();
+
+    // Accept (@vsc and ($cxc
+    setText(editorHandle, "");
+    typeText(editorHandle, "($cxc");
+    expect(document.querySelector('[data-composer-trigger-menu="true"]')).not.toBeNull();
+
+    // Enter-pick accepts $cxc-loop and starts 500ms submit guard
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(latestValue).toBe("($cxc-loop ");
+    expect(submitted).toEqual([]);
+
+    // Pressing Enter 100ms later MUST NOT submit (500ms guard active)
+    vi.advanceTimersByTime(100);
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(submitted).toEqual([]);
+
+    // Shift+Enter inside the 500ms guard is NOT blocked by the submit guard (TipTap HardBreak inserts newline)
+    const shiftEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      textbox.dispatchEvent(shiftEnter);
+    });
+    expect(latestValue).toBe("($cxc-loop \n");
+    expect(submitted).toEqual([]);
+
+    // Pressing Enter after 500ms guard expires submits cleanly
+    vi.advanceTimersByTime(ENTER_PICK_SUBMIT_GUARD_MS);
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(submitted).toEqual(["($cxc-loop \n"]);
+
+    // P1-1 regression: 150ms IME compositionend grace swallows Enter & Tab completely
+    // (defaultPrevented=true, NO submit, and NO newline split in draft text!).
+    const draftBeforeImeEnter = latestValue;
+    act(() => {
+      textbox.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    });
+    vi.advanceTimersByTime(50);
+    const imeEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => {
+      textbox.dispatchEvent(imeEnter);
+    });
+    expect(imeEnter.defaultPrevented).toBe(true);
+    expect(submitted.length).toBe(1);
+    expect(latestValue).toBe(draftBeforeImeEnter);
+
+    const imeTab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    act(() => {
+      textbox.dispatchEvent(imeTab);
+    });
+    expect(imeTab.defaultPrevented).toBe(true);
+
+    vi.advanceTimersByTime(IME_COMPOSITION_GRACE_MS);
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(submitted.length).toBe(2);
+
+    // Option+ArrowDown jumps across sections
+    setText(editorHandle, "");
+    typeText(editorHandle, "@cxc");
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      await Promise.resolve();
+    });
+    const groups = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [data-composer-trigger-group]'),
+    );
+    expect(groups.length).toBeGreaterThanOrEqual(2);
+    act(() => {
+      textbox.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const highlighted = document.querySelector<HTMLElement>(
+      '[data-composer-trigger-menu="true"] [aria-selected="true"]',
+    );
+    expect(highlighted?.dataset.composerItemKind).toBe("path");
+  });
+
+  it("bare @ never calls listComputerUseTargets, category click inserts @app:, and unavailable CUA notice links to Settings", async () => {
+    const { client, fakeHost } = createFakeHostClient();
+    // The host's zero-prompt list_desktop_apps answer while permissions are missing (typed reason, no apps).
+    fakeHost.enableDesktopAppsScene({
+      platform: "macos",
+      computerUseEnabled: true,
+      windowTitlesAvailable: false,
+      unavailableReason: "permissions_needed",
+      apps: [],
+    });
+
+    const cuaSpy = vi.spyOn(client, "listComputerUseTargets");
+    const settingsClicks: Array<string | undefined> = [];
+    let editorHandle: ComposerEditorHandle | null = null;
+    let latestValue = "";
+
+    function LiveHarness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-1",
+        sideChatAvailable: false,
+        canFork: false,
+        editorRef: ref,
+        onOpenComputerUseSettings: (action) => settingsClicks.push(action),
+      });
+
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        picker: createElement("div"),
+        send: createElement("button", { type: "button" }, "Send"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open,
+          triggerKind: triggers.trigger?.kind ?? null,
+          items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex,
+          isLoading: triggers.isLoading,
+          emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex,
+          onSelect: triggers.selectItem,
+          onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            ref.current = inst;
+            editorHandle = inst;
+          },
+          value,
+          placeholder: "Ask anything",
+          onChange: (next) => {
+            latestValue = next;
+            setValue(next);
+          },
+          onSubmit: () => {},
+          onTriggerEvent: triggers.onTriggerEvent,
+          onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement(LiveHarness),
+        ),
+      );
+    });
+
+    // 1. Bare `@`: shows category rows and MUST NOT call listComputerUseTargets
+    typeText(editorHandle, "@");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(cuaSpy).not.toHaveBeenCalled();
+    const appCategory = document.querySelector<HTMLElement>('[data-composer-item-id="category:app"]');
+    expect(appCategory).not.toBeNull();
+
+    // 2. Clicking Apps category inserts `@app:` without space, triggers CUA fetch, and shows unavailable notice row
+    await act(async () => {
+      appCategory!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(latestValue).toBe("@app:");
+    expect(cuaSpy).toHaveBeenCalledTimes(1);
+
+    const noticeRow = document.querySelector<HTMLElement>('[data-composer-cua-notice="true"]');
+    expect(noticeRow).not.toBeNull();
+    expect(noticeRow?.textContent).toContain("Computer use needs Accessibility and Screen Recording permission");
+    expect(noticeRow?.querySelector('[data-cua-settings-link="true"]')?.textContent).toContain(
+      "Settings",
+    );
+
+    // 3. Clicking notice row navigates to Computer Use settings
+    act(() => {
+      noticeRow!.click();
+    });
+    expect(settingsClicks).toEqual(["permissions_needed"]);
+  });
+
+  it("P1-2 regression: older host without the desktopApps capability sends no list_desktop_apps and shows no spurious unavailable notice", async () => {
+    const { client, fakeHost } = createFakeHostClient();
+    fakeHost.setComposerSkills(null);
+    fakeHost.disableDesktopAppsScene();
+
+    const cuaSpy = vi.spyOn(client, "listComputerUseTargets");
+    let editorHandle: ComposerEditorHandle | null = null;
+
+    function LegacyHostHarness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-1",
+        sideChatAvailable: false,
+        canFork: false,
+        editorRef: ref,
+      });
+
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        picker: createElement("div"),
+        send: createElement("button", { type: "button" }, "Send"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open,
+          triggerKind: triggers.trigger?.kind ?? null,
+          items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex,
+          isLoading: triggers.isLoading,
+          emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex,
+          onSelect: triggers.selectItem,
+          onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            ref.current = inst;
+            editorHandle = inst;
+          },
+          value,
+          placeholder: "Ask anything",
+          onChange: setValue,
+          onSubmit: () => {},
+          onTriggerEvent: triggers.onTriggerEvent,
+          onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement(LegacyHostHarness),
+        ),
+      );
+    });
+
+    typeText(editorHandle, "@vsc");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The host_status.desktopApps switch kept the unknown list_desktop_apps frame off an older host.
+    expect(cuaSpy).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-composer-cua-notice="true"]')).toBeNull();
+  });
+
+  it("round-trips composer-app chips (app only and app+window) through Markdown without goat-context://", () => {
+    const appOnly = createAppChipAttrs("com.microsoft.VSCode", "Visual Studio Code");
+    const appWin = createAppChipAttrs("com.google.Chrome", "Google Chrome", {
+      windowId: "w-123",
+      title: "PR #123",
+    });
+    const prompt = `Inspect ${appOnly.source} and ${appWin.source}`;
+    expect(prompt).toBe(
+      "Inspect [@Visual Studio Code](app:com.microsoft.VSCode) and [@Google Chrome · PR #123](app:com.google.Chrome:w-123)",
+    );
+    expect(prompt).not.toContain("goat-context://");
+
+    const editor = new Editor({
+      extensions: [StarterKit.configure({ link: false }), ...COMPOSER_CHIP_EXTENSIONS],
+      content: parseMarkdownToTiptapContent(prompt, true, { parseChips: true }),
+    });
+    const chipTypes: string[] = [];
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "composer-app") chipTypes.push(node.type.name);
+      return true;
+    });
+    expect(chipTypes).toEqual(["composer-app", "composer-app"]);
+    expect(serializeComposerDoc(editor.state.doc, true)).toBe(prompt);
+    editor.destroy();
+  });
+});

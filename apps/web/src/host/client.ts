@@ -12,6 +12,15 @@ import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire
 import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
+import {
+  isUnsupportedCommandError,
+  parseComposerSkillCatalog,
+  parseComputerUseTargets,
+  type ComposerSkillCatalogAnswer,
+  type ComputerUseTargetsAnswer,
+} from "./composerCatalogRpc.ts";
+
+export type { ComposerSkillCatalogAnswer, ComputerUseTargetsAnswer };
 
 /** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
 export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
@@ -175,6 +184,8 @@ export class HostClient {
   private lastFleet: FleetFeed | null = null;
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
+  /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
+  private readonly forwardReadReqIds = new Set<string>();
   private readonly pullRequestWatches = new Set<{
     readonly cwd: string;
     readonly pullRequest: import("@goat2/contracts-rs").PullRequestRef;
@@ -492,6 +503,7 @@ export class HostClient {
         resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection to the host before it answered.", retryable: true } });
       }
       this.pending.clear();
+      this.forwardReadReqIds.clear();
       for (const { reject } of this.vcsPending.values()) reject(new Error("Lost the connection to the host before it answered."));
       this.vcsPending.clear();
       for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
@@ -500,6 +512,27 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && this.forwardReadReqIds.size > 0) {
+      for (const reqId of [...this.forwardReadReqIds]) {
+        this.forwardReadReqIds.delete(reqId);
+        const resolve = this.pending.get(reqId);
+        if (resolve) {
+          this.pending.delete(reqId);
+          resolve({
+            type: "command_result",
+            reqId,
+            ok: false,
+            error: {
+              code: "unavailable",
+              reason: "unsupported",
+              message: frame.message || "Unsupported command on this host.",
+              retryable: false,
+            },
+          });
+        }
+      }
+      return;
+    }
     if (frame.type === "storage_cleanup_report") {
       if (frame.subId === this.cleanupSubId) this.setCleanupFeed({ ready: true, report: frame.report ?? null });
       return;
@@ -1251,6 +1284,10 @@ export class HostClient {
   watchComputerUseAppsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "computerUseApps"); }
   /** True when the host advertises zero-prompt desktop apps listing on `host_status.desktopApps` (G37). */
   watchDesktopAppsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "desktopApps"); }
+  /** The composer `$` catalog reads `rescan_global_skills`, which every goat2 host serves (W4-3); it is available once `host_status` arrives (G37). */
+  watchComposerSkillsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "hostStatus"); }
+  /** `@` Computer Use targets read `list_desktop_apps`, advertised on `host_status.desktopApps` (G37). */
+  watchComputerUseTargetsCapability(cb: (enabled: boolean | null) => void): () => void { return this.watchDesktopAppsCapability(cb); }
   listComputerUseApps(threadId: ThreadId): Promise<CommandResult> { return this.command({ type: "list_computer_use_apps", threadId }); }
   /** Zero-TCC-prompt running + installed desktop apps listing for the `@` picker (G37). */
   listDesktopApps(threadId?: ThreadId, clientRequestId?: string): Promise<CommandResult> {
@@ -1377,6 +1414,103 @@ export class HostClient {
   /** Remove one global skill (`goat:<folder>`) and return the updated inventory (W4-3). */
   removeGlobalSkill(name: string, clientRequestId = newId()): Promise<CommandResult> {
     return this.command({ type: "remove_global_skill", name }, clientRequestId);
+  }
+
+  private forwardReadCommand(body: CommandBody<"rescan_global_skills" | "list_desktop_apps">, clientRequestId = newId()): Promise<CommandResult> {
+    const reqId = newId();
+    if (this.snapshot.connection !== "open") {
+      return Promise.resolve({
+        type: "command_result",
+        reqId,
+        ok: false,
+        error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true },
+      });
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.forwardReadReqIds.delete(reqId);
+        if (!this.pending.delete(reqId)) return;
+        resolve({
+          type: "command_result",
+          reqId,
+          ok: false,
+          error: {
+            code: "unknown_outcome",
+            reason: "no_answer",
+            message: "No answer from the host yet.",
+            retryable: false,
+          },
+        });
+      }, this.commandTimeoutMs);
+      this.forwardReadReqIds.add(reqId);
+      this.pending.set(reqId, (r) => {
+        clearTimeout(timer);
+        this.forwardReadReqIds.delete(reqId);
+        resolve(r);
+      });
+      this.send({ ...body, reqId, clientRequestId });
+    });
+  }
+
+  /**
+   * Read the unified composer skill catalog (`workspace`, `goat`, `antigravity`, `codex`, `claude`, `agents`, `builtIn`)
+   * via `rescan_global_skills` scoped to the thread/workspace with built-ins included.
+   * Gracefully reports `{ ok: false, unsupported: true }` when connected to an older host.
+   */
+  async listComposerSkills(
+    input: { readonly threadId?: string | null; readonly cwd?: string | null } = {},
+    clientRequestId = newId(),
+  ): Promise<ComposerSkillCatalogAnswer> {
+    const result = await this.forwardReadCommand(
+      {
+        type: "rescan_global_skills",
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.cwd ? { cwd: input.cwd } : {}),
+        includeBuiltIn: true,
+      },
+      clientRequestId,
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        unsupported: isUnsupportedCommandError(result.error),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    }
+    const parsed = parseComposerSkillCatalog(result.value, input.cwd);
+    if (!parsed) {
+      return { ok: false, unsupported: true };
+    }
+    return { ok: true, value: parsed };
+  }
+
+  /**
+   * Read running/installed Computer Use apps and windows for unified `@` mentions via zero-prompt `list_desktop_apps`.
+   * Gracefully reports `{ ok: false, unsupported: true }` when connected to an older host.
+   */
+  async listComputerUseTargets(
+    input: { readonly threadId?: string | null } = {},
+    clientRequestId = newId(),
+  ): Promise<ComputerUseTargetsAnswer> {
+    const result = await this.forwardReadCommand(
+      {
+        type: "list_desktop_apps",
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+      },
+      clientRequestId,
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        unsupported: isUnsupportedCommandError(result.error),
+        ...(result.error ? { error: result.error } : {}),
+      };
+    }
+    const parsed = parseComputerUseTargets(result.value);
+    if (!parsed) {
+      return { ok: false, unsupported: true };
+    }
+    return { ok: true, value: parsed };
   }
 
   /** A provider command (docs/part2/provider-wire.md); resolves with its command_result like command(). */

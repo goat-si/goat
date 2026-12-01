@@ -2,6 +2,13 @@
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts and
 // composerSlashCommandSearch.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import type { BuiltInSkillName, GlobalSkillEntry } from "@goat2/contracts-rs";
+import type {
+  ComposerSkillEntry,
+  MentionUsageMetadata,
+  SkillSourceKind,
+} from "../../../../composer/composerCatalogTypes.ts";
+import { rankMentions } from "../../../../composer/mentionRanking.ts";
+import { dedupeComposerSkills, skillEntryToCandidate } from "../../../../composer/mentionSections.ts";
 import {
   getProviderSlashCommandsForSlashMenu,
   isProviderSkillUserInvocable,
@@ -32,7 +39,7 @@ import {
 
 export type ComposerSlashCommandName = "side" | "model" | "fork" | "plan" | "default";
 
-export type ComposerSkillCategory = "Global skills" | "Provider skills" | "Built-in skills";
+export type ComposerSkillCategory = "Skills" | "Global skills" | "Provider skills" | "Built-in skills";
 
 export interface ComposerSkillTriggerItem {
   readonly id: string;
@@ -41,6 +48,8 @@ export interface ComposerSkillTriggerItem {
   readonly name: string;
   readonly displayName: string;
   readonly sourceKind: ProviderSkillSourceKind;
+  readonly catalogSource?: SkillSourceKind | undefined;
+  readonly shadowed?: ReadonlyArray<SkillSourceKind> | undefined;
   readonly label: string;
   readonly description: string;
 }
@@ -106,7 +115,12 @@ export interface BuildSkillTriggerItemsInput {
   readonly disabledGlobalSkills: ReadonlyArray<string>;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
   readonly query: string;
-  /** Optional active provider driver; when set, gates `goat:*` & built-in skills by `BUILTIN_SKILL_PROVIDER_DRIVERS`. */
+  /** Optional unified catalog skills (`rescan_global_skills` multi-root inventory); never gated by `BUILTIN_SKILL_PROVIDER_DRIVERS`. */
+  readonly catalogSkills?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
+  /** Optional client usage store lookup for frecency/latch ranking. */
+  readonly getUsage?: ((id: string) => MentionUsageMetadata | null | undefined) | undefined;
+  readonly now?: number | undefined;
+  /** Optional active provider driver; when set, gates legacy `goat:*` & built-in fallback skills by `BUILTIN_SKILL_PROVIDER_DRIVERS`. */
   readonly providerDriver?: string | null | undefined;
   /** Optional provider-discovered skills (repo/project/personal/app/system/other); merged & deduped. */
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
@@ -116,9 +130,32 @@ export interface BuildSkillTriggerItemsInput {
   readonly formatForSlashMenu?: boolean | undefined;
 }
 
+function catalogSourceToProviderKind(source: SkillSourceKind): ProviderSkillSourceKind {
+  switch (source) {
+    case "workspace":
+      return "repo";
+    case "goat":
+      return "goat";
+    case "builtIn":
+      return "builtin";
+    case "antigravity":
+    case "codex":
+    case "claude":
+    case "agents":
+      return "personal";
+  }
+}
+
+export function skillItemIdForCatalogEntry(skill: ComposerSkillEntry): string {
+  if (skill.source === "goat") return `skill:global:${skill.name}`;
+  if (skill.source === "builtIn") return `skill:builtin:${skill.name}`;
+  return `skill:catalog:${skill.source}:${skill.name}`;
+}
+
 /**
- * Filters, ranks, and formats `$` / `/` skill suggestions using lifted GOAT 1 `scoreProviderSkill`
- * + multi-token NFKD search, 8-kind `resolveProviderSkillSourceKind`, and optional driver/delivery gating.
+ * Filters, ranks, and formats `$` / `/` skill suggestions.
+ * When `catalogSkills` is provided, displays ALL catalog skills across all 7 sources in one clean
+ * ranked list using GOAT 2's unified ranking engine without `BUILTIN_SKILL_PROVIDER_DRIVERS` gating.
  */
 export function buildSkillTriggerItems(
   input: BuildSkillTriggerItemsInput,
@@ -128,6 +165,9 @@ export function buildSkillTriggerItems(
     disabledGlobalSkills,
     disabledBuiltInSkills,
     query,
+    catalogSkills,
+    getUsage,
+    now,
     providerDriver,
     providerSkills,
     deliveredBuiltInSkills,
@@ -136,6 +176,36 @@ export function buildSkillTriggerItems(
   const q = normalizeTriggerQuery(query, SKILL_QUERY_LEADING_PATTERN);
   const disabledGlobal = new Set(disabledGlobalSkills);
   const disabledBuiltIn = new Set(disabledBuiltInSkills);
+
+  // Unified catalog path: all 7 sources in one ranked list, never gated by BUILTIN_SKILL_PROVIDER_DRIVERS.
+  if (catalogSkills && catalogSkills.length > 0) {
+    const deduped = dedupeComposerSkills(catalogSkills).filter((skill) => {
+      if (skill.source === "goat" && disabledGlobal.has(skill.name)) return false;
+      if (skill.source === "builtIn" && disabledBuiltIn.has(skill.name)) return false;
+      return true;
+    });
+    const candidates = deduped.map((skill) =>
+      skillEntryToCandidate(skill, skillItemIdForCatalogEntry(skill)),
+    );
+    const ranked = rankMentions(candidates, q, { now, getUsage });
+    return ranked.map(({ candidate }) => {
+      const skill = candidate.data as ComposerSkillEntry;
+      const displayName = skill.displayName?.trim() || skill.name;
+      return {
+        id: candidate.id,
+        kind: "skill" as const,
+        category: "Skills" as const,
+        name: skill.name,
+        displayName,
+        sourceKind: catalogSourceToProviderKind(skill.source),
+        catalogSource: skill.source,
+        ...(skill.shadowed && skill.shadowed.length > 0 ? { shadowed: skill.shadowed } : {}),
+        label: formatForSlashMenu ? `/skill:${skill.name}` : displayName,
+        description: skill.description?.trim() ?? "",
+      };
+    });
+  }
+
   const allowsBuiltInAndGoat =
     !providerDriver || BUILTIN_SKILL_PROVIDER_DRIVERS.has(providerDriver);
 
@@ -481,6 +551,8 @@ export function buildSlashMenuItems(input: {
   readonly planModeUiEnabled?: boolean | undefined;
   readonly showSkillsInSlashMenu: boolean;
   readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
+  readonly catalogSkills?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
+  readonly getUsage?: ((id: string) => MentionUsageMetadata | null | undefined) | undefined;
   readonly disabledGlobalSkills: ReadonlyArray<string>;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
   readonly providerDriver?: string | null | undefined;
@@ -504,6 +576,8 @@ export function buildSlashMenuItems(input: {
   const allSkills = input.showSkillsInSlashMenu
     ? buildSkillTriggerItems({
         globalSkills: input.globalSkills,
+        catalogSkills: input.catalogSkills,
+        getUsage: input.getUsage,
         disabledGlobalSkills: input.disabledGlobalSkills,
         disabledBuiltInSkills: input.disabledBuiltInSkills,
         providerDriver: input.providerDriver,
@@ -538,6 +612,8 @@ export function buildSlashMenuItems(input: {
       ? allSkills
       : buildSkillTriggerItems({
           globalSkills: input.globalSkills,
+          catalogSkills: input.catalogSkills,
+          getUsage: input.getUsage,
           disabledGlobalSkills: input.disabledGlobalSkills,
           disabledBuiltInSkills: input.disabledBuiltInSkills,
           providerDriver: input.providerDriver,
@@ -556,9 +632,9 @@ export function buildSlashMenuItems(input: {
   ) {
     const matchedIds = new Set(matchedSkills.map((item) => item.id));
     const fallbackSkills = allSkills.filter((item) => !matchedIds.has(item.id));
-    // Keep categories contiguous ("Global skills" -> "Provider skills" -> "Built-in skills") so
-    // ComposerTriggerMenu never splits a category into two groups with duplicate React keys.
+    // Keep categories contiguous so ComposerTriggerMenu never splits a category into duplicate React keys.
     const orderedCategories: ReadonlyArray<ComposerSkillCategory> = [
+      "Skills",
       "Global skills",
       "Provider skills",
       "Built-in skills",

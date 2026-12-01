@@ -758,7 +758,18 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-skill"; readonly attrs: { readonly name: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-model"; readonly attrs: { readonly instanceId: string; readonly model: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string } }
-  | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly title: string; readonly source: string } };
+  | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly title: string; readonly source: string } }
+  | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } };
+
+/** 7-source unified composer skill catalog classification (G37 + D-2026-12-01-Q). */
+export type V1ComposerSkillSourceKind =
+  | "workspace"
+  | "goat"
+  | "antigravity"
+  | "codex"
+  | "claude"
+  | "agents"
+  | "builtIn";
 
 /** 8-kind provider skill source classification (matches GOAT 1 ProviderSkillSourceKind). */
 export type V1ProviderSkillSourceKind =
@@ -791,13 +802,17 @@ export interface V1ProviderSlashCommand {
   readonly input?: { readonly hint: string } | undefined;
 }
 
-/** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2 + Web-S2/S3). */
+/** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2 + Web-S2/S3 + G37). */
 export type V1ComposerTriggerItem =
-  | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "tab"; readonly category: "Open tabs"; readonly tabId: string; readonly title: string; readonly url: string; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "thread"; readonly category: "Threads"; readonly threadId: string; readonly title: string; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "model"; readonly category: "Models"; readonly instanceId: string; readonly model: string; readonly driver: string; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "skill"; readonly category: "Global skills" | "Provider skills" | "Built-in skills"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders" | "Recent"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "tab"; readonly category: "Open tabs" | "Recent"; readonly tabId: string; readonly title: string; readonly url: string; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "thread"; readonly category: "Threads" | "Recent"; readonly threadId: string; readonly title: string; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "model"; readonly category: "Models" | "Recent"; readonly instanceId: string; readonly model: string; readonly driver: string; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "app"; readonly category: "Apps" | "Recent"; readonly bundleId: string; readonly name: string; readonly localizedName?: string | undefined; readonly running: boolean; readonly frontmostBeforeGoat?: boolean | undefined; readonly alwaysAllowed?: boolean | undefined; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "window"; readonly category: "Apps" | "Windows"; readonly bundleId: string; readonly appName: string; readonly windowId: string; readonly windowTitle: string; readonly nested: boolean; readonly running: boolean; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "category"; readonly category: "Categories"; readonly prefix: "@skill:" | "@app:" | "@file:" | "@thread:" | "@tab:"; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "cua-notice"; readonly category: "Apps"; readonly reason: string; readonly settingsAction?: string | undefined; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "skill"; readonly category: "Skills" | "Global skills" | "Provider skills" | "Built-in skills" | "Recent"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly catalogSource?: V1ComposerSkillSourceKind | undefined; readonly shadowed?: ReadonlyArray<V1ComposerSkillSourceKind> | undefined; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "slash-command"; readonly category: "Commands"; readonly command: "side" | "model" | "fork" | "plan" | "default"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "provider-slash-command"; readonly category: "Commands"; readonly command: V1ProviderSlashCommand; readonly provider: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "pull-request"; readonly category: "Pull requests"; readonly number: number; readonly title: string; readonly url: string; readonly state?: "open" | "draft" | "merged" | "closed"; readonly label: string; readonly description: string };
@@ -812,7 +827,7 @@ export interface V1ComposerEditorHandle {
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
   readonly replaceTriggerWithChip: (trigger: V1ComposerTriggerMatch, chip: V1ComposerChipInsertion) => void;
-  readonly replaceTriggerWithText: (trigger: V1ComposerTriggerMatch, text: string, options?: { readonly appendSpace?: boolean }) => void;
+  readonly replaceTriggerWithText: (trigger: V1ComposerTriggerMatch, text: string, options?: { readonly appendSpace?: boolean; readonly keepTriggerOpen?: boolean }) => void;
   readonly clearTrigger: (trigger: V1ComposerTriggerMatch) => void;
 }
 
@@ -865,6 +880,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
   readonly onOpenModelPicker?: () => void;
   readonly onForkThread?: () => void;
+  readonly onOpenComputerUseSettings?: (settingsAction?: string) => void;
   readonly planModeUiEnabled?: boolean;
   readonly onSwitchInteractionMode?: (mode: "plan" | "default") => void;
   readonly providerDriver?: string | null;

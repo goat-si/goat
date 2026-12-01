@@ -21,6 +21,7 @@ import {
   FolderIcon,
   GlobeIcon,
   MessagesSquareIcon,
+  MonitorIcon,
 } from "../../../components/solar";
 import { serializeComposerFileLink } from "../../../packages/shared/src/composerTrigger.ts";
 import { cn } from "../../../lib/utils";
@@ -31,6 +32,7 @@ export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-model",
   "composer-tab",
   "composer-thread",
+  "composer-app",
 ] as const;
 
 export type ComposerChipNodeName = (typeof COMPOSER_CHIP_NODE_NAMES)[number];
@@ -105,12 +107,22 @@ export interface ThreadChipAttrs {
   readonly source: string;
 }
 
+export interface AppChipAttrs {
+  readonly bundleId: string;
+  readonly name: string;
+  readonly windowId: string;
+  readonly windowTitle: string;
+  readonly label: string;
+  readonly source: string;
+}
+
 export type ComposerChipInsertion =
   | { readonly type: "composer-mention"; readonly attrs: MentionChipAttrs }
   | { readonly type: "composer-skill"; readonly attrs: SkillChipAttrs }
   | { readonly type: "composer-model"; readonly attrs: ModelChipAttrs }
   | { readonly type: "composer-tab"; readonly attrs: TabChipAttrs }
-  | { readonly type: "composer-thread"; readonly attrs: ThreadChipAttrs };
+  | { readonly type: "composer-thread"; readonly attrs: ThreadChipAttrs }
+  | { readonly type: "composer-app"; readonly attrs: AppChipAttrs };
 
 export function createMentionChipAttrs(
   rawPath: string,
@@ -178,6 +190,42 @@ export function createThreadChipAttrs(threadId: string, title: string): ThreadCh
     threadId: threadId.trim(),
     title: displayTitle,
     source: formatThreadChipMarkdown(threadId, displayTitle),
+  };
+}
+
+export function formatAppChipMarkdown(
+  bundleId: string,
+  name: string,
+  window?: { readonly windowId: string; readonly title: string } | null,
+): string {
+  const cleanBundle = encodeURIComponent(bundleId.trim());
+  const displayName = name.trim() || bundleId.trim();
+  if (window && window.windowId.trim().length > 0) {
+    const cleanWinId = encodeURIComponent(window.windowId.trim());
+    const winTitle = window.title.trim() || window.windowId.trim();
+    const safeLabel = escapeReadableLinkLabel(`${displayName} · ${winTitle}`);
+    return `[@${safeLabel}](app:${cleanBundle}:${cleanWinId})`;
+  }
+  const safeName = escapeReadableLinkLabel(displayName);
+  return `[@${safeName}](app:${cleanBundle})`;
+}
+
+export function createAppChipAttrs(
+  bundleId: string,
+  name: string,
+  window?: { readonly windowId: string; readonly title: string } | null,
+): AppChipAttrs {
+  const cleanName = name.trim() || bundleId.trim();
+  const windowId = window?.windowId?.trim() ?? "";
+  const windowTitle = window?.title?.trim() ?? "";
+  const label = windowId && windowTitle ? `${cleanName} · ${windowTitle}` : cleanName;
+  return {
+    bundleId: bundleId.trim(),
+    name: cleanName,
+    windowId,
+    windowTitle,
+    label,
+    source: formatAppChipMarkdown(bundleId, cleanName, window),
   };
 }
 
@@ -324,6 +372,34 @@ function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
   );
 }
 
+function ComposerAppNodeView({ node, selected }: NodeViewProps) {
+  const bundleId = String(node.attrs.bundleId ?? "");
+  const name = String(node.attrs.name ?? "") || bundleId;
+  const windowTitle = String(node.attrs.windowTitle ?? "");
+  const label = String(node.attrs.label ?? "") || (windowTitle ? `${name} · ${windowTitle}` : name);
+  const source = String(node.attrs.source ?? "");
+  return (
+    <NodeViewWrapper
+      as="span"
+      contentEditable={false}
+      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
+      data-composer-chip="app"
+      data-composer-chip-source={source}
+    >
+      <ContextChip
+        kind="mention"
+        dir="ltr"
+        spellCheck={false}
+        data-composer-app-chip="true"
+        data-app-bundle-id={bundleId}
+      >
+        <MonitorIcon aria-hidden="true" />
+        <ContextChipLabel>{label}</ContextChipLabel>
+      </ContextChip>
+    </NodeViewWrapper>
+  );
+}
+
 export const ComposerMentionExtension = Node.create({
   name: "composer-mention",
   group: "inline",
@@ -462,6 +538,36 @@ export const ComposerThreadExtension = Node.create({
   },
 });
 
+export const ComposerAppExtension = Node.create({
+  name: "composer-app",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      bundleId: { default: "" },
+      name: { default: "" },
+      windowId: { default: "" },
+      windowTitle: { default: "" },
+      label: { default: "" },
+      source: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-app]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-app": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerAppNodeView);
+  },
+});
+
 /** Deletes an adjacent inline composer chip atom cleanly in a single Backspace / Delete keystroke. */
 export const ComposerChipKeymapExtension = Extension.create({
   name: "composer-chip-keymap",
@@ -498,5 +604,6 @@ export const COMPOSER_CHIP_EXTENSIONS: ReadonlyArray<AnyExtension> = [
   ComposerModelExtension,
   ComposerTabExtension,
   ComposerThreadExtension,
+  ComposerAppExtension,
   ComposerChipKeymapExtension,
 ];
