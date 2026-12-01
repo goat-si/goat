@@ -80,6 +80,10 @@ type ValueResponder = Responder<Value, agent_client_protocol::V1>;
 pub type AttachmentResolver =
     Arc<dyn Fn(&ThreadId, &ChatAttachment) -> Option<PathBuf> + Send + Sync>;
 
+/// The thread's saved attachments folder, which a flavor's client file reader may serve
+/// (v1 `host.paths.attachmentsDir`, AntigravityAdapterV2.ts:154-155). The host knows the folder.
+pub type AttachmentsFolder = Arc<dyn Fn(&ThreadId) -> Option<PathBuf> + Send + Sync>;
+
 /// Where a provider probe takes an agent's URL sign-in (v1 probe.ts:466-487 with a
 /// `runtimeCoordinator`): the action is published and the answer is the person's consent. The
 /// agent's `elicitation/create` stays open until the future answers; it ends with the probe.
@@ -119,6 +123,7 @@ pub const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);
 pub struct AcpEngineFactory {
     flavor: Arc<dyn AcpFlavor>,
     resolver: Option<AttachmentResolver>,
+    attachments_folder: Option<AttachmentsFolder>,
     timeouts: AcpTimeouts,
     client_version: String,
     /// GOAT's stdio MCP bridge for agents that do not take HTTP MCP (see [crate::mcp]).
@@ -147,6 +152,7 @@ impl AcpEngineFactory {
         Self {
             flavor,
             resolver: None,
+            attachments_folder: None,
             timeouts: AcpTimeouts::default(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             mcp_bridge: McpBridgeCommand::locate(),
@@ -219,6 +225,12 @@ impl AcpEngineFactory {
 
     pub fn with_attachment_resolver(mut self, resolver: AttachmentResolver) -> Self {
         self.resolver = Some(resolver);
+        self
+    }
+
+    /// Where each thread's saved attachments live, for flavors that serve `fs/read_text_file`.
+    pub fn with_attachments_folder(mut self, folder: AttachmentsFolder) -> Self {
+        self.attachments_folder = Some(folder);
         self
     }
 
@@ -370,6 +382,7 @@ struct Shared {
     exited: AtomicBool,
     timeouts: AcpTimeouts,
     resolver: Option<AttachmentResolver>,
+    attachments_folder: Option<AttachmentsFolder>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     /// Bumped when the agent advertises commands or config options (probes wait on it).
     advertised: watch::Sender<u64>,
@@ -918,10 +931,18 @@ impl Shared {
             "session/elicitation" | "_session/elicitation" => {
                 self.on_elicitation(params, responder, true)
             }
-            // v1 adapter.ts:5081-5087: the flavor's client file reader, with the thread's folder.
+            // v1 adapter.ts:5081-5087: the flavor's client file reader, with the thread's folder
+            // and its saved attachments.
             "fs/read_text_file" => {
                 let cwd = self.policy.lock().expect("policy").cwd.clone();
-                match self.flavor.read_text_file(&params, cwd.as_deref()) {
+                let attachments = self
+                    .attachments_folder
+                    .as_ref()
+                    .and_then(|folder| folder(&self.thread_id));
+                match self
+                    .flavor
+                    .read_text_file(&params, cwd.as_deref(), attachments.as_deref())
+                {
                     None => {
                         let _ = responder
                             .respond_with_error(agent_client_protocol::Error::method_not_found());
@@ -3397,6 +3418,7 @@ impl AcpEngineFactory {
             exited: AtomicBool::new(false),
             timeouts: self.timeouts.clone(),
             resolver: self.resolver.clone(),
+            attachments_folder: self.attachments_folder.clone(),
             shutdown_tx: Mutex::new(None),
             advertised: watch::channel(0).0,
             mcp_over_acp: OnceLock::new(),

@@ -386,7 +386,7 @@ pub struct AntigravityProfile {
     pub temp_directory: PathBuf,
     pub browser_command: String,
     pub ca_bundle_path: Option<PathBuf>,
-    /// The person's home, whose `~/.gemini` skills and rules [Self::prepare] links into the
+    /// The person's home, whose `~/.gemini` skills and rules [Self::link_user_files] links into the
     /// profile (v1 `resolveAntigravityUserHome`, AntigravitySkills.ts:16-29). None links nothing.
     pub user_home: Option<PathBuf>,
 }
@@ -433,8 +433,7 @@ impl AntigravityProfile {
         self
     }
 
-    /// v1 `prepareAntigravityProfile` (:471-509): the private directories (0700), `settings.json`,
-    /// then the person's skills and rules linked in (best effort, as in v1).
+    /// v1 `prepareAntigravityProfile` (:471-495): the private directories (0700) and `settings.json`.
     pub fn prepare(&self, auth: &AntigravityAuthConfig) -> Result<(), &'static str> {
         for directory in [&self.gemini_home, &self.acp_directory, &self.temp_directory] {
             std::fs::create_dir_all(directory)
@@ -452,15 +451,20 @@ impl AntigravityProfile {
             self.acp_directory.join("settings.json"),
             auth.profile_settings(),
         )
-        .map_err(|_| "The Antigravity profile settings could not be written.")?;
-        if let Some(home) = &self.user_home {
+        .map_err(|_| "The Antigravity profile settings could not be written.")
+    }
+
+    /// v1 `prepareAntigravityProfile` (:496-509): the person's `~/.gemini` skills and rules linked into
+    /// the profile when it knows the user's home. Best effort as in v1: what could not be linked
+    /// comes back as fixed messages for the caller to log.
+    pub fn link_user_files(&self) -> Vec<&'static str> {
+        self.user_home.as_deref().map_or_else(Vec::new, |home| {
             crate::agents::antigravity_user_files::link_user_profile(
                 &self.gemini_home,
                 home,
                 self.windows,
-            );
-        }
-        Ok(())
+            )
+        })
     }
 }
 
@@ -770,7 +774,7 @@ mod tests {
         );
     }
 
-    /// v1 prepareAntigravityProfile (:496-509): preparing a profile that knows the user's home
+    /// v1 prepareAntigravityProfile (:496-509): a prepared profile that knows the user's home
     /// links the person's rules and skills in; one without a home links nothing.
     #[cfg(unix)]
     #[test]
@@ -784,12 +788,14 @@ mod tests {
 
         let bare = AntigravityProfile::new(&dir.path().join("bare"), String::new());
         bare.prepare(&auth).unwrap();
+        assert!(bare.link_user_files().is_empty());
         assert!(std::fs::symlink_metadata(bare.gemini_home.join("AGENTS.md")).is_err());
 
         let mut profile = AntigravityProfile::new(&dir.path().join("profile"), String::new());
         profile.windows = false;
         profile.user_home = Some(dir.path().join("home"));
         profile.prepare(&auth).unwrap();
+        assert_eq!(profile.link_user_files(), Vec::<&str>::new());
         assert_eq!(
             std::fs::read_link(profile.gemini_home.join("AGENTS.md")).ok(),
             Some(gemini.join("AGENTS.md"))

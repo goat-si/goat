@@ -55,7 +55,9 @@ use goat2_engine_acp::registry::{
     RegistryAgentFlavor, RegistryError, RegistrySettings,
 };
 use goat2_engine_acp::sign_in::{self, SignInFlows};
-use goat2_engine_acp::{AcpEngineFactory, AcpFlavor, AttachmentResolver, LaunchCommand};
+use goat2_engine_acp::{
+    AcpEngineFactory, AcpFlavor, AttachmentResolver, AttachmentsFolder, LaunchCommand,
+};
 use goat2_engine_api::{
     EngineError, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
     ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TurnSettings, TurnStartResult,
@@ -269,12 +271,24 @@ fn antigravity_factory_inner(
             )
         }
     };
-    let profile = AntigravityProfile::new(&dirs.profile, sign_in_browser_command(&env));
+    let profile = AntigravityProfile {
+        // v1 resolveAntigravityUserHome (AntigravitySkills.ts:16-29): the person's ~/.gemini
+        // skills and rules are linked into the profile.
+        user_home: goat2_engine_acp::agents::antigravity_user_files::user_home(
+            |name| env.get(name).cloned(),
+            cfg!(windows),
+        ),
+        ..AntigravityProfile::new(&dirs.profile, sign_in_browser_command(&env))
+    };
     private_dir(&dirs.profile);
     private_dir(&dirs.runtime_temp);
     if let Err(message) = profile.prepare(&auth) {
         // A fixed message: the profile path stays out of the log.
         tracing::warn!(message, "Antigravity profile not prepared");
+    }
+    for message in profile.link_user_files() {
+        // Fixed messages: no path (v1 antigravityAuthSupport.ts:299-307 logs and goes on).
+        tracing::warn!(message, "Antigravity user files not linked");
     }
     let flavor = Antigravity {
         auth,
@@ -1817,8 +1831,9 @@ fn waiting_row(settings: &RegistrySettings, version: Option<String>) -> Provider
     row
 }
 
-/// Every ACP factory the host builds: the flavor, its probe settings and the attachment lookup
-/// (only saved `blobs/<name>` files of the thread). `AcpEngineFactory::new` locates the MCP bridge.
+/// Every ACP factory the host builds: the flavor, its probe settings, the attachment lookup
+/// (only saved `blobs/<name>` files of the thread) and the thread's attachments folder for client
+/// file reads. `AcpEngineFactory::new` locates the MCP bridge.
 fn host_factory(
     data_dir: &Path,
     flavor: Arc<dyn AcpFlavor>,
@@ -1826,6 +1841,7 @@ fn host_factory(
 ) -> AcpEngineFactory {
     AcpEngineFactory::new(flavor)
         .with_attachment_resolver(attachment_resolver(data_dir))
+        .with_attachments_folder(attachments_folder(data_dir))
         .with_probe_config(probe)
 }
 
@@ -1833,6 +1849,18 @@ fn attachment_resolver(data_dir: &Path) -> AttachmentResolver {
     let threads = data_dir.join("threads");
     Arc::new(move |thread_id, attachment| {
         super::codex::attachment_path(&threads, thread_id, attachment)
+    })
+}
+
+/// `<dataDir>/threads/<id>/blobs`, the thread's saved attachments (v1 `attachmentsDir`,
+/// AntigravityAdapterV2.ts:154-155). Only the thread's own folder: other threads and the thread's
+/// records stay outside. An id that is not one folder name has none.
+fn attachments_folder(data_dir: &Path) -> AttachmentsFolder {
+    let threads = data_dir.join("threads");
+    Arc::new(move |thread_id| {
+        let id = thread_id.as_str();
+        let plain = !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\\', '\0']);
+        plain.then(|| threads.join(id).join("blobs"))
     })
 }
 
@@ -1970,6 +1998,19 @@ mod tests {
             Some(dir.path().join("threads/t1/blobs/a.png"))
         );
         assert_eq!(resolve(&t1, &attachment("../secret")), None);
+    }
+
+    /// Client file reads see only the thread's own saved attachments folder.
+    #[test]
+    fn the_attachments_folder_is_the_threads_own_blobs() {
+        let folder = attachments_folder(Path::new("/d"));
+        assert_eq!(
+            folder(&ThreadId::new("t1")),
+            Some(PathBuf::from("/d/threads/t1/blobs"))
+        );
+        for id in ["", ".", "..", "../t2", "a/b"] {
+            assert_eq!(folder(&ThreadId::new(id)), None, "{id}");
+        }
     }
 
     /// A local registry agent resolves through the catalog without the network.

@@ -40,29 +40,194 @@ pub fn user_skill_directories(gemini_home: &Path) -> [PathBuf; 2] {
 /// `HOMEDRIVE` + `HOMEPATH` on Windows, `HOME` elsewhere. None when the environment names none.
 pub fn user_home(get: impl Fn(&str) -> Option<String>, windows: bool) -> Option<PathBuf> {
     let set = |name: &str| get(name).filter(|value| !value.is_empty());
-    let _ = (set, windows);
-    None
+    if !windows {
+        return set("HOME").map(PathBuf::from);
+    }
+    set("USERPROFILE")
+        .or_else(|| Some(format!("{}{}", set("HOMEDRIVE")?, set("HOMEPATH")?)))
+        .map(PathBuf::from)
 }
 
 /// v1 `prepareAntigravityProfile` (antigravityAuthSupport.ts:496-509): the person's skills and rules
-/// made visible in the profile at `profile`.
-pub fn link_user_profile(profile: &Path, user_home: &Path, windows: bool) {
-    let _ = (profile, user_home, windows);
+/// made visible in the profile at `profile`. Returns what could not be linked as fixed
+/// messages without paths, for the caller to log (v1 logs them and the launch goes on).
+pub fn link_user_profile(profile: &Path, user_home: &Path, windows: bool) -> Vec<&'static str> {
+    let mut warnings = link_user_skills(profile, user_home);
+    let source = user_home.join(".gemini");
+    warnings.extend(if windows {
+        copy_user_rule_files(profile, &source)
+    } else {
+        link_user_rule_files(profile, &source)
+    });
+    warnings
 }
 
-/// v1 `linkAntigravityUserSkills` (antigravityAuthSupport.ts:256-309).
-pub fn link_user_skills(profile: &Path, user_home: &Path) {
-    let _ = (profile, user_home);
+/// v1 `linkAntigravityUserSkills` (antigravityAuthSupport.ts:256-309). Failures are logged and
+/// the launch goes on, as in v1 (:299-307).
+pub fn link_user_skills(profile: &Path, user_home: &Path) -> Vec<&'static str> {
+    let mut warnings = Vec::new();
+    let links = user_skill_directories(profile);
+    let targets = user_skill_directories(&user_home.join(".gemini"));
+    for (link, target) in links.iter().zip(targets.iter()) {
+        if link_skill_directory(link, target).is_err() {
+            warnings.push("Antigravity user skills are not linked into the profile.");
+        }
+    }
+    warnings
 }
 
-/// v1 `linkAntigravityUserRuleFiles` (antigravityUserRules.ts:66-91).
-pub fn link_user_rule_files(profile: &Path, source: &Path) {
-    let _ = (profile, source);
+fn link_skill_directory(link: &Path, target: &Path) -> std::io::Result<()> {
+    // The agent creates these folders itself, and would fail on a dangling link (v1 :270-278).
+    if !target.exists() {
+        if is_link(link) {
+            remove_link(link)?;
+        }
+        return Ok(());
+    }
+    let existing = match std::fs::read_link(link) {
+        Ok(value) => Some(resolve_link(link, &value)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        // Not a link. An empty folder is the agent's placeholder from a launch without the link;
+        // remove_dir refuses a file or a non-empty folder, so nothing in it is ever deleted
+        // (v1 :282-289).
+        Err(error) => {
+            std::fs::remove_dir(link).map_err(|_| error)?;
+            None
+        }
+    };
+    if existing.as_deref()
+        == Some(crate::agents::antigravity_files::lexically_resolved(target).as_path())
+    {
+        return Ok(());
+    }
+    if existing.is_some() {
+        remove_link(link)?;
+    }
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    symlink_dir(target, link)
 }
 
-/// v1 `copyAntigravityUserRuleFiles` (antigravityUserRules.ts:13-64).
-pub fn copy_user_rule_files(profile: &Path, source: &Path) {
-    let _ = (profile, source, BTreeMap::<String, String>::new());
+/// v1 `linkAntigravityUserRuleFiles` (antigravityUserRules.ts:66-91): a link to each rule file
+/// that exists; a link the person pointed elsewhere and any file the profile holds stay.
+pub fn link_user_rule_files(profile: &Path, source: &Path) -> Vec<&'static str> {
+    let mut warnings = Vec::new();
+    for name in USER_RULE_FILES {
+        let link = profile.join(name);
+        let target = source.join(name);
+        if link_rule_file(&link, &target).is_err() {
+            warnings.push("Antigravity user rule could not be linked.");
+        }
+    }
+    warnings
+}
+
+fn link_rule_file(link: &Path, target: &Path) -> std::io::Result<()> {
+    if let Ok(value) = std::fs::read_link(link) {
+        if resolve_link(link, &value)
+            != crate::agents::antigravity_files::lexically_resolved(target)
+        {
+            return Ok(());
+        }
+        if !target.exists() {
+            remove_link(link)?;
+        }
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(link).is_ok() || !target.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    symlink_file(target, link)
+}
+
+/// v1 `copyAntigravityUserRuleFiles` (antigravityUserRules.ts:13-64), for Windows where a link
+/// needs elevation: copies refresh each launch, and the record of each copy keeps a file the
+/// profile owns or edited untouched.
+pub fn copy_user_rule_files(profile: &Path, source: &Path) -> Vec<&'static str> {
+    let mut warnings = Vec::new();
+    let record = profile.join(RULE_COPIES_RECORD);
+    let read = |path: &Path| std::fs::read_to_string(path).ok();
+    let mut copies: BTreeMap<String, String> = read(&record)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    for name in USER_RULE_FILES {
+        let copy = profile.join(name);
+        let current = read(&copy);
+        if current.is_some() && current.as_ref() != copies.get(name) {
+            copies.remove(name);
+            continue;
+        }
+        let Some(text) = read(&source.join(name)) else {
+            if current.is_some() && std::fs::remove_file(&copy).is_err() {
+                warnings.push("Antigravity user rules are not copied into the profile.");
+            }
+            copies.remove(name);
+            continue;
+        };
+        let written = copy
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&copy, &text));
+        match written {
+            Ok(()) => {
+                copies.insert(name.to_owned(), text);
+            }
+            Err(_) => warnings.push("Antigravity user rules are not copied into the profile."),
+        }
+    }
+    let written = serde_json::to_string(&copies)
+        .map_err(std::io::Error::other)
+        .and_then(|text| std::fs::write(&record, text));
+    if written.is_err() {
+        warnings.push("Antigravity rule copy record could not be written.");
+    }
+    warnings
+}
+
+/// v1 `path.resolve(path.dirname(link), value)`: where a link points, resolved lexically.
+fn resolve_link(link: &Path, value: &Path) -> PathBuf {
+    let base = link.parent().unwrap_or(Path::new(""));
+    crate::agents::antigravity_files::lexically_resolved(&base.join(value))
+}
+
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Removes the link itself, never what it points to.
+fn remove_link(link: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(link).or_else(|error| {
+        // Windows removes a folder link with remove_dir.
+        if cfg!(windows) {
+            std::fs::remove_dir(link)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+#[cfg(unix)]
+fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
+#[cfg(unix)]
+fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_file(target, link)
 }
 
 #[cfg(test)]

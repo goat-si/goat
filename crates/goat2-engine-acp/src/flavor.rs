@@ -593,8 +593,14 @@ pub trait AcpFlavor: Send + Sync + 'static {
         AuthFailure::Default
     }
     /// v1 `clientFileSystem.readTextFile` (adapter.ts:5081-5087): serve `fs/read_text_file`. None
-    /// answers "method not found". `cwd` is the thread's folder.
-    fn read_text_file(&self, _request: &Value, _cwd: Option<&str>) -> Option<ClientRead> {
+    /// answers "method not found". `cwd` is the thread's folder, `attachments` the thread's saved
+    /// attachments folder when the host named one ([crate::AcpEngineFactory::with_attachments_folder]).
+    fn read_text_file(
+        &self,
+        _request: &Value,
+        _cwd: Option<&str>,
+        _attachments: Option<&std::path::Path>,
+    ) -> Option<ClientRead> {
         None
     }
     /// Called before each `session/prompt` of `session_id` is sent (v1 Antigravity resets its
