@@ -691,6 +691,34 @@ async fn dispatch(
             a.search = a.search.map(|s| s.trim().to_owned());
             host.provider_list(caller, a).await
         }
+        "terminal.list" => {
+            host.terminal_list(caller, decode!(args, e, api::TerminalListArgs))
+                .await
+        }
+        "terminal.read" => {
+            host.terminal_read(caller, decode!(args, e, api::TerminalReadArgs))
+                .await
+        }
+        "terminal.open" => {
+            host.terminal_open(caller, decode!(args, e, api::TerminalOpenArgs))
+                .await
+        }
+        "terminal.write" => {
+            host.terminal_write(caller, decode!(args, e, api::TerminalWriteArgs))
+                .await
+        }
+        "terminal.clear" => {
+            host.terminal_clear(caller, decode!(args, e, api::TerminalHandleKeyedArgs))
+                .await
+        }
+        "terminal.restart" => {
+            host.terminal_restart(caller, decode!(args, e, api::TerminalHandleKeyedArgs))
+                .await
+        }
+        "terminal.close" => {
+            host.terminal_close(caller, decode!(args, e, api::TerminalHandleKeyedArgs))
+                .await
+        }
         "project.read" => {
             host.project_read(caller, decode!(args, e, goat2_contracts::ProjectReadInput))
                 .await
@@ -984,6 +1012,21 @@ impl Service {
             "provider.list" => {
                 serde_json::from_value::<api::ProviderListArgs>(args.clone()).map(|_| ())
             }
+            "terminal.list" => {
+                serde_json::from_value::<api::TerminalListArgs>(args.clone()).map(|_| ())
+            }
+            "terminal.read" => {
+                serde_json::from_value::<api::TerminalReadArgs>(args.clone()).map(|_| ())
+            }
+            "terminal.open" => {
+                serde_json::from_value::<api::TerminalOpenArgs>(args.clone()).map(|_| ())
+            }
+            "terminal.write" => {
+                serde_json::from_value::<api::TerminalWriteArgs>(args.clone()).map(|_| ())
+            }
+            "terminal.clear" | "terminal.restart" | "terminal.close" => {
+                serde_json::from_value::<api::TerminalHandleKeyedArgs>(args.clone()).map(|_| ())
+            }
             "project.read" => {
                 serde_json::from_value::<goat2_contracts::ProjectReadInput>(args.clone())
                     .map(|_| ())
@@ -1254,6 +1297,67 @@ impl Service {
         {
             return invalid(e, "repo must be an absolute path".into());
         }
+        if matches!(
+            path,
+            "terminal.read"
+                | "terminal.open"
+                | "terminal.write"
+                | "terminal.clear"
+                | "terminal.restart"
+                | "terminal.close"
+        ) {
+            let valid_handle = |s: &str| !s.is_empty() && s.len() <= 16_384;
+            if matches!(
+                path,
+                "terminal.read"
+                    | "terminal.write"
+                    | "terminal.clear"
+                    | "terminal.restart"
+                    | "terminal.close"
+            ) && args
+                .get("handle")
+                .and_then(Value::as_str)
+                .is_none_or(|h| !valid_handle(h))
+            {
+                return invalid(e, "handle must be 1 to 16384 bytes".into());
+            }
+            if path == "terminal.read" {
+                if args
+                    .get("cursor")
+                    .is_some_and(|v| v.as_str().is_none_or(|c| !valid_handle(c)))
+                {
+                    return invalid(e, "cursor must be 1 to 16384 bytes".into());
+                }
+                if args
+                    .get("maxBytes")
+                    .is_some_and(|v| v.as_u64().is_none_or(|n| !(1..=32_768).contains(&n)))
+                {
+                    return invalid(e, "maxBytes must be an integer between 1 and 32768".into());
+                }
+            }
+            if matches!(
+                path,
+                "terminal.open"
+                    | "terminal.write"
+                    | "terminal.clear"
+                    | "terminal.restart"
+                    | "terminal.close"
+            ) && args
+                .get("clientRequestId")
+                .and_then(Value::as_str)
+                .is_none_or(|id| id.trim().is_empty() || id.encode_utf16().count() > 256)
+            {
+                return invalid(e, "clientRequestId is required".into());
+            }
+            if path == "terminal.write"
+                && args
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .is_none_or(|d| d.is_empty() || d.len() > 16_384)
+            {
+                return invalid(e, "data must be between 1 byte and 16 KiB".into());
+            }
+        }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,
             Err(err) => return err.into(),
@@ -1264,6 +1368,23 @@ impl Service {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_workspace_write(&caller, &decoded).await {
                 return error.into();
+            }
+        }
+        if matches!(
+            path,
+            "terminal.open"
+                | "terminal.write"
+                | "terminal.clear"
+                | "terminal.restart"
+                | "terminal.close"
+        ) {
+            let handle = args.get("handle").and_then(Value::as_str);
+            if let Err(result) = self
+                .host
+                .authorize_terminal_operate(&caller, path, handle)
+                .await
+            {
+                return result;
             }
         }
         if path == "thread.fork" {

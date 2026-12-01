@@ -39,6 +39,63 @@ impl McpHost for Fake {
         self.provider_searches.lock().unwrap().push(args.search);
         SurfaceResult::ok(json!({}))
     }
+    async fn authorize_terminal_operate(
+        &self,
+        _: &api::Caller,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<(), SurfaceResult> {
+        if self.deny_workspace_write.load(Ordering::SeqCst) {
+            Err(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "terminal:operate required",
+                false,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    async fn terminal_list(&self, _: &api::Caller, _: api::TerminalListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("terminal.list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_read(&self, _: &api::Caller, _: api::TerminalReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("terminal.read");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_open(&self, _: &api::Caller, _: api::TerminalOpenArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("terminal.open");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_write(&self, _: &api::Caller, _: api::TerminalWriteArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("terminal.write");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_clear(
+        &self,
+        _: &api::Caller,
+        _: api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("terminal.clear");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_restart(
+        &self,
+        _: &api::Caller,
+        _: api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("terminal.restart");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn terminal_close(
+        &self,
+        _: &api::Caller,
+        _: api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("terminal.close");
+        SurfaceResult::ok(json!({}))
+    }
     async fn worktree_list(&self, _: &api::Caller, _: api::WorktreeListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("worktree.list");
         SurfaceResult::ok(json!({}))
@@ -1310,6 +1367,13 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::ProjectListInput>(a).map(|_| ())
                 }
                 "provider.list" => serde_json::from_value::<api::ProviderListArgs>(a).map(|_| ()),
+                "terminal.list" => serde_json::from_value::<api::TerminalListArgs>(a).map(|_| ()),
+                "terminal.read" => serde_json::from_value::<api::TerminalReadArgs>(a).map(|_| ()),
+                "terminal.open" => serde_json::from_value::<api::TerminalOpenArgs>(a).map(|_| ()),
+                "terminal.write" => serde_json::from_value::<api::TerminalWriteArgs>(a).map(|_| ()),
+                "terminal.clear" | "terminal.restart" | "terminal.close" => {
+                    serde_json::from_value::<api::TerminalHandleKeyedArgs>(a).map(|_| ())
+                }
                 "project.read" => {
                     serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
                 }
@@ -1499,6 +1563,13 @@ fn registry_schema_fields_match_structs() {
             "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
             "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
             "provider.list" => fields::<api::ProviderListArgs>(e),
+            "terminal.list" => fields::<api::TerminalListArgs>(e),
+            "terminal.read" => fields::<api::TerminalReadArgs>(e),
+            "terminal.open" => fields::<api::TerminalOpenArgs>(e),
+            "terminal.write" => fields::<api::TerminalWriteArgs>(e),
+            "terminal.clear" | "terminal.restart" | "terminal.close" => {
+                fields::<api::TerminalHandleKeyedArgs>(e)
+            }
             "project.read" => fields::<goat2_contracts::ProjectReadInput>(e),
             "project.create" => {
                 let mut full = e.clone();
@@ -1661,6 +1732,13 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "workspace.search"
                 | "project.list"
                 | "provider.list"
+                | "terminal.list"
+                | "terminal.read"
+                | "terminal.open"
+                | "terminal.write"
+                | "terminal.clear"
+                | "terminal.restart"
+                | "terminal.close"
                 | "project.read"
                 | "project.create"
                 | "project.update"
@@ -2348,6 +2426,101 @@ async fn provider_list_validates_and_routes_all_spellings() {
     assert_eq!(searches.len(), 4);
     assert!(searches[..3].iter().all(|s| s.as_deref() == Some("opus")));
     assert_eq!(searches[3].as_deref(), Some("a".repeat(200).as_str()));
+}
+
+#[tokio::test]
+async fn terminal_validates_authorizes_before_key_and_replays() {
+    let (url, host) = serve().await;
+    let oversized = "x".repeat(16_385);
+    for (path, args) in [
+        ("terminal.list", json!({"host": "remote"})),
+        ("terminal.list", json!({"unknown": true})),
+        ("terminal.read", json!({"handle": ""})),
+        ("terminal.read", json!({"handle": "h", "maxBytes": 0})),
+        ("terminal.read", json!({"handle": "h", "maxBytes": 32_769})),
+        ("terminal.read", json!({"handle": "h", "maxBytes": null})),
+        ("terminal.read", json!({"handle": "h", "cursor": null})),
+        ("terminal.read", json!({"handle": "h", "cursor": ""})),
+        ("terminal.open", json!({"clientRequestId": ""})),
+        ("terminal.open", json!({"clientRequestId": "   "})),
+        (
+            "terminal.write",
+            json!({"handle": "h", "data": "", "clientRequestId": "k1"}),
+        ),
+        (
+            "terminal.write",
+            json!({"handle": "h", "data": oversized, "clientRequestId": "k1"}),
+        ),
+        (
+            "terminal.clear",
+            json!({"handle": "", "clientRequestId": "k1"}),
+        ),
+        (
+            "terminal.restart",
+            json!({"handle": "h", "clientRequestId": ""}),
+        ),
+        (
+            "terminal.close",
+            json!({"handle": "h", "clientRequestId": "k1", "extra": 1}),
+        ),
+    ] {
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path": path, "args": args}),
+        )
+        .await;
+        assert_eq!(
+            result["error"]["reason"], "invalid_params",
+            "{path} {args}: {result}"
+        );
+    }
+    assert!(host.routes.lock().unwrap().is_empty());
+
+    // Pre-key authorization failure must NOT burn the key: once authorized, the same key runs.
+    host.deny_workspace_write.store(true, Ordering::SeqCst);
+    let denied = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "terminal.write", "args": {"handle": "h", "data": "ls\n", "clientRequestId": "w1"}}),
+    )
+    .await;
+    assert_eq!(denied["error"]["reason"], "capability_denied", "{denied}");
+    assert!(host.routes.lock().unwrap().is_empty());
+
+    host.deny_workspace_write.store(false, Ordering::SeqCst);
+    let ok = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "terminal.write", "args": {"handle": "h", "data": "ls\n", "clientRequestId": "w1"}}),
+    )
+    .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    let replay = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "terminal.write", "args": {"handle": "h", "data": "ls\n", "clientRequestId": "w1"}}),
+    )
+    .await;
+    assert_eq!(replay["status"], "ok", "{replay}");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["terminal.write"]);
+
+    let conflict = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "terminal.write", "args": {"handle": "h", "data": "pwd\n", "clientRequestId": "w1"}}),
+    )
+    .await;
+    assert_eq!(
+        conflict["error"]["reason"], "idempotency_mismatch",
+        "{conflict}"
+    );
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &["terminal.write"]);
 }
 
 #[tokio::test]

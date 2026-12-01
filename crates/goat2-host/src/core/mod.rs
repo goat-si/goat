@@ -13,6 +13,9 @@ pub(crate) mod handoff;
 pub mod inbox_feed;
 pub mod instructions;
 pub mod mcp_ops;
+mod mcp_terminal;
+#[cfg(all(test, unix))]
+mod mcp_terminal_tests;
 pub mod sched;
 pub(crate) mod secret_ledger;
 pub mod settle;
@@ -150,6 +153,11 @@ pub struct HostOptions {
     /// Optional shell override for `runOnSettle` / `runAsCheck` project scripts (defaults to `$SHELL`,
     /// else `/bin/sh`).
     pub project_script_shell: Option<PathBuf>,
+    /// Optional override for the terminal service configuration (tests inject a FakeCore socket).
+    pub terminal_config: Option<crate::terminal::TerminalConfig>,
+    /// Wait budget for person-only grant approvals (`require_grant`); defaults to
+    /// [crate::grants::DEFAULT_GRANT_WAIT]. Tests may shorten it to test `needs_human` timeouts.
+    pub grant_wait: Duration,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -249,6 +257,8 @@ impl HostOptions {
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
             observed_check_timeout_after_output: false,
             project_script_shell: None,
+            terminal_config: None,
+            grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
         }
     }
 }
@@ -573,6 +583,9 @@ pub(crate) struct Inner {
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
     pub terminals: Arc<crate::terminal::TerminalService>,
+    /// Process-local HMAC-SHA256 secret signing MCP `terminal.*` handles and cursors (v1
+    /// `AgentTerminalTokens.ts`); never persisted or logged.
+    pub(crate) terminal_token_secret: [u8; 32],
     /// The agent cursor (lane P3-K): phases owned by the host, coalesced to the `agent_cursor`
     /// frame of each thread's subscribers.
     pub cursor: Arc<crate::cursor::CursorHub>,
@@ -825,8 +838,12 @@ impl Host {
                 e.to_string()
             });
         let terminals = Arc::new(crate::terminal::TerminalService::new(
-            crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
+            opts.terminal_config.clone().unwrap_or_else(|| {
+                crate::terminal::TerminalConfig::from_env(opts.data_dir.clone())
+            }),
         ));
+        let mut terminal_token_secret = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rng(), &mut terminal_token_secret);
         let cursor = crate::cursor::CursorHub::new();
         let cursor_phases = cursor.phases();
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
@@ -940,6 +957,7 @@ impl Host {
                 command_lock: tokio::sync::Mutex::new(()),
                 memory_warned: Mutex::new(HashSet::new()),
                 terminals,
+                terminal_token_secret,
                 cursor,
                 cursor_phases,
                 checkpoints,

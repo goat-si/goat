@@ -1,0 +1,611 @@
+[
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "terminal.list",
+    "name": "goat_terminal_list",
+    "summary": "List terminals in this caller's bound thread without starting a process.",
+    "description": "List up to 100 terminals in your thread with explicit person-approved terminal:read grant. Handles identify terminals; owned=false means you cannot mutate them. Connect directly to the destination MCP; no host argument.",
+    "guide": "List up to 100 terminals in your thread after person-only terminal:read approval (Approve allows this run; Always allow holds for later person-started runs of this thread). Handles are HMAC-signed and bound to this thread and workspace; owned=false marks person-opened or TUI terminals that an agent may never mutate. Connect directly to the destination MCP; no host argument.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "terminals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 16384
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "starting",
+                  "running",
+                  "exited",
+                  "error",
+                  "closed"
+                ]
+              },
+              "owned": {
+                "type": "boolean"
+              },
+              "pid": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exitCode": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "handle",
+              "status",
+              "owned",
+              "pid",
+              "exitCode"
+            ]
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "terminals",
+        "truncated"
+      ]
+    },
+    "examples": [
+      {
+        "title": "List terminals in this thread",
+        "args": {}
+      }
+    ]
+  },
+  {
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "terminal.read",
+    "name": "goat_terminal_read",
+    "summary": "Read bounded terminal output without spawning or resizing.",
+    "description": "Read a terminal handle with terminal:read. Default 8192/max 32768 UTF-8 bytes. Continue with nextCursor; eof means caught up to current output. gap reports eviction or a reset. Clear/restart change generations; expired handles after a host restart require a fresh terminal.list. Never spawns or resizes a process.",
+    "guide": "Read a terminal handle with person-approved terminal:read. Default 8192 / max 32768 UTF-8 bytes per call. Pass nextCursor to continue reading; eof means caught up to current retained output; gap reports eviction or a generation/attach reset. Handles and cursors are process-local and bound to this thread; after a host restart, call terminal.list for fresh handles. Never spawns or resizes a process.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768
+        }
+      },
+      "required": [
+        "handle"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "nextCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "retainedStart": {
+          "type": "integer"
+        },
+        "gap": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "running",
+            "exited",
+            "error"
+          ]
+        },
+        "eof": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "nextCursor",
+        "retainedStart",
+        "gap",
+        "status",
+        "eof"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Read bounded terminal output",
+        "args": {
+          "handle": "handle-example",
+          "maxBytes": 8192
+        }
+      }
+    ]
+  },
+  {
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "terminal.open",
+    "name": "goat_terminal_open",
+    "summary": "Open an agent-owned terminal in this caller's bound thread.",
+    "description": "Open a terminal with explicit person-approved terminal:operate and full-access mode. The host chooses the handle and workspace. clientRequestId is required. Shell commands use the host OS file/network authority; the starting directory is not a sandbox. Only this opener may mutate it.",
+    "guide": "Open an agent-owned terminal in this thread's workspace with person-approved terminal:operate and full-access mode. clientRequestId is required; retries with the same key replay the opened handle. Shell commands run with the host's OS authority; the workspace directory is not a sandbox. Only the opener thread may mutate the terminal.",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "terminal.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "running",
+            "exited",
+            "error",
+            "closed"
+          ]
+        },
+        "owned": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "handle",
+        "status",
+        "owned",
+        "pid",
+        "exitCode"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Open an agent-owned terminal",
+        "args": {
+          "clientRequestId": "terminal-open-1"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "terminal.write",
+    "name": "goat_terminal_write",
+    "summary": "Send input to a terminal opened by this caller.",
+    "description": "Send up to 16 KiB to your own terminal handle with terminal:operate and full-access mode. Include newline to submit a command. clientRequestId is required; retries with the same key do not send input again. A supplied handle grants nothing beyond current scope, grant and opener ownership.",
+    "guide": "Send 1 byte to 16 KiB UTF-8 of input to an agent-owned terminal opened by this thread with person-approved terminal:operate and full-access mode. Include a newline to submit a command. clientRequestId is required so retries replay without re-sending input. Person-opened, TUI, and other threads' terminals are refused.",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "terminal.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "handle",
+        "data",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "running",
+            "exited",
+            "error",
+            "closed"
+          ]
+        },
+        "owned": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "handle",
+        "status",
+        "owned",
+        "pid",
+        "exitCode"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Send input to your terminal",
+        "args": {
+          "handle": "handle-example",
+          "data": "pwd\n",
+          "clientRequestId": "terminal-write-1"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "terminal.clear",
+    "name": "goat_terminal_clear",
+    "summary": "Clear your own terminal and return a replacement handle.",
+    "description": "Clear an agent-owned terminal's retained output. Requires terminal:operate, full-access mode and clientRequestId. Returns a new-generation handle; use it for later mutations. Existing read cursors report a gap. User-owned or another opener's terminals cannot be cleared.",
+    "guide": "Clear an agent-owned terminal's retained output with person-approved terminal:operate, full-access mode and clientRequestId. Bumps the terminal generation and returns a replacement handle for later mutations; prior read cursors report gap=true. Person-opened, TUI, and other threads' terminals cannot be cleared.",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "terminal.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "handle",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "running",
+            "exited",
+            "error",
+            "closed"
+          ]
+        },
+        "owned": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "handle",
+        "status",
+        "owned",
+        "pid",
+        "exitCode"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Clear your terminal output",
+        "args": {
+          "handle": "handle-example",
+          "clientRequestId": "terminal-clear-1"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "terminal.restart",
+    "name": "goat_terminal_restart",
+    "summary": "Restart your own terminal and return a replacement handle.",
+    "description": "Restart your agent-owned terminal in its workspace with terminal:operate and full-access mode. clientRequestId is required. Clears output and returns a new-generation handle. No arbitrary cwd or environment overrides. Inspect the result before sending more input.",
+    "guide": "Restart your agent-owned terminal in its thread workspace with person-approved terminal:operate, full-access mode and clientRequestId. Replaces the terminal with a fresh shell and returns a new-generation handle; no arbitrary cwd or env overrides are accepted. Person-opened, TUI, and other threads' terminals cannot be restarted.",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "terminal.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "handle",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "running",
+            "exited",
+            "error",
+            "closed"
+          ]
+        },
+        "owned": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "handle",
+        "status",
+        "owned",
+        "pid",
+        "exitCode"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Restart your terminal",
+        "args": {
+          "handle": "handle-example",
+          "clientRequestId": "terminal-restart-1"
+        }
+      }
+    ]
+  },
+  {
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "path": "terminal.close",
+    "name": "goat_terminal_close",
+    "summary": "Close one terminal opened by this caller.",
+    "description": "Close exactly one agent-owned terminal with terminal:operate, full-access mode and clientRequestId. User terminals and other callers' terminals cannot be closed. No close-all or delete-history option. Reusing the same request key can reconcile this close without closing anything else.",
+    "guide": "Close exactly one agent-owned terminal opened by this thread with person-approved terminal:operate, full-access mode and clientRequestId. Person-opened, TUI, and other threads' terminals cannot be closed. Reusing the same clientRequestId replays the close result without closing anything else.",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "terminal.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "handle",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "handle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "running",
+            "exited",
+            "error",
+            "closed"
+          ]
+        },
+        "owned": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "handle",
+        "status",
+        "owned",
+        "pid",
+        "exitCode"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Close your terminal",
+        "args": {
+          "handle": "handle-example",
+          "clientRequestId": "terminal-close-1"
+        }
+      }
+    ]
+  }
+]

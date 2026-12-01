@@ -435,7 +435,7 @@ async fn restart(
 /// v1 projectScriptRuntimeEnv on every drawer terminal (useThreadTerminalActions.ts:110), from the
 /// thread's workspace: root is v1's project.workspaceRoot, worktreePath v1's worktreePath. Empty for a
 /// thread without a workspace.
-fn workspace_env(
+pub(crate) fn workspace_env(
     workspace: Option<goat2_contracts::ThreadWorkspace>,
 ) -> std::collections::BTreeMap<String, String> {
     workspace

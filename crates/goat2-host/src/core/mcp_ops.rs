@@ -1410,6 +1410,71 @@ impl McpHost for Host {
         SurfaceResult::ok(answer)
     }
 
+    async fn authorize_terminal_operate(
+        &self,
+        caller: &Caller,
+        path: &str,
+        handle: Option<&str>,
+    ) -> Result<(), SurfaceResult> {
+        super::mcp_terminal::authorize_operate(self, caller, path, handle).await
+    }
+
+    async fn terminal_list(
+        &self,
+        caller: &Caller,
+        args: crate::api::TerminalListArgs,
+    ) -> SurfaceResult {
+        super::mcp_terminal::list(self, caller, args).await
+    }
+
+    async fn terminal_read(
+        &self,
+        caller: &Caller,
+        args: crate::api::TerminalReadArgs,
+    ) -> SurfaceResult {
+        super::mcp_terminal::read(self, caller, args).await
+    }
+
+    async fn terminal_open(
+        &self,
+        caller: &Caller,
+        args: crate::api::TerminalOpenArgs,
+    ) -> SurfaceResult {
+        super::mcp_terminal::open(self, caller, args).await
+    }
+
+    async fn terminal_write(
+        &self,
+        caller: &Caller,
+        args: crate::api::TerminalWriteArgs,
+    ) -> SurfaceResult {
+        super::mcp_terminal::write(self, caller, args).await
+    }
+
+    async fn terminal_clear(
+        &self,
+        caller: &Caller,
+        args: crate::api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        super::mcp_terminal::clear(self, caller, args).await
+    }
+
+    async fn terminal_restart(
+        &self,
+        caller: &Caller,
+        args: crate::api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        super::mcp_terminal::restart(self, caller, args).await
+    }
+
+    async fn terminal_close(
+        &self,
+        caller: &Caller,
+        args: crate::api::TerminalHandleKeyedArgs,
+    ) -> SurfaceResult {
+        super::mcp_terminal::close(self, caller, args).await
+    }
+
     async fn worktree_list(
         &self,
         caller: &Caller,

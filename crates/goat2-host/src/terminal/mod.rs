@@ -24,8 +24,8 @@ mod tui_tests;
 pub use client::{HcClient, HcError, StreamEvent};
 pub use history::{BoundedHistory, HistoryRead};
 pub use service::{
-    LABEL_DATA, LABEL_THREAD, TerminalConfig, TerminalError, TerminalEvent, TerminalInfo,
-    TerminalService,
+    LABEL_AGENT_OWNER, LABEL_DATA, LABEL_THREAD, TerminalConfig, TerminalError, TerminalEvent,
+    TerminalInfo, TerminalService,
 };
 
 /// The herdr-core release GOAT 2 is built and tested against (lane G bundles this version).

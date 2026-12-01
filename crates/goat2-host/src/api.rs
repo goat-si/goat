@@ -23,6 +23,55 @@ pub use envelope::{ErrorCode, Handoff, NextCall, SurfaceError, SurfaceResult};
 
 use crate::store::ThreadStore;
 
+/// `terminal.list` arguments (v1 `AgentTerminalEmptyInput`, agentTerminal.ts:5).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalListArgs {}
+
+/// `terminal.read` arguments (v1 `AgentTerminalReadInput`, agentTerminal.ts:8).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalReadArgs {
+    pub handle: String,
+    pub cursor: Option<String>,
+    pub max_bytes: Option<u32>,
+}
+
+/// `terminal.open` arguments (v1 `withClientRequestId(AgentTerminalEmptyInput)`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalOpenArgs {
+    pub client_request_id: String,
+}
+
+/// `terminal.write` arguments (v1 `withClientRequestId(AgentTerminalWriteInput)`).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalWriteArgs {
+    pub handle: String,
+    pub data: String,
+    pub client_request_id: String,
+}
+
+impl std::fmt::Debug for TerminalWriteArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalWriteArgs")
+            .field("handle", &"<handle>")
+            .field("data_bytes", &self.data.len())
+            .field("client_request_id", &self.client_request_id)
+            .finish()
+    }
+}
+
+/// `terminal.clear` / `terminal.restart` / `terminal.close` arguments
+/// (v1 `withClientRequestId(AgentTerminalHandleInput)`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalHandleKeyedArgs {
+    pub handle: String,
+    pub client_request_id: String,
+}
+
 /// Provider capability listing arguments (v1 orchestratorMcpCapabilities.ts:12).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1209,6 +1258,29 @@ pub trait McpHost: Send + Sync + 'static {
         args: goat2_contracts::ProjectListInput,
     ) -> SurfaceResult;
     async fn provider_list(&self, caller: &Caller, args: ProviderListArgs) -> SurfaceResult;
+    /// Authorize a keyed `terminal.*` mutation (`terminal:operate` grant + handle ownership check)
+    /// before the MCP router reserves `clientRequestId`. Returns `Err(SurfaceResult)` directly so
+    /// `needs_human` (pending person-only dock approval) or `capability_denied` never burns the key.
+    #[allow(clippy::result_large_err)]
+    async fn authorize_terminal_operate(
+        &self,
+        caller: &Caller,
+        path: &str,
+        handle: Option<&str>,
+    ) -> Result<(), SurfaceResult>;
+    async fn terminal_list(&self, caller: &Caller, args: TerminalListArgs) -> SurfaceResult;
+    async fn terminal_read(&self, caller: &Caller, args: TerminalReadArgs) -> SurfaceResult;
+    async fn terminal_open(&self, caller: &Caller, args: TerminalOpenArgs) -> SurfaceResult;
+    async fn terminal_write(&self, caller: &Caller, args: TerminalWriteArgs) -> SurfaceResult;
+    async fn terminal_clear(&self, caller: &Caller, args: TerminalHandleKeyedArgs)
+    -> SurfaceResult;
+    async fn terminal_restart(
+        &self,
+        caller: &Caller,
+        args: TerminalHandleKeyedArgs,
+    ) -> SurfaceResult;
+    async fn terminal_close(&self, caller: &Caller, args: TerminalHandleKeyedArgs)
+    -> SurfaceResult;
     async fn project_read(
         &self,
         caller: &Caller,

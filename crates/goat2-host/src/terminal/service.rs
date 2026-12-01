@@ -32,6 +32,9 @@ use super::paths;
 pub const LABEL_THREAD: &str = "goat2.thread";
 pub const LABEL_DATA: &str = "goat2.data";
 pub(crate) const LABEL_ROLE: &str = "goat2.role";
+/// Opener identity for an agent-opened terminal (`thread:<threadId>`): only that opener may
+/// mutate the terminal via MCP; person-opened drawer and TUI terminals leave this label absent.
+pub const LABEL_AGENT_OWNER: &str = "goat2.agent_owner";
 const TUI_ROLE: &str = "tui";
 /// A terminal UI's shown arguments after its program (JSON array of strings): the resume
 /// subcommand or flag and the session id. The CLI's real arguments never reach hc.
@@ -118,6 +121,11 @@ pub struct TerminalInfo {
     pub reason: Option<String>,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
+    /// Agent opener identity (`goat2.agent_owner` label) when opened via MCP; `None` for person
+    /// drawer and TUI terminals.
+    pub agent_owner: Option<String>,
+    /// True when this terminal is a session TUI hand-off (`goat2.role=tui`).
+    pub is_tui: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -369,6 +377,13 @@ impl Owner {
                     .unwrap_or_default(),
             );
         }
+        let is_tui = tui_record(record);
+        let agent_owner = record
+            .get("labels")
+            .and_then(|labels| labels.get(LABEL_AGENT_OWNER))
+            .and_then(Value::as_str)
+            .filter(|owner| !owner.is_empty())
+            .map(str::to_owned);
         Some(TerminalInfo {
             address: str_of("address"),
             thread_id,
@@ -390,6 +405,8 @@ impl Owner {
                 .get("signal")
                 .and_then(Value::as_i64)
                 .and_then(|c| i32::try_from(c).ok()),
+            agent_owner,
+            is_tui,
         })
     }
 }
@@ -436,6 +453,8 @@ pub struct TerminalService {
     next_epoch: Arc<AtomicU64>,
     /// Recent `open_once` results by clientRequestId, with their arguments (oldest first).
     opens: Mutex<VecDeque<OpenRecord>>,
+    /// Per-terminal clear generation counter for MCP handles (bumped on every `clear`).
+    generations: Mutex<HashMap<String, u64>>,
     /// Bumped when one of this host's terminals may have finished (a `finished` event, a
     /// `missed` snapshot or a lost core connection). Threads held by a terminal UI re-check then.
     finished: Arc<tokio::sync::watch::Sender<u64>>,
@@ -471,6 +490,7 @@ impl TerminalService {
             attaching: Arc::default(),
             next_epoch: Arc::new(AtomicU64::new(base)),
             opens: Mutex::default(),
+            generations: Mutex::default(),
             finished: Arc::new(tokio::sync::watch::channel(0).0),
             launcher: None,
         }
@@ -545,6 +565,42 @@ impl TerminalService {
             Some(info) if info.address == address => Ok(info),
             _ => Err(TerminalError::NotOwned(address.to_string())),
         }
+    }
+
+    /// Starts an agent-owned terminal (MCP `terminal.open`) labelled with `goat2.agent_owner`.
+    pub async fn open_agent(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        env: BTreeMap<String, String>,
+        owner: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalInfo, TerminalError> {
+        check_cwd(cwd).await?;
+        let mut labels = BTreeMap::new();
+        labels.insert(LABEL_AGENT_OWNER.to_owned(), owner.to_owned());
+        self.open_with(
+            thread_id,
+            cwd,
+            (cols, rows),
+            OpenOptions {
+                argv: Vec::new(),
+                labels,
+                env,
+            },
+        )
+        .await
+    }
+
+    /// Current clear-generation for `address` (bumped on every `clear`).
+    pub fn generation(&self, address: &str) -> u64 {
+        *self
+            .generations
+            .lock()
+            .expect("generations")
+            .get(address)
+            .unwrap_or(&0)
     }
 
     /// Starts a terminal for a thread (the machine's shell when `argv` is empty) and attaches to it.
@@ -956,6 +1012,48 @@ impl TerminalService {
         Ok(attached.read(from, max_bytes))
     }
 
+    /// Read buffered output for MCP `terminal.read` without resizing an already-attached terminal
+    /// (attaches with the terminal's current dimensions only when not yet attached), returning the
+    /// read plus the buffer's current end position.
+    pub async fn read_for_mcp(
+        &self,
+        address: &str,
+        from: Option<TerminalCursor>,
+        max_bytes: usize,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(TerminalRead, u64), TerminalError> {
+        let attached = match self.registered(address) {
+            Some(attached) => attached,
+            None => self.attach(address, cols.max(1), rows.max(1)).await?,
+        };
+        let state = attached.state.lock().expect("terminal state");
+        let end_position = state.history.position();
+        Ok((attached.read_locked(&state, from, max_bytes), end_position))
+    }
+
+    /// Send bytes to an agent-owned terminal (attaching at its current dimensions if needed).
+    pub async fn write_for_mcp(
+        &self,
+        address: &str,
+        bytes: &[u8],
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), TerminalError> {
+        let attached = match self.registered(address) {
+            Some(attached) => attached,
+            None => self.attach(address, cols.max(1), rows.max(1)).await?,
+        };
+        if attached.revoked.load(Ordering::Acquire) {
+            return Err(TerminalError::NotOwned(address.to_string()));
+        }
+        if attached.exited().is_some() {
+            return Err(TerminalError::Ended(address.to_string()));
+        }
+        attached.client.send_input(attached.channel, bytes).await?;
+        Ok(())
+    }
+
     /// v1 `terminal.clear` (Manager.ts:2762-2789 @ 916b5ccc1b2): a terminal this host owns, live or
     /// ended, drops its buffered output, as v1's history.clear() (positions from 0, a new generation:
     /// here a new cursor epoch, so every view and every older cursor reads a reset). Nothing reaches
@@ -964,6 +1062,11 @@ impl TerminalService {
     pub async fn clear(&self, address: &str) -> Result<(), TerminalError> {
         let client = self.client().await?;
         self.owned_record(&client, address).await?;
+        {
+            let mut gens = self.generations.lock().expect("generations");
+            let entry = gens.entry(address.to_owned()).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
         if let Some(attached) = self.registered(address) {
             let mut state = attached.state.lock().expect("terminal state");
             state.history.clear();
@@ -1061,6 +1164,10 @@ impl TerminalService {
             .lock()
             .expect("registry")
             .forget(&info.address);
+        self.generations
+            .lock()
+            .expect("generations")
+            .remove(&info.address);
         Ok(())
     }
 
