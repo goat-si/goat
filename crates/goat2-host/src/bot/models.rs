@@ -10,9 +10,175 @@
 //! catalog, or a catalog without models, the selection stays and the UI shows v1's unavailable
 //! state.
 
-use goat2_contracts::ServerProviderModel;
+use goat2_contracts::{
+    ModelSelection, ProviderOptionDescriptor, ProviderOptionRole, ProviderOptionSelection,
+    ProviderOptionSelectionValue, ServerProviderEntry, ServerProviderModel, ServerProviderState,
+};
 
 use crate::core::Host;
+
+const CHECKING_STATUS_MESSAGE: &str = "Checking status…";
+
+fn is_reasoning_option_id(id: &str) -> bool {
+    matches!(
+        id,
+        "reasoningEffort" | "effort" | "thinkingLevel" | "reasoning_effort"
+    )
+}
+
+/// Filter and remap model `options` against a target model's `optionDescriptors`:
+/// - Keeps options whose `id` and value type/choice are supported by `descriptors`.
+/// - Remaps reasoning-effort option IDs across providers (e.g. `reasoningEffort` <-> `effort` /
+///   `thinkingLevel`) when the target model declares a `role: reasoning` select descriptor
+///   supporting that value.
+/// - Drops provider-specific or unsupported options/values (e.g. Codex-only `serviceTier` or
+///   `xhigh` on a model that only offers `low`/`medium`/`high`) so the target engine never
+///   rejects stale options from a previous provider.
+pub fn sanitize_options_for_descriptors(
+    options: Option<&[ProviderOptionSelection]>,
+    descriptors: &[ProviderOptionDescriptor],
+) -> Option<Vec<ProviderOptionSelection>> {
+    let options = options?;
+    let mut sanitized: Vec<ProviderOptionSelection> = Vec::new();
+    for opt in options {
+        let mut matched: Option<ProviderOptionSelection> = None;
+        for desc in descriptors {
+            match desc {
+                ProviderOptionDescriptor::Select {
+                    id,
+                    options: choices,
+                    ..
+                } if id == &opt.id => {
+                    if let ProviderOptionSelectionValue::Text(val) = &opt.value
+                        && let Some(choice) = choices
+                            .iter()
+                            .find(|c| c.id == *val)
+                            .or_else(|| choices.iter().find(|c| c.id.eq_ignore_ascii_case(val)))
+                    {
+                        matched = Some(ProviderOptionSelection {
+                            id: id.clone(),
+                            value: ProviderOptionSelectionValue::Text(choice.id.clone()),
+                        });
+                    }
+                    break;
+                }
+                ProviderOptionDescriptor::Boolean { id, .. } if id == &opt.id => {
+                    if matches!(opt.value, ProviderOptionSelectionValue::Flag(_)) {
+                        matched = Some(opt.clone());
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if matched.is_none()
+            && is_reasoning_option_id(&opt.id)
+            && let ProviderOptionSelectionValue::Text(val) = &opt.value
+        {
+            for desc in descriptors {
+                if let ProviderOptionDescriptor::Select {
+                    id,
+                    options: choices,
+                    role: Some(ProviderOptionRole::Reasoning),
+                    ..
+                } = desc
+                    && let Some(choice) = choices
+                        .iter()
+                        .find(|c| c.id == *val)
+                        .or_else(|| choices.iter().find(|c| c.id.eq_ignore_ascii_case(val)))
+                {
+                    matched = Some(ProviderOptionSelection {
+                        id: id.clone(),
+                        value: ProviderOptionSelectionValue::Text(choice.id.clone()),
+                    });
+                    break;
+                }
+            }
+        }
+        if let Some(item) = matched
+            && !sanitized.iter().any(|existing| existing.id == item.id)
+        {
+            sanitized.push(item);
+        }
+    }
+    (!sanitized.is_empty()).then_some(sanitized)
+}
+
+/// Sanitize a `ModelSelection`'s `options` against the live provider catalog for its target
+/// instance and model. Leaves options untouched when no catalog is loaded yet.
+pub(crate) fn sanitize_selection_options(
+    host: &Host,
+    selection: &ModelSelection,
+    cross_provider: bool,
+) -> ModelSelection {
+    let mut out = selection.clone();
+    let Some(opts) = out.options.as_deref() else {
+        return out;
+    };
+    if opts.is_empty() {
+        out.options = None;
+        return out;
+    }
+    let Some(list) = host.inner.providers.current() else {
+        return out;
+    };
+    let model = list
+        .iter()
+        .find(|e| e.instance_id == selection.instance_id)
+        .and_then(|e| e.probe.models.iter().find(|m| m.slug == selection.model));
+    match model
+        .and_then(|m| m.capabilities.as_ref())
+        .and_then(|c| c.option_descriptors.as_deref())
+    {
+        Some(descriptors) => {
+            out.options = sanitize_options_for_descriptors(Some(opts), descriptors);
+        }
+        None if cross_provider && model.is_some() => {
+            out.options = None;
+        }
+        None => {}
+    }
+    out
+}
+
+/// The catalog's preferred default model slug (explicit `isDefault`, else first model).
+fn default_model_slug(models: &[ServerProviderModel]) -> Option<String> {
+    models
+        .iter()
+        .find(|m| m.is_default == Some(true))
+        .or_else(|| models.first())
+        .map(|m| m.slug.clone())
+}
+
+/// Best enabled provider and default model from a live provider catalog:
+/// 1. First enabled `Ready` provider with at least one model.
+/// 2. Else first enabled non-`Disabled` provider with at least one model.
+pub(crate) fn best_provider_selection(list: &[ServerProviderEntry]) -> Option<ModelSelection> {
+    let entry = list
+        .iter()
+        .find(|e| {
+            e.enabled && e.probe.status == ServerProviderState::Ready && !e.probe.models.is_empty()
+        })
+        .or_else(|| {
+            list.iter().find(|e| {
+                e.enabled
+                    && e.probe.status != ServerProviderState::Disabled
+                    && !e.probe.models.is_empty()
+            })
+        })?;
+    let model = default_model_slug(&entry.probe.models)?;
+    Some(ModelSelection {
+        instance_id: entry.instance_id.clone(),
+        model,
+        options: None,
+    })
+}
+
+fn is_checking_status(entry: &ServerProviderEntry) -> bool {
+    entry.enabled
+        && entry.probe.status == ServerProviderState::Warning
+        && entry.probe.message.as_deref() == Some(CHECKING_STATUS_MESSAGE)
+}
 
 /// v1 MODEL_SLUG_ALIASES_BY_PROVIDER (Codex and Cursor rows; Claude and OpenCode have none).
 fn static_alias(driver: &str, slug: &str) -> Option<&'static str> {
@@ -105,62 +271,180 @@ pub fn resolve(models: &[ServerProviderModel], driver: &str, selected: &str) -> 
 /// Point every bot whose default model is missing from its provider's catalog at the model it
 /// resolves to: the profile's default and the bot thread's selection (when the thread still runs
 /// the old default; a model a person picked on the thread is left alone).
+///
+/// When an unstarted bot's current provider is missing, disabled, or has no models (e.g. Main Bot
+/// fell back to Codex at boot before the catalog arrived, while only Claude / Antigravity / Grok
+/// is enabled), move that unstarted bot to the best available enabled provider's default model.
+/// Started bots and enabled providers with models are never moved across providers.
 pub(crate) fn reconcile(host: &Host) {
     let Some(list) = host.inner.providers.current() else {
         return;
     };
     for bot in host.bots_snapshot() {
         let selection = &bot.default_model_selection;
-        let Some(entry) = list.iter().find(|e| e.instance_id == selection.instance_id) else {
+        let entry = list.iter().find(|e| e.instance_id == selection.instance_id);
+        match entry {
+            Some(entry) if entry.enabled && !entry.probe.models.is_empty() => {
+                let Some(model) = resolve(&entry.probe.models, &entry.driver, &selection.model)
+                else {
+                    continue;
+                };
+                let old = selection.clone();
+                let mut next = old.clone();
+                next.model = model.clone();
+                if let Some(descriptors) = entry
+                    .probe
+                    .models
+                    .iter()
+                    .find(|m| m.slug == next.model)
+                    .and_then(|m| m.capabilities.as_ref())
+                    .and_then(|c| c.option_descriptors.as_deref())
+                {
+                    next.options =
+                        sanitize_options_for_descriptors(next.options.as_deref(), descriptors);
+                }
+                if next == old {
+                    continue;
+                }
+                // The bot thread first, decided on its current card: only while it still runs
+                // exactly the old default (a model or options a person picked since stay).
+                let thread = &bot.session_thread_id;
+                let moved = host.append_decided(thread, |card| {
+                    if card.engine.model_selection == old {
+                        vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                            goat2_contracts::ThreadChanged {
+                                model_selection: Some(next.clone()),
+                                ..Default::default()
+                            },
+                        ))]
+                    } else {
+                        Vec::new()
+                    }
+                });
+                if let Err(err) = moved {
+                    // The profile keeps the old default, so the next catalog change tries again.
+                    tracing::warn!(%thread, %err, "bot thread model not updated");
+                    continue;
+                }
+                // Then the profile, only while it still holds the same old default.
+                let updated = super::registry::update_bot_if(host, &bot.bot_id, |b| {
+                    if b.default_model_selection != old {
+                        return false;
+                    }
+                    b.default_model_selection = next.clone();
+                    true
+                });
+                if let Err(err) = updated {
+                    tracing::warn!(bot = %bot.bot_id, %err, "bot default model not updated");
+                    continue;
+                }
+                let old = old.model;
+                tracing::info!(bot = %bot.bot_id, from = %old, to = %model, "bot default model resolved against the catalog");
+            }
+            // Still probing an enabled provider: wait for its probe to finish before deciding.
+            Some(entry) if is_checking_status(entry) => continue,
+            _ => {
+                // Provider is missing, disabled, or has no models: move only if unstarted.
+                let thread = &bot.session_thread_id;
+                let Some(card) = host.inner.store.card(thread) else {
+                    continue;
+                };
+                if crate::core::commands::thread_started(host, &card) {
+                    continue;
+                }
+                let old = selection.clone();
+                if card.engine.model_selection != old
+                    || card.engine.provider_instance_id != old.instance_id
+                {
+                    continue;
+                }
+                let Some(next) = best_provider_selection(&list) else {
+                    continue;
+                };
+                if next.instance_id == old.instance_id {
+                    continue;
+                }
+                let mut emitted = false;
+                let moved = host.append_decided(thread, |card| {
+                    if card.engine.model_selection == old
+                        && card.engine.provider_instance_id == old.instance_id
+                        && card.engine_ref.is_none()
+                    {
+                        emitted = true;
+                        vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                            goat2_contracts::ThreadChanged {
+                                model_selection: Some(next.clone()),
+                                provider_instance_id: Some(next.instance_id.clone()),
+                                ..Default::default()
+                            },
+                        ))]
+                    } else {
+                        Vec::new()
+                    }
+                });
+                if let Err(err) = moved {
+                    tracing::warn!(%thread, %err, "unstarted bot provider not reconciled");
+                    continue;
+                }
+                if !emitted {
+                    continue;
+                }
+                let updated = super::registry::update_bot_if(host, &bot.bot_id, |b| {
+                    if b.default_model_selection != old {
+                        return false;
+                    }
+                    b.default_model_selection = next.clone();
+                    true
+                });
+                if let Err(err) = updated {
+                    tracing::warn!(bot = %bot.bot_id, %err, "bot default provider not updated");
+                    continue;
+                }
+                tracing::info!(
+                    bot = %bot.bot_id,
+                    from_instance = %old.instance_id,
+                    to_instance = %next.instance_id,
+                    to_model = %next.model,
+                    "unstarted bot provider reconciled against the catalog"
+                );
+            }
+        }
+    }
+}
+
+/// Finish any deferred bot provider switch saved on disk before a restart (e.g. a switch made
+/// while a run was active, before the host shut down and settled that run).
+async fn reconcile_deferred_switches(host: &Host) {
+    for bot in host.bots_snapshot() {
+        let Some(card) = host.inner.store.card(&bot.session_thread_id) else {
             continue;
         };
-        let models = &entry.probe.models;
-        if models.is_empty() {
+        if card.engine.provider_instance_id == bot.default_model_selection.instance_id {
             continue;
         }
-        let Some(model) = resolve(models, &entry.driver, &selection.model) else {
-            continue;
-        };
-        if model == selection.model {
-            continue;
-        }
-        let old = selection.clone();
-        let mut next = old.clone();
-        next.model = model.clone();
-        // The bot thread first, decided on its current card: only while it still runs exactly
-        // the old default (a model or options a person picked since stay).
-        let thread = &bot.session_thread_id;
-        let moved = host.append_decided(thread, |card| {
-            if card.engine.model_selection == old {
-                vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
-                    goat2_contracts::ThreadChanged {
-                        model_selection: Some(next.clone()),
-                        ..Default::default()
-                    },
-                ))]
-            } else {
-                Vec::new()
-            }
-        });
-        if let Err(err) = moved {
-            // The profile keeps the old default, so the next catalog change tries again.
-            tracing::warn!(%thread, %err, "bot thread model not updated");
+        if !host
+            .inner
+            .providers
+            .instance(bot.default_model_selection.instance_id.as_str())
+            .is_some_and(|i| i.enabled)
+        {
             continue;
         }
-        // Then the profile, only while it still holds the same old default.
-        let updated = super::registry::update_bot_if(host, &bot.bot_id, |b| {
-            if b.default_model_selection != old {
-                return false;
-            }
-            b.default_model_selection = next.clone();
-            true
-        });
-        if let Err(err) = updated {
-            tracing::warn!(bot = %bot.bot_id, %err, "bot default model not updated");
-            continue;
+        if let Err(err) = super::commands::apply_bot_model_selection(
+            host,
+            &bot.session_thread_id,
+            &bot.default_model_selection,
+        )
+        .await
+        {
+            tracing::warn!(
+                bot = %bot.bot_id,
+                thread = %bot.session_thread_id,
+                reason = %err.reason,
+                message = %err.message,
+                "deferred bot provider switch not reconciled on start"
+            );
         }
-        let old = old.model;
-        tracing::info!(bot = %bot.bot_id, from = %old, to = %model, "bot default model resolved against the catalog");
     }
 }
 
@@ -168,6 +452,7 @@ pub(crate) fn reconcile(host: &Host) {
 /// change_thread or create_bot (every model change of a bot is one serialized step).
 async fn reconcile_locked(host: &Host) {
     let _commands = host.inner.command_lock.lock().await;
+    reconcile_deferred_switches(host).await;
     reconcile(host);
 }
 
@@ -256,5 +541,139 @@ mod tests {
             ("gpt-codex-spark".into(), vec![5, 3])
         );
         assert_eq!(family("composer"), ("composer".into(), vec![]));
+    }
+
+    fn provider_entry(
+        instance_id: &str,
+        driver: &str,
+        enabled: bool,
+        status: &str,
+        models: Vec<ServerProviderModel>,
+    ) -> ServerProviderEntry {
+        serde_json::from_value(serde_json::json!({
+            "instanceId": instance_id,
+            "driver": driver,
+            "enabled": enabled,
+            "capabilities": crate::engine::codex::codex_capabilities(),
+            "probe": {
+                "installed": true,
+                "version": "1.0",
+                "status": status,
+                "auth": { "status": "authenticated" },
+                "models": models,
+                "checkedAt": "2026-12-01T00:00:00Z"
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn best_provider_selection_prefers_enabled_ready_then_enabled_with_models() {
+        let disabled_ready = provider_entry(
+            "codex",
+            "codex",
+            false,
+            "ready",
+            vec![m("gpt-6.1-terra", true)],
+        );
+        let warning_with_models = provider_entry(
+            "grok",
+            "grok",
+            true,
+            "warning",
+            vec![m("grok-4", false), m("grok-4-fast", true)],
+        );
+        let ready_empty = provider_entry("antigravity", "antigravity", true, "ready", vec![]);
+        let ready_claude = provider_entry(
+            "claudeAgent",
+            "claudeAgent",
+            true,
+            "ready",
+            vec![m("claude-haiku-4-5", false), m("claude-sonnet-4-6", true)],
+        );
+
+        let picked = best_provider_selection(&[
+            disabled_ready.clone(),
+            warning_with_models.clone(),
+            ready_empty.clone(),
+            ready_claude,
+        ])
+        .unwrap();
+        assert_eq!(picked.instance_id.as_str(), "claudeAgent");
+        assert_eq!(picked.model, "claude-sonnet-4-6");
+
+        // Without any ready provider with models, fall back to enabled non-disabled with models.
+        let fallback =
+            best_provider_selection(&[disabled_ready.clone(), warning_with_models, ready_empty])
+                .unwrap();
+        assert_eq!(fallback.instance_id.as_str(), "grok");
+        assert_eq!(fallback.model, "grok-4-fast");
+
+        // No enabled provider with models -> None.
+        assert!(best_provider_selection(&[disabled_ready]).is_none());
+    }
+
+    #[test]
+    fn sanitize_options_remaps_reasoning_and_drops_unsupported_provider_options() {
+        let target_descriptors: Vec<ProviderOptionDescriptor> =
+            serde_json::from_value(serde_json::json!([
+                {
+                    "type": "select",
+                    "id": "effort",
+                    "label": "Effort",
+                    "role": "reasoning",
+                    "options": [
+                        {"id": "low", "label": "Low"},
+                        {"id": "medium", "label": "Medium", "isDefault": true},
+                        {"id": "high", "label": "High"}
+                    ]
+                },
+                {
+                    "type": "boolean",
+                    "id": "fastMode",
+                    "label": "Fast Mode"
+                }
+            ]))
+            .unwrap();
+
+        let from_codex = vec![
+            ProviderOptionSelection {
+                id: "reasoningEffort".into(),
+                value: ProviderOptionSelectionValue::Text("high".into()),
+            },
+            ProviderOptionSelection {
+                id: "serviceTier".into(),
+                value: ProviderOptionSelectionValue::Text("priority".into()),
+            },
+            ProviderOptionSelection {
+                id: "fastMode".into(),
+                value: ProviderOptionSelectionValue::Flag(true),
+            },
+        ];
+        let sanitized =
+            sanitize_options_for_descriptors(Some(&from_codex), &target_descriptors).unwrap();
+        assert_eq!(
+            sanitized,
+            vec![
+                ProviderOptionSelection {
+                    id: "effort".into(),
+                    value: ProviderOptionSelectionValue::Text("high".into()),
+                },
+                ProviderOptionSelection {
+                    id: "fastMode".into(),
+                    value: ProviderOptionSelectionValue::Flag(true),
+                },
+            ]
+        );
+
+        // Unsupported reasoning value (e.g. Codex-only "xhigh") is dropped cleanly.
+        let unsupported = vec![ProviderOptionSelection {
+            id: "reasoningEffort".into(),
+            value: ProviderOptionSelectionValue::Text("xhigh".into()),
+        }];
+        assert_eq!(
+            sanitize_options_for_descriptors(Some(&unsupported), &target_descriptors),
+            None
+        );
     }
 }

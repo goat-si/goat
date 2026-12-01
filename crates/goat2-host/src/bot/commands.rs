@@ -15,8 +15,124 @@ pub(crate) struct BotChange {
     pub default_model_selection: Option<ModelSelection>,
     pub instructions: Option<String>,
 }
+/// Validate and apply a bot's model/provider selection on its session thread:
+/// - Validates the target provider exists & is enabled (when changing provider) and that the
+///   chosen model does not belong exclusively to another provider.
+/// - Same provider: updates `model_selection` via `ThreadChanged` (or via the actor on a started
+///   thread so any pending deferred cross-provider switch is cancelled cleanly).
+/// - Different provider on an unstarted bot thread: updates both `provider_instance_id` and
+///   `model_selection` via `ThreadChanged` (falling through to `Msg::SwitchProvider` if an input
+///   raced in and started the thread).
+/// - Different provider on a started bot thread: switches across any enabled provider via
+///   `Msg::SwitchProvider { defer_if_busy: true }` — immediate `LogEvent::ProviderSwitched`
+///   (detaching `engine_ref` and arming context handoff) when idle, or deferred until the active
+///   run finishes when running.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn apply_bot_model_selection(
+    host: &Host,
+    thread_id: &ThreadId,
+    selection: &ModelSelection,
+) -> Result<ModelSelection, crate::api::CommandError> {
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    };
+    let current = card.engine.provider_instance_id.to_string();
+    let wanted = selection.instance_id.to_string();
+    let cross_provider = wanted != current;
+    if cross_provider {
+        match host.inner.providers.instance(&wanted) {
+            None => {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    format!("No provider instance {wanted}."),
+                ));
+            }
+            Some(instance) if !instance.enabled => {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    format!("provider {wanted} is turned off in settings"),
+                ));
+            }
+            Some(_) => {}
+        }
+        if let Some(other) = host
+            .inner
+            .providers
+            .model_elsewhere(&wanted, &selection.model)
+        {
+            let (to, theirs) = crate::core::commands::provider_names(host, &wanted, &other);
+            return Err(command_error(
+                Reason::InvalidRequest,
+                format!(
+                    "{} is a {theirs} model; pick a {to} model.",
+                    selection.model
+                ),
+            ));
+        }
+    } else if let Some(other) = host
+        .inner
+        .providers
+        .model_elsewhere(&current, &selection.model)
+    {
+        let (own, theirs) = crate::core::commands::provider_names(host, &current, &other);
+        return Err(command_error(
+            Reason::InvalidRequest,
+            format!(
+                "{} is a {theirs} model; pick a {own} model.",
+                selection.model
+            ),
+        ));
+    }
+
+    // Sanitize/remap provider-specific options against the target model's optionDescriptors
+    // before writing to either the thread log or the bot profile.
+    let selection = super::models::sanitize_selection_options(host, selection, cross_provider);
+
+    let started = crate::core::commands::thread_started(host, &card);
+    if !started {
+        let provider_instance_id = cross_provider.then(|| selection.instance_id.clone());
+        let appended = host.append(
+            thread_id,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    model_selection: Some(selection.clone()),
+                    provider_instance_id,
+                    ..Default::default()
+                },
+            ))],
+        );
+        match appended {
+            Ok(_) => return Ok(selection),
+            Err(_)
+                if cross_provider
+                    && host
+                        .inner
+                        .store
+                        .card(thread_id)
+                        .is_some_and(|c| crate::core::commands::thread_started(host, &c)) =>
+            {
+                // An input landed between the unstarted check and append; fall through to the
+                // started-thread actor path below.
+            }
+            Err(err) => return Err(command_error(Reason::Internal, err.to_string())),
+        }
+    }
+
+    let send_selection = selection.clone();
+    crate::core::commands::ask(host, thread_id, |reply| {
+        crate::core::actor::Msg::SwitchProvider {
+            selection: send_selection,
+            defer_if_busy: true,
+            reply,
+        }
+    })
+    .await
+    .map_err(|r| command_error(r.code, r.message))?;
+    Ok(selection)
+}
+
 #[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
-pub(crate) fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> CommandReply {
+pub(crate) async fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> CommandReply {
     if !registry::instructions_fit(change.instructions.as_deref()) {
         return Err(command_error(
             Reason::InvalidRequest,
@@ -40,24 +156,15 @@ pub(crate) fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> Comm
     let bot = host
         .bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
-    // A new default model moves the bot's own thread first, with change_thread's provider
-    // checks (a started thread cannot change provider); the profile follows only once the
-    // thread took it, so a refusal or a failed write changes neither.
-    if let Some(selection) = &change.default_model_selection {
-        let provider_instance_id =
-            crate::core::commands::provider_change(host, &bot.session_thread_id, selection)?;
-        host.append(
-            &bot.session_thread_id,
-            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
-                goat2_contracts::ThreadChanged {
-                    model_selection: Some(selection.clone()),
-                    provider_instance_id,
-                    ..Default::default()
-                },
-            ))],
-        )
-        .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-    }
+    // A new default model moves the bot's own thread first (supporting seamless cross-provider
+    // switches on both unstarted and started bot threads); the profile follows only once the
+    // thread accepted (or cleanly deferred) it, so a refusal or failed write changes neither.
+    let applied_selection = match &change.default_model_selection {
+        Some(selection) => {
+            Some(apply_bot_model_selection(host, &bot.session_thread_id, selection).await?)
+        }
+        None => None,
+    };
     let updated = registry::update_bot(host, bot_id, |b| {
         if let Some(name) = change.name {
             b.name = name;
@@ -68,7 +175,7 @@ pub(crate) fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> Comm
         if let Some(face) = change.face {
             b.face = face;
         }
-        if let Some(selection) = change.default_model_selection {
+        if let Some(selection) = applied_selection {
             b.default_model_selection = selection;
         }
         if let Some(text) = change.instructions {

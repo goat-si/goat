@@ -41,6 +41,8 @@ export type ProviderFeedState = {
   readonly status: "idle" | "connecting" | "live" | "disconnected" | "refused";
   readonly providers: ServerProviderEntry[] | null;
   readonly refusal: string | null;
+  /** True when the host advertises cross-provider handoff on the providers feed (`HostFrame::Providers.providerHandoff`). */
+  readonly providerHandoff: boolean;
 };
 /** The storage cleanup feed (C5-37): ready once the host serves it; its latest report, if any. */
 export type StorageCleanupFeed = { readonly ready: boolean; readonly report: StorageCleanupReport | null };
@@ -234,7 +236,7 @@ export class HostClient {
   private providerRefusalWatchers = new Set<(message: string) => void>();
   private lastProviders: ServerProviderEntry[] | null = null;
   /** The providers feed as one snapshot per transition (watchProviderState); its watchers share the one wire subscription. */
-  private providerFeed: ProviderFeedState = { generation: 0, status: "idle", providers: null, refusal: null };
+  private providerFeed: ProviderFeedState = { generation: 0, status: "idle", providers: null, refusal: null, providerHandoff: false };
   private providerFeedWatchers = new Set<(state: ProviderFeedState) => void>();
   /** Snapshots published while watchers are being called (a watcher caused a transition): delivered in order after. */
   private providerFeedQueue: ProviderFeedState[] | null = null;
@@ -747,7 +749,7 @@ export class HostClient {
     // provider screens so they say so instead of loading forever.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
       const message = frame.message || frame.code;
-      this.publishProviderFeed({ status: "refused", refusal: message });
+      this.publishProviderFeed({ status: "refused", refusal: message, providerHandoff: false });
       for (const cb of [...this.providerRefusalWatchers]) cb(message);
       return;
     }
@@ -769,7 +771,7 @@ export class HostClient {
     if (frame.type === "providers") {
       if (frame.subId !== this.providersSubId) return; // a stale subscription's list
       this.lastProviders = frame.providers;
-      this.publishProviderFeed({ status: "live", providers: frame.providers, refusal: null });
+      this.publishProviderFeed({ status: "live", providers: frame.providers, refusal: null, providerHandoff: frame.providerHandoff === true });
       for (const cb of [...this.providerWatchers]) cb(frame.providers);
       return;
     }
@@ -1409,7 +1411,7 @@ export class HostClient {
     if (this.providerSubscribers() > 0) return;
     if (this.providersSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.providersSubId });
     this.providersSubId = null;
-    this.providerFeed = { generation: this.providerFeed.generation + 1, status: "idle", providers: this.providerFeed.providers, refusal: null };
+    this.providerFeed = { generation: this.providerFeed.generation + 1, status: "idle", providers: this.providerFeed.providers, refusal: null, providerHandoff: this.providerFeed.providerHandoff };
   }
   private publishProviderFeed(patch: Partial<ProviderFeedState>) {
     this.providerFeed = Object.freeze({ ...this.providerFeed, ...patch });

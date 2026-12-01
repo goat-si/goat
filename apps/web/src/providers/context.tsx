@@ -34,6 +34,9 @@ export const useProvidersRefused = () => useContext(Ctx).refused;
 /** The host's provider entries (null until the first providers frame). */
 export const useProviderEntries = () => useContext(Ctx).entries;
 
+/** True when the host advertises cross-provider handoff on the providers feed. */
+export const useProviderHandoff = () => useContext(Ctx).feed?.providerHandoff === true;
+
 /** A provider command by v1 method name (hostProviderPort.toCommand); rejects with the host's sentence. */
 export function useProviderCall() {
   const { port } = useContext(Ctx);

@@ -154,13 +154,15 @@ pub(crate) fn rotation_due(
 /// Hook (an engine session started for the thread): whether its first turn must carry the brief.
 /// Decided from the durable records of accepted briefs, so a brief whose turn was declined
 /// (or whose host restarted before a turn ran) is sent again on the same engine session.
+/// A bot thread with a pending provider handoff always briefs its new session.
 pub(crate) fn brief_needed(host: &Host, card: &ThreadCard, engine_ref: &EngineRef) -> bool {
     match card.kind {
         ThreadKind::Bot => registry::bot_of_thread(host, &card.id).is_some_and(|bot| {
-            brief::read_record(host, &bot)
-                .and_then(|r| r.engine_ref)
-                .as_ref()
-                != Some(engine_ref)
+            card.handoff_pending.is_some()
+                || brief::read_record(host, &bot)
+                    .and_then(|r| r.engine_ref)
+                    .as_ref()
+                    != Some(engine_ref)
         }),
         ThreadKind::Worker => card
             .parent
@@ -191,13 +193,17 @@ pub(crate) fn apply_brief(
     card: &ThreadCard,
     engine_ref: &EngineRef,
     inputs: &mut [EngineInput],
+    raw_query: Option<&str>,
+    handoff: Option<&brief::HandoffContext>,
 ) -> Option<PendingBrief> {
     match card.kind {
         ThreadKind::Bot => {
             let bot = registry::bot_of_thread(host, &card.id)?;
             let ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
             let first = inputs.first_mut()?;
-            let (prefix, mut record) = brief::build(host, &bot, &first.text, &ids);
+            let query = raw_query.unwrap_or(&first.text);
+            let (prefix, mut record) =
+                brief::build_with_handoff(host, &bot, &first.text, query, &ids, handoff);
             record.engine_ref = Some(engine_ref.clone());
             first.text = prefix;
             Some(PendingBrief {

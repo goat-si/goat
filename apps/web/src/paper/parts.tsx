@@ -884,7 +884,7 @@ export function NewBotBackdrop({ children, root }: { children: ReactNode; root: 
 }
 
 /** 2PU-1 0.0.0 */
-export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
+export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, modelPicker, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; modelPicker?: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
   return (
     <div role="dialog" aria-modal="true" aria-label="New bot" style={{ backgroundColor: 'var(--goat2-popover, #FFFFFF)', borderRadius: '16px', boxShadow: 'var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, width: '640px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', justifyContent: 'space-between', paddingBottom: '4px', paddingInline: '24px', paddingTop: '20px' }}>
@@ -915,7 +915,7 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
             </div>
           </div>
         </div>
-        <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '16px' }}>
+        <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', gap: '16px', minWidth: 0 }}>
           <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '6px' }}>
             <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5E5E64)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
               Name
@@ -932,6 +932,14 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
               {purposeInput}
             </div>
           </div>
+          {modelPicker ? (
+            <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
+              <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5E5E64)', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px' }}>
+                Model
+              </div>
+              {modelPicker}
+            </div>
+          ) : null}
         </div>
       </div>
       <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', paddingBottom: '16px', paddingInline: '24px', paddingTop: '4px' }}>

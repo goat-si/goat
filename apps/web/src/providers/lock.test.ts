@@ -44,4 +44,21 @@ describe("provider lock (v1 deriveLockedProvider, gap G9)", () => {
     expect(deriveProviderLock(card({ status: "queued", engine: { ...card().engine, providerInstanceId: "codex-2" } }), entries)).toEqual({ driver: "codex", acpAgentId: null });
     expect(deriveProviderLock(card({ status: "queued", engine: { ...card().engine, providerInstanceId: "grok" } }), [])).toEqual({ driver: "grok", acpAgentId: null });
   });
+  it("never locks bot threads even after runs or an active engineRef", () => {
+    expect(
+      deriveProviderLock(
+        card({ kind: "bot", status: "running", latestAnswerExcerpt: "Working", engineRef: { driver: "codex", id: "s" } }),
+        entries,
+      ),
+    ).toBeNull();
+  });
+  it("unlocks started threads when providerHandoff is enabled", () => {
+    expect(
+      deriveProviderLock(
+        card({ kind: "user", engineRef: { driver: "codex", id: "s" } }),
+        entries,
+        { providerHandoff: true },
+      ),
+    ).toBeNull();
+  });
 });

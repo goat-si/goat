@@ -1,0 +1,332 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NewBotDialog } from "./NewBot.tsx";
+import { HostProvider } from "../host/HostProvider.tsx";
+import type { HostClient } from "../host/client.ts";
+import { demoProviderEntries } from "../host/fakeProviders.ts";
+import { ProvidersProvider } from "../providers/context.tsx";
+import type { HostProviderPort } from "../providers/hostProviderPort.ts";
+import { noModelReason } from "../providers/ModelChip.tsx";
+import type { ServerProviderEntry } from "../providers/wire.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+const origMatchMedia = window.matchMedia;
+const origRO = globalThis.ResizeObserver;
+
+function render(node: ReturnType<typeof createElement>) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(node));
+  cleanup = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return host;
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function multiProviderEntries(): ServerProviderEntry[] {
+  const base = demoProviderEntries("2026-12-01T10:00:00.000Z");
+  return base.map((entry) => {
+    if (entry.instanceId === "claudeAgent") {
+      const { message: _msg, ...probe } = entry.probe;
+      return {
+        ...entry,
+        enabled: true,
+        probe: {
+          ...probe,
+          status: "ready" as const,
+          auth: { status: "authenticated" as const, label: "Claude Pro" },
+        },
+      };
+    }
+    if (entry.instanceId === "grok") {
+      return { ...entry, enabled: true };
+    }
+    if (entry.instanceId === "antigravity") {
+      const { message: _msg, ...probe } = entry.probe;
+      return {
+        ...entry,
+        enabled: true,
+        probe: {
+          ...probe,
+          status: "ready" as const,
+          auth: { status: "authenticated" as const, label: "Google" },
+          models: [
+            { slug: "gemini-3.5-pro", name: "Gemini 3.5 Pro", isCustom: false, isDefault: true, capabilities: null },
+          ],
+        },
+      };
+    }
+    return entry;
+  });
+}
+
+function makePort(initialEntries: ReadonlyArray<ServerProviderEntry> | null) {
+  let current = initialEntries;
+  const listeners = new Set<(list: ReadonlyArray<ServerProviderEntry>) => void>();
+  const port = {
+    subscribe: (listener: (list: ReadonlyArray<ServerProviderEntry>) => void) => {
+      listeners.add(listener);
+      if (current !== null) listener(current);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    onRefused: () => () => {},
+    watchState: () => () => {},
+    call: vi.fn().mockResolvedValue(undefined),
+  } as unknown as HostProviderPort;
+  const push = (next: ReadonlyArray<ServerProviderEntry>) => {
+    current = next;
+    for (const l of listeners) l(next);
+  };
+  return { port, push };
+}
+
+function makeClient(commandImpl = vi.fn().mockResolvedValue({ ok: true, value: { botId: "bot-new" } })) {
+  return {
+    client: {
+      command: commandImpl,
+      getSnapshot: () => ({ state: { cards: {}, bots: {} }, connection: "open" }),
+      subscribe: () => () => {},
+      setDocumentHidden: vi.fn(),
+    } as unknown as HostClient,
+    command: commandImpl,
+  };
+}
+
+beforeEach(() => {
+  document.body.innerHTML = "";
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(() => false),
+  })) as unknown as typeof window.matchMedia;
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+  }
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+  window.matchMedia = origMatchMedia;
+  globalThis.ResizeObserver = origRO;
+  vi.restoreAllMocks();
+});
+
+describe("NewBotDialog multi-provider model picker", () => {
+  it("renders ModelChip with the default model and updates when providerEntries arrives after mount", () => {
+    const entries = multiProviderEntries().map((e) =>
+      e.instanceId === "codex"
+        ? {
+            ...e,
+            probe: {
+              ...e.probe,
+              models: [
+                { slug: "gpt-6.2-astra", name: "GPT-6.2 Astra", isCustom: false, isDefault: true, capabilities: null },
+              ],
+            },
+          }
+        : e,
+    );
+    const { port, push } = makePort(null);
+    const { client } = makeClient();
+
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: gpt-6.1-sol");
+
+    // Once providerEntries arrives while the user has not picked yet, selection follows catalog default.
+    act(() => {
+      push(entries);
+    });
+    expect(trigger?.getAttribute("aria-label")).toBe("New bot model: gpt-6.2-astra");
+    expect(trigger?.textContent).toContain("6.2 Astra");
+  });
+
+  it("allows picking any enabled non-Codex provider/model (Claude, Antigravity, Grok) and submits it in create_bot", async () => {
+    const entries = multiProviderEntries();
+    const { port } = makePort(entries);
+    const { client, command } = makeClient();
+    const onCreated = vi.fn();
+
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    act(() => {
+      setInputValue(nameInput, "Research");
+    });
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    act(() => {
+      trigger.click();
+    });
+
+    // All enabled providers are unlocked (no data-locked-out attributes on the rail).
+    expect(document.querySelector("[data-locked-out]")).toBeNull();
+
+    // Switch to Claude and pick Claude Opus 5.5.
+    const claudeRail = document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]');
+    expect(claudeRail).not.toBeNull();
+    act(() => {
+      claudeRail!.click();
+    });
+    const opusRow = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
+      b.textContent?.includes("Claude Opus 5.5"),
+    );
+    expect(opusRow).not.toBeNull();
+    act(() => {
+      opusRow!.click();
+    });
+    expect(trigger.getAttribute("aria-label")).toBe("Research model: claude-opus-5-5");
+
+    // Switch to Antigravity and pick Gemini 3.5 Pro, then to Grok and pick Grok Code.
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Antigravity"]')?.click();
+    });
+    const geminiRow = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
+      b.textContent?.includes("Gemini 3.5 Pro"),
+    );
+    expect(geminiRow).not.toBeNull();
+    act(() => {
+      geminiRow!.click();
+    });
+    expect(trigger.getAttribute("aria-label")).toBe("Research model: gemini-3.5-pro");
+
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Grok"]')?.click();
+    });
+    const grokRow = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].find((b) =>
+      b.textContent?.includes("Grok Code"),
+    );
+    expect(grokRow).not.toBeNull();
+    act(() => {
+      grokRow!.click();
+    });
+    expect(trigger.getAttribute("aria-label")).toBe("Research model: grok-code");
+
+    // Submit create_bot with the chosen Grok selection.
+    const createBtn = host.querySelector<HTMLElement>('[aria-label="Create bot"]')!;
+    await act(async () => {
+      createBtn.click();
+      await Promise.resolve();
+    });
+
+    expect(command).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "create_bot",
+        name: "Research",
+        modelSelection: { instanceId: "grok", model: "grok-code" },
+      }),
+    );
+    expect(onCreated).toHaveBeenCalledWith("bot-new");
+  });
+
+  it("closes only the model picker on Escape before closing NewBotDialog", () => {
+    const entries = multiProviderEntries();
+    const { port } = makePort(entries);
+    const { client } = makeClient();
+    const onClose = vi.fn();
+
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={onClose} onCreated={vi.fn()} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    act(() => {
+      trigger.click();
+    });
+    expect(document.querySelector("[data-model-chip-popup]")).not.toBeNull();
+
+    // First Escape closes the popup only.
+    act(() => {
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector("[data-model-chip-popup]")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Second Escape closes the dialog.
+    act(() => {
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("still enforces name validation and startable provider checks", async () => {
+    const disabledEntries = multiProviderEntries().map((e) => ({ ...e, enabled: false }));
+    const { port } = makePort(disabledEntries);
+    const { client, command } = makeClient();
+
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={vi.fn()} onCreated={vi.fn()} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+
+    const createBtn = host.querySelector<HTMLElement>('[aria-label="Create bot"]')!;
+
+    // Empty name is refused before provider check.
+    await act(async () => {
+      createBtn.click();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Give the bot a name.");
+    expect(command).not.toHaveBeenCalled();
+
+    // Valid name with no enabled providers is refused with noModelReason.
+    const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+    act(() => {
+      setInputValue(nameInput, "Reviewer");
+    });
+    await act(async () => {
+      createBtn.click();
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(noModelReason);
+    expect(command).not.toHaveBeenCalled();
+  });
+});

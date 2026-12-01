@@ -24,6 +24,26 @@ describe("defaultSelection", () => {
     expect(defaultSelection([entry("codex", "codex", [["x", true]], false)])).toBeNull();
     expect(defaultSelection([entry("codex", "codex", [])])).toBeNull();
   });
+  it("picks the first enabled ready provider without a Codex-first bias", () => {
+    const claudeFirst = [
+      entry("claudeAgent", "claudeAgent", [["claude-opus-5-5", true]]),
+      entry("codex", "codex", [["gpt-6.1-sol", true]]),
+    ];
+    expect(defaultSelection(claudeFirst)).toEqual({ instanceId: "claudeAgent", model: "claude-opus-5-5" });
+
+    // A ready non-Codex provider is chosen over a warning/unauthenticated Codex entry.
+    const unreadyCodex = {
+      ...entry("codex", "codex", [["gpt-6.1-sol", true]]),
+      probe: {
+        ...entry("codex", "codex", [["gpt-6.1-sol", true]]).probe,
+        status: "warning",
+      },
+    } as unknown as ServerProviderEntry;
+    expect(defaultSelection([unreadyCodex, entry("grok", "grok", [["grok-code", true]])])).toEqual({
+      instanceId: "grok",
+      model: "grok-code",
+    });
+  });
 });
 
 describe("startableSelection", () => {

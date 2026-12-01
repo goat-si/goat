@@ -9,12 +9,22 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 const codex = ProviderInstanceId.make("codex");
+const multiProviderSpecs = [
+  { id: "codex", driver: "codex", slug: "luna", name: "GPT-6-Luna" },
+  { id: "claudeAgent", driver: "claudeAgent", slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+  { id: "antigravity", driver: "antigravity", slug: "gemini-3.5-pro", name: "Gemini 3.5 Pro" },
+  { id: "grok", driver: "grok", slug: "grok-code", name: "Grok Code" },
+  { id: "cursor", driver: "cursor", slug: "composer-2", name: "Composer 2" },
+  { id: "opencode", driver: "opencode", slug: "openai/gpt-5", name: "GPT-5 (OpenAI)" },
+  { id: "pi", driver: "pi", slug: "default", name: "Pi settings model" },
+] as const;
 const state = vi.hoisted(() => ({
   supported: true,
   permitted: true,
   run: vi.fn(async (..._args: unknown[]) => ({ _tag: "Success" as string })),
   alert: vi.fn(),
   connected: true,
+  multiProviders: false,
 }));
 const provider: ServerProvider = {
   instanceId: codex,
@@ -32,6 +42,27 @@ const provider: ServerProvider = {
   slashCommands: [],
   skills: [],
 };
+const allProviders: ServerProvider[] = multiProviderSpecs.map((spec) => ({
+  instanceId: ProviderInstanceId.make(spec.id),
+  driver: ProviderDriverKind.make(spec.driver),
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-01-01T00:00:00.000Z",
+  models: [
+    { slug: spec.slug, name: spec.name, isCustom: false, isDefault: true, capabilities: null },
+  ],
+  slashCommands: [],
+  skills: [],
+}));
+const enabledInstances = Object.fromEntries(
+  multiProviderSpecs.map((spec) => [
+    spec.id,
+    { driver: ProviderDriverKind.make(spec.driver), enabled: true, config: {} },
+  ]),
+);
 
 vi.mock("react-native", () => ({ Alert: { alert: state.alert } }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => state.permitted }));
@@ -66,9 +97,10 @@ vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => ({
     settings: {
       ...DEFAULT_SERVER_SETTINGS,
+      ...(state.multiProviders ? { providerInstances: enabledInstances } : {}),
       defaultModelSelection: { instanceId: codex, model: "luna" },
     },
-    providers: [provider],
+    providers: state.multiProviders ? allProviders : [provider],
   }),
 }));
 import {
@@ -156,4 +188,34 @@ it("offers no model change while the member's computer is offline, and a menu op
   state.connected = true;
   const back = await menuOf();
   expect(back.canChange).toBe(true);
+});
+
+it("switches a member bot across Codex, Claude, Antigravity, Grok, Cursor, OpenCode, and Pi via updateBot", async () => {
+  state.supported = true;
+  state.permitted = true;
+  state.connected = true;
+  state.multiProviders = true;
+  state.run.mockClear();
+  state.alert.mockClear();
+  try {
+    for (const spec of multiProviderSpecs) {
+      const menu = await menuOf();
+      expect(menu.canChange).toBe(true);
+      await act(async () => menu.select(`${spec.id}:${spec.slug}`));
+      expect(state.run).toHaveBeenLastCalledWith({}, expect.anything(), {
+        environmentId: "env",
+        input: {
+          botId: "research",
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make(spec.id),
+            model: spec.slug,
+          },
+        },
+      });
+    }
+    expect(state.run).toHaveBeenCalledTimes(multiProviderSpecs.length);
+    expect(state.alert).not.toHaveBeenCalled();
+  } finally {
+    state.multiProviders = false;
+  }
 });

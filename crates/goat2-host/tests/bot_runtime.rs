@@ -3342,3 +3342,1062 @@ async fn the_runs_end_closes_an_unanswered_computer_use_app_approval() {
     );
     assert!(!open(&t));
 }
+
+// ---------------------------------------------------------------------------
+// Multi-provider bot support tests
+// ---------------------------------------------------------------------------
+
+fn probe_ready_with_models(models: serde_json::Value) -> goat2_contracts::ProviderProbeResult {
+    serde_json::from_value(serde_json::json!({
+        "installed": true,
+        "version": "1.0.0",
+        "status": "ready",
+        "auth": { "status": "authenticated", "type": "oauth" },
+        "models": models,
+        "checkedAt": "2026-12-01T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn simple_models(slugs: &[(&str, bool)]) -> serde_json::Value {
+    serde_json::Value::Array(
+        slugs
+            .iter()
+            .map(|(slug, is_default)| {
+                serde_json::json!({
+                    "slug": slug,
+                    "name": slug.to_uppercase(),
+                    "isCustom": false,
+                    "isDefault": is_default,
+                    "capabilities": null
+                })
+            })
+            .collect(),
+    )
+}
+
+async fn setup_multi_provider(
+    engines: Vec<(&str, FakeEngine)>,
+    pre_instances: Option<serde_json::Value>,
+) -> (Host, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    if let Some(instances) = pre_instances {
+        std::fs::write(
+            path.join("provider-instances.json"),
+            serde_json::to_vec_pretty(&instances).unwrap(),
+        )
+        .unwrap();
+    }
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let mut opts = options(path, 1);
+    quiet(&mut opts);
+    let factories: std::collections::BTreeMap<String, Arc<dyn goat2_host::engine::EngineFactory>> =
+        engines
+            .into_iter()
+            .map(|(k, e)| {
+                (
+                    k.to_owned(),
+                    Arc::new(e) as Arc<dyn goat2_host::engine::EngineFactory>,
+                )
+            })
+            .collect();
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    (host, dir)
+}
+
+async fn cmd_on(
+    host: &Host,
+    frame: serde_json::Value,
+) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+    let frame: ClientFrame = serde_json::from_value(frame).unwrap();
+    host.command(frame).await
+}
+
+fn find_bot(host: &Host, id: &goat2_contracts::BotId) -> goat2_contracts::BotProfile {
+    host.bots()
+        .into_iter()
+        .find(|b| &b.bot_id == id)
+        .expect("bot exists")
+}
+
+#[tokio::test]
+async fn main_bot_reconciles_unstarted_fallback_onto_first_enabled_ready_provider() {
+    // Only Claude and Grok are registered (Codex is absent); Main Bot initially falls back to
+    // codex before the catalog loads, then reconciles cleanly onto Claude once catalog arrives.
+    let claude = FakeEngine::new(FakeScript::default());
+    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[
+        ("claude-haiku-4-5", false),
+        ("claude-sonnet-4-6", true),
+    ]))));
+    let grok = FakeEngine::new(FakeScript::default());
+    grok.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "grok-4", true,
+    )]))));
+
+    let (host, dir) = setup_multi_provider(
+        vec![("claudeAgent", claude), ("grok", grok)],
+        Some(serde_json::json!([
+            { "instanceId": "claudeAgent", "driver": "claudeAgent", "enabled": true },
+            { "instanceId": "grok", "driver": "grok", "enabled": true }
+        ])),
+    )
+    .await;
+
+    let main_before = host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    assert_eq!(
+        main_before.default_model_selection.instance_id.as_str(),
+        "codex",
+        "before catalog loads, fallback is codex"
+    );
+
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "refresh_providers",
+            "reqId": "r",
+            "clientRequestId": "rp-mp-1",
+        }),
+    )
+    .await
+    .unwrap();
+
+    eventually("main bot reconciled to claudeAgent", || {
+        host.bots().iter().any(|b| {
+            b.role == BotRole::Main
+                && b.default_model_selection.instance_id.as_str() == "claudeAgent"
+                && b.default_model_selection.model == "claude-sonnet-4-6"
+        })
+    })
+    .await;
+
+    let card = host.store().card(&main_before.session_thread_id).unwrap();
+    assert_eq!(card.engine.provider_instance_id.as_str(), "claudeAgent");
+    assert_eq!(card.engine.model_selection.model, "claude-sonnet-4-6");
+
+    // Now test the disabled-Codex case where Antigravity is the enabled ready provider and
+    // verify an already-chosen enabled provider (Grok) is NEVER clobbered by reconcile.
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-pick-grok",
+            "botId": main_before.bot_id,
+            "defaultModelSelection": {"instanceId": "grok", "model": "grok-4"},
+        }),
+    )
+    .await
+    .unwrap();
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "refresh_providers",
+            "reqId": "r",
+            "clientRequestId": "rp-mp-2",
+        }),
+    )
+    .await
+    .unwrap();
+    // Give reconcile a chance to run and verify it keeps the user's chosen enabled Grok provider.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let after_refresh = find_bot(&host, &main_before.bot_id);
+    assert_eq!(
+        after_refresh.default_model_selection.instance_id.as_str(),
+        "grok"
+    );
+    assert_eq!(after_refresh.default_model_selection.model, "grok-4");
+
+    // Verify dynamic Main Bot initial selection when catalog is already published: remove the
+    // saved bot file and trigger load_bots logic via a fresh host whose codex is disabled.
+    host.shutdown().await;
+    drop(dir);
+
+    let codex_disabled = FakeEngine::new(FakeScript::default());
+    codex_disabled.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gpt-6.1-terra",
+        true,
+    )]))));
+    let antigravity = FakeEngine::new(FakeScript::default());
+    antigravity.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gemini-3-pro",
+        true,
+    )]))));
+    let (host2, _dir2) = setup_multi_provider(
+        vec![("codex", codex_disabled), ("antigravity", antigravity)],
+        Some(serde_json::json!([
+            { "instanceId": "codex", "driver": "codex", "enabled": false },
+            { "instanceId": "antigravity", "driver": "antigravity", "enabled": true }
+        ])),
+    )
+    .await;
+    cmd_on(
+        &host2,
+        serde_json::json!({
+            "type": "refresh_providers",
+            "reqId": "r",
+            "clientRequestId": "rp-ag-1",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually(
+        "main bot reconciled onto antigravity when codex is disabled",
+        || {
+            host2.bots().iter().any(|b| {
+                b.role == BotRole::Main
+                    && b.default_model_selection.instance_id.as_str() == "antigravity"
+                    && b.default_model_selection.model == "gemini-3-pro"
+            })
+        },
+    )
+    .await;
+    host2.shutdown().await;
+}
+
+#[tokio::test]
+async fn member_bots_created_on_claude_antigravity_grok_and_codex_run_on_their_providers() {
+    let codex = FakeEngine::new(FakeScript::default());
+    let claude = FakeEngine::new(FakeScript::default());
+    let antigravity = FakeEngine::new(FakeScript::default());
+    let grok = FakeEngine::new(FakeScript::default());
+    codex.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gpt-6.1-terra",
+        true,
+    )]))));
+    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "claude-sonnet-4-6",
+        true,
+    )]))));
+    antigravity.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gemini-3-pro",
+        true,
+    )]))));
+    grok.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "grok-4", true,
+    )]))));
+
+    let (host, _dir) = setup_multi_provider(
+        vec![
+            ("codex", codex.clone()),
+            ("claudeAgent", claude.clone()),
+            ("antigravity", antigravity.clone()),
+            ("grok", grok.clone()),
+        ],
+        None,
+    )
+    .await;
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "refresh_providers",
+            "reqId": "r",
+            "clientRequestId": "rp-members",
+        }),
+    )
+    .await
+    .unwrap();
+
+    let specs: [(&str, &str, &str, &FakeEngine); 4] = [
+        ("ClaudeBot", "claudeAgent", "claude-sonnet-4-6", &claude),
+        (
+            "AntigravityBot",
+            "antigravity",
+            "gemini-3-pro",
+            &antigravity,
+        ),
+        ("GrokBot", "grok", "grok-4", &grok),
+        ("CodexBot", "codex", "gpt-6.1-terra", &codex),
+    ];
+
+    for (idx, (name, instance_id, model, engine)) in specs.iter().enumerate() {
+        let created = cmd_on(
+            &host,
+            serde_json::json!({
+                "type": "create_bot",
+                "reqId": "r",
+                "clientRequestId": format!("cb-mp-{idx}"),
+                "name": name,
+                "purpose": format!("Runs on {instance_id}"),
+                "face": {"shape": "round", "color": "#10A37F", "goat": false},
+                "modelSelection": {"instanceId": instance_id, "model": model},
+            }),
+        )
+        .await
+        .unwrap();
+        let tid = created.thread_id.unwrap();
+        let card = host.store().card(&tid).unwrap();
+        assert_eq!(card.engine.provider_instance_id.as_str(), *instance_id);
+        assert_eq!(card.engine.model_selection.model, *model);
+
+        cmd_on(
+            &host,
+            serde_json::json!({
+                "type": "send_input",
+                "reqId": "r",
+                "clientRequestId": format!("send-mp-{idx}"),
+                "threadId": tid,
+                "text": format!("hello {name}"),
+                "mode": "followup",
+            }),
+        )
+        .await
+        .unwrap();
+        eventually(&format!("{name} ran on {instance_id}"), || {
+            !engine.turn_texts(&tid).is_empty()
+                && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+        })
+        .await;
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn started_bots_switch_providers_seamlessly_without_double_wrapping_or_polluting_bm25() {
+    let codex = FakeEngine::new(FakeScript::default());
+    let claude = FakeEngine::new(FakeScript::default());
+    let antigravity = FakeEngine::new(FakeScript::default());
+    // Even if a driver omits `supports_provider_switching_via_handoff`, bots still switch cleanly!
+    let mut no_handoff_caps = goat2_host::engine::codex::codex_capabilities();
+    no_handoff_caps
+        .sessions
+        .supports_provider_switching_via_handoff = false;
+    antigravity.set_capabilities(no_handoff_caps);
+
+    codex.set_probe(Ok(probe_ready_with_models(serde_json::json!([
+        {
+            "slug": "gpt-6.1-terra",
+            "name": "GPT-6.1 Terra",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+                "optionDescriptors": [
+                    {
+                        "type": "select",
+                        "id": "reasoningEffort",
+                        "label": "Reasoning",
+                        "role": "reasoning",
+                        "options": [
+                            {"id": "low", "label": "Low"},
+                            {"id": "high", "label": "High"},
+                            {"id": "xhigh", "label": "XHigh"}
+                        ]
+                    },
+                    {
+                        "type": "select",
+                        "id": "serviceTier",
+                        "label": "Tier",
+                        "options": [{"id": "priority", "label": "Priority"}]
+                    }
+                ]
+            }
+        }
+    ]))));
+    claude.set_probe(Ok(probe_ready_with_models(serde_json::json!([
+        {
+            "slug": "claude-sonnet-4-6",
+            "name": "Claude Sonnet 4.6",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+                "optionDescriptors": [
+                    {
+                        "type": "select",
+                        "id": "effort",
+                        "label": "Effort",
+                        "role": "reasoning",
+                        "options": [
+                            {"id": "low", "label": "Low"},
+                            {"id": "high", "label": "High"}
+                        ]
+                    }
+                ]
+            }
+        }
+    ]))));
+    antigravity.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gemini-3-pro",
+        true,
+    )]))));
+
+    let (host, dir) = setup_multi_provider(
+        vec![
+            ("codex", codex.clone()),
+            ("claudeAgent", claude.clone()),
+            ("antigravity", antigravity.clone()),
+        ],
+        None,
+    )
+    .await;
+    cmd_on(
+        &host,
+        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-sw"}),
+    )
+    .await
+    .unwrap();
+
+    let main = host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let main_tid = main.session_thread_id.clone();
+
+    // Customize Main Bot persona/instructions and add two distinct notes (one matching a keyword
+    // from turn 1 "zephyr", and many filler notes + one matching turn 2 "quasar" so we can verify
+    // BM25 recall on turn 2 matches ONLY the raw user query, NOT the prior handoff history!).
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-persona",
+            "botId": main.bot_id,
+            "name": "Atlas",
+            "purpose": "Release captain",
+            "instructions": "Keep answers concise and factual.",
+            "defaultModelSelection": {
+                "instanceId": "codex",
+                "model": "gpt-6.1-terra",
+                "options": [
+                    {"id": "reasoningEffort", "value": "high"},
+                    {"id": "serviceTier", "value": "priority"}
+                ]
+            },
+        }),
+    )
+    .await
+    .unwrap();
+
+    // Seed enough newer notes (> 6,000 chars = NOTES_RECENT_CHARS) so older notes at the top are
+    // outside the recent standing window and are recalled strictly via BM25 query match.
+    let mut note_lines = vec![
+        "- zephyr-history-only: old zephyr deployment note that should NOT be recalled by unrelated turn 2".to_owned(),
+        "- quasar-target-note: quasar launch checklist must run smoke tests".to_owned(),
+    ];
+    for i in 0..100 {
+        note_lines.push(format!(
+            "- filler-{i:03}: routine operational checklist entry number {i:03} padding standing window beyond six thousand chars"
+        ));
+    }
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "write_bot_notes", "reqId": "r", "clientRequestId": "wn-1",
+            "botId": main.bot_id,
+            "text": note_lines.join("\n"),
+        }),
+    )
+    .await
+    .unwrap();
+
+    // Turn 1 on Codex mentioning "zephyr" with an explicit short reply (avoiding FakeEngine's
+    // default full-prompt echo quoting turn 1's brief headings back into Recent conversation).
+    codex.set_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "turn-1",
+            "threadId": main_tid, "text": "Check zephyr status", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("turn 1 started on codex", || {
+        codex.active_turn(&main_tid).is_some()
+    })
+    .await;
+    codex.finish_turn(&main_tid, "Zephyr status is green.");
+    eventually("turn 1 done on codex", || {
+        !codex.turn_texts(&main_tid).is_empty()
+            && host.store().card(&main_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+    codex.set_script(FakeScript::default());
+    assert!(
+        host.store().card(&main_tid).unwrap().engine_ref.is_some(),
+        "started bot has a live engine_ref"
+    );
+
+    // Switch STARTED Main Bot from Codex -> Claude via update_bot, passing Codex options
+    // (`reasoningEffort: high`, `serviceTier: priority`) to verify optionDescriptors sanitization!
+    let updated = cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-to-claude",
+            "botId": main.bot_id,
+            "defaultModelSelection": {
+                "instanceId": "claudeAgent",
+                "model": "claude-sonnet-4-6",
+                "options": [
+                    {"id": "reasoningEffort", "value": "high"},
+                    {"id": "serviceTier", "value": "priority"}
+                ]
+            },
+        }),
+    )
+    .await
+    .unwrap()
+    .bot
+    .unwrap();
+
+    assert_eq!(
+        updated.default_model_selection.instance_id.as_str(),
+        "claudeAgent"
+    );
+    assert_eq!(updated.default_model_selection.model, "claude-sonnet-4-6");
+    // `reasoningEffort: high` remapped to Claude's `effort: high`; Codex-only `serviceTier` dropped!
+    assert_eq!(
+        updated.default_model_selection.options,
+        Some(vec![goat2_contracts::ProviderOptionSelection {
+            id: "effort".into(),
+            value: goat2_contracts::ProviderOptionSelectionValue::Text("high".into()),
+        }])
+    );
+    assert_eq!(updated.name, "Atlas");
+    assert_eq!(updated.purpose, "Release captain");
+    assert_eq!(
+        updated.instructions.as_deref(),
+        Some("Keep answers concise and factual.")
+    );
+
+    let card_after = host.store().card(&main_tid).unwrap();
+    assert_eq!(
+        card_after.engine.provider_instance_id.as_str(),
+        "claudeAgent"
+    );
+    assert_eq!(card_after.engine.model_selection.model, "claude-sonnet-4-6");
+    assert!(
+        card_after.engine_ref.is_none(),
+        "old Codex session binding must be detached"
+    );
+    assert!(card_after.handoff_pending.is_some());
+
+    // Turn 2 on Claude with raw query mentioning "quasar" (NOT "zephyr").
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "turn-2",
+            "threadId": main_tid, "text": "Run quasar verification now", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("turn 2 done on claude", || {
+        !claude.turn_texts(&main_tid).is_empty()
+            && host.store().card(&main_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+
+    let claude_prompt = claude.turn_texts(&main_tid).pop().unwrap();
+    // Single clean bot brief envelope (NO double-wrapping with generic 64 KiB handoff dump!)
+    assert!(
+        !claude_prompt.contains("Context handoff (full_thread_summary):"),
+        "bot prompt must NOT be double-wrapped with generic handoff dump: {claude_prompt}"
+    );
+    assert!(
+        !claude_prompt.contains("[Historical "),
+        "bot prompt must NOT contain raw historical frames: {claude_prompt}"
+    );
+    assert!(
+        !claude_prompt.contains("\n\nUser message:\n"),
+        "bot prompt must NOT be double-wrapped with User message header: {claude_prompt}"
+    );
+    assert_eq!(
+        claude_prompt.matches("## Current message\n").count(),
+        1,
+        "exactly one Current message section"
+    );
+    assert!(
+        claude_prompt.ends_with("## Current message\nRun quasar verification now"),
+        "raw user message preserved cleanly at the end: {claude_prompt}"
+    );
+    assert!(
+        claude_prompt.contains("Atlas") && claude_prompt.contains("Release captain"),
+        "persona preserved in brief"
+    );
+    assert!(
+        claude_prompt.contains("Keep answers concise and factual."),
+        "instructions preserved in brief"
+    );
+    let expected_handoff = "Continued from Codex (gpt-6.1-terra) on Claude (claude-sonnet-4-6)";
+    assert!(
+        claude_prompt.contains(expected_handoff),
+        "concise handoff note present in Recent conversation: {claude_prompt}"
+    );
+    assert!(
+        claude_prompt.contains("Person: Check zephyr status"),
+        "recent conversation preserved"
+    );
+    // BM25 note recall used ONLY the raw user query ("quasar"), NOT turn 1's "zephyr"!
+    let notes_section = claude_prompt
+        .split("## Standing notes\n")
+        .nth(1)
+        .and_then(|s| s.split("\n\n## Journal\n").next())
+        .unwrap();
+    assert!(
+        notes_section.contains("quasar-target-note"),
+        "BM25 recalled note matching raw user query: {notes_section}"
+    );
+    assert!(
+        !notes_section.contains("zephyr-history-only"),
+        "BM25 must NOT be polluted by earlier turn history: {notes_section}"
+    );
+
+    // Pending handoff settled cleanly and notes file on disk is untouched.
+    assert!(
+        host.store()
+            .card(&main_tid)
+            .unwrap()
+            .handoff_pending
+            .is_none()
+    );
+    assert!(notes::notes_path(dir.path(), main.bot_id.as_str()).exists());
+
+    // Now switch the SAME started Main Bot again: Claude -> Antigravity (whose driver has
+    // `supports_provider_switching_via_handoff = false`!) via `change_thread`.
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "change_thread", "reqId": "r", "clientRequestId": "ct-to-ag",
+            "threadId": main_tid,
+            "modelSelection": {"instanceId": "antigravity", "model": "gemini-3-pro"},
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        find_bot(&host, &main.bot_id)
+            .default_model_selection
+            .instance_id
+            .as_str(),
+        "antigravity"
+    );
+    assert!(host.store().card(&main_tid).unwrap().engine_ref.is_none());
+
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "turn-3",
+            "threadId": main_tid, "text": "Now running on Antigravity", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("turn 3 done on antigravity", || {
+        !antigravity.turn_texts(&main_tid).is_empty()
+            && host.store().card(&main_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+
+    // Also verify a STARTED member bot switches seamlessly Codex -> Claude while keeping face/purpose/notes.
+    let member = cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "create_bot", "reqId": "r", "clientRequestId": "cb-member-sw",
+            "name": "Scout", "purpose": "Deep research",
+            "face": {"shape": "square", "color": "#FF6B00", "goat": false},
+            "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"},
+        }),
+    )
+    .await
+    .unwrap();
+    let member_id = member.bot_id.unwrap();
+    let member_tid = member.thread_id.unwrap();
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "m-turn-1",
+            "threadId": member_tid, "text": "initial member turn", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("member turn 1 done", || {
+        !codex.turn_texts(&member_tid).is_empty()
+            && host.store().card(&member_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+
+    let member_updated = cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-member-claude",
+            "botId": member_id,
+            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "claude-sonnet-4-6"},
+        }),
+    )
+    .await
+    .unwrap()
+    .bot
+    .unwrap();
+    assert_eq!(member_updated.name, "Scout");
+    assert_eq!(member_updated.purpose, "Deep research");
+    assert_eq!(member_updated.face.shape, "square");
+    assert_eq!(member_updated.face.color, "#FF6B00");
+    assert!(host.store().card(&member_tid).unwrap().engine_ref.is_none());
+
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "m-turn-2",
+            "threadId": member_tid, "text": "member turn on claude", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("member turn 2 done on claude", || {
+        !claude.turn_texts(&member_tid).is_empty()
+            && host.store().card(&member_tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn started_bot_allows_consecutive_unused_switches_a_to_b_to_c() {
+    let codex = FakeEngine::new(FakeScript::default());
+    let claude = FakeEngine::new(FakeScript::default());
+    let antigravity = FakeEngine::new(FakeScript::default());
+    let grok = FakeEngine::new(FakeScript::default());
+    codex.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gpt-6.1-terra",
+        true,
+    )]))));
+    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "claude-sonnet-4-6",
+        true,
+    )]))));
+    antigravity.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gemini-3-pro",
+        true,
+    )]))));
+    grok.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "grok-4", true,
+    )]))));
+
+    let (host, _dir) = setup_multi_provider(
+        vec![
+            ("codex", codex.clone()),
+            ("claudeAgent", claude.clone()),
+            ("antigravity", antigravity.clone()),
+            ("grok", grok.clone()),
+        ],
+        None,
+    )
+    .await;
+    cmd_on(
+        &host,
+        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-abc"}),
+    )
+    .await
+    .unwrap();
+
+    let main = host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let tid = main.session_thread_id.clone();
+
+    // Start the bot on Codex (A).
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "abc-t1",
+            "threadId": tid, "text": "hello on A", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("turn 1 on codex", || {
+        !codex.turn_texts(&tid).is_empty()
+            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+
+    // Switch A -> B -> C -> D without sending any turn in between!
+    for (req, inst, model) in [
+        ("sw-b", "claudeAgent", "claude-sonnet-4-6"),
+        ("sw-c", "antigravity", "gemini-3-pro"),
+        ("sw-d", "grok", "grok-4"),
+    ] {
+        cmd_on(
+            &host,
+            serde_json::json!({
+                "type": "update_bot", "reqId": "r", "clientRequestId": req,
+                "botId": main.bot_id,
+                "defaultModelSelection": {"instanceId": inst, "model": model},
+            }),
+        )
+        .await
+        .unwrap();
+    }
+
+    let fold = host.store().fold(&tid).unwrap();
+    let pending = fold.pending_handoff.as_ref().unwrap();
+    assert_eq!(
+        pending.from_provider_instance_id.as_str(),
+        "codex",
+        "origin provider preserved across unused switches"
+    );
+    assert_eq!(pending.to_provider_instance_id.as_str(), "grok");
+    assert!(claude.turn_texts(&tid).is_empty());
+    assert!(antigravity.turn_texts(&tid).is_empty());
+
+    // Next turn runs directly on Grok (D) and settles the pending handoff cleanly!
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "abc-t2",
+            "threadId": tid, "text": "hello on D", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("turn 2 ran on grok", || {
+        !grok.turn_texts(&tid).is_empty()
+            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+    assert!(host.store().card(&tid).unwrap().handoff_pending.is_none());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_provider_switch_while_running_keeps_active_turn_and_applies_on_next_turn() {
+    let codex = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let claude = FakeEngine::new(FakeScript::default());
+    codex.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gpt-6.1-terra",
+        true,
+    )]))));
+    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "claude-sonnet-4-6",
+        true,
+    )]))));
+
+    let (host, _dir) = setup_multi_provider(
+        vec![("codex", codex.clone()), ("claudeAgent", claude.clone())],
+        None,
+    )
+    .await;
+    cmd_on(
+        &host,
+        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-run"}),
+    )
+    .await
+    .unwrap();
+
+    let main = host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let tid = main.session_thread_id.clone();
+
+    // Start a long-running turn on Codex.
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "run-t1",
+            "threadId": tid, "text": "long task on codex", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("codex turn active", || codex.active_turn(&tid).is_some()).await;
+
+    // Switch Main Bot to Claude WHILE the Codex turn is running!
+    let updated = cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-while-running",
+            "botId": main.bot_id,
+            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "claude-sonnet-4-6"},
+        }),
+    )
+    .await
+    .unwrap()
+    .bot
+    .unwrap();
+    assert_eq!(
+        updated.default_model_selection.instance_id.as_str(),
+        "claudeAgent"
+    );
+
+    // Running work keeps Codex until it completes.
+    assert!(codex.active_turn(&tid).is_some());
+    assert_eq!(
+        host.store()
+            .card(&tid)
+            .unwrap()
+            .engine
+            .provider_instance_id
+            .as_str(),
+        "codex"
+    );
+    assert!(claude.turn_texts(&tid).is_empty());
+
+    // A new user message sent while the switch is deferred queues for Claude instead of steering
+    // into the finishing Codex turn.
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "run-t2",
+            "threadId": tid, "text": "follow-up for claude", "mode": "steer",
+        }),
+    )
+    .await
+    .unwrap();
+
+    // Finish the active Codex turn -> deferred switch applies automatically -> turn 2 runs on Claude!
+    codex.finish_turn(&tid, "Finished on Codex.");
+    eventually("follow-up ran on claude", || {
+        !claude.turn_texts(&tid).is_empty()
+            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+
+    assert_eq!(
+        host.store()
+            .card(&tid)
+            .unwrap()
+            .engine
+            .provider_instance_id
+            .as_str(),
+        "claudeAgent"
+    );
+    let claude_prompt = claude.turn_texts(&tid).pop().unwrap();
+    assert!(claude_prompt.ends_with("## Current message\nfollow-up for claude"));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_provider_switch_rejects_disabled_provider_and_foreign_model_without_mutating() {
+    let codex = FakeEngine::new(FakeScript::default());
+    let claude = FakeEngine::new(FakeScript::default());
+    let grok = FakeEngine::new(FakeScript::default());
+    codex.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "gpt-6.1-terra",
+        true,
+    )]))));
+    claude.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "claude-sonnet-4-6",
+        true,
+    )]))));
+    grok.set_probe(Ok(probe_ready_with_models(simple_models(&[(
+        "grok-4", true,
+    )]))));
+
+    let (host, _dir) = setup_multi_provider(
+        vec![
+            ("codex", codex.clone()),
+            ("claudeAgent", claude.clone()),
+            ("grok", grok.clone()),
+        ],
+        Some(serde_json::json!([
+            { "instanceId": "codex", "driver": "codex", "enabled": true },
+            { "instanceId": "claudeAgent", "driver": "claudeAgent", "enabled": true },
+            { "instanceId": "grok", "driver": "grok", "enabled": false }
+        ])),
+    )
+    .await;
+    cmd_on(
+        &host,
+        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-neg"}),
+    )
+    .await
+    .unwrap();
+
+    let main = host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap();
+    let tid = main.session_thread_id.clone();
+
+    // Start the bot on Codex first so we test validation on a started bot too.
+    cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "neg-t1",
+            "threadId": tid, "text": "hello", "mode": "followup",
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("turn 1 done", || {
+        !codex.turn_texts(&tid).is_empty()
+            && host.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+    })
+    .await;
+
+    let before_bot = find_bot(&host, &main.bot_id);
+    let before_card = host.store().card(&tid).unwrap();
+
+    // 1. Disabled provider is rejected without mutating profile or thread.
+    let err = cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "neg-disabled",
+            "botId": main.bot_id,
+            "name": "ShouldNotApply",
+            "defaultModelSelection": {"instanceId": "grok", "model": "grok-4"},
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.reason, "invalid_request");
+    assert!(err.message.contains("turned off"), "{err:?}");
+    assert_eq!(find_bot(&host, &main.bot_id), before_bot);
+    assert_eq!(host.store().card(&tid).unwrap().engine, before_card.engine);
+
+    // 2. Foreign model (Codex model requested on Claude) is rejected without mutating.
+    let err = cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "neg-foreign",
+            "botId": main.bot_id,
+            "defaultModelSelection": {"instanceId": "claudeAgent", "model": "gpt-6.1-terra"},
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.reason, "invalid_request");
+    assert_eq!(
+        err.message,
+        "gpt-6.1-terra is a Codex model; pick a Claude model."
+    );
+    assert_eq!(find_bot(&host, &main.bot_id), before_bot);
+    assert_eq!(host.store().card(&tid).unwrap().engine, before_card.engine);
+
+    // 3. Same-provider foreign model via change_thread is rejected without mutating.
+    let err = cmd_on(
+        &host,
+        serde_json::json!({
+            "type": "change_thread", "reqId": "r", "clientRequestId": "neg-same-foreign",
+            "threadId": tid,
+            "modelSelection": {"instanceId": "codex", "model": "claude-sonnet-4-6"},
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.reason, "invalid_request");
+    assert_eq!(
+        err.message,
+        "claude-sonnet-4-6 is a Claude model; pick a Codex model."
+    );
+    assert_eq!(find_bot(&host, &main.bot_id), before_bot);
+    assert_eq!(host.store().card(&tid).unwrap().engine, before_card.engine);
+    host.shutdown().await;
+}

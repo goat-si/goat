@@ -114,6 +114,17 @@ pub enum Said {
     Bot(String),
 }
 
+/// Concise provider-handoff metadata consolidated into a bot's single session brief when a
+/// bot switches providers (avoids double-wrapping with the generic 64 KiB thread handoff dump).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffContext {
+    pub from_provider: String,
+    pub from_model: String,
+    pub to_provider: String,
+    pub to_model: String,
+    pub covered_runs: Option<goat2_contracts::CoveredRunOrdinals>,
+}
+
 /// What a frozen prefix is made of (v1 SessionPrefixParts).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parts {
@@ -121,6 +132,7 @@ pub struct Parts {
     pub standing: String,
     pub notes: String,
     pub journal: String,
+    pub handoff_note: Option<String>,
     pub tail: Vec<Said>,
     pub open_work: Vec<(ThreadId, String, String)>,
     pub message: String,
@@ -128,15 +140,15 @@ pub struct Parts {
 
 /// v1 withIdentity(frozenSessionPrefix(parts)).
 pub fn frozen_prefix(parts: &Parts) -> String {
-    let tail = parts
-        .tail
-        .iter()
-        .map(|s| match s {
-            Said::Person(t) => format!("Person: {t}"),
-            Said::Bot(t) => format!("GOAT Bot: {t}"),
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut tail_lines = Vec::new();
+    if let Some(note) = &parts.handoff_note {
+        tail_lines.push(note.clone());
+    }
+    tail_lines.extend(parts.tail.iter().map(|s| match s {
+        Said::Person(t) => format!("Person: {t}"),
+        Said::Bot(t) => format!("GOAT Bot: {t}"),
+    }));
+    let tail = tail_lines.join("\n");
     let open = parts
         .open_work
         .iter()
@@ -449,20 +461,67 @@ pub fn build(
     message: &str,
     exclude: &[goat2_contracts::InputId],
 ) -> (String, SessionRecord) {
+    build_with_handoff(host, bot, message, message, exclude, None)
+}
+
+/// Like [build], separating `query` (the raw user message used for BM25/keyword note recall)
+/// from `message` (the rendered user input), and optionally consolidating a concise provider
+/// handoff summary + redacted recent conversation inside the single bot brief envelope.
+pub fn build_with_handoff(
+    host: &Host,
+    bot: &BotProfile,
+    message: &str,
+    query: &str,
+    exclude: &[goat2_contracts::InputId],
+    handoff: Option<&HandoffContext>,
+) -> (String, SessionRecord) {
     let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
-    let snap = notes_or_warn(&path, message, bot);
+    let snap = notes_or_warn(&path, query, bot);
     let notes_text = if snap.section().is_empty() {
         String::new()
     } else {
         format!("{}\n{}", notes::NOTES_REPLACED_RULE, snap.section())
     };
     let kids = children(host, &bot.session_thread_id);
+    let mut recent = tail(host, &bot.session_thread_id, exclude);
+    if handoff.is_some() {
+        let values = &host.inner.approval_values;
+        for entry in &mut recent {
+            match entry {
+                Said::Person(t) | Said::Bot(t) => {
+                    *t = crate::core::handoff::redact_handoff_text(values, t);
+                }
+            }
+        }
+    }
+    let handoff_note = handoff.map(|h| {
+        let same_target = h.from_provider == h.to_provider && h.from_model == h.to_model;
+        match (same_target, h.covered_runs) {
+            (true, Some(runs)) => format!(
+                "[Fresh session started on {} ({}) after switching providers; prior runs covered: {}..={}.]",
+                h.to_provider, h.to_model, runs.from, runs.to
+            ),
+            (true, None) => format!(
+                "[Fresh session started on {} ({}) after switching providers.]",
+                h.to_provider, h.to_model
+            ),
+            (false, Some(runs)) => format!(
+                "[Continued from {} ({}) on {} ({}); prior runs covered: {}..={}.]",
+                h.from_provider, h.from_model, h.to_provider, h.to_model, runs.from, runs.to
+            ),
+            (false, None) => format!(
+                "[Continued from {} ({}) on {} ({}).]",
+                h.from_provider, h.from_model, h.to_provider, h.to_model
+            ),
+        }
+    });
     let parts = Parts {
         identity: identity_section(bot),
         standing: SESSION_RULES.join("\n"),
         notes: notes_text,
         journal: journal(&kids),
-        tail: tail(host, &bot.session_thread_id, exclude),
+        handoff_note,
+        tail: recent,
         open_work: open_work(&kids),
         message: message.to_owned(),
     };

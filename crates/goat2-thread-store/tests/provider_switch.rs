@@ -532,3 +532,87 @@ fn a_native_fork_with_an_engine_ref_and_no_input_can_move() {
     assert!(card.engine_ref.is_none());
     assert!(card.handoff_pending.is_some());
 }
+
+#[test]
+fn bot_threads_allow_consecutive_unused_switches_preserving_origin_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("bot-thread");
+    let mut bot_created = created("bot", "/w");
+    bot_created.kind = ThreadKind::Bot;
+    store.create_thread(Some(t.clone()), bot_created).unwrap();
+    store.append(&t, full_run("r1", "i1", "hi")).unwrap();
+
+    // A -> B (codex -> claude)
+    let card = store
+        .append(&t, vec![switched("h1", "claude")])
+        .unwrap()
+        .card;
+    assert_eq!(
+        card.engine.provider_instance_id,
+        ProviderInstanceId::new("claude")
+    );
+    assert!(card.engine_ref.is_none());
+
+    // B -> C (claude -> antigravity) before any turn ran on B: allowed for bots.
+    let to_c: LogEvent = serde_json::from_value(json!({
+        "type": "provider.switched",
+        "contextHandoffId": "h2",
+        "providerInstanceId": "antigravity",
+        "modelSelection": {"instanceId": "antigravity", "model": "gemini-3-pro"},
+        "fromProviderInstanceId": "claude",
+        "fromModelSelection": {"instanceId": "claude", "model": "claude-opus"},
+        "strategy": "full_thread_summary"
+    }))
+    .unwrap();
+    let card = store.append(&t, vec![to_c]).unwrap().card;
+    assert_eq!(
+        card.engine.provider_instance_id,
+        ProviderInstanceId::new("antigravity")
+    );
+    assert_eq!(card.engine.model_selection.model, "gemini-3-pro");
+    assert!(card.engine_ref.is_none());
+    assert_eq!(
+        card.handoff_pending
+            .as_ref()
+            .map(|h| h.context_handoff_id.as_str()),
+        Some("h2")
+    );
+    let fold = store.fold(&t).unwrap().unwrap();
+    let pending = fold.pending_handoff.as_ref().unwrap();
+    assert_eq!(
+        pending.from_provider_instance_id,
+        ProviderInstanceId::new("codex"),
+        "origin provider stays codex (the provider that actually ran)"
+    );
+    assert_eq!(pending.from_model_selection.model, "gpt-test");
+    assert_eq!(
+        pending.to_provider_instance_id,
+        ProviderInstanceId::new("antigravity")
+    );
+
+    // C -> A (antigravity -> codex) before any turn ran on C: also allowed and replays cleanly.
+    let back_to_a: LogEvent = serde_json::from_value(json!({
+        "type": "provider.switched",
+        "contextHandoffId": "h3",
+        "providerInstanceId": "codex",
+        "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"},
+        "fromProviderInstanceId": "antigravity",
+        "fromModelSelection": {"instanceId": "antigravity", "model": "gemini-3-pro"},
+        "strategy": "full_thread_summary"
+    }))
+    .unwrap();
+    let card = store.append(&t, vec![back_to_a]).unwrap().card;
+    assert_eq!(
+        card.engine.provider_instance_id,
+        ProviderInstanceId::new("codex")
+    );
+    assert!(card.engine_ref.is_none());
+    let (rcard, rfold) = replay(dir.path(), "bot-thread");
+    assert!(same_card(&rcard, &card));
+    assert_eq!(rfold, store.fold(&t).unwrap().unwrap());
+    assert_eq!(
+        rfold.pending_handoff.unwrap().context_handoff_id.as_str(),
+        "h3"
+    );
+}

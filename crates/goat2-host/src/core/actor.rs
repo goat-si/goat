@@ -24,7 +24,7 @@ use goat2_contracts::{
     InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering,
     ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId, QueuedInput, RequestId,
     RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId,
-    RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItem, TurnItemBody,
+    RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, ThreadKind, TurnItem, TurnItemBody,
     TurnItemStatus,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -310,10 +310,14 @@ pub enum Msg {
     /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
     /// work waiting for the session's terminal UI tries again.
     TuiReleased,
-    /// G16: move this started thread to another provider instance through a context handoff
-    /// (the caller checked [super::commands::provider_switch]). Written only while the thread is
-    /// idle; refused while a run is going (see [Actor::switch_provider]).
-    SwitchProvider(goat2_contracts::ModelSelection, Reply<()>),
+    /// G16: write `provider.switched` (with the old engine session stopped first) while the thread is
+    /// idle; refused while a run is going unless `defer_if_busy` is set (bot threads defer the
+    /// switch until the active run finishes, see [Actor::switch_provider]).
+    SwitchProvider {
+        selection: goat2_contracts::ModelSelection,
+        defer_if_busy: bool,
+        reply: Reply<()>,
+    },
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
     StopIdleForWorkspace(Reply<()>),
@@ -411,7 +415,7 @@ impl std::fmt::Debug for Msg {
             Msg::Wake(..) => "wake",
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
-            Msg::SwitchProvider(..) => "switch_provider",
+            Msg::SwitchProvider { .. } => "switch_provider",
             Msg::Stop { .. } => "stop",
             Msg::Interrupt { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
@@ -713,6 +717,9 @@ struct Actor {
     tx: mpsc::UnboundedSender<Msg>,
     /// A new engine session of a bot thread: its first turn carries the brief.
     brief_due: Option<goat2_contracts::EngineRef>,
+    /// A bot provider switch requested while the bot thread was busy: running work keeps its
+    /// current model, and the switch is applied as soon as the thread becomes idle.
+    deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
 }
 
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
@@ -779,6 +786,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         continuations: Vec::new(),
         tx: tx.clone(),
         brief_due: None,
+        deferred_bot_switch: None,
     };
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
@@ -804,6 +812,12 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 continue;
             }
             actor.withdraw_stale_starts();
+            if actor.deferred_bot_switch.is_some()
+                && matches!(actor.phase, Phase::Idle)
+                && actor.apply_deferred_bot_switch().await
+            {
+                actor.maybe_start();
+            }
             if actor.is_fenced() {
                 actor.settle_fenced().await;
             }
@@ -829,6 +843,7 @@ fn refuse_deleted(msg: Msg) {
     let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
     match msg {
         Msg::Input(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
         } => drop(reply.send(Err(gone()))),
@@ -1379,6 +1394,7 @@ impl Actor {
             }
             Msg::ReleaseForkHead { id } => {
                 if self.fork_holds.remove(&id) {
+                    self.apply_deferred_bot_switch().await;
                     self.maybe_start();
                 }
             }
@@ -1397,8 +1413,12 @@ impl Actor {
                 self.tui_wait_armed = false;
                 self.maybe_start();
             }
-            Msg::SwitchProvider(selection, reply) => {
-                let result = self.switch_provider(selection).await;
+            Msg::SwitchProvider {
+                selection,
+                defer_if_busy,
+                reply,
+            } => {
+                let result = self.switch_provider(selection, defer_if_busy).await;
                 let _ = reply.send(result);
             }
             Msg::OpenTui(size, reply) => {
@@ -1425,6 +1445,7 @@ impl Actor {
                 let result = self.check_tui_free().await;
                 if result.is_ok() {
                     self.set_held(false);
+                    self.apply_deferred_bot_switch().await;
                     self.maybe_start();
                 }
                 let _ = reply.send(result);
@@ -1433,6 +1454,7 @@ impl Actor {
             Msg::Resolve(resolution, reply) => {
                 let result = self.resolve(resolution).await;
                 let _ = reply.send(result);
+                self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
             Msg::Queue(edit, reply) => {
@@ -1822,14 +1844,25 @@ impl Actor {
             }
             return Err(fenced_refusal());
         }
+        if matches!(self.phase, Phase::Idle) && self.deferred_bot_switch.is_some() {
+            self.apply_deferred_bot_switch().await;
+        }
         let card = self
             .host
             .inner
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        let mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
+        let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
+        // When a bot provider switch is queued behind an active run, queue new user messages
+        // as follow-ups rather than steering them into the old provider's finishing turn.
+        if self.deferred_bot_switch.is_some()
+            && matches!(input.from, InputSource::User)
+            && mode == InputMode::Steer
+        {
+            mode = InputMode::Followup;
+        }
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
         let releases_hold = matches!(input.from, InputSource::User | InputSource::System)
@@ -2751,21 +2784,58 @@ impl Actor {
         self.append(events);
     }
 
-    /// G16 [Msg::SwitchProvider]: refused while an earlier handoff is pending, and while a run is
-    /// going: the store moves a thread only with nothing in flight, and an answer of success for a
-    /// move held until the run ends could not be kept if the end brought a resend hold or an open
-    /// request (or a restart). v1 (ChatView.logic.ts:959, ProviderSwitchWait.ts `916b5ccc1b2)
-    /// applies the selection at the next turn start; here the person switches once it is idle.
+    /// G16 [Msg::SwitchProvider]: for regular threads, refused while an earlier handoff is pending
+    /// or while a run is going. For bot threads (`defer_if_busy: true`), allows consecutive unused
+    /// switches (`A -> B -> C`) and defers a switch made while a run is active so running work
+    /// finishes on its original model and the next turn starts on the new provider.
     async fn switch_provider(
         &mut self,
         selection: goat2_contracts::ModelSelection,
+        defer_if_busy: bool,
     ) -> Result<(), Refusal> {
-        let fold = self
-            .host
-            .inner
-            .store
+        let store = self.host.inner.store.clone();
+        let card = store
+            .card(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        let fold = store
             .fold(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if defer_if_busy {
+            if card.engine.provider_instance_id == selection.instance_id {
+                self.deferred_bot_switch = None;
+                if card.engine.model_selection != selection {
+                    self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            model_selection: Some(selection),
+                            ..Default::default()
+                        },
+                    ))])?;
+                }
+                return Ok(());
+            }
+            if fold.counters.inputs == 0 && fold.counters.runs == 0 && card.engine_ref.is_none() {
+                self.deferred_bot_switch = None;
+                self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        model_selection: Some(selection.clone()),
+                        provider_instance_id: Some(selection.instance_id),
+                        ..Default::default()
+                    },
+                ))])?;
+                return Ok(());
+            }
+            let busy = !matches!(self.phase, Phase::Idle)
+                || !self.fork_holds.is_empty()
+                || fold.active_run_id.is_some()
+                || !fold.pending_steers.is_empty()
+                || !fold.starting_input_ids.is_empty();
+            if busy {
+                self.deferred_bot_switch = Some(selection);
+                return Ok(());
+            }
+            self.deferred_bot_switch = None;
+            return self.write_switch(selection).await;
+        }
         if fold.pending_handoff.is_some() {
             return Err(Refusal::new(
                 Reason::HandoffPending,
@@ -2788,6 +2858,89 @@ impl Actor {
         self.write_switch(selection).await
     }
 
+    /// Apply a bot provider switch deferred while the thread was busy. Returns `true` when a
+    /// switch or same-provider model change was applied.
+    async fn apply_deferred_bot_switch(&mut self) -> bool {
+        let Some(selection) = self.deferred_bot_switch.clone() else {
+            return false;
+        };
+        if !matches!(self.phase, Phase::Idle)
+            || !self.fork_holds.is_empty()
+            || self.deleted
+            || self.is_fenced()
+        {
+            return false;
+        }
+        let store = self.host.inner.store.clone();
+        let Some(card) = store.card(&self.id) else {
+            self.deferred_bot_switch = None;
+            return false;
+        };
+        let Some(fold) = store.fold(&self.id) else {
+            self.deferred_bot_switch = None;
+            return false;
+        };
+        if card.engine.provider_instance_id == selection.instance_id {
+            self.deferred_bot_switch = None;
+            if card.engine.model_selection != selection {
+                let _ = self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        model_selection: Some(selection),
+                        ..Default::default()
+                    },
+                ))]);
+            }
+            return true;
+        }
+        if (card.kind != ThreadKind::Bot && fold.pending_handoff.is_some())
+            || switch_blocker(&fold, false).is_some()
+        {
+            return false;
+        }
+        if fold.counters.inputs == 0 && fold.counters.runs == 0 && card.engine_ref.is_none() {
+            self.deferred_bot_switch = None;
+            let _ = self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    model_selection: Some(selection.clone()),
+                    provider_instance_id: Some(selection.instance_id),
+                    ..Default::default()
+                },
+            ))]);
+            return true;
+        }
+        if !self
+            .host
+            .inner
+            .providers
+            .instance(selection.instance_id.as_str())
+            .is_some_and(|i| i.enabled)
+        {
+            tracing::warn!(
+                thread = %self.id,
+                target = %selection.instance_id,
+                "deferred bot provider switch dropped: target provider is no longer enabled"
+            );
+            self.deferred_bot_switch = None;
+            return false;
+        }
+        match self.write_switch(selection.clone()).await {
+            Ok(()) => {
+                self.deferred_bot_switch = None;
+                true
+            }
+            Err(refusal) => {
+                tracing::warn!(
+                    thread = %self.id,
+                    target = %selection.instance_id,
+                    reason = %refusal.code.as_str(),
+                    message = %refusal.message,
+                    "deferred bot provider switch waiting for blocker to clear"
+                );
+                false
+            }
+        }
+    }
+
     /// Write `provider.switched` (C5-24): the old instance's session ends first, so the next run
     /// starts on the new instance; the handoff stays pending until that run delivers it (H2).
     async fn write_switch(
@@ -2801,9 +2954,10 @@ impl Actor {
         if card.engine.provider_instance_id == selection.instance_id {
             return Ok(());
         }
-        if store
-            .fold(&self.id)
-            .is_some_and(|f| f.pending_handoff.is_some())
+        if card.kind != ThreadKind::Bot
+            && store
+                .fold(&self.id)
+                .is_some_and(|f| f.pending_handoff.is_some())
         {
             return Err(Refusal::new(
                 Reason::HandoffPending,
@@ -3628,6 +3782,9 @@ impl Actor {
         if let Ok(Some(input)) = &portable {
             inputs.insert(0, input.clone());
         }
+        // Capture the raw user query before any handoff/brief wrapping so bot BM25 note recall
+        // always matches the person's actual message rather than wrapped context.
+        let raw_user_query = batch.first().map(|q| q.text.clone());
         // G16 H2: deliver a pending provider-switch context handoff on the first run on the new
         // provider instance (v1 ContextHandoffDelivery / ProviderTurnDeliverySession). Deferred on
         // bare `/compact` so the slash command reaches the engine unchanged and the handoff waits
@@ -3644,6 +3801,10 @@ impl Actor {
         } else {
             None
         };
+        let consolidate_bot_handoff =
+            card.kind == ThreadKind::Bot && self.brief_due.is_some() && pending_handoff.is_some();
+        let mut bot_handoff_ctx: Option<crate::bot::brief::HandoffContext> = None;
+        let mut fallback_handoff_prompt: Option<String> = None;
         let handoff_completed = if let Some(pending) = pending_handoff {
             let now = crate::util::now_rfc3339();
             self.host.item_started(
@@ -3678,7 +3839,25 @@ impl Actor {
             let done_at = crate::util::now_rfc3339();
             match &prepared {
                 Ok(ready) => {
-                    if let Some(prompt_context) = &ready.prompt_context {
+                    if consolidate_bot_handoff {
+                        // Bot threads consolidate provider handoff inside the single bot session
+                        // brief (redacted recent conversation + concise handoff line, 0 raw tool
+                        // frames, no double-wrapping with `prepend_handoff_context`). Keep the
+                        // prepared prompt as a fallback in case `apply_brief` returns None.
+                        let (from_provider, to_provider) = super::commands::provider_names(
+                            &self.host,
+                            pending.from_provider_instance_id.as_str(),
+                            pending.to_provider_instance_id.as_str(),
+                        );
+                        bot_handoff_ctx = Some(crate::bot::brief::HandoffContext {
+                            from_provider,
+                            from_model: pending.from_model_selection.model.clone(),
+                            to_provider,
+                            to_model: card.engine.model_selection.model.clone(),
+                            covered_runs: ready.covered_run_ordinals,
+                        });
+                        fallback_handoff_prompt = ready.prompt_context.clone();
+                    } else if let Some(prompt_context) = &ready.prompt_context {
                         super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
                     }
                     Some(super::handoff::completed_handoff_item(
@@ -3717,9 +3896,21 @@ impl Actor {
             None
         };
         let brief = self.brief_due.take().and_then(|engine_ref| {
-            crate::bot::apply_brief(&self.host, &card, &engine_ref, &mut inputs)
-                .map(|b| (engine_ref, b))
+            crate::bot::apply_brief(
+                &self.host,
+                &card,
+                &engine_ref,
+                &mut inputs,
+                raw_user_query.as_deref(),
+                bot_handoff_ctx.as_ref(),
+            )
+            .map(|b| (engine_ref, b))
         });
+        if brief.is_none()
+            && let Some(prompt_context) = &fallback_handoff_prompt
+        {
+            super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
+        }
         // Bound before the engine can call goat_send_to_user for this run (the start window).
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
         let (pgen, slot) = (self.pgen, permit.slot());
@@ -3850,6 +4041,7 @@ impl Actor {
                     Some(&reason),
                 )
                 .await;
+                self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
@@ -3886,6 +4078,7 @@ impl Actor {
                     Some(&reason),
                 )
                 .await;
+                self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } => {
@@ -3957,7 +4150,9 @@ impl Actor {
                 // engine's key is spent). Its resend request is dropped at once.
                 if let Some(run_id) = dropped_continuation {
                     self.drop_resend(&run_id, "an engine continuation is never resent");
-                    // The resend no longer blocks the queue: inputs behind it go on.
+                    // The resend no longer blocks the queue: apply any deferred bot switch, then
+                    // let inputs behind it go on.
+                    self.apply_deferred_bot_switch().await;
                     self.maybe_start();
                 }
             }
@@ -4954,6 +5149,7 @@ impl Actor {
         self.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
         self.after_run(Some(run_id), status, reason_for_report.as_deref())
             .await;
+        self.apply_deferred_bot_switch().await;
         self.arm_idle();
         self.maybe_start();
         self.try_settle_after().await;

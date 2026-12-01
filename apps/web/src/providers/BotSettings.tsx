@@ -1,14 +1,11 @@
 // A bot's settings, Model row (board 1QYE-2): the bot's name and job, then the same model picker as the composer.
-// The choice is sent with change_thread on the bot's thread and applies from its next turn.
+// The choice is sent with update_bot and applies to the bot's next turn (across any enabled provider, keeping history).
 import type { ReactNode } from "react";
 import { ModelChip, type Selection } from "./ModelChip.tsx";
-import type { ProviderLock } from "./lock.ts";
 import { FAINT, INK, MUTED, Row, Section, text } from "./ui.tsx";
 
-export function BotSettingsMain({ name, purpose, selection, onChange, error, locked = null }: {
-  name: string; purpose: string | null; selection: Selection; onChange: ((s: Selection) => void) | null; error: string | null;
-  /** The bot thread's provider lock once it has started (providers/lock.ts). */
-  locked?: ProviderLock | null;
+export function BotSettingsMain({ name, purpose, selection, onChange, error, applying }: {
+  name: string; purpose: string | null; selection: Selection; onChange: ((s: Selection) => void) | null; error: string | null; applying?: boolean;
 }): ReactNode {
   return (
     <div data-bot-settings="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
@@ -18,9 +15,13 @@ export function BotSettingsMain({ name, purpose, selection, onChange, error, loc
         <div style={{ marginTop: 12 }}>
           <Section title="Model">
             <Row label="Runs on">
-              <ModelChip variant="field" selection={selection} onChange={onChange} label={name} error={error} locked={locked} />
+              <ModelChip variant="field" selection={selection} onChange={onChange} label={name} error={error} {...(applying !== undefined ? { applying } : {})} locked={null} />
             </Row>
-            <div style={text(12, FAINT)}>{onChange ? "New messages to this bot use this model. Running work keeps its model." : `Send ${name} a first message, then pick its model here.`}</div>
+            <div style={text(12, FAINT)}>
+              {onChange
+                ? "New messages to this bot use this provider and model. Running work keeps its model, and conversation history stays intact."
+                : `Connect to the host to change ${name}'s model.`}
+            </div>
           </Section>
         </div>
       </div>

@@ -1567,6 +1567,21 @@ export class FakeHost implements Transport {
           ...(frame.instructions !== undefined ? { instructions: frame.instructions } : {}),
         };
         this.world.bots[i] = bot;
+        if (frame.defaultModelSelection !== undefined) {
+          const t = this.world.threads[bot.sessionThreadId];
+          if (t) {
+            const providerChanged = t.card.engine.providerInstanceId !== frame.defaultModelSelection.instanceId;
+            this.append(t, { type: "thread.changed", modelSelection: frame.defaultModelSelection });
+            this.touch(t, {
+              engine: {
+                ...t.card.engine,
+                providerInstanceId: frame.defaultModelSelection.instanceId,
+                modelSelection: frame.defaultModelSelection,
+              },
+              ...(providerChanged ? { engineRef: null } : {}),
+            });
+          }
+        }
         for (const sub of this.cardSubs) this.emit({ type: "bot_changed", subId: sub, bot });
         return this.ok({ botId: bot.botId, bot });
       }

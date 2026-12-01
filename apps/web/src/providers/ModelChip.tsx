@@ -42,41 +42,87 @@ export function useModelChangePending(threadId: string | null | undefined): bool
 }
 
 /**
- * change_thread on a thread (null when there is no thread to change). Changes go out one at a time in order. The
- * latest pick shows until every queued change has its answer and the thread's card reports it, so a second pick builds
- * on the first and a quick A -> B -> A never shows B while A is still queued.
+ * Queued model change helper shared by thread and bot pickers. Changes go out one at a time in order. The latest pick
+ * shows until every queued change has its answer and the card/profile reports it, so a second pick builds on the first
+ * and a quick A -> B -> A never shows B while A is still queued.
  */
-export function useThreadModelChange(threadId: string | null, current?: Selection) {
-  const client = useClient();
+function useQueuedModelChange(
+  queueKey: string | null,
+  current: Selection | undefined,
+  send: ((selection: Selection) => Promise<{ readonly ok: boolean; readonly applied?: Selection | undefined; readonly error?: { readonly message?: string } }>) | null,
+) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Selection | null>(null);
   const [queueDone, setQueueDone] = useState(0);
   const latest = useRef(0);
   useEffect(() => {
-    if (pending && current && modelSelectionsEqual(pending, current) && !(threadId && inflight.has(threadId))) setPending(null);
-  }, [pending, current, threadId, queueDone]);
-  useEffect(() => { setPending(null); setError(null); }, [threadId]);
-  const change = threadId === null ? null : (selection: Selection) => {
+    if (pending && current && modelSelectionsEqual(pending, current) && !(queueKey && inflight.has(queueKey))) setPending(null);
+  }, [pending, current, queueKey, queueDone]);
+  useEffect(() => { setPending(null); setError(null); }, [queueKey]);
+  const change = queueKey === null || send === null ? null : (selection: Selection) => {
     setError(null);
     setPending(selection);
     const mine = ++latest.current;
-    const next = (inflight.get(threadId) ?? Promise.resolve(true)).then(async (tookSoFar) => {
-      const r = await client.command({ type: "change_thread", threadId, modelSelection: {
-        instanceId: selection.instanceId, model: selection.model, ...(selection.options?.length ? { options: selection.options } : {}),
-      } });
+    const next = (inflight.get(queueKey) ?? Promise.resolve(true)).then(async (tookSoFar) => {
+      const r = await send(selection);
       if (!r.ok) {
         setError(r.error?.message ?? "Could not change the model.");
         if (mine === latest.current) setPending(null);
+      } else if (r.applied && mine === latest.current) {
+        setPending(r.applied);
       }
       return tookSoFar && r.ok;
     });
-    inflight.set(threadId, next);
+    inflight.set(queueKey, next);
     notifyInflight();
-    void next.finally(() => { if (inflight.get(threadId) === next) inflight.delete(threadId); notifyInflight(); setQueueDone((n) => n + 1); });
+    void next.finally(() => { if (inflight.get(queueKey) === next) inflight.delete(queueKey); notifyInflight(); setQueueDone((n) => n + 1); });
   };
   // True while this thread's model change waits for the host: the composers hold the message, the chip says so.
-  const applying = useModelChangePending(threadId);
+  const applying = useModelChangePending(queueKey);
   return { change, error, selection: pending ?? current ?? null, applying };
+}
+
+/** change_thread on a thread (null when there is no thread to change). */
+export function useThreadModelChange(threadId: string | null, current?: Selection) {
+  const client = useClient();
+  return useQueuedModelChange(
+    threadId,
+    current,
+    threadId === null ? null : (selection) => client.command({
+      type: "change_thread",
+      threadId,
+      modelSelection: {
+        instanceId: selection.instanceId,
+        model: selection.model,
+        ...(selection.options?.length ? { options: selection.options } : {}),
+      },
+    }),
+  );
+}
+
+/**
+ * update_bot on a bot (null when there is no bot to change). Shares the thread inflight queue keyed by threadId when
+ * the bot has a session thread so composers hold sends while a cross-provider model change is in flight.
+ */
+export function useBotModelChange(botId: string | null, threadId: string | null, current?: Selection) {
+  const client = useClient();
+  const queueKey = threadId ?? (botId ? `bot:${botId}` : null);
+  return useQueuedModelChange(
+    queueKey,
+    current,
+    botId === null ? null : async (selection) => {
+      const r = await client.command({
+        type: "update_bot",
+        botId,
+        defaultModelSelection: {
+          instanceId: selection.instanceId,
+          model: selection.model,
+          ...(selection.options?.length ? { options: selection.options } : {}),
+        },
+      });
+      return { ...r, applied: r.ok ? r.value?.bot?.defaultModelSelection : undefined };
+    },
+  );
 }
 
 const REASONING = "reasoningEffort";
@@ -663,19 +709,18 @@ export function selectionToSend(selection: Selection, entries: ReadonlyArray<Ser
 }
 
 /**
- * What a new thread or bot runs until the person picks: the Codex instance's catalog default (v1: the provider's
- * default model, ProviderModelPicker / composer draft defaults), else its first model; without Codex the first enabled
- * provider that reports models. While the provider list has not arrived (null) the built-in default stands in; once it
- * has arrived and no enabled provider reports a model, there is nothing to run: null, and callers refuse to create
- * (noModelReason). Before this, new threads always started on gpt-6.1-sol, which some accounts' Codex catalogs do not
- * list, so their composer found no model and showed neither the short name nor the effort control.
+ * What a new thread or bot runs until the person picks: the first enabled ready provider's catalog default (else its
+ * first model), falling back to the first enabled provider that reports models in catalog order. While the provider
+ * list has not arrived (null) the built-in default stands in; once it has arrived and no enabled provider reports a
+ * model, there is nothing to run: null, and callers refuse to create (noModelReason).
  */
 export function defaultSelection(entries: ReadonlyArray<ServerProviderEntry> | null | undefined): Selection | null {
   if (entries == null) return DEFAULT_SELECTION;
   const usable = entries.filter((e) => e.enabled && e.probe.models.length > 0);
-  const entry = usable.find((e) => e.instanceId === "codex") ?? usable.find((e) => e.driver === "codex") ?? usable[0];
+  const entry = usable.find((e) => e.probe.status === "ready") ?? usable[0];
   if (!entry) return null;
-  const model = entry.probe.models.find((m) => m.isDefault) ?? entry.probe.models[0]!;
+  const model = entry.probe.models.find((m) => m.isDefault) ?? entry.probe.models[0];
+  if (!model) return null;
   return { instanceId: entry.instanceId, model: model.slug };
 }
 

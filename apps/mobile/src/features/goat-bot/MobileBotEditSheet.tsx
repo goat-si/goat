@@ -72,5 +72,13 @@ function sameModel(
   right: BotProfile["defaultModelSelection"],
 ) {
   if (left === null || right === null) return left === right;
-  return left.instanceId === right.instanceId && left.model === right.model;
+  if (left.instanceId !== right.instanceId || left.model !== right.model) return false;
+  const leftOptions = left.options ?? [];
+  const rightOptions = right.options ?? [];
+  if (leftOptions.length !== rightOptions.length) return false;
+  return leftOptions.every((option) =>
+    rightOptions.some(
+      (candidate) => candidate.id === option.id && candidate.value === option.value,
+    ),
+  );
 }

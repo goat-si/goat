@@ -2735,7 +2735,7 @@ impl Store {
                 {
                     return invalid("provider.switched: the thread has not started; change the instance with thread.changed".into());
                 }
-                if fold.pending_handoff.is_some() {
+                if fold.pending_handoff.is_some() && card.kind != ThreadKind::Bot {
                     return invalid("provider.switched: another handoff is pending".into());
                 }
                 if e.provider_instance_id == card.engine.provider_instance_id {

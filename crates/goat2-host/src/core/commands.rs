@@ -3310,6 +3310,38 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             follow_up_mode,
             ..
         } => {
+            // Bot threads share one unified cross-provider switching path with `update_bot`
+            // (unstarted move, idle handoff, deferred switch while running, option sanitization).
+            if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
+                let applied = match &model_selection {
+                    Some(selection) => Some(
+                        crate::bot::commands::apply_bot_model_selection(
+                            host, &thread_id, selection,
+                        )
+                        .await
+                        .map_err(Refused::from)?,
+                    ),
+                    None => None,
+                };
+                if runtime_mode.is_some() || follow_up_mode.is_some() {
+                    change(
+                        host,
+                        &thread_id,
+                        ThreadChanged {
+                            runtime_mode,
+                            follow_up_mode,
+                            ..Default::default()
+                        },
+                    )?;
+                }
+                if let Some(selection) = applied {
+                    crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                        b.default_model_selection = selection
+                    })
+                    .map_err(store_error)?;
+                }
+                return Ok(thread_value(&thread_id));
+            }
             // G16: on a started thread, another instance's model is a provider move through a
             // context handoff, when both drivers support it; the thread's actor writes it while
             // the thread is idle. The other settings are written only after it succeeds.
@@ -3317,8 +3349,10 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 && provider_switch(host, &thread_id, selection)?
             {
                 let selection = selection.clone();
-                ask(host, &thread_id, |reply| {
-                    Msg::SwitchProvider(selection.clone(), reply)
+                ask(host, &thread_id, |reply| Msg::SwitchProvider {
+                    selection: selection.clone(),
+                    defer_if_busy: false,
+                    reply,
                 })
                 .await?;
                 if runtime_mode.is_some() || follow_up_mode.is_some() {
@@ -3331,12 +3365,6 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             ..Default::default()
                         },
                     )?;
-                }
-                if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
-                    crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
-                        b.default_model_selection = selection
-                    })
-                    .map_err(store_error)?;
                 }
                 return Ok(thread_value(&thread_id));
             }
@@ -3525,6 +3553,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 instructions,
             },
         )
+        .await
         .map_err(Refused::from),
         Command::ListBotNotes { bot_id, .. } => crate::bot::commands::list_bot_notes(host, &bot_id)
             .await
@@ -4635,7 +4664,7 @@ pub(crate) fn provider_switch(
 
 /// The store's condition for a started thread (lane C, goat2_contracts_g9): an engine session
 /// recorded, or an input or a run.
-fn thread_started(host: &Host, card: &goat2_contracts::ThreadCard) -> bool {
+pub(crate) fn thread_started(host: &Host, card: &goat2_contracts::ThreadCard) -> bool {
     card.engine_ref.is_some()
         || host
             .inner

@@ -132,3 +132,111 @@ describe("a member bot's header model", () => {
     expect(goatBotMemberModelChoice(main, null, "codex:gone")).toBeUndefined();
   });
 });
+
+describe("multi-provider bot model menus (Codex, Claude, Antigravity, Grok, Cursor, OpenCode, Pi)", () => {
+  const providerSpecs = [
+    { id: "codex", driver: "codex", slug: "luna", name: "GPT-6-Luna" },
+    { id: "claudeAgent", driver: "claudeAgent", slug: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    { id: "antigravity", driver: "antigravity", slug: "gemini-3.5-pro", name: "Gemini 3.5 Pro" },
+    { id: "grok", driver: "grok", slug: "grok-code", name: "Grok Code" },
+    { id: "cursor", driver: "cursor", slug: "composer-2", name: "Composer 2" },
+    { id: "opencode", driver: "opencode", slug: "openai/gpt-5", name: "GPT-5 (OpenAI)" },
+    { id: "pi", driver: "pi", slug: "default", name: "Pi settings model" },
+  ] as const;
+
+  const allProviders: ServerProvider[] = providerSpecs.map((spec) => ({
+    instanceId: ProviderInstanceId.make(spec.id),
+    driver: ProviderDriverKind.make(spec.driver),
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [
+      { slug: spec.slug, name: spec.name, isCustom: false, isDefault: true, capabilities: null },
+    ],
+    slashCommands: [],
+    skills: [],
+  }));
+
+  const enabledInstances = Object.fromEntries(
+    providerSpecs.map((spec) => [
+      spec.id,
+      {
+        driver: ProviderDriverKind.make(spec.driver),
+        enabled: true,
+        config: {},
+      },
+    ]),
+  );
+
+  function multiState(goatBotModelSelection: ServerSettings["goatBotModelSelection"]) {
+    return deriveGoatBotModelSettings({
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: enabledInstances,
+        defaultModelSelection: { instanceId: codex, model: "luna" },
+        goatBotModelSelection,
+      },
+      providers: allProviders,
+    });
+  }
+
+  it("offers all seven enabled providers in the main bot menu and patches cleanly across providers", () => {
+    const initial = multiState(null);
+    const menu = goatBotModelMenu(initial);
+    expect(menu.items.map((item) => item.id)).toEqual([
+      "automatic",
+      ...providerSpecs.map((spec) => `${spec.id}:${spec.slug}`),
+    ]);
+
+    for (const spec of providerSpecs) {
+      const key = `${spec.id}:${spec.slug}`;
+      expect(goatBotModelMenuPatch(initial, key)).toEqual({
+        goatBotModelSelection: {
+          instanceId: ProviderInstanceId.make(spec.id),
+          model: spec.slug,
+        },
+      });
+      const chosen = multiState({
+        instanceId: ProviderInstanceId.make(spec.id),
+        model: spec.slug,
+      });
+      const chosenMenu = goatBotModelMenu(chosen);
+      expect(chosenMenu.label).toBe(spec.name);
+      expect(chosenMenu.items.filter((item) => item.selected).map((item) => item.id)).toEqual([
+        key,
+      ]);
+      expect(goatBotModelMenuPatch(chosen, "automatic")).toEqual({
+        goatBotModelSelection: null,
+      });
+    }
+  });
+
+  it("offers all seven enabled providers in a member bot menu and switches between them", () => {
+    const main = multiState({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-opus-5-5",
+    });
+
+    for (const spec of providerSpecs) {
+      const key = `${spec.id}:${spec.slug}`;
+      const expected = {
+        instanceId: ProviderInstanceId.make(spec.id),
+        model: spec.slug,
+      };
+      expect(goatBotMemberModelChoice(main, null, key)).toEqual(expected);
+      const memberMenu = goatBotMemberModelMenu(
+        main,
+        { name: "Research", defaultModelSelection: expected },
+        "Goaty",
+      );
+      expect(memberMenu.label).toBe(spec.name);
+      expect(memberMenu.items.filter((item) => item.selected).map((item) => item.id)).toEqual([
+        key,
+      ]);
+      expect(goatBotMemberModelChoice(main, expected, "same")).toBeNull();
+    }
+  });
+});

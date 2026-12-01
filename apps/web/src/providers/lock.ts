@@ -27,7 +27,7 @@ export interface ProviderLock {
 const NAMED_DRIVERS: Record<Exclude<EngineDriver, object>, true> = { codex: true, claudeAgent: true, grok: true, fx: true, antigravity: true, opencode: true, cursor: true, muse: true, pi: true, omo: true };
 const DRIVER_KINDS = new Set<string>([...Object.keys(NAMED_DRIVERS), "acpRegistry"]);
 
-type LockCard = Pick<ThreadCard, "engineRef" | "engine" | "status" | "latestAnswerExcerpt" | "latestRunCompletedAt">;
+type LockCard = Pick<ThreadCard, "engineRef" | "engine" | "status" | "latestAnswerExcerpt" | "latestRunCompletedAt"> & Partial<Pick<ThreadCard, "kind">>;
 
 /** v1 threadHasStarted for a GOAT 2 card. */
 export function threadHasStarted(card: LockCard | null | undefined): boolean {
@@ -35,9 +35,13 @@ export function threadHasStarted(card: LockCard | null | undefined): boolean {
   return card.engineRef !== null || card.status !== "idle" || card.latestAnswerExcerpt.length > 0 || (card.latestRunCompletedAt ?? null) !== null;
 }
 
-/** v1 deriveLockedProvider: null until the thread starts; then its session's driver, else its instance's driver. */
-export function deriveProviderLock(card: LockCard | null | undefined, entries: ReadonlyArray<Pick<ServerProviderEntry, "instanceId" | "driver" | "acpAgentId">>): ProviderLock | null {
-  if (!card || !threadHasStarted(card)) return null;
+/** v1 deriveLockedProvider: null for bot threads, when providerHandoff is on, or until a thread starts; then its session's driver, else its instance's driver. */
+export function deriveProviderLock(
+  card: LockCard | null | undefined,
+  entries: ReadonlyArray<Pick<ServerProviderEntry, "instanceId" | "driver" | "acpAgentId">>,
+  options?: { readonly providerHandoff?: boolean },
+): ProviderLock | null {
+  if (!card || card.kind === "bot" || options?.providerHandoff === true || !threadHasStarted(card)) return null;
   const session = card.engineRef?.driver;
   if (session) return typeof session === "string" ? { driver: session, acpAgentId: null } : { driver: "acpRegistry", acpAgentId: session.acpRegistry.agentId };
   const instanceId = card.engine.providerInstanceId;
@@ -58,7 +62,7 @@ export function matchesProviderLock(entry: Pick<ServerProviderEntry, "driver" | 
 export const lockedProviderReason = (entry: ServerProviderEntry) =>
   `${title(entry)} is unavailable in this thread. Start a new thread to switch providers.`;
 
-/** The lock for a thread card with the live provider list. */
+/** The lock for a thread card with the live provider list (bot threads are always unlocked; regular threads keep G9 lock). */
 export function useProviderLock(card: LockCard | null | undefined): ProviderLock | null {
   const entries = useProviderEntries() ?? [];
   return deriveProviderLock(card, entries);

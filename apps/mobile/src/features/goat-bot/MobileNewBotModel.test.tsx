@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ModelSelection,
+  type ServerProvider,
+} from "@goat/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+const envId = EnvironmentId.make("env-1");
+
+const providerSpecs = [
+  {
+    id: "codex",
+    driver: "codex",
+    slug: "gpt-6.1-sol",
+    name: "GPT-6.1 Sol",
+    capabilities: {
+      optionDescriptors: [
+        {
+          type: "select" as const,
+          id: "reasoningEffort",
+          label: "Effort",
+          currentValue: "medium",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    id: "claudeAgent",
+    driver: "claudeAgent",
+    slug: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    capabilities: {
+      optionDescriptors: [
+        {
+          type: "select" as const,
+          id: "effort",
+          role: "reasoning" as const,
+          label: "Effort",
+          currentValue: "medium",
+          options: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+            { id: "max", label: "Max" },
+          ],
+        },
+      ],
+    },
+  },
+  { id: "antigravity", driver: "antigravity", slug: "gemini-3.5-pro", name: "Gemini 3.5 Pro", capabilities: null },
+  { id: "grok", driver: "grok", slug: "grok-code", name: "Grok Code", capabilities: null },
+  { id: "cursor", driver: "cursor", slug: "composer-2", name: "Composer 2", capabilities: null },
+  { id: "opencode", driver: "opencode", slug: "openai/gpt-5", name: "GPT-5 (OpenAI)", capabilities: null },
+  { id: "pi", driver: "pi", slug: "default", name: "Pi settings model", capabilities: null },
+] as const;
+
+const allProviders: ServerProvider[] = providerSpecs.map((spec) => ({
+  instanceId: ProviderInstanceId.make(spec.id),
+  driver: ProviderDriverKind.make(spec.driver),
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-12-01T00:00:00.000Z",
+  models: [
+    {
+      slug: spec.slug,
+      name: spec.name,
+      isCustom: false,
+      isDefault: true,
+      capabilities: spec.capabilities,
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+}));
+
+const enabledInstances = Object.fromEntries(
+  providerSpecs.map((spec) => [
+    spec.id,
+    { driver: ProviderDriverKind.make(spec.driver), enabled: true, config: {} },
+  ]),
+);
+
+vi.mock("react-native", () => ({
+  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  Text: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  Pressable: (props: {
+    children?: ReactNode;
+    onPress?: () => void;
+    accessibilityRole?: string;
+    accessibilityState?: { selected?: boolean };
+  }) => (
+    <button
+      role={props.accessibilityRole}
+      aria-selected={props.accessibilityState?.selected}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+
+vi.mock("../../state/entities", () => ({
+  useEnvironmentServerConfig: () => ({
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: enabledInstances,
+      defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" },
+    },
+    providers: allProviders,
+  }),
+}));
+
+import { MobileNewBotModel } from "./MobileNewBotModel";
+
+it("lists all seven enabled providers and lets the user choose a non-Codex model", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const onChange = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(<MobileNewBotModel environmentId={envId} model={null} onChange={onChange} />),
+  );
+
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')];
+  const labels = buttons.map((b) => b.textContent ?? "");
+  for (const spec of providerSpecs) {
+    expect(labels.some((text) => text.includes(spec.name)), spec.name).toBe(true);
+  }
+
+  const claudeBtn = buttons.find((b) => b.textContent?.includes("Claude Opus 5.5"));
+  expect(claudeBtn).toBeDefined();
+  await act(async () => claudeBtn!.click());
+  expect(onChange).toHaveBeenCalledWith({
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+  });
+  await act(async () => root.unmount());
+});
+
+it("renders the reasoning effort selector for models with reasoningEffort descriptors and updates options", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const onChange = vi.fn();
+  const current: ModelSelection = {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-6.1-sol",
+    options: [{ id: "reasoningEffort", value: "medium" }],
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(<MobileNewBotModel environmentId={envId} model={current} onChange={onChange} />),
+  );
+
+  const highBtn = [...container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')].find(
+    (b) => b.textContent?.trim() === "High",
+  );
+  expect(highBtn).toBeDefined();
+  await act(async () => highBtn!.click());
+  expect(onChange).toHaveBeenCalledWith({
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-6.1-sol",
+    options: [{ id: "reasoningEffort", value: "high" }],
+  });
+  await act(async () => root.unmount());
+});
+
+it("renders the reasoning effort selector for Claude models using role=reasoning / id=effort", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const onChange = vi.fn();
+  const current: ModelSelection = {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+    options: [{ id: "effort", value: "medium" }],
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(<MobileNewBotModel environmentId={envId} model={current} onChange={onChange} />),
+  );
+
+  const maxBtn = [...container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')].find(
+    (b) => b.textContent?.trim() === "Max",
+  );
+  expect(maxBtn).toBeDefined();
+  await act(async () => maxBtn!.click());
+  expect(onChange).toHaveBeenCalledWith({
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+    options: [{ id: "effort", value: "max" }],
+  });
+  await act(async () => root.unmount());
+});

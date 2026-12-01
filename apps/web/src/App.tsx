@@ -53,13 +53,12 @@ import { UsageMode } from "./usage/UsageMode.tsx";
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
 import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
+import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider, useProviderEntries } from "./providers/context.tsx";
 import { ProvidersMode } from "./providers/ProvidersMode.tsx";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { BotSettingsMain } from "./providers/BotSettings.tsx";
-import { useProviderLock } from "./providers/lock.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
@@ -922,19 +921,27 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
 
 // ---------------------------------------------------------------- chat
 
-/** Settings > GOAT Bot: the bot's model (board 1QYE-2), the same picker and change_thread as the composer. */
+/** Settings > GOAT Bot: the bot's model (board 1QYE-2), wired through update_bot across any enabled provider. */
 function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
   const webT = useWebT();
-  const { change, error, selection } = useThreadModelChange(bot?.threadId ?? null, bot?.card?.engine.modelSelection);
-  const locked = useProviderLock(bot?.card);
+  const profileSelection = useHostSelector((s) => (bot ? s.state.bots[bot.botId]?.defaultModelSelection : undefined), Object.is);
+  const { change, error, selection, applying } = useBotModelChange(
+    bot?.botId ?? null,
+    bot?.threadId ?? null,
+    bot?.card?.engine.modelSelection ?? profileSelection,
+  );
   if (!bot) return <div style={{ padding: 32, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>{webT("app.loadingBots")}</div>;
-  return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} locked={locked} />;
+  return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} applying={applying} />;
 }
 
 function BotModelPicker({ bot, openRequestNonce }: { bot: BotRowData; openRequestNonce?: number }) {
-  const { change, error, selection, applying } = useThreadModelChange(bot.threadId, bot.card?.engine.modelSelection);
-  const locked = useProviderLock(bot.card);
-  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} locked={locked} {...(openRequestNonce !== undefined ? { openRequestNonce } : {})} />;
+  const profileSelection = useHostSelector((s) => s.state.bots[bot.botId]?.defaultModelSelection, Object.is);
+  const { change, error, selection, applying } = useBotModelChange(
+    bot.botId,
+    bot.threadId,
+    bot.card?.engine.modelSelection ?? profileSelection,
+  );
+  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} locked={null} {...(openRequestNonce !== undefined ? { openRequestNonce } : {})} />;
 }
 
 const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};

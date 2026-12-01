@@ -176,6 +176,25 @@ pub(crate) fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> 
         .any(|b| &b.session_thread_id == thread)
 }
 
+/// Initial model selection for the main bot GOAT on first start:
+/// 1. First enabled `Ready` provider with models in the live provider catalog (default or first model).
+/// 2. Else first enabled non-disabled provider with models in the live catalog.
+/// 3. Fall back to `codex` / `DEFAULT_CODEX_MODEL` only when no catalog is loaded yet or no
+///    enabled provider has models (`models::reconcile` moves an unstarted fallback bot once the
+///    catalog arrives).
+pub(crate) fn initial_main_bot_selection(host: &Host) -> ModelSelection {
+    if let Some(list) = host.inner.providers.current()
+        && let Some(selection) = super::models::best_provider_selection(&list)
+    {
+        return selection;
+    }
+    ModelSelection {
+        instance_id: ProviderInstanceId::new("codex"),
+        model: DEFAULT_CODEX_MODEL.to_owned(),
+        options: None,
+    }
+}
+
 /// Load `bots/*.json`; create the main bot GOAT on first start.
 pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
     let dir = bots_dir(host);
@@ -227,6 +246,7 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
             "no readable main bot profile, but some profiles cannot be read: no main bot is created until they are fixed"
         );
     } else if !has_main {
+        let initial = initial_main_bot_selection(host);
         create_bot(
             host,
             "GOAT".to_owned(),
@@ -236,11 +256,7 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
                 color: "#0169CC".to_owned(),
                 goat: false,
             },
-            ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: DEFAULT_CODEX_MODEL.to_owned(),
-                options: None,
-            },
+            initial,
             BotRole::Main,
         )?;
     }
