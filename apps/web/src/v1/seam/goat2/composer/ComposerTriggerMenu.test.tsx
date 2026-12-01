@@ -431,19 +431,19 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
 
     // Reset and test `/model` -> clears trigger and opens ModelChip picker
     act(() => editorHandle!.setValue(""));
-    expect(host.querySelector('[data-model-panel]')).toBeNull();
+    expect(document.querySelector('[data-model-panel]')).toBeNull();
     typeIntoComposer(editorHandle, "/mod");
     const modelOpt = document.querySelector<HTMLElement>('[data-composer-item-id="slash:model"]');
     expect(modelOpt).not.toBeNull();
     act(() => modelOpt!.click());
     expect(latestValue).toBe("");
-    expect(host.querySelector('[data-model-panel]')).not.toBeNull();
+    expect(document.querySelector('[data-model-panel]')).not.toBeNull();
 
     // Close model picker and test `/fork` -> clears trigger and invokes onForkThread
     act(() => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    expect(host.querySelector('[data-model-panel]')).toBeNull();
+    expect(document.querySelector('[data-model-panel]')).toBeNull();
 
     typeIntoComposer(editorHandle, "/fo");
     const forkOpt = document.querySelector<HTMLElement>('[data-composer-item-id="slash:fork"]');

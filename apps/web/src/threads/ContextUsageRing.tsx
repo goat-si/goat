@@ -2,8 +2,11 @@
 // store.ts) with fallback to `ThreadCard.contextUsage`. Modeled on GOAT v1 `ContextWindowMeter.tsx` &
 // `ContextWindowMeter.logic.ts` (@916b5ccc1b2), styled with neutral Paper design tokens so it renders cleanly in
 // both ThreadMode and BotChat without [data-v1] CSS dependencies.
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import type { ThreadTokenUsageSnapshot } from "../host/wire.ts";
+
+const RING_POPOVER_PLACEMENT = { side: "top", align: "end", gap: 6 } as const;
 
 export interface ContextUsageSummary {
   readonly usedTokens: number;
@@ -96,6 +99,7 @@ export function ContextUsageRing(props: {
   readonly unreportedMessage?: string | undefined;
 }) {
   const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLSpanElement | null>(null);
   const summary = summarizeContextUsage(props.usage);
   const unreported = props.unreportedMessage ?? "No context usage reported yet";
 
@@ -117,6 +121,7 @@ export function ContextUsageRing(props: {
 
   return (
     <span
+      ref={anchor}
       data-context-usage-ring=""
       data-context-overloaded={summary?.overloaded ? "true" : undefined}
       style={{ position: "relative", display: "inline-flex", alignItems: "center", flexShrink: 0 }}
@@ -161,6 +166,8 @@ export function ContextUsageRing(props: {
         </svg>
       </button>
       {open ? (
+        // Gap G33: the shared popup root, so the chat column's overflow clip never cuts the popover off.
+        <AnchoredPopup anchor={anchor} placement={RING_POPOVER_PLACEMENT} zIndex={50}>
         <div
           role="tooltip"
           data-context-usage-popover=""
@@ -168,7 +175,6 @@ export function ContextUsageRing(props: {
             backgroundColor: "var(--goat2-popover, #FFFFFF)",
             border: "1px solid var(--goat2-border, #ECECEE)",
             borderRadius: 10,
-            bottom: "calc(100% + 6px)",
             boxShadow: "var(--goat2-shadow-popover, 0 8px 24px rgba(0, 0, 0, 0.12))",
             color: "var(--goat2-ink, #111113)",
             fontFamily: '"SF Pro", system-ui, sans-serif',
@@ -177,9 +183,6 @@ export function ContextUsageRing(props: {
             minWidth: 200,
             maxWidth: "min(280px, 80vw)",
             padding: "8px 10px",
-            position: "absolute",
-            right: 0,
-            zIndex: 50,
             whiteSpace: "normal",
           }}
         >
@@ -222,6 +225,7 @@ export function ContextUsageRing(props: {
             </div>
           ) : null}
         </div>
+        </AnchoredPopup>
       ) : null}
     </span>
   );
