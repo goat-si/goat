@@ -25,7 +25,11 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::driver::{HelperApp, HelperHello};
-use super::permissions::{CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM, is_valid_cdhash};
+use super::permissions::{
+    BundleTrustMode, CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM, evaluate_goat_signature,
+    is_valid_cdhash, mode_for_enclosing_app, required_goat_requirement,
+};
+#[cfg(any(target_os = "macos", test))]
 use super::pin;
 
 /// Protocol version spoken with `GOAT Computer Use.app` over stdio.
@@ -465,11 +469,13 @@ pub async fn adopt_goat1_helper(
             ));
             continue;
         };
-        if sig.team_id.as_deref() != Some(GOAT_DEVELOPER_ID_TEAM)
-            || sig.bundle_id != expected_bundle_id
-        {
+        if let Err(refusal) = evaluate_goat_signature(
+            &sig,
+            Some(expected_bundle_id),
+            BundleTrustMode::StrictTeamPin,
+        ) {
             diagnostics.push(format!(
-                "skipped GOAT 1 helper ({expected_bundle_id}): unexpected signing identity"
+                "skipped GOAT 1 helper ({expected_bundle_id}): {refusal}"
             ));
             continue;
         }
@@ -809,15 +815,94 @@ pub async fn install_managed_helper(
     input: &HelperInstallInput,
     ops: &dyn InstallerOps,
 ) -> HelperInstallResult {
-    // 1. Check host app's Developer ID team. Ad-hoc builds run the bundled helper in place.
-    let Some(team) = ops.signature(&input.app).await.and_then(|s| s.team_id) else {
+    // 1. Verify host app's signature under GOAT's Team-ID policy:
+    //    - Release/nightly apps ALWAYS require Developer ID team U9ATA49N28.
+    //    - Dev apps signed with a Team ID MUST be U9ATA49N28 (arbitrary third-party teams refused).
+    //    - Unsigned/unreadable host apps fail closed.
+    let Some(app_sig) = ops.signature(&input.app).await else {
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "Could not verify GOAT 2 code signature for {MANAGED_HELPER_APP_NAME}."
+            ),
+        };
+    };
+    if !super::permissions::GOAT_APP_BUNDLE_IDS.contains(&app_sig.bundle_id.as_str()) {
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "GOAT 2 host bundle '{}' is not an allowed GOAT app bundle for {MANAGED_HELPER_APP_NAME}.",
+                app_sig.bundle_id
+            ),
+        };
+    }
+    if let Err(refusal) =
+        evaluate_goat_signature(&app_sig, None, BundleTrustMode::AllowAdHocDevOnly)
+    {
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "GOAT 2 host bundle failed signature verification for {MANAGED_HELPER_APP_NAME}: {refusal}."
+            ),
+        };
+    }
+
+    // 2. Verify the bundled source helper against the policy derived from the enclosing app:
+    //    - Helper bundle ID must match the enclosing app's channel (a release/nightly app never
+    //      accepts a `.dev` helper even if Developer ID signed).
+    //    - Non-dev helpers ALWAYS require Developer ID team U9ATA49N28.
+    //    - Dev signed mode (enclosing app signed with U9ATA49N28) ALWAYS refuses ad-hoc helpers.
+    //    - Any helper carrying a Team ID MUST be U9ATA49N28 (arbitrary third-party teams refused).
+    let trust_mode = mode_for_enclosing_app(Some(&app_sig));
+    let Some(source_sig) = ops.signature(&input.source).await else {
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "{MANAGED_HELPER_APP_NAME} in GOAT 2 has no readable code signature for {}.",
+                input.bundle_id
+            ),
+        };
+    };
+    if !super::permissions::helper_matches_app_channel(&app_sig.bundle_id, &source_sig.bundle_id) {
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "{MANAGED_HELPER_APP_NAME} bundle '{}' does not match host app channel '{}'.",
+                source_sig.bundle_id, app_sig.bundle_id
+            ),
+        };
+    }
+    let required_req = match required_goat_requirement(
+        &source_sig,
+        Some(&input.bundle_id),
+        trust_mode,
+    ) {
+        Ok(req) => req,
+        Err(refusal) => {
+            return HelperInstallResult::Unusable {
+                message: format!(
+                    "{MANAGED_HELPER_APP_NAME} in GOAT 2 failed signature policy for {}: {refusal}.",
+                    input.bundle_id
+                ),
+            };
+        }
+    };
+
+    // Ad-hoc `.dev` host apps run their verified bundled `.dev` helper in place.
+    if app_sig.team_id.is_none() {
+        if let Some(ref req) = required_req
+            && !ops.satisfies(&input.source, req).await
+        {
+            return HelperInstallResult::Unusable {
+                message: format!(
+                    "{MANAGED_HELPER_APP_NAME} in GOAT 2 failed designated requirement check for team {GOAT_DEVELOPER_ID_TEAM}."
+                ),
+            };
+        }
         return HelperInstallResult::Found {
             path: input.source.clone(),
             source: HelperSource::Bundled,
             note: None,
         };
-    };
-    let Some(requirement) = super::permissions::team_requirement(&team, &input.bundle_id) else {
+    }
+
+    let team = GOAT_DEVELOPER_ID_TEAM;
+    let Some(requirement) = required_req else {
         return HelperInstallResult::Unusable {
             message: format!(
                 "Invalid signing team or bundle id for {} ({}).",
@@ -826,8 +911,8 @@ pub async fn install_managed_helper(
         };
     };
 
-    // 2. Verify the bundled source helper carries the host's team, valid cdhash, and pinned driver.
-    let wanted = ops.signature(&input.source).await.map(|s| s.cdhash);
+    // 3. Verify the bundled source helper satisfies the pinned `-R=` requirement and pinned driver.
+    let wanted = Some(source_sig.cdhash);
     let source_ok = match wanted.as_deref() {
         Some(cdhash) if is_valid_cdhash(cdhash) => {
             ops.satisfies(&input.source, &requirement).await
@@ -2022,5 +2107,185 @@ mod tests {
             .filter_map(|e| e.ok())
             .collect();
         assert!(leftover.is_empty(), "leftover staging dirs: {leftover:?}");
+    }
+
+    #[tokio::test]
+    async fn installer_refuses_arbitrary_third_party_team_and_ad_hoc_in_strict_or_release_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+        let root = dir.path().join("userdata/computer-use-helper");
+
+        // 1. Arbitrary third-party team on host app is refused even if helper matches that evil team.
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "evil1".into(),
+                team: Some("EVIL123456".into()),
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let evil_ops = FakeInstallerOps::new(Some("EVIL123456"));
+        let res = install_managed_helper(
+            &HelperInstallInput {
+                app: app.clone(),
+                source: source.clone(),
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                root: root.clone(),
+                busy: false,
+            },
+            &evil_ops,
+        )
+        .await;
+        assert!(
+            matches!(res, HelperInstallResult::Unusable { .. }),
+            "{res:?}"
+        );
+
+        // 2. Ad-hoc dev host app with a bundled source helper carrying an arbitrary third-party team is refused.
+        let adhoc_ops = FakeInstallerOps::new(None);
+        let res = install_managed_helper(
+            &HelperInstallInput {
+                app: app.clone(),
+                source: source.clone(),
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                root: root.clone(),
+                busy: false,
+            },
+            &adhoc_ops,
+        )
+        .await;
+        assert!(
+            matches!(res, HelperInstallResult::Unusable { .. }),
+            "{res:?}"
+        );
+
+        // 3. Non-dev (release/nightly) ad-hoc helper is ALWAYS refused, even under an ad-hoc host.
+        for non_dev_helper in [
+            "si.goat.goat2.computer-use",
+            "si.goat.goat2.nightly.computer-use",
+        ] {
+            FakeInstallerOps::write_fake_bundle(
+                &source,
+                &FakeBundleMeta {
+                    cdhash: "adhocrel".into(),
+                    team: None,
+                    bundle_id: non_dev_helper.into(),
+                    driver: pin::DRIVER_VERSION.into(),
+                    valid_seal: true,
+                },
+            );
+            let res = install_managed_helper(
+                &HelperInstallInput {
+                    app: app.clone(),
+                    source: source.clone(),
+                    bundle_id: non_dev_helper.into(),
+                    root: root.clone(),
+                    busy: false,
+                },
+                &adhoc_ops,
+            )
+            .await;
+            assert!(
+                matches!(res, HelperInstallResult::Unusable { .. }),
+                "{non_dev_helper}: {res:?}"
+            );
+        }
+
+        // 4. Dev signed mode (host signed with U9ATA49N28) REFUSES an ad-hoc bundled dev helper!
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "adhocdev".into(),
+                team: None,
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let signed_dev_ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+        let res = install_managed_helper(
+            &HelperInstallInput {
+                app: app.clone(),
+                source: source.clone(),
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                root: root.clone(),
+                busy: false,
+            },
+            &signed_dev_ops,
+        )
+        .await;
+        assert!(
+            matches!(res, HelperInstallResult::Unusable { .. }),
+            "{res:?}"
+        );
+
+        // 5. Release app signed with U9ATA49N28 REFUSES a `.dev` helper even if U9ATA49N28-signed!
+        let release_app = dir.path().join("GOAT 2.app");
+        FakeInstallerOps::write_fake_bundle(
+            &release_app,
+            &FakeBundleMeta {
+                cdhash: "relapp01".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: "si.goat.goat2".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        FakeInstallerOps::write_fake_bundle(
+            &source,
+            &FakeBundleMeta {
+                cdhash: "signeddev".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let res = install_managed_helper(
+            &HelperInstallInput {
+                app: release_app,
+                source: source.clone(),
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                root: root.clone(),
+                busy: false,
+            },
+            &signed_dev_ops,
+        )
+        .await;
+        assert!(
+            matches!(res, HelperInstallResult::Unusable { .. }),
+            "{res:?}"
+        );
+
+        // 6. A helper bundle ID masquerading as the host app is REFUSED.
+        let fake_host = dir.path().join("FakeHost.app");
+        FakeInstallerOps::write_fake_bundle(
+            &fake_host,
+            &FakeBundleMeta {
+                cdhash: "fakehost01".into(),
+                team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+                bundle_id: "si.goat.goat2.computer-use".into(),
+                driver: pin::DRIVER_VERSION.into(),
+                valid_seal: true,
+            },
+        );
+        let res = install_managed_helper(
+            &HelperInstallInput {
+                app: fake_host,
+                source,
+                bundle_id: "si.goat.goat2.dev.computer-use".into(),
+                root,
+                busy: false,
+            },
+            &signed_dev_ops,
+        )
+        .await;
+        assert!(
+            matches!(res, HelperInstallResult::Unusable { .. }),
+            "{res:?}"
+        );
     }
 }

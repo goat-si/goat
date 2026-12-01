@@ -49,6 +49,7 @@ pub mod pressure;
 pub mod projects;
 pub mod providers;
 pub mod remote_links;
+pub mod remote_update;
 pub mod scheduled_tasks;
 pub mod screen;
 pub mod search;

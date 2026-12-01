@@ -415,9 +415,15 @@ mod tests {
     use serde_json::{Value, json};
 
     fn goat(bundle: &str) -> HostTcc {
+        let team_id = if super::super::permissions::is_release_or_nightly_goat_bundle_id(bundle) {
+            Some(super::super::permissions::GOAT_DEVELOPER_ID_TEAM.into())
+        } else {
+            None
+        };
         HostTcc::Responsible {
             pid: 500,
             bundle_id: Some(bundle.into()),
+            team_id,
         }
     }
 
@@ -495,11 +501,24 @@ mod tests {
         let terminal = HostTcc::Responsible {
             pid: 500,
             bundle_id: Some("com.apple.Terminal".into()),
+            team_id: None,
+        };
+        let ad_hoc_prod = HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("si.goat.goat2".into()),
+            team_id: None,
+        };
+        let wrong_team_dev = HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("si.goat.goat2.dev".into()),
+            team_id: Some("EVIL123456".into()),
         };
         for (host, responsible) in [
             (goat("si.goat.goat2"), 77),
             (HostTcc::Unknown, 500),
             (terminal, 500),
+            (ad_hoc_prod, 500),
+            (wrong_team_dev, 500),
         ] {
             let v = wire(&answer(
                 &Probe::Answered(status(true, true, responsible)),

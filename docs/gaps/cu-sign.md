@@ -4,7 +4,7 @@ Computer use counts the driver's macOS privacy grants only when the process macO
 
 GOAT 2 (Dev) is ad-hoc signed (`scripts/build-dev-app.sh`), so there is no Team ID or designated requirement to pin: a bundle someone else ad-hoc signs under a GOAT bundle id would pass this check if it were the host's own responsible process. The owner accepted this residual for Dev only (2026-11-30).
 
-Before any Nightly or Prod build uses computer use: once GOAT 2 is Developer ID signed, the check must also pin the Team ID and the app's designated requirement (as v1's signed helper does, `apps/desktop/native/computer-use-helper/HostIdentity.swift` @ `25cd07b7ba5`), and Nightly/Prod must refuse an ad-hoc signed bundle. Until then computer use is a Dev feature.
+Before any Nightly or Prod build uses computer use: GOAT 2 now pins Developer ID Team ID `U9ATA49N28` and the macOS designated requirement (`anchor apple generic and certificate leaf[subject.OU] = "U9ATA49N28" and identifier "<bundle_id>"`) in `crates/goat2-host/src/cua/permissions.rs`, `driver.rs`, and `helper.rs`. Release and Nightly GOAT app/helper bundles and GOAT 1 shared helpers unconditionally refuse ad-hoc or arbitrary-team signatures; Dev bundles signed with Developer ID (`U9ATA49N28`, dev signed mode) also require `U9ATA49N28` on their helpers and refuse ad-hoc helpers; arbitrary third-party Team IDs are refused on all channels including `.dev`. Ad-hoc `.dev` bundles remain accepted only for local ad-hoc Dev/test runs. Until GOAT 2 Nightly/Prod bundles are built and notarized with Developer ID `U9ATA49N28`, computer use remains a Dev feature.
 
 ## The computer use helper (G36, 2026-12-01)
 

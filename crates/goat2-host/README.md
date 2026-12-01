@@ -28,9 +28,11 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
 - `goat2-host connect [--data-dir D] [--json]` reports the local host's attachment URL and
   identity after checking `/health`. It exits 1 when no host answers and never prints the token;
   clients read the token from the private `host.json` file.
-- `goat2-host update --archive FILE [--sha256 HEX] [--prefix DIR] [--data-dir D] [--yes]`
+- `goat2-host update --archive FILE [--sha256 HEX] [--prefix DIR] [--data-dir D] [--yes | --stage-only]`
   verifies a `.tar.gz` or `.zip` against the given SHA-256 or the adjacent `SHA256SUMS`,
   stages its version and switches installer-owned launchers after any service update succeeds.
+  Pass `--stage-only` (mutually exclusive with `--yes`) to download, verify, and publish into
+  `<prefix>/versions/<version>` without switching launchers or restarting any running service.
   Alternatively use `--base-url URL`
   (or `GOAT2_RELEASE_BASE_URL`) and `--version VERSION` (default `latest`); no URL is built in.
   A running installed service remains on its old version unless an interactive confirmation or

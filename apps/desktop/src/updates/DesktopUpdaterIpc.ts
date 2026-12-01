@@ -1,0 +1,150 @@
+import { IPC_CHANNELS } from "../ipcChannels.ts";
+import type { DesktopUpdates, UpdateActionResult } from "./DesktopUpdates.ts";
+import { isDesktopUpdateChannel } from "./FileUpdateStorage.ts";
+import type { DesktopUpdateChannel } from "./updateChannels.ts";
+import type { DesktopUpdateState } from "./updateMachine.ts";
+
+export interface UpdaterIpcEvent {
+  readonly sender: unknown;
+  readonly senderFrame: unknown;
+}
+
+export interface UpdaterIpcMain<TEvent extends UpdaterIpcEvent = UpdaterIpcEvent> {
+  handle(
+    channel: string,
+    listener: (event: TEvent, ...args: unknown[]) => unknown,
+  ): void;
+  removeHandler(channel: string): void;
+}
+
+export interface UpdaterBroadcastTarget {
+  isDestroyed(): boolean;
+  send(channel: string, state: DesktopUpdateState): void;
+}
+
+export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent = UpdaterIpcEvent> {
+  readonly ipcMain: UpdaterIpcMain<TEvent>;
+  readonly updates: Pick<
+    DesktopUpdates,
+    "getState" | "setChannel" | "check" | "download" | "install" | "subscribe" | "dispose"
+  >;
+  /** Build's default channel: enforces Dev lock-in (Dev cannot leave "dev"; non-Dev cannot enter "dev"). */
+  readonly buildDefaultChannel?: DesktopUpdateChannel;
+  readonly isTrustedInvoke: (event: TEvent) => boolean;
+  readonly getBroadcastTargets: () => Iterable<UpdaterBroadcastTarget>;
+  readonly beforeInstall?: () => Promise<unknown>;
+  readonly onChannelChanged?: (channel: DesktopUpdateChannel) => Promise<void> | void;
+  readonly onDispose?: () => void;
+  readonly log?: (line: string) => void;
+}
+
+export interface DesktopUpdaterIpcController {
+  dispose(): void;
+}
+
+const HANDLED_UPDATE_CHANNELS = [
+  IPC_CHANNELS.UPDATE_GET_STATE,
+  IPC_CHANNELS.UPDATE_SET_CHANNEL,
+  IPC_CHANNELS.UPDATE_CHECK,
+  IPC_CHANNELS.UPDATE_DOWNLOAD,
+  IPC_CHANNELS.UPDATE_INSTALL,
+] as const;
+
+export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = UpdaterIpcEvent>(
+  options: InstallDesktopUpdaterIpcOptions<TEvent>,
+): DesktopUpdaterIpcController {
+  const { ipcMain, updates, isTrustedInvoke, getBroadcastTargets } = options;
+  let disposed = false;
+
+  const assertTrusted = (event: TEvent): void => {
+    if (!isTrustedInvoke(event)) {
+      throw new Error("Untrusted IPC sender.");
+    }
+  };
+
+  ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, (event): DesktopUpdateState => {
+    assertTrusted(event);
+    return updates.getState();
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_SET_CHANNEL,
+    async (event, channel: unknown): Promise<DesktopUpdateState> => {
+      assertTrusted(event);
+      if (!isDesktopUpdateChannel(channel)) {
+        throw new Error("Invalid desktop update channel.");
+      }
+      if (options.buildDefaultChannel === "dev" && channel !== "dev") {
+        throw new Error("Cannot change the desktop update channel in a Dev build.");
+      }
+      if (
+        options.buildDefaultChannel !== undefined &&
+        options.buildDefaultChannel !== "dev" &&
+        channel === "dev"
+      ) {
+        throw new Error("Cannot switch a release or nightly build to the dev update channel.");
+      }
+      const state = await updates.setChannel(channel);
+      if (options.onChannelChanged !== undefined) {
+        try {
+          await options.onChannelChanged(channel);
+        } catch (error) {
+          options.log?.(`updates: could not persist update channel: ${String(error)}`);
+        }
+      }
+      return state;
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_CHECK,
+    async (event): Promise<{ checked: boolean; state: DesktopUpdateState }> => {
+      assertTrusted(event);
+      return updates.check();
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_DOWNLOAD,
+    async (event): Promise<UpdateActionResult> => {
+      assertTrusted(event);
+      return updates.download();
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_INSTALL,
+    async (event): Promise<UpdateActionResult> => {
+      assertTrusted(event);
+      if (options.beforeInstall !== undefined) {
+        await options.beforeInstall();
+      }
+      return updates.install();
+    },
+  );
+
+  const unsubscribe = updates.subscribe((state) => {
+    if (disposed) return;
+    for (const target of getBroadcastTargets()) {
+      try {
+        if (target.isDestroyed()) continue;
+        target.send(IPC_CHANNELS.UPDATE_STATE, state);
+      } catch (error) {
+        options.log?.(`updates: failed to broadcast update state: ${String(error)}`);
+      }
+    }
+  });
+
+  return {
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      unsubscribe();
+      for (const channel of HANDLED_UPDATE_CHANNELS) {
+        ipcMain.removeHandler(channel);
+      }
+      options.onDispose?.();
+      updates.dispose();
+    },
+  };
+}

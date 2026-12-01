@@ -29,6 +29,9 @@ import type {
   DesktopPreviewRecordingPrivateEvent,
   DesktopPreviewTabState,
 } from "./preview/previewContracts.ts";
+import type { UpdateActionResult } from "./updates/DesktopUpdates.ts";
+import type { DesktopUpdateChannel } from "./updates/updateChannels.ts";
+import type { DesktopUpdateState } from "./updates/updateMachine.ts";
 
 interface Goat2Build {
   readonly commit: string;
@@ -245,6 +248,104 @@ function normalizePermissionGuideTarget(
   return { ok: true, target: normalized };
 }
 
+function isValidUpdateChannel(value: unknown): value is DesktopUpdateChannel {
+  return value === "latest" || value === "nightly" || value === "dev";
+}
+
+function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateState {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  if (
+    s["installPolicy"] !== "restart-when-idle" &&
+    s["installPolicy"] !== "install-on-quit" &&
+    s["installPolicy"] !== "paused"
+  ) {
+    return false;
+  }
+  if (
+    s["status"] !== "disabled" &&
+    s["status"] !== "idle" &&
+    s["status"] !== "checking" &&
+    s["status"] !== "up-to-date" &&
+    s["status"] !== "available" &&
+    s["status"] !== "downloading" &&
+    s["status"] !== "downloaded" &&
+    s["status"] !== "error"
+  ) {
+    return false;
+  }
+  if (!isValidUpdateChannel(s["channel"])) return false;
+  if (
+    typeof s["enabled"] !== "boolean" ||
+    typeof s["currentVersion"] !== "string" ||
+    typeof s["hostArch"] !== "string" ||
+    typeof s["appArch"] !== "string" ||
+    typeof s["runningUnderArm64Translation"] !== "boolean" ||
+    typeof s["canRetry"] !== "boolean"
+  ) {
+    return false;
+  }
+  if (!Array.isArray(s["releaseNotes"])) return false;
+  if (
+    typeof s["omittedReleaseCount"] !== "number" ||
+    !Number.isFinite(s["omittedReleaseCount"]) ||
+    s["omittedReleaseCount"] < 0
+  ) {
+    return false;
+  }
+  const percent = s["downloadPercent"];
+  if (percent !== null && (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100)) {
+    return false;
+  }
+  if (
+    (s["availableVersion"] !== null && typeof s["availableVersion"] !== "string") ||
+    (s["downloadedVersion"] !== null && typeof s["downloadedVersion"] !== "string") ||
+    (s["checkedAt"] !== null && typeof s["checkedAt"] !== "string") ||
+    (s["message"] !== null && typeof s["message"] !== "string")
+  ) {
+    return false;
+  }
+  if (
+    s["errorContext"] !== null &&
+    s["errorContext"] !== "check" &&
+    s["errorContext"] !== "download" &&
+    s["errorContext"] !== "install"
+  ) {
+    return false;
+  }
+  if (
+    s["recoveryStatus"] !== null &&
+    s["recoveryStatus"] !== "restoring" &&
+    s["recoveryStatus"] !== "needs-network"
+  ) {
+    return false;
+  }
+  if (
+    s["pendingRestartReason"] !== null &&
+    s["pendingRestartReason"] !== "running-work" &&
+    s["pendingRestartReason"] !== "busy" &&
+    s["pendingRestartReason"] !== "unknown" &&
+    s["pendingRestartReason"] !== "paused"
+  ) {
+    return false;
+  }
+  if (s["notAppliedVersion"] !== undefined && typeof s["notAppliedVersion"] !== "string") return false;
+  if (s["installationNotice"] !== undefined && typeof s["installationNotice"] !== "string") return false;
+  const pending = s["pendingUpdate"];
+  if (pending !== null) {
+    if (typeof pending !== "object" || Array.isArray(pending)) return false;
+    const p = pending as Record<string, unknown>;
+    if (
+      typeof p["version"] !== "string" ||
+      !isValidUpdateChannel(p["channel"]) ||
+      typeof p["downloadedAt"] !== "string"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const trustedDesktopApi = Object.freeze({
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
@@ -327,6 +428,29 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.on("goat2:open-file", wrappedListener);
     ipcRenderer.send("goat2:open-file-ready");
     return () => ipcRenderer.removeListener("goat2:open-file", wrappedListener);
+  },
+  getUpdateState: (): Promise<DesktopUpdateState> =>
+    ipcRenderer.invoke("goat2:update-get-state"),
+  setUpdateChannel: (channel: DesktopUpdateChannel): Promise<DesktopUpdateState> =>
+    ipcRenderer.invoke("goat2:update-set-channel", channel),
+  checkForUpdate: (): Promise<{ checked: boolean; state: DesktopUpdateState }> =>
+    ipcRenderer.invoke("goat2:update-check"),
+  downloadUpdate: (): Promise<UpdateActionResult> =>
+    ipcRenderer.invoke("goat2:update-download"),
+  installUpdate: (): Promise<UpdateActionResult> =>
+    ipcRenderer.invoke("goat2:update-install"),
+  onUpdateState: (listener: (state: DesktopUpdateState) => void): (() => void) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      if (!isDesktopUpdateStatePayload(payload)) return;
+      listener(payload);
+    };
+    ipcRenderer.on("goat2:update-state", wrappedListener);
+    let unsubscribed = false;
+    return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      ipcRenderer.removeListener("goat2:update-state", wrappedListener);
+    };
   },
 });
 

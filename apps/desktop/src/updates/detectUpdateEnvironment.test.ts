@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  detectDesktopUpdateInstallationNotice,
+  detectDesktopUpdateRuntimeInfo,
+  detectUpdateEnvironment,
+  resolveInitialDesktopUpdateChannel,
+  resolveMacAppBundlePath,
+} from "./detectUpdateEnvironment.ts";
+
+function makeErrno(code: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(code), { code });
+}
+
+describe("detectUpdateEnvironment", () => {
+  it("extracts macOS .app bundle paths cleanly", () => {
+    assert.equal(
+      resolveMacAppBundlePath("/Applications/GOAT 2.app/Contents/MacOS/GOAT 2"),
+      "/Applications/GOAT 2.app",
+    );
+    assert.equal(resolveMacAppBundlePath("/Applications/GOAT 2.app"), "/Applications/GOAT 2.app");
+    assert.equal(resolveMacAppBundlePath("/usr/local/bin/electron"), null);
+    assert.equal(resolveMacAppBundlePath(""), null);
+  });
+
+  it("detects darwin x64 under Rosetta arm64 translation and native architectures", () => {
+    assert.deepEqual(
+      detectDesktopUpdateRuntimeInfo({
+        platform: "darwin",
+        arch: "x64",
+        runningUnderARM64Translation: true,
+      }),
+      { hostArch: "arm64", appArch: "x64", runningUnderArm64Translation: true },
+    );
+
+    assert.deepEqual(
+      detectDesktopUpdateRuntimeInfo({
+        platform: "darwin",
+        arch: "arm64",
+        runningUnderARM64Translation: false,
+      }),
+      { hostArch: "arm64", appArch: "arm64", runningUnderArm64Translation: false },
+    );
+
+    assert.deepEqual(
+      detectDesktopUpdateRuntimeInfo({
+        platform: "linux",
+        arch: "x64",
+        runningUnderARM64Translation: false,
+      }),
+      { hostArch: "x64", appArch: "x64", runningUnderArm64Translation: false },
+    );
+  });
+
+  it("classifies translocated, read-only-volume, needs-admin, writable, and non-darwin installations", () => {
+    const okProbes = {
+      accessSync: () => undefined,
+      statfsSync: () => ({ bsize: 4096, blocks: 1000 }),
+    };
+
+    // Writable /Applications bundle -> no notice
+    assert.equal(
+      detectDesktopUpdateInstallationNotice({
+        platform: "darwin",
+        isPackaged: true,
+        execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+        probes: okProbes,
+      }),
+      undefined,
+    );
+
+    // Translocated bundle
+    const translocated = detectDesktopUpdateInstallationNotice({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: "/private/var/folders/xx/AppTranslocation/abc/d/GOAT 2.app/Contents/MacOS/GOAT 2",
+      probes: okProbes,
+    });
+    assert.match(translocated ?? "", /where it was downloaded/i);
+
+    // Read-only volume via EROFS from accessSync
+    const readOnly = detectDesktopUpdateInstallationNotice({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: "/Volumes/GOAT 2/GOAT 2.app/Contents/MacOS/GOAT 2",
+      probes: {
+        accessSync: () => {
+          throw makeErrno("EROFS");
+        },
+        statfsSync: () => ({ bsize: 4096 }),
+      },
+    });
+    assert.match(readOnly ?? "", /read-only disk/i);
+
+    // Needs admin via EACCES on parent directory
+    const needsAdmin = detectDesktopUpdateInstallationNotice({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+      probes: {
+        accessSync: (target) => {
+          if (target === "/Applications") throw makeErrno("EACCES");
+        },
+        statfsSync: () => ({ bsize: 4096 }),
+      },
+    });
+    assert.match(needsAdmin ?? "", /administrator/i);
+
+    // Non-darwin and unpackaged builds return undefined
+    assert.equal(
+      detectDesktopUpdateInstallationNotice({
+        platform: "linux",
+        isPackaged: true,
+        execPath: "/opt/goat2/goat2",
+        probes: {
+          accessSync: () => {
+            throw makeErrno("EACCES");
+          },
+        },
+      }),
+      undefined,
+    );
+    assert.equal(
+      detectDesktopUpdateInstallationNotice({
+        platform: "darwin",
+        isPackaged: false,
+        execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+        probes: {
+          accessSync: () => {
+            throw makeErrno("EROFS");
+          },
+        },
+      }),
+      undefined,
+    );
+  });
+
+  it("resolves initial channel respecting Dev lock-in and valid saved channel preferences", () => {
+    assert.equal(
+      resolveInitialDesktopUpdateChannel({
+        appVersion: "1.0.0",
+        bundleId: "si.goat.goat2.dev",
+        savedChannel: "latest",
+      }),
+      "dev",
+    );
+    assert.equal(
+      resolveInitialDesktopUpdateChannel({
+        appVersion: "1.0.0-dev.42",
+        savedChannel: "nightly",
+      }),
+      "dev",
+    );
+    assert.equal(
+      resolveInitialDesktopUpdateChannel({
+        appVersion: "1.0.0",
+        savedChannel: "nightly",
+      }),
+      "nightly",
+    );
+    assert.equal(
+      resolveInitialDesktopUpdateChannel({
+        appVersion: "1.0.0-nightly.20261201.1",
+        savedChannel: "invalid",
+      }),
+      "nightly",
+    );
+    assert.equal(
+      resolveInitialDesktopUpdateChannel({
+        appVersion: "1.0.0",
+        savedChannel: "dev",
+      }),
+      "latest",
+    );
+  });
+
+  it("assembles full detected environment", () => {
+    const env = detectUpdateEnvironment({
+      appVersion: "1.0.0",
+      savedChannel: "nightly",
+      platform: "darwin",
+      arch: "x64",
+      runningUnderARM64Translation: true,
+      isPackaged: true,
+      execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+      probes: {
+        accessSync: () => undefined,
+        statfsSync: () => ({ bsize: 4096 }),
+      },
+    });
+    assert.equal(env.channel, "nightly");
+    assert.deepEqual(env.runtimeInfo, {
+      hostArch: "arm64",
+      appArch: "x64",
+      runningUnderArm64Translation: true,
+    });
+    assert.equal(env.installationNotice, undefined);
+  });
+});

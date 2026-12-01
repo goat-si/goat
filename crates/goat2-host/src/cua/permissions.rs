@@ -27,6 +27,168 @@ pub const GOAT_APP_BUNDLE_IDS: &[&str] = &[
 /// adoption and atomic helper installs).
 pub const GOAT_DEVELOPER_ID_TEAM: &str = "U9ATA49N28";
 
+/// Dev-channel GOAT bundle ids that may run ad-hoc signed during local dev/test runs when
+/// [BundleTrustMode::AllowAdHocDevOnly] is active.
+pub const GOAT_DEV_BUNDLE_IDS: &[&str] = &["si.goat.goat2.dev", "si.goat.goat2.dev.computer-use"];
+
+/// Release and Nightly GOAT bundle ids (GOAT 2 apps, GOAT 2 helpers, and GOAT 1 shared helpers).
+/// These ALWAYS require Developer ID Team [GOAT_DEVELOPER_ID_TEAM] (`U9ATA49N28`).
+pub const GOAT_RELEASE_OR_NIGHTLY_BUNDLE_IDS: &[&str] = &[
+    "si.goat.goat2",
+    "si.goat.goat2.nightly",
+    "si.goat.goat2.computer-use",
+    "si.goat.goat2.nightly.computer-use",
+    "si.goat.desktop.computer-use",
+    "si.goat.desktop.nightly.computer-use",
+];
+
+/// True ONLY for dev-channel GOAT bundle IDs (`si.goat.goat2.dev` and
+/// `si.goat.goat2.dev.computer-use`).
+pub fn is_dev_goat_bundle_id(bundle_id: &str) -> bool {
+    GOAT_DEV_BUNDLE_IDS.contains(&bundle_id)
+}
+
+/// True for release and nightly GOAT bundle IDs (GOAT 2 app/helper and GOAT 1 shared helper).
+pub fn is_release_or_nightly_goat_bundle_id(bundle_id: &str) -> bool {
+    GOAT_RELEASE_OR_NIGHTLY_BUNDLE_IDS.contains(&bundle_id)
+}
+
+/// True for any known GOAT app or computer-use helper bundle ID.
+pub fn is_known_goat_bundle_id(bundle_id: &str) -> bool {
+    is_dev_goat_bundle_id(bundle_id) || is_release_or_nightly_goat_bundle_id(bundle_id)
+}
+
+/// Policy governing whether ad-hoc signatures are permitted for `.dev` GOAT bundles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleTrustMode {
+    /// Strict Developer ID pinning (`U9ATA49N28`): required for ALL release/nightly bundles and
+    /// for dev signed mode (when the enclosing host app is Developer ID signed with `U9ATA49N28`
+    /// or when strict verification is explicitly requested). Refuses all ad-hoc bundles.
+    StrictTeamPin,
+    /// Local ad-hoc dev/test mode: permits ad-hoc (`team_id: None`) ONLY for `.dev` bundle IDs
+    /// ([is_dev_goat_bundle_id]). NEVER permits unsigned bundles, wrong Team IDs, or ad-hoc
+    /// release/nightly bundles.
+    AllowAdHocDevOnly,
+}
+
+/// Reason a GOAT code signature failed trust policy evaluation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SignatureRefusal {
+    #[error("invalid or missing CDHash in code signature")]
+    InvalidCdHash,
+    #[error("bundle identifier mismatch (expected '{expected}', got '{actual}')")]
+    BundleIdMismatch { expected: String, actual: String },
+    #[error("unrecognized GOAT bundle identifier '{bundle_id}'")]
+    UnknownGoatBundleId { bundle_id: String },
+    #[error(
+        "bundle '{bundle_id}' is ad-hoc signed, but Developer ID team {GOAT_DEVELOPER_ID_TEAM} is required"
+    )]
+    MissingTeamId { bundle_id: String },
+    #[error("bundle '{bundle_id}' is signed by team '{actual}', expected '{expected}'")]
+    TeamIdMismatch {
+        expected: String,
+        actual: String,
+        bundle_id: String,
+    },
+    #[error(
+        "cannot build macOS designated requirement for team '{team_id}' and bundle '{bundle_id}'"
+    )]
+    InvalidRequirement { team_id: String, bundle_id: String },
+}
+
+/// Derives the bundle trust mode for helpers/children inside an enclosing GOAT app bundle:
+/// - Release/nightly enclosing apps ALWAYS require [BundleTrustMode::StrictTeamPin].
+/// - Dev enclosing apps signed with Developer ID (`team_id.is_some()`, "dev signed mode") ALWAYS
+///   require [BundleTrustMode::StrictTeamPin], refusing ad-hoc helpers.
+/// - Unreadable/missing enclosing signatures fail closed to [BundleTrustMode::StrictTeamPin].
+/// - Only an ad-hoc signed `.dev` enclosing app (`is_dev_goat_bundle_id` + `team_id.is_none()`)
+///   uses [BundleTrustMode::AllowAdHocDevOnly].
+pub fn mode_for_enclosing_app(enclosing_sig: Option<&CodeSignatureInfo>) -> BundleTrustMode {
+    match enclosing_sig {
+        Some(sig) if is_dev_goat_bundle_id(&sig.bundle_id) && sig.team_id.is_none() => {
+            BundleTrustMode::AllowAdHocDevOnly
+        }
+        _ => BundleTrustMode::StrictTeamPin,
+    }
+}
+
+/// Pure cross-platform policy check for a GOAT app or helper code signature:
+/// - Release and nightly GOAT bundles ALWAYS require `team_id == Some("U9ATA49N28")` (even under
+///   [BundleTrustMode::AllowAdHocDevOnly]).
+/// - Dev GOAT bundles (`si.goat.goat2.dev`, `si.goat.goat2.dev.computer-use`):
+///   - If `team_id` is `Some(team)`, `team` MUST equal `U9ATA49N28` (arbitrary third-party teams
+///     are always refused).
+///   - If `team_id` is `None` (ad-hoc), refused under [BundleTrustMode::StrictTeamPin] and
+///     allowed ONLY under [BundleTrustMode::AllowAdHocDevOnly].
+/// - Unknown bundle IDs and invalid CDHashes are always refused.
+pub fn evaluate_goat_signature(
+    info: &CodeSignatureInfo,
+    expected_bundle_id: Option<&str>,
+    mode: BundleTrustMode,
+) -> Result<(), SignatureRefusal> {
+    required_goat_requirement(info, expected_bundle_id, mode).map(|_| ())
+}
+
+/// Evaluates [evaluate_goat_signature] and returns the macOS `-R=` designated requirement string
+/// that MUST be verified when Team ID pinning applies, or `Ok(None)` ONLY when
+/// `mode == BundleTrustMode::AllowAdHocDevOnly && is_dev_goat_bundle_id(&info.bundle_id) && info.team_id.is_none()`.
+pub fn required_goat_requirement(
+    info: &CodeSignatureInfo,
+    expected_bundle_id: Option<&str>,
+    mode: BundleTrustMode,
+) -> Result<Option<String>, SignatureRefusal> {
+    if !is_valid_cdhash(&info.cdhash) {
+        return Err(SignatureRefusal::InvalidCdHash);
+    }
+    if let Some(expected) = expected_bundle_id
+        && info.bundle_id != expected
+    {
+        return Err(SignatureRefusal::BundleIdMismatch {
+            expected: expected.to_owned(),
+            actual: info.bundle_id.clone(),
+        });
+    }
+    let require_team = |team_opt: Option<&str>| -> Result<Option<String>, SignatureRefusal> {
+        match team_opt {
+            Some(team) if team == GOAT_DEVELOPER_ID_TEAM => {
+                let req = team_requirement(team, &info.bundle_id).ok_or_else(|| {
+                    SignatureRefusal::InvalidRequirement {
+                        team_id: team.to_owned(),
+                        bundle_id: info.bundle_id.clone(),
+                    }
+                })?;
+                Ok(Some(req))
+            }
+            Some(other) => Err(SignatureRefusal::TeamIdMismatch {
+                expected: GOAT_DEVELOPER_ID_TEAM.to_owned(),
+                actual: other.to_owned(),
+                bundle_id: info.bundle_id.clone(),
+            }),
+            None => Err(SignatureRefusal::MissingTeamId {
+                bundle_id: info.bundle_id.clone(),
+            }),
+        }
+    };
+
+    if is_release_or_nightly_goat_bundle_id(&info.bundle_id) {
+        return require_team(info.team_id.as_deref());
+    }
+    if is_dev_goat_bundle_id(&info.bundle_id) {
+        return match info.team_id.as_deref() {
+            Some(_) => require_team(info.team_id.as_deref()),
+            None => match mode {
+                BundleTrustMode::StrictTeamPin => Err(SignatureRefusal::MissingTeamId {
+                    bundle_id: info.bundle_id.clone(),
+                }),
+                BundleTrustMode::AllowAdHocDevOnly => Ok(None),
+            },
+        };
+    }
+    Err(SignatureRefusal::UnknownGoatBundleId {
+        bundle_id: info.bundle_id.clone(),
+    })
+}
+
 /// Code signature identity extracted from an app bundle (`codesign -d --verbose=4`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeSignatureInfo {
@@ -88,11 +250,17 @@ pub fn parse_codesign_verbose(stderr: &str) -> Option<CodeSignatureInfo> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostTcc {
     /// macOS: the process macOS holds responsible for the host (TCC charges it), and the bundle
-    /// id the host itself read from that process's app bundle, accepted only when the bundle's
-    /// code signature verifies and its signing identifier is that bundle id ([signed_bundle_id];
-    /// None for a bare binary, an unreadable bundle or a broken / mismatched signature). Grants count only when this bundle is a
-    /// GOAT app ([GOAT_APP_BUNDLE_IDS]) and the driver reports this same responsible pid.
-    Responsible { pid: u32, bundle_id: Option<String> },
+    /// id + Developer ID Team ID the host itself read from that process's app bundle, accepted
+    /// only when the bundle's code signature verifies, its signing identifier is that bundle id,
+    /// and GOAT's Team-ID pin policy passes ([signed_bundle_info]; None for a bare binary, an
+    /// unreadable bundle or a broken / mismatched / untrusted signature). Grants count only when
+    /// this bundle is a GOAT app ([GOAT_APP_BUNDLE_IDS]) satisfying the Team-ID pin and the driver
+    /// reports this same responsible pid.
+    Responsible {
+        pid: u32,
+        bundle_id: Option<String>,
+        team_id: Option<String>,
+    },
     /// macOS, but the host could not read its own responsible process: nothing is accepted.
     Unknown,
     /// Not macOS: there is no TCC responsibility chain to prove; only the grants are read.
@@ -114,11 +282,14 @@ impl HostTcc {
             // failed lookup returns <= 0, which is handled.
             let responsible = unsafe { responsibility_get_pid_responsible_for_pid(libc::getpid()) };
             match u32::try_from(responsible) {
-                Ok(pid) if pid > 1 => HostTcc::Responsible {
-                    pid,
-                    bundle_id: executable_of(pid)
-                        .and_then(|exe| bundle_id_of_main_executable(&exe)),
-                },
+                Ok(pid) if pid > 1 => {
+                    let sig = executable_of(pid).and_then(|exe| signature_of_main_executable(&exe));
+                    HostTcc::Responsible {
+                        pid,
+                        bundle_id: sig.as_ref().map(|s| s.bundle_id.clone()),
+                        team_id: sig.and_then(|s| s.team_id),
+                    }
+                }
                 _ => HostTcc::Unknown,
             }
         }
@@ -127,11 +298,120 @@ impl HostTcc {
             HostTcc::NotApplicable
         }
     }
+}
 
-    /// True when the responsible process is a GOAT app the host itself identified.
+/// True when `helper_bundle_id` belongs to the same release channel as `app_bundle_id`
+/// (prevents a release/nightly app from accepting a `.dev` helper even if Developer ID signed).
+pub fn helper_matches_app_channel(app_bundle_id: &str, helper_bundle_id: &str) -> bool {
+    match app_bundle_id {
+        "si.goat.goat2" => helper_bundle_id == "si.goat.goat2.computer-use",
+        "si.goat.goat2.nightly" => helper_bundle_id == "si.goat.goat2.nightly.computer-use",
+        "si.goat.goat2.dev" => helper_bundle_id == "si.goat.goat2.dev.computer-use",
+        _ => false,
+    }
+}
+
+/// Evaluates GOAT's Team-ID trust policy on a `(bundle_id, team_id)` pair without requiring a
+/// synthetic CDHash. Used by [HostTcc::is_goat_app_with_mode] and [evaluate_goat_signature].
+pub fn evaluate_goat_identity(
+    bundle_id: &str,
+    team_id: Option<&str>,
+    mode: BundleTrustMode,
+) -> Result<Option<String>, SignatureRefusal> {
+    if is_release_or_nightly_goat_bundle_id(bundle_id) {
+        return match team_id {
+            Some(GOAT_DEVELOPER_ID_TEAM) => team_requirement(GOAT_DEVELOPER_ID_TEAM, bundle_id)
+                .map(Some)
+                .ok_or_else(|| SignatureRefusal::InvalidRequirement {
+                    team_id: GOAT_DEVELOPER_ID_TEAM.to_owned(),
+                    bundle_id: bundle_id.to_owned(),
+                }),
+            Some(other) => Err(SignatureRefusal::TeamIdMismatch {
+                expected: GOAT_DEVELOPER_ID_TEAM.to_owned(),
+                actual: other.to_owned(),
+                bundle_id: bundle_id.to_owned(),
+            }),
+            None => Err(SignatureRefusal::MissingTeamId {
+                bundle_id: bundle_id.to_owned(),
+            }),
+        };
+    }
+    if is_dev_goat_bundle_id(bundle_id) {
+        return match team_id {
+            Some(GOAT_DEVELOPER_ID_TEAM) => team_requirement(GOAT_DEVELOPER_ID_TEAM, bundle_id)
+                .map(Some)
+                .ok_or_else(|| SignatureRefusal::InvalidRequirement {
+                    team_id: GOAT_DEVELOPER_ID_TEAM.to_owned(),
+                    bundle_id: bundle_id.to_owned(),
+                }),
+            Some(other) => Err(SignatureRefusal::TeamIdMismatch {
+                expected: GOAT_DEVELOPER_ID_TEAM.to_owned(),
+                actual: other.to_owned(),
+                bundle_id: bundle_id.to_owned(),
+            }),
+            None => match mode {
+                BundleTrustMode::StrictTeamPin => Err(SignatureRefusal::MissingTeamId {
+                    bundle_id: bundle_id.to_owned(),
+                }),
+                BundleTrustMode::AllowAdHocDevOnly => Ok(None),
+            },
+        };
+    }
+    Err(SignatureRefusal::UnknownGoatBundleId {
+        bundle_id: bundle_id.to_owned(),
+    })
+}
+
+impl HostTcc {
+    /// Developer ID Team ID of the host's responsible bundle, if signed with one.
+    pub fn team_id(&self) -> Option<&str> {
+        match self {
+            HostTcc::Responsible { team_id, .. } => team_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// True when the host's responsible bundle is signed by GOAT's Developer ID Team (`U9ATA49N28`).
+    pub fn is_team_signed(&self) -> bool {
+        self.team_id() == Some(GOAT_DEVELOPER_ID_TEAM)
+    }
+
+    /// The trust mode derived from this host's own responsible bundle: ad-hoc dev only for an
+    /// ad-hoc `.dev` app; strict Team-ID pin for Developer ID signed apps (including dev signed
+    /// mode) and all release/nightly apps.
+    pub fn trust_mode(&self) -> BundleTrustMode {
+        match self {
+            HostTcc::Responsible {
+                bundle_id: Some(id),
+                team_id: None,
+                ..
+            } if is_dev_goat_bundle_id(id) => BundleTrustMode::AllowAdHocDevOnly,
+            _ => BundleTrustMode::StrictTeamPin,
+        }
+    }
+
+    /// True when the responsible process is a GOAT app the host itself identified and its Team ID
+    /// satisfies the GOAT signing policy (release/nightly ALWAYS require `U9ATA49N28`; `.dev`
+    /// allows `U9ATA49N28` or ad-hoc and refuses arbitrary third-party teams).
     pub fn is_goat_app(&self) -> bool {
-        matches!(self, HostTcc::Responsible { bundle_id: Some(id), .. }
-            if GOAT_APP_BUNDLE_IDS.contains(&id.as_str()))
+        self.is_goat_app_with_mode(BundleTrustMode::AllowAdHocDevOnly)
+    }
+
+    /// Like [HostTcc::is_goat_app], under an explicit [BundleTrustMode] (pass
+    /// [BundleTrustMode::StrictTeamPin] to refuse ad-hoc `.dev` hosts too).
+    pub fn is_goat_app_with_mode(&self, mode: BundleTrustMode) -> bool {
+        let HostTcc::Responsible {
+            bundle_id: Some(id),
+            team_id,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        if !GOAT_APP_BUNDLE_IDS.contains(&id.as_str()) {
+            return false;
+        }
+        evaluate_goat_identity(id, team_id.as_deref(), mode).is_ok()
     }
 }
 
@@ -254,50 +534,80 @@ impl Drop for CaptureFile {
     }
 }
 
-/// The GOAT-checkable bundle id for a running main executable: `exe` must be the bundle's own
-/// CFBundleExecutable (another file in Contents/MacOS is not the app), and the bundle must pass
-/// [signed_bundle_id].
+/// Verified code signature of a running main executable's enclosing app bundle: `exe` must be
+/// the bundle's own CFBundleExecutable (another file in Contents/MacOS is not the app), and the
+/// bundle must pass [signed_bundle_info] (enforcing Team ID `U9ATA49N28` for all GOAT
+/// release/nightly bundles and rejecting arbitrary third-party teams on dev bundles).
 #[cfg(target_os = "macos")]
-pub fn bundle_id_of_main_executable(exe: &std::path::Path) -> Option<String> {
+pub fn signature_of_main_executable(exe: &std::path::Path) -> Option<CodeSignatureInfo> {
     let app = enclosing_app(exe)?;
     let main = plist_value(&app, "CFBundleExecutable")?;
     if exe.file_name()? != std::ffi::OsStr::new(&main) {
         return None;
     }
-    signed_bundle_id(&app)
+    signed_bundle_info(&app, BundleTrustMode::AllowAdHocDevOnly)
 }
 
-/// The bundle id of a validly signed app bundle: `codesign --verify --strict` must pass (an
-/// edited Info.plist or executable breaks the seal, ad-hoc Dev signatures included) and the
-/// signing identifier must equal CFBundleIdentifier. Runs the system codesign twice, each bounded
-/// by [TOOL_TIMEOUT]; call it once per driver start (it reads the whole bundle). A hung or failed
-/// tool means None: refused.
+/// The GOAT-checkable bundle id for a running main executable: `exe` must be the bundle's own
+/// CFBundleExecutable (another file in Contents/MacOS is not the app), and the bundle must pass
+/// [signed_bundle_id].
+#[cfg(target_os = "macos")]
+pub fn bundle_id_of_main_executable(exe: &std::path::Path) -> Option<String> {
+    signature_of_main_executable(exe).map(|info| info.bundle_id)
+}
+
+/// Verifies a GOAT app or computer-use helper bundle against GOAT's Team-ID pin policy:
+/// - Reads `CodeSignatureInfo` (`CFBundleIdentifier == Identifier`, valid `CDHash`, `TeamIdentifier`).
+/// - Evaluates [required_goat_requirement] under `mode`.
+/// - Whenever Team ID `U9ATA49N28` is required (ALL release/nightly bundles, dev signed mode, or
+///   any bundle carrying a Team ID), enforces [verify_signed_bundle] with strict deep seal and
+///   `-R=` designated requirement (`anchor apple generic and certificate leaf[subject.OU] =
+///   "U9ATA49N28" and identifier "<bundle_id>"`).
+/// - Falls back to strict deep seal without `-R=` ONLY when `mode == AllowAdHocDevOnly &&
+///   is_dev_goat_bundle_id(&info.bundle_id) && info.team_id.is_none()`.
+#[cfg(target_os = "macos")]
+pub fn verify_goat_bundle(
+    app: &std::path::Path,
+    expected_bundle_id: Option<&str>,
+    mode: BundleTrustMode,
+) -> Option<CodeSignatureInfo> {
+    let info = read_code_signature(app)?;
+    let requirement = required_goat_requirement(&info, expected_bundle_id, mode).ok()?;
+    verify_bundle_signature_strict_deep(app, requirement.as_deref()).then_some(info)
+}
+
+/// Verifies an app bundle and returns its [CodeSignatureInfo] (at most 2 `codesign` calls).
+/// For known GOAT bundle IDs, enforces [required_goat_requirement] under `mode` (always pinning
+/// Developer ID Team `U9ATA49N28` for release/nightly bundles and refusing arbitrary third-party
+/// teams on dev bundles) with `--verify --strict` (without `--deep`, keeping host app checks
+/// bounded within [TOOL_TIMEOUT] on large Electron bundles; helpers use [verify_goat_bundle]
+/// with `--deep`).
+#[cfg(target_os = "macos")]
+pub fn signed_bundle_info(
+    app: &std::path::Path,
+    mode: BundleTrustMode,
+) -> Option<CodeSignatureInfo> {
+    let info = read_code_signature(app)?;
+    if is_known_goat_bundle_id(&info.bundle_id) {
+        let requirement = required_goat_requirement(&info, Some(&info.bundle_id), mode).ok()?;
+        return verify_bundle_signature_strict(app, requirement.as_deref()).then_some(info);
+    }
+    verify_bundle_signature_strict(app, None).then_some(info)
+}
+
+/// The bundle id of a validly signed app bundle under [BundleTrustMode::AllowAdHocDevOnly]:
+/// GOAT release/nightly bundles ALWAYS require Developer ID Team `U9ATA49N28`, strict deep seal
+/// and the `-R=` designated requirement; GOAT dev bundles signed with a Team ID MUST be `U9ATA49N28`
+/// and pass `-R=`; ad-hoc dev bundles pass strict deep seal only.
 #[cfg(target_os = "macos")]
 pub fn signed_bundle_id(app: &std::path::Path) -> Option<String> {
-    use std::process::Command;
-    let bundle_id = read_bundle_id(app)?;
-    let verified = run_bounded(
-        Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict"])
-            .arg(app),
-        TOOL_TIMEOUT,
-    )?;
-    if !verified.status.success() {
-        return None;
-    }
-    let out = run_bounded(
-        Command::new("/usr/bin/codesign")
-            .args(["-d", "--verbose=1"])
-            .arg(app),
-        TOOL_TIMEOUT,
-    )?;
-    if !out.status.success() {
-        return None;
-    }
-    // codesign -d prints its fields on stderr.
-    let fields = String::from_utf8_lossy(&out.stderr);
-    let identifier = fields.lines().find_map(|l| l.strip_prefix("Identifier="))?;
-    (identifier.trim() == bundle_id).then_some(bundle_id)
+    signed_bundle_id_with_mode(app, BundleTrustMode::AllowAdHocDevOnly)
+}
+
+/// Like [signed_bundle_id], under an explicit [BundleTrustMode].
+#[cfg(target_os = "macos")]
+pub fn signed_bundle_id_with_mode(app: &std::path::Path, mode: BundleTrustMode) -> Option<String> {
+    signed_bundle_info(app, mode).map(|info| info.bundle_id)
 }
 
 /// Reads an app bundle's code signature details (`Identifier`, `CDHash`, `TeamIdentifier`) after
@@ -318,6 +628,20 @@ pub fn read_code_signature(app: &std::path::Path) -> Option<CodeSignatureInfo> {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let info = parse_codesign_verbose(&stderr)?;
     (info.bundle_id == bundle_id).then_some(info)
+}
+
+/// Verifies an app bundle's cryptographic seal strictly (`--verify --strict`, without `--deep`),
+/// optionally enforcing a macOS designated requirement (`-R=<requirement>`). Used for large host
+/// Electron bundles where `--deep` can exceed [TOOL_TIMEOUT].
+#[cfg(target_os = "macos")]
+pub fn verify_bundle_signature_strict(app: &std::path::Path, requirement: Option<&str>) -> bool {
+    let mut cmd = std::process::Command::new("/usr/bin/codesign");
+    cmd.args(["--verify", "--strict"]);
+    if let Some(req) = requirement {
+        cmd.arg(format!("-R={req}"));
+    }
+    cmd.arg(app);
+    run_bounded(&mut cmd, TOOL_TIMEOUT).is_some_and(|out| out.status.success())
 }
 
 /// Verifies an app bundle's cryptographic seal strictly and deeply (`--verify --strict --deep`),
@@ -456,14 +780,21 @@ impl PermissionStatus {
     /// driver's responsible process must be exactly that helper service (its launcher disclaims
     /// responsibility, so the service is its own), naming the same bundle when it names one.
     pub fn host_attributed(&self, host: &HostTcc) -> bool {
+        self.host_attributed_with_mode(host, BundleTrustMode::AllowAdHocDevOnly)
+    }
+
+    /// Like [PermissionStatus::host_attributed], under an explicit [BundleTrustMode] (e.g.
+    /// [BundleTrustMode::StrictTeamPin] to require Developer ID `U9ATA49N28` even for `.dev`).
+    pub fn host_attributed_with_mode(&self, host: &HostTcc, mode: BundleTrustMode) -> bool {
         let HostTcc::Responsible {
             pid: host_pid,
             bundle_id: Some(host_bundle),
+            ..
         } = host
         else {
             return false;
         };
-        if !host.is_goat_app() {
+        if !host.is_goat_app_with_mode(mode) {
             return false;
         }
         let (expected, expected_bundle) = match &self.helper {
@@ -573,11 +904,12 @@ pub fn grant_steps(missing: &[Permission], app_name: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// The GOAT 2 (Dev) app as the host reads it: responsible pid 500, its bundle id.
+    /// The GOAT 2 (Dev) app as the host reads it: responsible pid 500, its bundle id (ad-hoc dev).
     fn app() -> HostTcc {
         HostTcc::Responsible {
             pid: 500,
             bundle_id: Some("si.goat.goat2.dev".into()),
+            team_id: None,
         }
     }
 
@@ -586,6 +918,7 @@ mod tests {
         HostTcc::Responsible {
             pid: 500,
             bundle_id: Some("com.apple.Terminal".into()),
+            team_id: None,
         }
     }
 
@@ -682,7 +1015,8 @@ mod tests {
         assert!(!status.host_attributed(&app()));
         assert!(!status.host_attributed(&HostTcc::Responsible {
             pid: 31688,
-            bundle_id: Some("si.goat.goat2.dev".into())
+            bundle_id: Some("si.goat.goat2.dev".into()),
+            team_id: None,
         }));
         let error = status.not_ready("GOAT 2 (Dev)", &app()).expect("not ready");
         assert_eq!(error.reason, "computer_use_identity_unverified");
@@ -810,7 +1144,8 @@ mod tests {
         assert!(!status.host_attributed(&terminal()));
         assert!(!status.host_attributed(&HostTcc::Responsible {
             pid: 500,
-            bundle_id: None
+            bundle_id: None,
+            team_id: None,
         }));
         assert_eq!(
             status
@@ -1011,5 +1346,363 @@ mod tests {
         .expect("a quick tool returns");
         assert_eq!(String::from_utf8_lossy(&quick.stdout).trim(), "ok");
         assert!(quick.status.success());
+    }
+
+    #[test]
+    fn team_id_constant_is_pinned_and_team_requirement_rejects_injection() {
+        assert_eq!(GOAT_DEVELOPER_ID_TEAM, "U9ATA49N28");
+        assert_eq!(
+            team_requirement(GOAT_DEVELOPER_ID_TEAM, "si.goat.goat2").as_deref(),
+            Some(
+                "anchor apple generic and certificate leaf[subject.OU] = \"U9ATA49N28\" and identifier \"si.goat.goat2\""
+            )
+        );
+        assert_eq!(
+            team_requirement(GOAT_DEVELOPER_ID_TEAM, "si.goat.goat2.nightly.computer-use")
+                .as_deref(),
+            Some(
+                "anchor apple generic and certificate leaf[subject.OU] = \"U9ATA49N28\" and identifier \"si.goat.goat2.nightly.computer-use\""
+            )
+        );
+        // Reject injection characters, empty values, or malformed bundle IDs.
+        for (team, bundle) in [
+            ("", "si.goat.goat2"),
+            ("U9ATA49N28\" or true", "si.goat.goat2"),
+            ("U9ATA49N28;rm", "si.goat.goat2"),
+            ("U9ATA49N28\n", "si.goat.goat2"),
+            ("U9ATA49N28", ""),
+            ("U9ATA49N28", "nodot"),
+            ("U9ATA49N28", "si.goat.goat2\" or true"),
+            ("U9ATA49N28", "si.goat.goat2/evil"),
+            ("U9ATA49N28", "si.goat.goat2 evil"),
+        ] {
+            assert_eq!(
+                team_requirement(team, bundle),
+                None,
+                "must reject team={team:?} bundle={bundle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_codesign_verbose_handles_developer_id_ad_hoc_and_invalid_fields() {
+        let dev_id_stderr = "\
+Executable=/Applications/GOAT 2.app/Contents/MacOS/GOAT 2\n\
+Identifier=si.goat.goat2\n\
+Format=app bundle with Mach-O thin (arm64)\n\
+CodeDirectory v=20500 size=1234 flags=0x10000(runtime) hashes=32+7 location=embedded\n\
+CDHash=abcdef0123456789abcdef0123456789abcdef01\n\
+Signature size=9024\n\
+Authority=Developer ID Application: GOAT (U9ATA49N28)\n\
+TeamIdentifier=U9ATA49N28\n";
+        assert_eq!(
+            parse_codesign_verbose(dev_id_stderr),
+            Some(CodeSignatureInfo {
+                bundle_id: "si.goat.goat2".into(),
+                cdhash: "abcdef0123456789abcdef0123456789abcdef01".into(),
+                team_id: Some("U9ATA49N28".into()),
+            })
+        );
+
+        let ad_hoc_stderr = "\
+Identifier=si.goat.goat2.dev\n\
+CDHash=0123456789abcdef\n\
+TeamIdentifier=not set\n";
+        assert_eq!(
+            parse_codesign_verbose(ad_hoc_stderr),
+            Some(CodeSignatureInfo {
+                bundle_id: "si.goat.goat2.dev".into(),
+                cdhash: "0123456789abcdef".into(),
+                team_id: None,
+            })
+        );
+
+        // Reject missing Identifier, missing CDHash, or invalid/traversal CDHash.
+        for bad in [
+            "CDHash=abc123\nTeamIdentifier=U9ATA49N28\n",
+            "Identifier=si.goat.goat2\nTeamIdentifier=U9ATA49N28\n",
+            "Identifier=si.goat.goat2\nCDHash=../escape\nTeamIdentifier=U9ATA49N28\n",
+            "Identifier=si.goat.goat2\nCDHash=abc def\nTeamIdentifier=U9ATA49N28\n",
+        ] {
+            assert_eq!(parse_codesign_verbose(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn release_nightly_and_goat1_bundles_always_pin_developer_id_team() {
+        let release_and_nightly = [
+            "si.goat.goat2",
+            "si.goat.goat2.nightly",
+            "si.goat.goat2.computer-use",
+            "si.goat.goat2.nightly.computer-use",
+            "si.goat.desktop.computer-use",
+            "si.goat.desktop.nightly.computer-use",
+        ];
+        for id in release_and_nightly {
+            assert!(is_release_or_nightly_goat_bundle_id(id), "{id}");
+            assert!(!is_dev_goat_bundle_id(id), "{id}");
+
+            let signed = CodeSignatureInfo {
+                bundle_id: id.into(),
+                cdhash: "a1b2c3d4e5f6".into(),
+                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            };
+            for mode in [
+                BundleTrustMode::StrictTeamPin,
+                BundleTrustMode::AllowAdHocDevOnly,
+            ] {
+                assert_eq!(evaluate_goat_signature(&signed, Some(id), mode), Ok(()));
+                let req = required_goat_requirement(&signed, Some(id), mode)
+                    .unwrap()
+                    .expect("release/nightly must produce -R= requirement");
+                assert_eq!(req, team_requirement(GOAT_DEVELOPER_ID_TEAM, id).unwrap());
+            }
+
+            // Ad-hoc (None) is ALWAYS rejected, even in AllowAdHocDevOnly mode!
+            let ad_hoc = CodeSignatureInfo {
+                bundle_id: id.into(),
+                cdhash: "a1b2c3d4e5f6".into(),
+                team_id: None,
+            };
+            for mode in [
+                BundleTrustMode::StrictTeamPin,
+                BundleTrustMode::AllowAdHocDevOnly,
+            ] {
+                assert_eq!(
+                    evaluate_goat_signature(&ad_hoc, Some(id), mode),
+                    Err(SignatureRefusal::MissingTeamId {
+                        bundle_id: id.into(),
+                    }),
+                    "{id} in {mode:?}"
+                );
+            }
+
+            // Arbitrary third-party Team ID is ALWAYS rejected.
+            let evil_team = CodeSignatureInfo {
+                bundle_id: id.into(),
+                cdhash: "a1b2c3d4e5f6".into(),
+                team_id: Some("EVIL123456".into()),
+            };
+            for mode in [
+                BundleTrustMode::StrictTeamPin,
+                BundleTrustMode::AllowAdHocDevOnly,
+            ] {
+                assert_eq!(
+                    evaluate_goat_signature(&evil_team, Some(id), mode),
+                    Err(SignatureRefusal::TeamIdMismatch {
+                        expected: GOAT_DEVELOPER_ID_TEAM.into(),
+                        actual: "EVIL123456".into(),
+                        bundle_id: id.into(),
+                    }),
+                    "{id} in {mode:?}"
+                );
+            }
+
+            // Mismatched expected bundle ID is rejected.
+            assert_eq!(
+                evaluate_goat_signature(
+                    &signed,
+                    Some("si.goat.goat2.dev"),
+                    BundleTrustMode::StrictTeamPin
+                ),
+                Err(SignatureRefusal::BundleIdMismatch {
+                    expected: "si.goat.goat2.dev".into(),
+                    actual: id.into(),
+                })
+            );
+        }
+
+        // Unknown bundle ID and invalid CDHash are rejected.
+        let unknown = CodeSignatureInfo {
+            bundle_id: "com.example.spoof".into(),
+            cdhash: "a1b2c3".into(),
+            team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+        };
+        assert_eq!(
+            evaluate_goat_signature(&unknown, None, BundleTrustMode::AllowAdHocDevOnly),
+            Err(SignatureRefusal::UnknownGoatBundleId {
+                bundle_id: "com.example.spoof".into(),
+            })
+        );
+        let bad_cdhash = CodeSignatureInfo {
+            bundle_id: "si.goat.goat2".into(),
+            cdhash: "../bad".into(),
+            team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+        };
+        assert_eq!(
+            evaluate_goat_signature(&bad_cdhash, None, BundleTrustMode::AllowAdHocDevOnly),
+            Err(SignatureRefusal::InvalidCdHash)
+        );
+    }
+
+    #[test]
+    fn dev_bundles_allow_ad_hoc_only_in_dev_mode_and_always_reject_wrong_team() {
+        for id in ["si.goat.goat2.dev", "si.goat.goat2.dev.computer-use"] {
+            assert!(is_dev_goat_bundle_id(id), "{id}");
+            assert!(!is_release_or_nightly_goat_bundle_id(id), "{id}");
+
+            // Dev signed with U9ATA49N28 passes in BOTH modes and emits the -R= requirement.
+            let dev_signed = CodeSignatureInfo {
+                bundle_id: id.into(),
+                cdhash: "deadbeef01".into(),
+                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            };
+            for mode in [
+                BundleTrustMode::StrictTeamPin,
+                BundleTrustMode::AllowAdHocDevOnly,
+            ] {
+                assert_eq!(evaluate_goat_signature(&dev_signed, Some(id), mode), Ok(()));
+                assert_eq!(
+                    required_goat_requirement(&dev_signed, Some(id), mode),
+                    Ok(Some(team_requirement(GOAT_DEVELOPER_ID_TEAM, id).unwrap()))
+                );
+            }
+
+            // Dev signed with an arbitrary third-party team is REFUSED in BOTH modes!
+            let wrong_team = CodeSignatureInfo {
+                bundle_id: id.into(),
+                cdhash: "deadbeef01".into(),
+                team_id: Some("EVIL123456".into()),
+            };
+            for mode in [
+                BundleTrustMode::StrictTeamPin,
+                BundleTrustMode::AllowAdHocDevOnly,
+            ] {
+                assert_eq!(
+                    evaluate_goat_signature(&wrong_team, Some(id), mode),
+                    Err(SignatureRefusal::TeamIdMismatch {
+                        expected: GOAT_DEVELOPER_ID_TEAM.into(),
+                        actual: "EVIL123456".into(),
+                        bundle_id: id.into(),
+                    })
+                );
+            }
+
+            // Ad-hoc dev is REFUSED in StrictTeamPin (dev signed mode), ALLOWED ONLY in AllowAdHocDevOnly.
+            let ad_hoc = CodeSignatureInfo {
+                bundle_id: id.into(),
+                cdhash: "deadbeef01".into(),
+                team_id: None,
+            };
+            assert_eq!(
+                evaluate_goat_signature(&ad_hoc, Some(id), BundleTrustMode::StrictTeamPin),
+                Err(SignatureRefusal::MissingTeamId {
+                    bundle_id: id.into(),
+                })
+            );
+            assert_eq!(
+                required_goat_requirement(&ad_hoc, Some(id), BundleTrustMode::AllowAdHocDevOnly),
+                Ok(None)
+            );
+        }
+    }
+
+    #[test]
+    fn enclosing_app_trust_mode_pins_strict_when_dev_app_is_developer_id_signed() {
+        let dev_signed = CodeSignatureInfo {
+            bundle_id: "si.goat.goat2.dev".into(),
+            cdhash: "abc123".into(),
+            team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+        };
+        assert_eq!(
+            mode_for_enclosing_app(Some(&dev_signed)),
+            BundleTrustMode::StrictTeamPin
+        );
+
+        let dev_adhoc = CodeSignatureInfo {
+            bundle_id: "si.goat.goat2.dev".into(),
+            cdhash: "abc123".into(),
+            team_id: None,
+        };
+        assert_eq!(
+            mode_for_enclosing_app(Some(&dev_adhoc)),
+            BundleTrustMode::AllowAdHocDevOnly
+        );
+
+        let prod_signed = CodeSignatureInfo {
+            bundle_id: "si.goat.goat2".into(),
+            cdhash: "abc123".into(),
+            team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+        };
+        assert_eq!(
+            mode_for_enclosing_app(Some(&prod_signed)),
+            BundleTrustMode::StrictTeamPin
+        );
+
+        let prod_adhoc = CodeSignatureInfo {
+            bundle_id: "si.goat.goat2".into(),
+            cdhash: "abc123".into(),
+            team_id: None,
+        };
+        assert_eq!(
+            mode_for_enclosing_app(Some(&prod_adhoc)),
+            BundleTrustMode::StrictTeamPin
+        );
+
+        // Unreadable enclosing signature fails closed to StrictTeamPin.
+        assert_eq!(mode_for_enclosing_app(None), BundleTrustMode::StrictTeamPin);
+    }
+
+    #[test]
+    fn host_tcc_and_attribution_enforce_team_pin_for_release_nightly_and_strict_mode() {
+        let prod_signed = HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("si.goat.goat2".into()),
+            team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+        };
+        let prod_adhoc = HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("si.goat.goat2".into()),
+            team_id: None,
+        };
+        let nightly_wrong_team = HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("si.goat.goat2.nightly".into()),
+            team_id: Some("EVIL123456".into()),
+        };
+        let dev_signed = HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("si.goat.goat2.dev".into()),
+            team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+        };
+        let dev_adhoc = app();
+        let dev_wrong_team = HostTcc::Responsible {
+            pid: 500,
+            bundle_id: Some("si.goat.goat2.dev".into()),
+            team_id: Some("EVIL123456".into()),
+        };
+
+        assert!(prod_signed.is_team_signed());
+        assert_eq!(prod_signed.trust_mode(), BundleTrustMode::StrictTeamPin);
+        assert!(dev_signed.is_team_signed());
+        assert_eq!(dev_signed.trust_mode(), BundleTrustMode::StrictTeamPin);
+        assert!(!dev_adhoc.is_team_signed());
+        assert_eq!(dev_adhoc.trust_mode(), BundleTrustMode::AllowAdHocDevOnly);
+
+        let direct = answer(true, true, 500);
+        // Signed prod and signed dev pass both default and strict attribution.
+        assert!(direct.host_attributed(&prod_signed));
+        assert!(direct.host_attributed_with_mode(&prod_signed, BundleTrustMode::StrictTeamPin));
+        assert!(direct.host_attributed(&dev_signed));
+        assert!(direct.host_attributed_with_mode(&dev_signed, BundleTrustMode::StrictTeamPin));
+
+        // Ad-hoc prod, wrong-team nightly, and wrong-team dev are ALWAYS refused.
+        assert!(!direct.host_attributed(&prod_adhoc));
+        assert!(!direct.host_attributed(&nightly_wrong_team));
+        assert!(!direct.host_attributed(&dev_wrong_team));
+
+        // Ad-hoc dev passes default local dev mode, but is REFUSED in StrictTeamPin mode.
+        assert!(direct.host_attributed(&dev_adhoc));
+        assert!(!direct.host_attributed_with_mode(&dev_adhoc, BundleTrustMode::StrictTeamPin));
+
+        // Helper attribution under signed prod host succeeds in StrictTeamPin; under ad-hoc prod fails.
+        let mut via_helper = answer(true, true, 900);
+        via_helper.helper = Some(super::super::driver::HelperHello {
+            pid: 900,
+            bundle_id: "si.goat.goat2.computer-use".into(),
+        });
+        assert!(via_helper.host_attributed_with_mode(&prod_signed, BundleTrustMode::StrictTeamPin));
+        assert!(!via_helper.host_attributed(&prod_adhoc));
+        assert!(!via_helper.host_attributed(&dev_wrong_team));
     }
 }

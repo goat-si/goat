@@ -15,6 +15,9 @@ pub struct Options {
     pub prefix: PathBuf,
     pub data_dir: PathBuf,
     pub yes: bool,
+    /// Download/verify/unpack/publish to `<prefix>/versions/<version>` without switching launchers
+    /// or restarting any running service.
+    pub stage_only: bool,
 }
 
 impl Options {
@@ -38,12 +41,14 @@ impl Options {
             prefix,
             data_dir: crate::config::HostConfig::from_env_and_args(Vec::<String>::new())?.data_dir,
             yes: false,
+            stage_only: false,
         };
         let mut explicit_base = false;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--yes" => o.yes = true,
+                "--stage-only" => o.stage_only = true,
                 "--archive" => {
                     o.archive = Some(args.next().ok_or("--archive needs a value")?.into())
                 }
@@ -57,6 +62,9 @@ impl Options {
                 "--data-dir" => o.data_dir = args.next().ok_or("--data-dir needs a value")?.into(),
                 _ => return Err(format!("unknown argument {arg}")),
             }
+        }
+        if o.stage_only && o.yes {
+            return Err("cannot combine --stage-only with --yes".into());
         }
         if o.archive.is_some() && explicit_base {
             return Err("choose --archive or --base-url".into());
@@ -675,8 +683,17 @@ fn download(options: &Options, versions: &Path) -> Result<(Stage, PathBuf, Strin
     Ok((stage, archive, version))
 }
 
-/// Install a release and, when explicitly approved, update its running service.
-pub fn run(options: &Options) -> Result<String, String> {
+/// A verified host release published to `<prefix>/versions/<version>` without switching launchers
+/// or restarting any running service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedRelease {
+    pub version: String,
+    pub target: PathBuf,
+}
+
+/// Download (if needed), SHA-256 verify, unpack, version-check, and publish a host release into
+/// `<prefix>/versions/<version>` without touching launchers or any running service.
+pub fn stage_and_publish(options: &Options) -> Result<StagedRelease, String> {
     let versions = options.prefix.join("versions");
     let downloaded = if options.archive.is_none() {
         Some(download(options, &versions)?)
@@ -697,6 +714,20 @@ pub fn run(options: &Options) -> Result<String, String> {
         return Err("staged host version differs from downloaded release".into());
     }
     let target = publish_version(&stage, &versions, &version)?;
+    Ok(StagedRelease { version, target })
+}
+
+/// Install a release and, when explicitly approved, update its running service.
+/// With `--stage-only`, verifies and publishes into `<prefix>/versions/<version>` without
+/// touching launchers or restarting any running service.
+pub fn run(options: &Options) -> Result<String, String> {
+    let StagedRelease { version, target } = stage_and_publish(options)?;
+    if options.stage_only {
+        return Ok(format!(
+            "Staged {version} at {}; launchers and service unchanged.",
+            target.display()
+        ));
+    }
     #[cfg(unix)]
     let bin = crate::config::home_dir()
         .ok_or("no HOME for launchers")?
@@ -977,5 +1008,85 @@ mod tests {
             .into();
         status["running"] = false.into();
         assert!(!service_is_current(&status, &version, "1"));
+    }
+
+    #[test]
+    fn update_stage_only_flag_parses_and_rejects_yes_combination() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("release.tar.gz");
+        let parsed = Options::parse(vec![
+            "--stage-only".into(),
+            "--archive".into(),
+            archive_path.to_string_lossy().into_owned(),
+            "--prefix".into(),
+            dir.path().join("prefix").to_string_lossy().into_owned(),
+            "--data-dir".into(),
+            dir.path().join("data").to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+        assert!(parsed.stage_only);
+        assert!(!parsed.yes);
+
+        let err = Options::parse(vec![
+            "--stage-only".into(),
+            "--yes".into(),
+            "--archive".into(),
+            archive_path.to_string_lossy().into_owned(),
+        ])
+        .unwrap_err();
+        assert!(
+            err.contains("--stage-only") && err.contains("--yes"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn update_stage_only_publishes_verified_version_without_touching_launchers_or_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("release.tar.gz");
+        archive(&file, false);
+        let sum = digest(&file).unwrap();
+        let prefix = dir.path().join("prefix");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let opts = Options {
+            archive: Some(file.clone()),
+            sha256: Some(sum),
+            base_url: None,
+            version: "latest".into(),
+            prefix: prefix.clone(),
+            data_dir: data_dir.clone(),
+            yes: false,
+            stage_only: true,
+        };
+
+        let staged = stage_and_publish(&opts).unwrap();
+        assert_eq!(staged.version, "1");
+        assert_eq!(staged.target, prefix.join("versions/1"));
+        assert!(staged.target.join("goat2-host").is_file());
+
+        // run() with stage_only=true is idempotent for identical verified contents and never
+        // touches launchers or queries/restarts any service.
+        let msg = run(&opts).unwrap();
+        assert!(msg.contains("Staged 1 at"), "{msg}");
+        assert!(msg.contains("launchers and service unchanged"), "{msg}");
+        assert!(!prefix.join("bin").exists());
+
+        // Tampered checksum is rejected before unpacking and publishes nothing to a fresh prefix.
+        let bad_prefix = dir.path().join("bad-prefix");
+        let bad_opts = Options {
+            archive: Some(file),
+            sha256: Some("f".repeat(64)),
+            base_url: None,
+            version: "latest".into(),
+            prefix: bad_prefix.clone(),
+            data_dir,
+            yes: false,
+            stage_only: true,
+        };
+        let err = stage_and_publish(&bad_opts).unwrap_err();
+        assert!(err.contains("checksum mismatch"), "{err}");
+        assert!(!bad_prefix.join("versions/1").exists());
     }
 }

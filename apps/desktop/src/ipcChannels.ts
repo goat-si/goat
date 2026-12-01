@@ -19,4 +19,10 @@ export const IPC_CHANNELS = Object.freeze({
   SYSTEM_WAKE: "goat2:system-wake",
   TRAY_MENU: "goat2:tray-menu",
   TRAY_ACTION: "goat2:tray-action",
+  UPDATE_CHECK: "goat2:update-check",
+  UPDATE_DOWNLOAD: "goat2:update-download",
+  UPDATE_GET_STATE: "goat2:update-get-state",
+  UPDATE_INSTALL: "goat2:update-install",
+  UPDATE_SET_CHANNEL: "goat2:update-set-channel",
+  UPDATE_STATE: "goat2:update-state",
 } as const);

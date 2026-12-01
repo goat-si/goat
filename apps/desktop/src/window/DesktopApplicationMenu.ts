@@ -13,6 +13,7 @@ export interface DesktopApplicationMenuActions {
   readonly platform: NodeJS.Platform;
   readonly startHost: () => void;
   readonly restartHost: () => void;
+  readonly checkForUpdates?: () => void;
   readonly zoomMain: (direction: MainWindowZoomDirection) => void;
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
 }
@@ -31,6 +32,9 @@ export function buildApplicationMenuTemplate(
       label: displayName,
       submenu: [
         { role: "about", label: `About ${displayName}` },
+        ...(actions.checkForUpdates
+          ? [{ label: "Check for Updates…", click: actions.checkForUpdates }]
+          : []),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
@@ -49,6 +53,9 @@ export function buildApplicationMenuTemplate(
       submenu: [
         { label: "Start Host", click: actions.startHost },
         { label: "Restart GOAT Host…", click: actions.restartHost },
+        ...(platform !== "darwin" && actions.checkForUpdates
+          ? [{ label: "Check for Updates…", click: actions.checkForUpdates }]
+          : []),
         {
           label: "Close Developer Tools",
           accelerator: "CmdOrCtrl+W",

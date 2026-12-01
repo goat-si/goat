@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { IPC_CHANNELS } from "../ipcChannels.ts";
+import { DesktopUpdates, type RunningWorkPort } from "./DesktopUpdates.ts";
+import {
+  installDesktopUpdaterIpc,
+  type UpdaterBroadcastTarget,
+  type UpdaterIpcEvent,
+  type UpdaterIpcMain,
+} from "./DesktopUpdaterIpc.ts";
+import { FakeUpdateFeed } from "./FakeUpdateFeed.ts";
+import { FakeUpdateStorage } from "./FakeUpdateStorage.ts";
+import type { DesktopUpdateState } from "./updateMachine.ts";
+
+class FakeIpcMain implements UpdaterIpcMain {
+  readonly handlers = new Map<string, (event: UpdaterIpcEvent, ...args: unknown[]) => unknown>();
+
+  handle(
+    channel: string,
+    listener: (event: UpdaterIpcEvent, ...args: unknown[]) => unknown,
+  ): void {
+    this.handlers.set(channel, listener);
+  }
+
+  removeHandler(channel: string): void {
+    this.handlers.delete(channel);
+  }
+
+  async invoke(channel: string, event: UpdaterIpcEvent, ...args: unknown[]): Promise<unknown> {
+    const handler = this.handlers.get(channel);
+    if (handler === undefined) throw new Error(`No handler for ${channel}`);
+    return handler(event, ...args);
+  }
+}
+
+class FakeWork implements RunningWorkPort {
+  value = 0;
+  count(): number {
+    return this.value;
+  }
+  subscribe(): () => void {
+    return () => undefined;
+  }
+}
+
+describe("DesktopUpdaterIpc", () => {
+  it("routes trusted IPC calls, validates channels, broadcasts state to live targets, and disposes cleanly", async () => {
+    const ipcMain = new FakeIpcMain();
+    const feed = new FakeUpdateFeed();
+    const storage = new FakeUpdateStorage();
+    const work = new FakeWork();
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      updater: feed,
+      storage,
+      runningWork: work,
+      askInstall: async () => "now",
+      autoDownload: false,
+    });
+    updates.configure();
+
+    feed.check = async () => {
+      if (feed.channel === "nightly") {
+        feed.emit("update-available", { version: "1.1.0-nightly.20261201.1" });
+      } else {
+        feed.emit("update-available", { version: "1.1.0", releaseNotes: "- fix: ipc" });
+      }
+    };
+    feed.download = async () => {
+      feed.emit("download-progress", { percent: 60 });
+      feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+    };
+
+    const liveSent: Array<{ channel: string; status: string }> = [];
+    const destroyedSent: Array<{ channel: string; status: string }> = [];
+    let targetDestroyed = false;
+    const targets: UpdaterBroadcastTarget[] = [
+      {
+        isDestroyed: () => targetDestroyed,
+        send: (channel, state) => liveSent.push({ channel, status: state.status }),
+      },
+      {
+        isDestroyed: () => true,
+        send: (channel, state) => destroyedSent.push({ channel, status: state.status }),
+      },
+    ];
+
+    const persistedChannels: string[] = [];
+    let beforeInstallCalls = 0;
+    let disposedCallbackCalled = false;
+
+    const trustedEvent: UpdaterIpcEvent = { sender: { trusted: true }, senderFrame: { top: true } };
+    const untrustedEvent: UpdaterIpcEvent = { sender: { trusted: false }, senderFrame: null };
+
+    const controller = installDesktopUpdaterIpc({
+      ipcMain,
+      updates,
+      buildDefaultChannel: "latest",
+      isTrustedInvoke: (event) => event === trustedEvent,
+      getBroadcastTargets: () => targets,
+      beforeInstall: async () => {
+        beforeInstallCalls += 1;
+      },
+      onChannelChanged: async (channel) => {
+        persistedChannels.push(channel);
+      },
+      onDispose: () => {
+        disposedCallbackCalled = true;
+      },
+    });
+
+    // Rejects untrusted senders across EVERY channel
+    for (const channel of [
+      IPC_CHANNELS.UPDATE_GET_STATE,
+      IPC_CHANNELS.UPDATE_SET_CHANNEL,
+      IPC_CHANNELS.UPDATE_CHECK,
+      IPC_CHANNELS.UPDATE_DOWNLOAD,
+      IPC_CHANNELS.UPDATE_INSTALL,
+    ]) {
+      await assert.rejects(
+        () => ipcMain.invoke(channel, untrustedEvent, "latest"),
+        /Untrusted IPC sender/,
+      );
+    }
+
+    // Initial state
+    const initial = (await ipcMain.invoke(
+      IPC_CHANNELS.UPDATE_GET_STATE,
+      trustedEvent,
+    )) as DesktopUpdateState;
+    assert.equal(initial.status, "idle");
+    assert.equal(initial.channel, "latest");
+
+    // Rejects invalid channel payloads strictly
+    for (const badChannel of ["beta", "", 123, null, undefined, { channel: "latest" }]) {
+      await assert.rejects(
+        () => ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, badChannel),
+        /Invalid desktop update channel/,
+      );
+    }
+
+    // Check -> Download -> Install flow
+    const checkRes = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent)) as {
+      checked: boolean;
+      state: DesktopUpdateState;
+    };
+    assert.equal(checkRes.checked, true);
+    assert.equal(checkRes.state.status, "available");
+
+    const dlRes = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent)) as {
+      accepted: boolean;
+      completed: boolean;
+      state: DesktopUpdateState;
+    };
+    assert.equal(dlRes.accepted, true);
+    assert.equal(dlRes.completed, true);
+    assert.equal(dlRes.state.status, "downloaded");
+
+    const installRes = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as {
+      accepted: boolean;
+      completed: boolean;
+      state: DesktopUpdateState;
+    };
+    assert.equal(beforeInstallCalls, 1);
+    assert.equal(installRes.accepted, true);
+    assert.equal(installRes.completed, true);
+    assert.ok(feed.calls.includes("install"));
+
+    // Valid setChannel switches channel and persists preference
+    const nightlyState = (await ipcMain.invoke(
+      IPC_CHANNELS.UPDATE_SET_CHANNEL,
+      trustedEvent,
+      "nightly",
+    )) as DesktopUpdateState;
+    assert.equal(nightlyState.channel, "nightly");
+    assert.deepEqual(persistedChannels, ["nightly"]);
+
+    // Broadcast went only to live target, never destroyed target
+    assert.ok(liveSent.length > 0);
+    assert.ok(liveSent.every((entry) => entry.channel === IPC_CHANNELS.UPDATE_STATE));
+    assert.deepEqual(destroyedSent, []);
+
+    // Non-Dev build refuses switching to "dev"
+    await assert.rejects(
+      () => ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "dev"),
+      /Cannot switch a release or nightly build to the dev update channel/,
+    );
+
+    // Destroyed target is skipped on subsequent updates
+    targetDestroyed = true;
+    const countBeforeDestroy = liveSent.length;
+    await ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "latest");
+    assert.equal(liveSent.length, countBeforeDestroy);
+
+    // Dispose removes all handlers and cleans up idempotently
+    controller.dispose();
+    controller.dispose();
+    assert.equal(disposedCallbackCalled, true);
+    assert.equal(ipcMain.handlers.size, 0);
+  });
+
+  it("enforces Dev lock-in by refusing channel changes away from dev on Dev builds", async () => {
+    const ipcMain = new FakeIpcMain();
+    const feed = new FakeUpdateFeed();
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0-dev.1",
+      channel: "dev",
+      updater: feed,
+      storage: new FakeUpdateStorage(),
+      runningWork: new FakeWork(),
+      askInstall: async () => "now",
+    });
+    const trustedEvent: UpdaterIpcEvent = { sender: { trusted: true }, senderFrame: { top: true } };
+    const controller = installDesktopUpdaterIpc({
+      ipcMain,
+      updates,
+      buildDefaultChannel: "dev",
+      isTrustedInvoke: (event) => event === trustedEvent,
+      getBroadcastTargets: () => [],
+    });
+
+    await assert.rejects(
+      () => ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "latest"),
+      /Cannot change the desktop update channel in a Dev build/,
+    );
+    await assert.rejects(
+      () => ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "nightly"),
+      /Cannot change the desktop update channel in a Dev build/,
+    );
+    const same = (await ipcMain.invoke(
+      IPC_CHANNELS.UPDATE_SET_CHANNEL,
+      trustedEvent,
+      "dev",
+    )) as DesktopUpdateState;
+    assert.equal(same.channel, "dev");
+    assert.equal(same.status, "disabled");
+    assert.deepEqual(feed.calls, []);
+    controller.dispose();
+  });
+});

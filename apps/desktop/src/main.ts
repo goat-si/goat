@@ -130,6 +130,13 @@ import {
   publishInspectorDecision,
   stripInspectOptions,
 } from "./inspectorGuard.ts";
+import { DesktopUpdates, type InstallChoice } from "./updates/DesktopUpdates.ts";
+import { installDesktopUpdaterIpc } from "./updates/DesktopUpdaterIpc.ts";
+import { createElectronUpdaterAdapter } from "./updates/ElectronUpdaterAdapter.ts";
+import { createFileUpdateStorage, readSavedChannelSync } from "./updates/FileUpdateStorage.ts";
+import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
+import { detectUpdateEnvironment } from "./updates/detectUpdateEnvironment.ts";
+import { resolveDefaultDesktopUpdateChannel } from "./updates/updateChannels.ts";
 
 /** Shown in the menu, About and the title bar. */
 const DISPLAY_NAME = "GOAT 2 (Dev)";
@@ -378,6 +385,7 @@ const externalLauncher = createExternalLauncher({
 });
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 
+let runningWorkAdapterRef: ReturnType<typeof createHostRunningWorkAdapter> | null = null;
 const supervisor = new HostSupervisor({
   command: hostBinary,
   env: hostEnv,
@@ -393,8 +401,11 @@ const supervisor = new HostSupervisor({
     if (hostReady(state) || hostGaveUp(state)) loadWindows();
     if (hostReady(state)) reloadStaleWindows(hostKey(state));
     screenRelay.update(screenRelayTarget(state));
+    runningWorkAdapterRef?.notifyHostStateChange();
   },
 });
+const runningWorkAdapter = createHostRunningWorkAdapter({ source: supervisor });
+runningWorkAdapterRef = runningWorkAdapter;
 
 /**
  * "Restart GOAT host" on a host the app attached to (owner rule 2026-11-29, R-L slice 1b): replaced
@@ -857,6 +868,89 @@ const trustedInvoke = (event: {
 // Lane P3-B: the built-in browser's handlers answer only the manager's window, in its top frame, on the app's
 // origin (preview/ipc.ts); its state and open-link events go to the app's own pages.
 installPreviewIpc({ ipcMain, manager: previewManager, isTrustedAppFrame: trustedInvoke, log });
+
+let isQuittingForUpdate = false;
+const updatesDir = join(app.getPath("userData"), "updates");
+const updateStorage = createFileUpdateStorage(updatesDir, app.getVersion());
+const updateEnv = detectUpdateEnvironment({
+  appVersion: app.getVersion(),
+  ...(IS_DEV_CHANNEL ? { bundleId: "si.goat.goat2.dev" } : {}),
+  savedChannel: readSavedChannelSync(updatesDir),
+  platform: process.platform,
+  arch: process.arch,
+  runningUnderARM64Translation: app.runningUnderARM64Translation,
+  isPackaged: app.isPackaged,
+  execPath: process.execPath,
+});
+const buildDefaultUpdateChannel = resolveDefaultDesktopUpdateChannel(
+  app.getVersion(),
+  IS_DEV_CHANNEL ? "si.goat.goat2.dev" : undefined,
+);
+const updaterAdapter = createElectronUpdaterAdapter({
+  currentVersion: app.getVersion(),
+  cacheDir: join(updatesDir, "cache"),
+  // Never allow environment-variable feed overrides in packaged builds.
+  feedBaseUrl: !app.isPackaged ? (process.env.GOAT2_UPDATE_FEED_URL ?? null) : null,
+  platform: process.platform,
+  arch: process.arch,
+  // Fail closed until a signed native installer (Squirrel.Mac / Authenticode) is wired:
+  // never hand a downloaded artifact directly to shell.openPath without signature verification.
+  verifyDownloadedArtifact: async () => {
+    throw new Error(
+      "Automatic desktop update installation is not yet available in this build; signed native updater verification is required.",
+    );
+  },
+  onBeforeQuitAndInstall: () => {
+    isQuittingForUpdate = true;
+  },
+  installUpdate: async () => {
+    isQuittingForUpdate = false;
+    throw new Error(
+      "Automatic desktop update installation is not yet available in this build; signed native updater verification is required.",
+    );
+  },
+});
+const desktopUpdates = new DesktopUpdates({
+  currentVersion: app.getVersion(),
+  channel: updateEnv.channel,
+  updater: updaterAdapter,
+  runningWork: runningWorkAdapter,
+  storage: updateStorage,
+  runtimeInfo: updateEnv.runtimeInfo,
+  ...(updateEnv.installationNotice !== undefined
+    ? { installationNotice: updateEnv.installationNotice }
+    : {}),
+  askInstall: async (): Promise<InstallChoice> => {
+    const win = mainWindow();
+    const options: Electron.MessageBoxOptions = {
+      type: "question",
+      message: "Install desktop update?",
+      detail:
+        "Work is still running on this machine. Restarting now will stop it, or GOAT can install automatically once running work finishes.",
+      buttons: ["Restart now", "Install when work finishes", "Later"],
+      defaultId: 1,
+      cancelId: 2,
+    };
+    const { response } = await (win && !win.isDestroyed()
+      ? dialog.showMessageBox(win, options)
+      : dialog.showMessageBox(options));
+    return response === 0 ? "now" : response === 1 ? "when-work-finishes" : "later";
+  },
+});
+const desktopUpdaterController = installDesktopUpdaterIpc({
+  ipcMain,
+  updates: desktopUpdates,
+  buildDefaultChannel: buildDefaultUpdateChannel,
+  isTrustedInvoke: trustedInvoke,
+  getBroadcastTargets: () =>
+    liveAppWindows()
+      .filter((win) => isAppUrl(win.webContents.getURL()))
+      .map((win) => win.webContents),
+  beforeInstall: () => runningWorkAdapter.refresh(),
+  onChannelChanged: (channel) => updateStorage.writeSavedChannel(channel),
+  onDispose: () => runningWorkAdapter.dispose(),
+  log,
+});
 installPreviewEventForwarding(previewManager, (channel, ...args) => {
   for (const win of liveAppWindows()) {
     if (isAppUrl(win.webContents.getURL())) win.webContents.send(channel, ...args);
@@ -1341,9 +1435,17 @@ if (!app.requestSingleInstanceLock()) {
       platform: process.platform,
       startHost,
       restartHost,
+      ...(!IS_DEV_CHANNEL
+        ? {
+            checkForUpdates: () => {
+              void desktopUpdates.check();
+            },
+          }
+        : {}),
       zoomMain,
       runMainContentsCommand,
     });
+    desktopUpdates.configure();
     const queuedStartupUrls = pendingOpenUrls.splice(0);
     handleOpenUrl = openIncomingUrl;
     handleOpenFile = deliverOpenFile;
@@ -1369,6 +1471,8 @@ const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
+  isQuittingForUpdate = false;
+  desktopUpdaterController.dispose();
   powerGuard.releaseAll();
   permissionDock.destroy();
   localPreviewProtocol.revokeAll();
@@ -1452,13 +1556,15 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitting || supervisor.state.phase === "stopping") return;
   quitting = true;
-  const ask = !quitFromSignal;
+  const ask = !quitFromSignal && !isQuittingForUpdate;
   quitFromSignal = false;
+  isQuittingForUpdate = false;
   void (async () => {
     const answer = await confirmQuit(ask);
     if (answer === "cancel") {
       log("quit: cancelled, work keeps running");
       quitting = false;
+      isQuittingForUpdate = false;
       // A signal that arrived while the question was open does not decide a later quit.
       quitFromSignal = false;
       return;

@@ -22,8 +22,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 
 use goat2_contracts::{
     ComputerUsePlatform, DesktopAppEntry, DesktopAppWindow, DesktopAppsListing,
@@ -42,6 +45,7 @@ const MAX_INFO_PLIST_BYTES: usize = 256 * 1024;
 /// Maximum directory entries inspected per applications folder during fallback scans.
 const MAX_DIR_ENTRIES: usize = 500;
 /// Maximum installed app paths passed to a single batched `mdls -plist -` call.
+#[cfg(target_os = "macos")]
 const MAX_MDLS_BATCH: usize = 300;
 
 /// True on platforms where this host serves `list_desktop_apps` (`host_status.desktopApps`).
@@ -1060,12 +1064,14 @@ fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Option<String> {
 // Live zero-TCC platform collection (macOS implementation + non-macOS stub)
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "macos")]
 struct InstalledAppsCache {
     fetched_at: Instant,
     home_dir: Option<PathBuf>,
     apps: Vec<InstalledAppInfo>,
 }
 
+#[cfg(target_os = "macos")]
 fn installed_apps_cache() -> &'static Mutex<Option<InstalledAppsCache>> {
     static CACHE: OnceLock<Mutex<Option<InstalledAppsCache>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))

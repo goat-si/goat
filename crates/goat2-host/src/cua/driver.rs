@@ -108,26 +108,42 @@ pub struct HelperApp {
 }
 
 impl HelperApp {
-    /// The helper app at `app`, accepted only when its code signature verifies, its signing
-    /// identifier is its bundle id and that id is a GOAT 2 helper's ([HELPER_BUNDLE_IDS]).
-    #[cfg(target_os = "macos")]
+    /// The helper app at `app`, accepted only when its code signature passes GOAT's Team-ID pin
+    /// policy ([super::permissions::verify_goat_bundle] under
+    /// [super::permissions::BundleTrustMode::AllowAdHocDevOnly]: release/nightly helpers ALWAYS
+    /// require Developer ID `U9ATA49N28` + strict deep `-R=`; dev helpers signed with a Team ID
+    /// must be `U9ATA49N28`; ad-hoc is allowed only for `.dev` helpers) and its bundle id is in
+    /// [HELPER_BUNDLE_IDS].
     pub fn at(app: &Path) -> Option<Self> {
-        let bundle_id = super::permissions::signed_bundle_id(app)?;
-        if !HELPER_BUNDLE_IDS.contains(&bundle_id.as_str()) {
+        Self::at_with_mode(app, super::permissions::BundleTrustMode::AllowAdHocDevOnly)
+    }
+
+    /// Like [HelperApp::at], under an explicit [super::permissions::BundleTrustMode]. When the
+    /// enclosing app is Developer ID signed (even `.dev`), callers pass
+    /// [super::permissions::BundleTrustMode::StrictTeamPin] so ad-hoc helpers are refused.
+    #[cfg(target_os = "macos")]
+    pub fn at_with_mode(app: &Path, mode: super::permissions::BundleTrustMode) -> Option<Self> {
+        let info = super::permissions::verify_goat_bundle(app, None, mode)?;
+        if !HELPER_BUNDLE_IDS.contains(&info.bundle_id.as_str()) {
             return None;
         }
         let name = super::permissions::bundle_executable(app)?;
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return None;
+        }
         let executable = app.join("Contents").join("MacOS").join(&name);
-        (!name.contains('/') && executable.is_file()).then(|| Self {
+        let is_regular =
+            std::fs::symlink_metadata(&executable).is_ok_and(|meta| meta.file_type().is_file());
+        is_regular.then(|| Self {
             app: app.to_path_buf(),
             executable,
-            bundle_id,
+            bundle_id: info.bundle_id,
             source: super::helper::HelperSource::Bundled,
         })
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn at(_app: &Path) -> Option<Self> {
+    pub fn at_with_mode(_app: &Path, _mode: super::permissions::BundleTrustMode) -> Option<Self> {
         None
     }
 
@@ -150,8 +166,23 @@ pub fn helper_display_name(bundle_id: &str) -> &'static str {
     }
 }
 
+/// Determines the helper trust mode from the enclosing GOAT app bundle: Developer ID signed apps
+/// (including `.dev` in dev signed mode) and all release/nightly apps require
+/// [super::permissions::BundleTrustMode::StrictTeamPin], refusing ad-hoc helpers.
+#[cfg(target_os = "macos")]
+fn enclosing_app_trust_mode(app: &Path) -> super::permissions::BundleTrustMode {
+    let sig = super::permissions::read_code_signature(app);
+    super::permissions::mode_for_enclosing_app(sig.as_ref())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn enclosing_app_trust_mode(_app: &Path) -> super::permissions::BundleTrustMode {
+    super::permissions::BundleTrustMode::StrictTeamPin
+}
+
 /// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`.
 pub(crate) fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
+    let mode = enclosing_app_trust_mode(app);
     let helpers = app.join("Contents").join("Helpers");
     let mut found: Vec<PathBuf> = std::fs::read_dir(&helpers)
         .ok()?
@@ -159,7 +190,7 @@ pub(crate) fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
         .filter(|p| p.extension().is_some_and(|e| e == "app"))
         .collect();
     found.sort();
-    found.iter().find_map(|p| HelperApp::at(p))
+    found.iter().find_map(|p| HelperApp::at_with_mode(p, mode))
 }
 
 /// The helper a host uses: in a packaged host, the GOAT 2 helper in its own app's
