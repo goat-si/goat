@@ -1,26 +1,28 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ProviderDriverKind,
   ProviderTurnId,
   type OrchestrationV2ProviderTurn,
-  type ProviderDriverKind,
 } from "@goat/contracts";
+import * as EffectAcpErrors from "effect-acp/errors";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
+import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
 import type { ActiveAcpTurn, PendingRuntimeRequest } from "./activeTurn.ts";
-import type { AcpAdapterV2Flavor } from "./adapterFlavor.ts";
 import {
   makeAcpOpenAgentRequests,
+  makeAcpStopEscalation,
   makeHeldPromptIdleReplyScheduler,
   makePromptInactivityPaused,
   trackIncomingAcpAgentRequest,
   type PromptOutcomeCheck,
 } from "./retiredPromptOutcome.ts";
 
-const DRIVER: ProviderDriverKind = "antigravity";
+const DRIVER = ProviderDriverKind.make("antigravity");
 
 const makeActiveTurn = Effect.fn("retiredPromptOutcomeTest.makeActiveTurn")(function* (
   outcomeCheck: PromptOutcomeCheck,
@@ -98,7 +100,7 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
         enabled: () => true,
         activeTurn,
         isHeldPromptIdleBlocked: () => Effect.succeed(false),
-        runAtGeneration: (_gen, effect) => effect.pipe(Effect.map(Option.some)),
+        runAtGeneration: (_gen, effect) => effect.pipe(Effect.asSome),
         currentGeneration: Effect.succeed(1),
         finalizeTurn: (turn, status) =>
           Effect.sync(() => {
@@ -160,7 +162,7 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
         enabled: () => true,
         activeTurn,
         isHeldPromptIdleBlocked: () => Effect.succeed(false),
-        runAtGeneration: (_gen, effect) => effect.pipe(Effect.map(Option.some)),
+        runAtGeneration: (_gen, effect) => effect.pipe(Effect.asSome),
         currentGeneration: Effect.succeed(1),
         finalizeTurn: () =>
           Effect.sync(() => {
@@ -194,7 +196,7 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
         return Effect.succeed("completed" as const);
       });
       const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(context);
-      const flavor: AcpAdapterV2Flavor = {
+      const flavor = {
         hasPendingReply: () =>
           Effect.sync(() => {
             pendingReplyCalls += 1;
@@ -207,7 +209,7 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
         enabled: () => true,
         activeTurn,
         isHeldPromptIdleBlocked: () => Effect.succeed(false),
-        runAtGeneration: (_gen, effect) => effect.pipe(Effect.map(Option.some)),
+        runAtGeneration: (_gen, effect) => effect.pipe(Effect.asSome),
         currentGeneration: Effect.succeed(1),
         finalizeTurn: () =>
           Effect.sync(() => {
@@ -252,7 +254,7 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
         enabled: () => true,
         activeTurn,
         isHeldPromptIdleBlocked: () => Effect.succeed(false),
-        runAtGeneration: (_gen, effect) => effect.pipe(Effect.map(Option.some)),
+        runAtGeneration: (_gen, effect) => effect.pipe(Effect.asSome),
         currentGeneration: Effect.succeed(1),
         finalizeTurn: () =>
           Effect.sync(() => {
@@ -302,7 +304,7 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
         enabled: () => true,
         activeTurn,
         isHeldPromptIdleBlocked: () => Effect.succeed(false),
-        runAtGeneration: (_gen, effect) => effect.pipe(Effect.map(Option.some)),
+        runAtGeneration: (_gen, effect) => effect.pipe(Effect.asSome),
         currentGeneration: Effect.succeed(1),
         finalizeTurn: () =>
           Effect.sync(() => {
@@ -344,7 +346,8 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
           toolCallId: "call_schedule",
           title: "Run schedule",
           kind: "other",
-          status: "in_progress",
+          status: "inProgress",
+          data: {},
         });
         assert.isFalse(yield* paused(context));
 
@@ -353,7 +356,8 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
           toolCallId: "call_cmd",
           title: "npm test",
           kind: "execute",
-          status: "in_progress",
+          status: "inProgress",
+          data: {},
         });
         assert.isTrue(yield* paused(context));
 
@@ -365,5 +369,180 @@ describe("makeHeldPromptIdleReplyScheduler", () => {
         assert.equal(context.heldPromptIdleGeneration, beforeGen + 1);
         assert.isTrue(yield* paused(context));
       }),
+  );
+});
+
+describe("makeAcpStopEscalation", () => {
+  const makeHarness = Effect.fn("retiredPromptOutcomeTest.makeStopHarness")(function* () {
+    const runtimeCallbackPermit = yield* Semaphore.make(1);
+    const runtimeCallbackGeneration = yield* Ref.make(1);
+    const openAgentRequests = makeAcpOpenAgentRequests();
+    openAgentRequests.ids.add("req-in-flight");
+    let quarantinedGen: number | null = null;
+    let finalizedCount = 0;
+    let terminatedGroup = 0;
+    let closedScope = 0;
+    let restartMarked = 0;
+    let rootStopResolved = 0;
+    const context = yield* makeActiveTurn(() => Effect.undefined);
+    const escalation = makeAcpStopEscalation({
+      runtimeCallbackPermit,
+      runtimeCallbackGeneration,
+      getOpenAgentRequests: () => openAgentRequests,
+      quarantineNativeTransportAtGeneration: (gen) =>
+        Effect.sync(() => {
+          quarantinedGen = gen;
+        }),
+      advanceRuntimeCallbackGeneration: Ref.updateAndGet(runtimeCallbackGeneration, (g) => g + 1),
+      finalizeTurn: (turn, status) =>
+        Effect.gen(function* () {
+          assert.equal(status, "interrupted");
+          turn.finalized = true;
+          finalizedCount += 1;
+          yield* Deferred.succeed(turn.completed, undefined);
+        }),
+      getTerminateProcessGroup: () =>
+        Effect.sync(() => {
+          terminatedGroup += 1;
+        }),
+      closeRuntimeScope: Effect.sync(() => {
+        closedScope += 1;
+      }),
+      markRestartRequired: Effect.sync(() => {
+        restartMarked += 1;
+      }),
+    });
+    return {
+      context,
+      escalation,
+      openAgentRequests,
+      runtimeCallbackGeneration,
+      onRootStopResolved: Effect.sync(() => {
+        rootStopResolved += 1;
+      }),
+      state: () => ({
+        quarantinedGen,
+        finalizedCount,
+        terminatedGroup,
+        closedScope,
+        restartMarked,
+        rootStopResolved,
+      }),
+    };
+  });
+
+  it.effect("immediately escalates teardown and finalizes interrupted when cancel fails", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      yield* h.escalation.runEscalatingStop({
+        context: h.context,
+        cancel: Effect.fail(
+          new EffectAcpErrors.AcpTransportError({
+            detail: "runtime already retired",
+            cause: undefined,
+          }),
+        ),
+        restartRuntimeAfterInterrupt: true,
+        onRootStopResolved: h.onRootStopResolved,
+      });
+      assert.deepEqual(h.state(), {
+        quarantinedGen: 1,
+        finalizedCount: 1,
+        terminatedGroup: 1,
+        closedScope: 1,
+        restartMarked: 1,
+        rootStopResolved: 1,
+      });
+      assert.equal(h.openAgentRequests.ids.size, 0);
+      assert.equal(yield* Ref.get(h.runtimeCallbackGeneration), 2);
+      assert.isTrue(h.context.finalized);
+    }),
+  );
+
+  it.effect(
+    "escalates after 500ms settle grace when cancel succeeds but turn does not finalize",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const fiber = yield* h.escalation
+          .runEscalatingStop({
+            context: h.context,
+            cancel: Effect.void,
+            restartRuntimeAfterInterrupt: true,
+            onRootStopResolved: h.onRootStopResolved,
+          })
+          .pipe(Effect.forkScoped);
+
+        yield* TestClock.adjust("499 millis");
+        assert.equal(h.state().finalizedCount, 0);
+        yield* TestClock.adjust("1 millis");
+        yield* Fiber.join(fiber);
+        assert.deepEqual(h.state(), {
+          quarantinedGen: 1,
+          finalizedCount: 1,
+          terminatedGroup: 1,
+          closedScope: 1,
+          restartMarked: 1,
+          rootStopResolved: 1,
+        });
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "skips teardown escalation when cancel finalizes the turn cleanly within settle grace",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.escalation.runEscalatingStop({
+          context: h.context,
+          cancel: Effect.gen(function* () {
+            h.context.finalized = true;
+            yield* Deferred.succeed(h.context.completed, undefined);
+          }),
+          restartRuntimeAfterInterrupt: true,
+          onRootStopResolved: h.onRootStopResolved,
+        });
+        assert.deepEqual(h.state(), {
+          quarantinedGen: null,
+          finalizedCount: 0,
+          terminatedGroup: 0,
+          closedScope: 0,
+          restartMarked: 1,
+          rootStopResolved: 1,
+        });
+      }),
+  );
+
+  it.effect("contains orphan runtime on Stop when no active turn remains", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      let quarantinedRun = 0;
+      let cancelledRequests = 0;
+      yield* h.escalation.runOrphanEscalatingStop({
+        quarantineStoppedRun: Effect.sync(() => {
+          quarantinedRun += 1;
+        }),
+        cancelPendingRuntimeRequests: Effect.sync(() => {
+          cancelledRequests += 1;
+        }),
+        cancel: Effect.fail(
+          new EffectAcpErrors.AcpTransportError({
+            detail: "already stopped",
+            cause: undefined,
+          }),
+        ),
+        onRootStopResolved: h.onRootStopResolved,
+      });
+      assert.equal(quarantinedRun, 1);
+      assert.equal(cancelledRequests, 1);
+      assert.deepEqual(h.state(), {
+        quarantinedGen: 1,
+        finalizedCount: 0,
+        terminatedGroup: 1,
+        closedScope: 1,
+        restartMarked: 1,
+        rootStopResolved: 1,
+      });
+    }),
   );
 });

@@ -1712,7 +1712,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     error: EffectAcpErrors.AcpError,
   ) {
     yield* recordTermination(error);
-    yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
+    const held = Array.from(heldPromptFibers);
+    heldPromptFibers.clear();
+    for (const fiber of held) {
+      yield* Fiber.interrupt(fiber).pipe(Effect.ignore);
+    }
+    if (options.ownDetachedProcessGroup === true) {
+      yield* terminateProcessGroup.pipe(Effect.ignore);
+    }
+    yield* child.kill({ forceKillAfter: "500 millis" }).pipe(Effect.ignore);
   });
 
   const joinPrompt = (
@@ -1755,6 +1763,23 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     yield* promptQueued;
     yield* acp.agent.cancel(cancelPayload);
     if (Option.isNone(activePrompt)) {
+      if (heldPromptFibers.size === 0) {
+        return;
+      }
+      const held = Array.from(heldPromptFibers);
+      const heldCompleted = yield* Effect.forEach(held, (fiber) => Fiber.await(fiber), {
+        discard: true,
+      }).pipe(Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout));
+      if (Option.isNone(heldCompleted)) {
+        const error = new EffectAcpErrors.AcpTransportError({
+          operation: "call-rpc",
+          method: "session/cancel",
+          detail: "The ACP agent did not finish cancellation. Its process was stopped.",
+          cause: undefined,
+        });
+        yield* retireRuntime(error);
+        return yield* error;
+      }
       return;
     }
     const completed = yield* Effect.gen(function* () {

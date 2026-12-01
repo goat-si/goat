@@ -16,10 +16,11 @@ import {
   closeAcpAgentRequest,
   makeAcpNotePromptProgress,
   makeAcpOpenAgentRequests,
+  makeAcpRetireInactivePrompt,
+  makeAcpStopEscalation,
   makeHeldPromptIdleReplyScheduler,
   makePromptInactivityPaused,
   promptOutcomeFailure,
-  readRetiredPromptOutcome,
   trackIncomingAcpAgentRequest,
   watchAcpPromptInactivity,
   withExecutedProviderTurnModel,
@@ -151,7 +152,6 @@ import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@goat/shared/t
 import { acpToolCallDiffPatch, structuredFileChanges } from "./toolDiff.ts";
 export { acpToolCallDiffPatch, acpToolCallSnippetEdit } from "./toolDiff.ts";
 import * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -6661,92 +6661,42 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionScope,
         });
 
+        const closeCurrentRuntimeScope = Effect.suspend(() =>
+          runtimeScope === undefined
+            ? Effect.void
+            : Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore),
+        );
+        const stopEscalation = makeAcpStopEscalation({
+          runtimeCallbackPermit,
+          runtimeCallbackGeneration,
+          getOpenAgentRequests: () => openAgentRequests,
+          quarantineNativeTransportAtGeneration,
+          advanceRuntimeCallbackGeneration,
+          finalizeTurn,
+          getTerminateProcessGroup: () => runtime.terminateProcessGroup,
+          closeRuntimeScope: closeCurrentRuntimeScope,
+          markRestartRequired: Ref.set(runtimeRestartRequired, true),
+        });
         /**
          * Holds the transition permit from the deadline check through process teardown,
          * so Stop and the next turn see either a running prompt or a replaced runtime.
          */
-        const retireInactivePrompt = Effect.fn("AcpAdapterV2.retireInactivePrompt")(function* (
-          context: ActiveAcpTurn,
-          generation: number,
-          timeoutMillis: number,
-          dispatched: Deferred.Deferred<void, never>,
-        ) {
-          const retired = yield* runRuntimeCallbackAtGeneration(
-            generation,
-            Effect.gen(function* () {
-              if (
-                context.finalized ||
-                context.interrupted ||
-                context.promptDispatched !== dispatched
-              )
-                return "done" as const;
-              if ((yield* Ref.get(activeTurn)) !== context) return "done" as const;
-              if (yield* Deferred.isDone(context.promptWireSettled)) return "done" as const;
-              const now = yield* Clock.currentTimeMillis;
-              if (context.lastProgressAt + timeoutMillis > now) return "rearm" as const;
-              if (yield* promptInactivityPaused(context)) {
-                context.lastProgressAt = now;
-                return "rearm" as const;
-              }
-              context.inactivityWatchdog = undefined;
-              openAgentRequests.ids.clear();
-              openAgentRequests.overflow = 0;
-              yield* quarantineNativeTransportAtGeneration(generation);
-              yield* advanceRuntimeCallbackGeneration;
-              yield* Ref.set(runtimeRestartRequired, true);
-              yield* cancelPendingRuntimeRequests();
-              yield* terminalizeOpenForegroundTools(context, "failed");
-              const recorded = yield* readRetiredPromptOutcome(
-                context.inactivityOutcomeCheck,
-                driver,
-              );
-              if (recorded === "completed") {
-                yield* finalizeTurn(context, "completed");
-                return "retired" as const;
-              }
-              const minutes = Math.max(1, Math.round(timeoutMillis / 60_000));
-              yield* finalizeTurn(
-                context,
-                "failed",
-                recorded ??
-                  makeProviderFailure({
-                    class: "provider_error",
-                    message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so GOAT stopped the turn and restarted the agent. Send a message to continue.`,
-                  }),
-                {
-                  threadDisposition:
-                    recorded?.code === "INVALID_THINKING_SIGNATURE" ? "broken" : "reusable",
-                },
-              );
-              return "retired" as const;
-            }),
-          );
-          if (Option.isNone(retired) || retired.value !== "retired") {
-            return Option.getOrElse(retired, () => "done" as const);
-          }
-          yield* Effect.logWarning("orchestration-v2.acp-prompt-inactive", {
-            driver,
-            providerSessionId: input.providerSessionId,
-            providerTurnId: context.providerTurnId,
-            timeoutMillis,
-          });
-          if (runtimeScope !== undefined) {
-            yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
-          }
-          return "retired" as const;
+        const retireInactivePrompt = makeAcpRetireInactivePrompt({
+          driver,
+          flavor,
+          providerSessionId: input.providerSessionId,
+          activeTurn,
+          getOpenAgentRequests: () => openAgentRequests,
+          runAtGeneration: runRuntimeCallbackAtGeneration,
+          promptInactivityPaused,
+          quarantineNativeTransportAtGeneration,
+          advanceRuntimeCallbackGeneration,
+          markRestartRequired: Ref.set(runtimeRestartRequired, true),
+          cancelPendingRuntimeRequests,
+          terminalizeOpenForegroundTools,
+          finalizeTurn,
+          closeRuntimeScope: closeCurrentRuntimeScope,
         });
-
-        const watchPromptInactivity = (
-          context: ActiveAcpTurn,
-          generation: number,
-          timeoutMillis: number,
-          dispatched: Deferred.Deferred<void, never>,
-        ) =>
-          watchAcpPromptInactivity(context, timeoutMillis, dispatched, () =>
-            runtimeTransitionPermit.withPermit(
-              retireInactivePrompt(context, generation, timeoutMillis, dispatched),
-            ),
-          );
 
         const { content: promptContent, messageContent } = makeAcpPromptContent({
           driver,
@@ -6872,11 +6822,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (watchdog !== undefined) {
             yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach, Effect.asVoid);
           }
-          context.inactivityWatchdog = yield* watchPromptInactivity(
+          context.inactivityWatchdog = yield* watchAcpPromptInactivity(
             context,
-            settle.generation,
             promptInactivityTimeoutMillis,
             context.promptDispatched,
+            () =>
+              runtimeTransitionPermit.withPermit(
+                retireInactivePrompt(
+                  context,
+                  settle.generation,
+                  promptInactivityTimeoutMillis,
+                  context.promptDispatched,
+                ),
+              ),
           ).pipe(Effect.forkIn(sessionScope));
         });
 
@@ -8047,6 +8005,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           yield* Ref.set(runtimeRestartRequired, true);
                           yield* Ref.set(runtimeTeardownState, { _tag: "Idle" });
                           yield* Deferred.succeed(teardownBarrier, undefined).pipe(Effect.ignore);
+                        } else if (
+                          context === null &&
+                          turnInput.requestRuntimeRestart === true &&
+                          flavor.escalateUnresponsiveStop === true
+                        ) {
+                          yield* stopEscalation.runOrphanEscalatingStop({
+                            quarantineStoppedRun: quarantineStoppedRun(),
+                            cancelPendingRuntimeRequests: cancelPendingRuntimeRequests(),
+                            cancel: runtime.cancel,
+                            onRootStopResolved: turnInput.onRootStopResolved ?? Effect.void,
+                          });
                         }
                         return undefined;
                       }
@@ -8137,6 +8106,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         yield* Ref.set(runtimeRestartRequired, true);
                         yield* Ref.set(runtimeTeardownState, { _tag: "Idle" });
                         yield* Deferred.succeed(teardownBarrier!, undefined).pipe(Effect.ignore);
+                      } else if (restartRuntime && flavor.escalateUnresponsiveStop === true) {
+                        return yield* stopEscalation.runEscalatingStop({
+                          context,
+                          cancel: runtime.cancel,
+                          restartRuntimeAfterInterrupt:
+                            flavor.restartRuntimeAfterInterrupt === true,
+                          onRootStopResolved: turnInput.onRootStopResolved ?? Effect.void,
+                        });
                       } else {
                         // Settled soft interrupts have no prompt to cancel; cancel could kill background subagents.
                         if (!settledSoftInterrupt) {

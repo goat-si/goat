@@ -373,6 +373,12 @@ export interface AcpAdapterV2Flavor {
   /** Interrupt the local prompt fiber before `session/cancel` (Grok wedged prompts). */
   readonly interruptPromptOnCancel?: boolean;
   /**
+   * On restart-requesting Stops (`requestRuntimeRestart: true`), try graceful `session/cancel`
+   * first; if cancel fails, times out, or the turn does not finalize within a short settle grace,
+   * deterministically finalize `"interrupted"`, tear down the wedged runtime, and mark restart.
+   */
+  readonly escalateUnresponsiveStop?: boolean;
+  /**
    * The agent's PromptResponse.usage counters read per-turn. The ACP spec
    * leaves usage semantics open, so this stays unset until proven live.
    */
