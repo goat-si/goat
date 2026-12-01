@@ -44,14 +44,17 @@ interface SessionState {
   readonly locale: string | null;
   readonly abortController: AbortController;
   readonly queue: Uint8Array[];
+  readonly usedModes: Set<SpeechBackendMode>;
   bufferedBytes: number;
   highWaterBytes: number;
   totalProcessedBytes: number;
   finishing: boolean;
   cancelled: boolean;
+  cancelReason: "cancelled" | "disposed";
   closed: boolean;
   pumping: boolean;
   finishDeferred: Deferred<string> | null;
+  activeFinishDeferred: Deferred<string> | null;
   pumpIdleDeferred: Deferred<void> | null;
 }
 
@@ -129,14 +132,17 @@ export class SpeechWorkerBridge {
       locale: options.locale ?? null,
       abortController: new AbortController(),
       queue: [],
+      usedModes: new Set<SpeechBackendMode>(),
       bufferedBytes: 0,
       highWaterBytes: 0,
       totalProcessedBytes: 0,
       finishing: false,
       cancelled: false,
+      cancelReason: "cancelled",
       closed: false,
       pumping: false,
       finishDeferred: null,
+      activeFinishDeferred: null,
       pumpIdleDeferred: null,
     };
     this.#sessions.set(sessionId, state);
@@ -219,13 +225,15 @@ export class SpeechWorkerBridge {
     if (state.cancelled || state.closed) {
       throw new Error(`speech session already closed: ${sessionId}`);
     }
-    if (state.finishDeferred !== null) {
-      return state.finishDeferred.promise;
+    const existingDeferred = state.finishDeferred ?? state.activeFinishDeferred;
+    if (existingDeferred !== null) {
+      return existingDeferred.promise;
     }
     state.finishing = true;
-    state.finishDeferred = createDeferred<string>();
+    const deferred = createDeferred<string>();
+    state.finishDeferred = deferred;
     this.#ensurePump(state);
-    return state.finishDeferred.promise;
+    return deferred.promise;
   }
 
   async cancelSession(
@@ -238,6 +246,7 @@ export class SpeechWorkerBridge {
     }
 
     state.cancelled = true;
+    state.cancelReason = closeReason;
     state.abortController.abort(new Error(`speech session ${closeReason}`));
 
     // Drop queued (not yet in-flight) PCM16 chunks immediately.
@@ -248,6 +257,18 @@ export class SpeechWorkerBridge {
     state.queue.length = 0;
     state.bufferedBytes = Math.max(0, state.bufferedBytes - droppedQueued);
 
+    const cancelError = new Error(`speech session ${closeReason}: ${sessionId}`);
+    if (state.finishDeferred !== null) {
+      const deferred = state.finishDeferred;
+      state.finishDeferred = null;
+      deferred.reject(cancelError);
+    }
+    if (state.activeFinishDeferred !== null) {
+      const deferred = state.activeFinishDeferred;
+      state.activeFinishDeferred = null;
+      deferred.reject(cancelError);
+    }
+
     if (state.pumping) {
       if (state.pumpIdleDeferred === null) {
         state.pumpIdleDeferred = createDeferred<void>();
@@ -255,14 +276,13 @@ export class SpeechWorkerBridge {
       await state.pumpIdleDeferred.promise;
     }
 
-    if (state.finishDeferred !== null) {
-      state.finishDeferred.reject(new Error(`speech session ${closeReason}: ${sessionId}`));
-      state.finishDeferred = null;
-    }
-
-    const activeBackend = this.#currentBackend();
-    if (activeBackend.cancel !== undefined) {
-      await activeBackend.cancel(sessionId);
+    const modesToCancel = Array.from(state.usedModes);
+    state.usedModes.clear();
+    for (const mode of modesToCancel) {
+      const backend = mode === "gpu" ? this.#gpuBackend : this.#cpuBackend;
+      if (backend?.cancel !== undefined) {
+        await backend.cancel(sessionId);
+      }
     }
 
     if (!state.closed) {
@@ -301,13 +321,6 @@ export class SpeechWorkerBridge {
     return state;
   }
 
-  #currentBackend(): SpeechTranscriptionBackend {
-    if (this.#activeMode === "gpu" && this.#gpuBackend !== undefined) {
-      return this.#gpuBackend;
-    }
-    return this.#cpuBackend;
-  }
-
   #emit(event: SpeechBridgeEvent): void {
     this.#onEvent?.(event);
   }
@@ -326,7 +339,7 @@ export class SpeechWorkerBridge {
         const nextChunk = state.queue.shift();
         if (nextChunk !== undefined) {
           try {
-            const partial = await this.#runWithGpuFallback(state.sessionId, (backend) =>
+            const { value: partial, mode } = await this.#runWithGpuFallback(state, (backend) =>
               backend.transcribeChunk(
                 state.sessionId,
                 nextChunk,
@@ -340,7 +353,7 @@ export class SpeechWorkerBridge {
                 type: "partial",
                 sessionId: state.sessionId,
                 text: partial,
-                mode: this.#activeMode,
+                mode,
               });
             }
           } catch (err: unknown) {
@@ -362,15 +375,21 @@ export class SpeechWorkerBridge {
         if (state.finishing) {
           const finishDeferred = state.finishDeferred;
           state.finishDeferred = null;
+          state.activeFinishDeferred = finishDeferred;
           try {
-            const text = await this.#runWithGpuFallback(state.sessionId, (backend) =>
+            const { value: text, mode } = await this.#runWithGpuFallback(state, (backend) =>
               backend.finish(
                 state.sessionId,
                 state.totalProcessedBytes,
                 state.abortController.signal,
               ),
             );
-            if (!state.cancelled) {
+            state.activeFinishDeferred = null;
+            if (state.cancelled) {
+              finishDeferred?.reject(
+                new Error(`speech session ${state.cancelReason}: ${state.sessionId}`),
+              );
+            } else {
               state.closed = true;
               this.#sessions.delete(state.sessionId);
               this.#emit({
@@ -378,7 +397,7 @@ export class SpeechWorkerBridge {
                 sessionId: state.sessionId,
                 text,
                 totalBytes: state.totalProcessedBytes,
-                mode: this.#activeMode,
+                mode,
               });
               this.#emit({
                 type: "closed",
@@ -388,21 +407,28 @@ export class SpeechWorkerBridge {
               finishDeferred?.resolve(text);
             }
           } catch (err: unknown) {
-            state.closed = true;
-            this.#sessions.delete(state.sessionId);
-            const message = err instanceof Error ? err.message : String(err);
-            this.#emit({
-              type: "error",
-              sessionId: state.sessionId,
-              code: "transcription_failed",
-              message,
-            });
-            this.#emit({
-              type: "closed",
-              sessionId: state.sessionId,
-              reason: "finished",
-            });
-            finishDeferred?.reject(err);
+            state.activeFinishDeferred = null;
+            if (state.cancelled) {
+              finishDeferred?.reject(
+                new Error(`speech session ${state.cancelReason}: ${state.sessionId}`),
+              );
+            } else {
+              state.closed = true;
+              this.#sessions.delete(state.sessionId);
+              const message = err instanceof Error ? err.message : String(err);
+              this.#emit({
+                type: "error",
+                sessionId: state.sessionId,
+                code: "transcription_failed",
+                message,
+              });
+              this.#emit({
+                type: "closed",
+                sessionId: state.sessionId,
+                reason: "error",
+              });
+              finishDeferred?.reject(err);
+            }
           }
           break;
         }
@@ -419,29 +445,41 @@ export class SpeechWorkerBridge {
   }
 
   async #runWithGpuFallback<T>(
-    sessionId: string,
+    state: SessionState,
     operation: (backend: SpeechTranscriptionBackend) => Promise<T>,
-  ): Promise<T> {
-    const backend = this.#currentBackend();
+  ): Promise<{ readonly value: T; readonly mode: SpeechBackendMode }> {
+    const calledMode: SpeechBackendMode =
+      this.#activeMode === "gpu" && this.#gpuBackend !== undefined ? "gpu" : "cpu";
+    const backend =
+      calledMode === "gpu" && this.#gpuBackend !== undefined ? this.#gpuBackend : this.#cpuBackend;
+    state.usedModes.add(calledMode);
     try {
-      return await operation(backend);
+      const value = await operation(backend);
+      return { value, mode: calledMode };
     } catch (err: unknown) {
+      if (state.cancelled) {
+        throw err;
+      }
       if (
-        this.#activeMode === "gpu" &&
+        calledMode === "gpu" &&
         err instanceof SpeechBackendCrashError &&
         err.recoverableOnCpu
       ) {
-        this.#activeMode = "cpu";
-        this.#fallbackActive = true;
+        if (this.#activeMode === "gpu") {
+          this.#activeMode = "cpu";
+          this.#fallbackActive = true;
+        }
         this.#emit({
           type: "fallback",
-          sessionId,
+          sessionId: state.sessionId,
           fromMode: "gpu",
           toMode: "cpu",
           reason: err.kind,
           detail: err.message,
         });
-        return await operation(this.#cpuBackend);
+        state.usedModes.add("cpu");
+        const value = await operation(this.#cpuBackend);
+        return { value, mode: "cpu" };
       }
       throw err;
     }

@@ -1805,6 +1805,14 @@ impl Service {
                 return result;
             }
         }
+        if matches!(path, "appearance.theme_set" | "machine.color_set")
+            && let Err(result) = self
+                .host
+                .precheck_appearance_write(&caller, path, &args)
+                .await
+        {
+            return result;
+        }
         if matches!(
             path,
             "environment.settings_update"
@@ -1814,6 +1822,8 @@ impl Service {
                 | "machine.connect"
                 | "machine.trust"
                 | "machine.forget"
+                | "appearance.theme_set"
+                | "machine.color_set"
         ) {
             let target = if path == "machine.trust" {
                 let decoded: api::MachineTrustArgs =

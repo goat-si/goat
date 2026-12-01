@@ -14,7 +14,7 @@ export const CUSTOM_THEMES_STORAGE_KEY = "goat2:custom-themes";
 export const DEFAULT_THEME_PALETTE_ID = "default";
 export const THEME_IMPORT_MAX_BYTES = 200_000;
 
-const MIN_IMPORT_CONTRAST_RATIO = 3.0;
+export const MIN_IMPORT_CONTRAST = 4.5;
 
 export interface ImportedThemePalette {
   readonly id: string;
@@ -365,11 +365,11 @@ export function parseImportedThemeJson(raw: string, fallbackName?: string): Them
   const textRgb = parseColorToRgb(mapped["text"]);
   if (canvasRgb && textRgb) {
     const ratio = contrastRatio(canvasRgb, textRgb);
-    if (ratio < MIN_IMPORT_CONTRAST_RATIO) {
+    if (ratio < MIN_IMPORT_CONTRAST) {
       return {
         ok: false,
         errorCode: "low_contrast",
-        detail: `Canvas/text contrast ratio is ${ratio.toFixed(2)}:1 (minimum ${MIN_IMPORT_CONTRAST_RATIO.toFixed(1)}:1).`,
+        detail: `Canvas/text contrast ratio is ${ratio.toFixed(2)}:1 (minimum ${MIN_IMPORT_CONTRAST.toFixed(1)}:1).`,
       };
     }
   }
@@ -566,6 +566,13 @@ export function applyThemePaletteToDom(
   setIf("--goat2-palette-text", colors["text"]);
   setIf("--goat2-palette-accent", colors["accent"]);
   setIf("--goat2-palette-sidebar", colors["sidebar"] ?? colors["canvas"]);
+}
+
+/** Reads persisted active palette + imported themes and applies them to documentElement (or clears if default). */
+export function applyStoredThemePalette(resolvedAppearance: ThemeAppearance): void {
+  const paletteId = readStoredActivePaletteId();
+  const customThemes = readStoredCustomThemes();
+  applyThemePaletteToDom(paletteId, resolvedAppearance, customThemes);
 }
 
 export function __resetThemePaletteForTests(): void {

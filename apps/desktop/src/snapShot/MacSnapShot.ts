@@ -120,12 +120,15 @@ function isTimeoutError(error: unknown): boolean {
     return false;
   }
   const record = error as { killed?: unknown; signal?: unknown; code?: unknown };
-  return (
-    record.code === "ETIMEDOUT" ||
-    record.killed === true ||
-    record.signal === "SIGTERM" ||
-    record.signal === "SIGKILL"
-  );
+  if (record.code === "ETIMEDOUT") {
+    return true;
+  }
+  const hasNonTimeoutCode =
+    record.code !== undefined && record.code !== null && record.code !== "ETIMEDOUT";
+  if (hasNonTimeoutCode) {
+    return false;
+  }
+  return record.killed === true && record.signal === "SIGTERM";
 }
 
 /**
@@ -207,6 +210,10 @@ export function buildScreenCaptureArgs(
 /**
  * Captures a PNG snapshot on macOS using `/usr/sbin/screencapture` after verifying TCC
  * Screen Recording access. Always removes its temporary directory in `finally`.
+ *
+ * Fails closed whenever Screen Recording access is not `"granted"` (including `"not-determined"`)
+ * so callers trigger the OS Screen Recording permission prompt explicitly before calling
+ * `captureMacSnapShot`.
  */
 export async function captureMacSnapShot(
   options: MacSnapShotOptions,

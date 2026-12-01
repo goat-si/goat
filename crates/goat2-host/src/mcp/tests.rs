@@ -4698,4 +4698,32 @@ async fn appearance_and_machine_color_paths_validate_keys_and_replay_idempotentl
             "machine.color_set"
         ]
     );
+    // Both appearance.theme_set and machine.color_set pass through authorize_control_write
+    // (on each call, including idempotent replay before key reservation).
+    assert!(host.control_write_auth_calls.load(Ordering::SeqCst) >= 2);
+
+    // When control-plane approval is required, appearance writes return needs_human without burning keys.
+    host.control_write_needs_human.store(true, Ordering::SeqCst);
+    let gated_theme = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({
+            "path": "appearance.theme_set",
+            "args": {"themeId": "gated", "clientRequestId": "theme-key-gated"}
+        }),
+    )
+    .await;
+    assert_eq!(gated_theme["status"], "needs_human", "{gated_theme}");
+    let gated_color = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({
+            "path": "machine.color_set",
+            "args": {"color": "#0169cc", "clientRequestId": "color-key-gated"}
+        }),
+    )
+    .await;
+    assert_eq!(gated_color["status"], "needs_human", "{gated_color}");
 }

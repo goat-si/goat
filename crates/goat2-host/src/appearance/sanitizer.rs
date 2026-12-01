@@ -1,4 +1,4 @@
-//! Strict CSS and theme color sanitizer enforcing all 7 canonical rejection codes:
+//! Strict allowlist CSS and theme color sanitizer enforcing all 7 canonical rejection codes:
 //! - `AGENT_THEME_DISABLED`
 //! - `CSS_TOO_LARGE`
 //! - `CSS_PARSE_ERROR`
@@ -15,7 +15,42 @@ use goat2_contracts::{
 
 const MIN_TEXT_CONTRAST: f64 = 4.5;
 const MIN_ACCENT_CONTRAST: f64 = 3.0;
-const MIN_PROTECTED_OPACITY: f64 = 0.1;
+
+/// Default light and dark backdrop canvases used to evaluate semi-transparent backgrounds.
+const DEFAULT_LIGHT_CANVAS: Rgba = Rgba {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+};
+const DEFAULT_DARK_CANVAS: Rgba = Rgba {
+    r: 24.0 / 255.0,
+    g: 24.0 / 255.0,
+    b: 24.0 / 255.0,
+    a: 1.0,
+};
+
+/// Strict allowlist of safe CSS functions permitted in declaration values.
+const ALLOWED_FUNCTIONS: &[&str] = &[
+    "rgb",
+    "rgba",
+    "hsl",
+    "hsla",
+    "hwb",
+    "lab",
+    "lch",
+    "oklab",
+    "oklch",
+    "color",
+    "color-mix",
+    "var",
+    "linear-gradient",
+    "radial-gradient",
+    "conic-gradient",
+    "repeating-linear-gradient",
+    "repeating-radial-gradient",
+    "url",
+];
 
 /// Enforces the host-level `enableAgentThemeWrites` policy toggle.
 pub fn ensure_agent_theme_writes_enabled(enabled: bool) -> Result<(), CssSanitizerRejection> {
@@ -52,14 +87,7 @@ pub fn validate_machine_color(raw: &str) -> Result<String, CssSanitizerRejection
             None,
         ));
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("url(") || lower.contains("expression(") {
-        return Err(CssSanitizerRejection::new(
-            CssSanitizerErrorCode::DisallowedResourceUrl,
-            "Machine accent color must not reference external resources.",
-            None,
-        ));
-    }
+    scan_value_functions(trimmed, true)?;
     let parsed = parse_css_color(trimmed).ok_or_else(|| {
         CssSanitizerRejection::new(
             CssSanitizerErrorCode::CssParseError,
@@ -67,10 +95,10 @@ pub fn validate_machine_color(raw: &str) -> Result<String, CssSanitizerRejection
             Some("Use #rgb, #rrggbb, rgb(...), hsl(...), or oklch(...).".to_owned()),
         )
     })?;
-    if parsed.a <= 0.0 {
+    if !parsed.is_finite() || parsed.a <= 0.0 {
         return Err(CssSanitizerRejection::new(
             CssSanitizerErrorCode::CssParseError,
-            "Machine accent color cannot be fully transparent.",
+            "Machine accent color cannot be fully transparent or non-finite.",
             None,
         ));
     }
@@ -93,14 +121,7 @@ pub fn validate_theme_colors(colors: &AppearanceThemeColors) -> Result<(), CssSa
             ));
         }
         let trimmed = value.trim();
-        let lower = decode_css_escapes(trimmed).to_ascii_lowercase();
-        if lower.contains("url(") || lower.contains("expression(") || lower.contains("image-set(") {
-            return Err(CssSanitizerRejection::new(
-                CssSanitizerErrorCode::DisallowedResourceUrl,
-                "Theme color values must not reference URLs or expressions.",
-                Some(role.clone()),
-            ));
-        }
+        scan_value_functions(trimmed, true)?;
         if trimmed.contains([';', '{', '}', '<', '>']) {
             return Err(CssSanitizerRejection::new(
                 CssSanitizerErrorCode::CssParseError,
@@ -108,7 +129,8 @@ pub fn validate_theme_colors(colors: &AppearanceThemeColors) -> Result<(), CssSa
                 Some(role.clone()),
             ));
         }
-        let rgba = parse_css_color(trimmed).ok_or_else(|| {
+        let decoded = decode_css_escapes(trimmed);
+        let rgba = parse_css_color(&decoded).ok_or_else(|| {
             CssSanitizerRejection::new(
                 CssSanitizerErrorCode::CssParseError,
                 "Unparseable theme color value.",
@@ -184,14 +206,32 @@ pub fn sanitize_css(input: &str) -> Result<String, CssSanitizerRejection> {
         ));
     }
 
-    // Check legacy execution primitives and resource URLs on decoded CSS text.
+    // Check legacy execution primitives and resource URLs on both spaced and comment-compacted CSS.
     check_disallowed_primitives_and_urls(&stripped)?;
     check_disallowed_primitives_and_urls(&stripped_compact)?;
 
-    // Parse and validate every rule and nested at-rule.
-    parse_and_validate_stylesheet(&stripped, 0)?;
+    // Parse and validate every rule, nested at-rule, and cross-rule contrast invariant.
+    let mut contrast_state = StylesheetContrastState::default();
+    parse_and_validate_stylesheet(&stripped, 0, &mut contrast_state)?;
+    validate_accumulated_contrast(&contrast_state)?;
 
     Ok(stripped.trim().to_owned())
+}
+
+fn strip_vendor_prefix(name: &str) -> &str {
+    for prefix in ["-webkit-", "-moz-", "-ms-", "-o-"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    name
+}
+
+fn is_resource_or_exec_function(lower_name: &str) -> bool {
+    matches!(
+        strip_vendor_prefix(lower_name),
+        "url" | "src" | "expression" | "image-set" | "cross-fade"
+    )
 }
 
 fn strip_comments_and_validate_lexical(input: &str) -> Result<String, CssSanitizerRejection> {
@@ -413,6 +453,42 @@ pub fn decode_css_escapes(input: &str) -> String {
     out
 }
 
+fn consume_css_ident_raw(s: &str, start: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            if bytes[i].is_ascii_hexdigit() {
+                let mut hex_count = 0;
+                while i < bytes.len() && hex_count < 6 && bytes[i].is_ascii_hexdigit() {
+                    i += 1;
+                    hex_count += 1;
+                }
+                if i < bytes.len() {
+                    if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                        i += 2;
+                    } else if matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+                        i += 1;
+                    }
+                }
+            } else {
+                let ch = s[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+            }
+        } else if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
 fn check_disallowed_primitives_and_urls(css: &str) -> Result<(), CssSanitizerRejection> {
     let decoded = decode_css_escapes(css);
     let lower = decoded.to_ascii_lowercase();
@@ -429,20 +505,34 @@ fn check_disallowed_primitives_and_urls(css: &str) -> Result<(), CssSanitizerRej
         ));
     }
 
-    // Scan functional resource references: url(...), src(...), image-set(...).
-    let bytes = lower.as_bytes();
+    // Scan all resource/execution functions across the full stylesheet, including vendor prefixes.
+    let bytes = css.as_bytes();
     let mut i = 0;
+    let mut in_quote: Option<u8> = None;
     while i < bytes.len() {
-        let is_ident_start = bytes[i].is_ascii_alphabetic() || bytes[i] == b'-' || bytes[i] == b'_';
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            i += 1;
+            continue;
+        }
+        let is_ident_start = b.is_ascii_alphabetic() || b == b'-' || b == b'_' || b == b'\\';
         if is_ident_start {
             let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
-            {
-                i += 1;
-            }
-            let ident = &lower[start..i];
-            let mut j = i;
+            let end = consume_css_ident_raw(css, start);
+            let ident = decode_css_escapes(&css[start..end]).to_ascii_lowercase();
+            let mut j = end;
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
@@ -451,26 +541,31 @@ fn check_disallowed_primitives_and_urls(css: &str) -> Result<(), CssSanitizerRej
                     || !(bytes[start - 1].is_ascii_alphanumeric()
                         || bytes[start - 1] == b'-'
                         || bytes[start - 1] == b'_');
-                if prev_ok && matches!(ident, "url" | "src" | "image-set") {
-                    let close = find_matching_paren(&decoded, j).ok_or_else(|| {
+                if prev_ok && is_resource_or_exec_function(&ident) {
+                    let close = find_matching_paren(css, j).ok_or_else(|| {
                         CssSanitizerRejection::new(
                             CssSanitizerErrorCode::CssParseError,
                             "Unclosed resource function.",
                             None,
                         )
                     })?;
-                    let inner = &decoded[j + 1..close];
-                    if ident == "image-set" {
-                        validate_image_set_args(inner)?;
-                    } else {
+                    if ident == "url" {
+                        let inner = &css[j + 1..close];
                         validate_resource_url(inner)?;
+                        i = close + 1;
+                        continue;
                     }
-                    i = close + 1;
-                    continue;
+                    return Err(CssSanitizerRejection::new(
+                        CssSanitizerErrorCode::DisallowedResourceUrl,
+                        format!("Function {ident}() is not allowed in theme CSS."),
+                        None,
+                    ));
                 }
             }
+            i = end.max(start + 1);
         } else {
-            i += 1;
+            let ch = css[i..].chars().next().unwrap();
+            i += ch.len_utf8();
         }
     }
 
@@ -516,6 +611,10 @@ fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
             i += 1;
             continue;
         }
+        if b == b'\\' {
+            i += 2;
+            continue;
+        }
         if b == b'"' || b == b'\'' {
             in_quote = Some(b);
         } else if b == b'(' {
@@ -531,45 +630,195 @@ fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
     None
 }
 
-fn validate_image_set_args(inner: &str) -> Result<(), CssSanitizerRejection> {
-    for part in split_top_level(inner, ',') {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
+fn find_closing_quote(s: &str, open_idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let q = *bytes.get(open_idx)?;
+    let mut i = open_idx + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
             continue;
         }
-        // Extract leading quoted string or url(...) token.
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(rest) = lower.strip_prefix("url(") {
-            let offset = trimmed.len() - rest.len() - 1;
-            let close = find_matching_paren(trimmed, offset).ok_or_else(|| {
+        if bytes[i] == q {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn contains_string_token(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn contains_non_finite_numeric_token(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .any(|tok| {
+            matches!(
+                tok,
+                "nan" | "-nan" | "inf" | "-inf" | "infinity" | "-infinity"
+            )
+        })
+}
+
+/// Validates function calls and string tokens inside a CSS declaration value.
+///
+/// When `resource_only` is `true`, only resource/execution functions (`url`, `src`,
+/// `expression`, `*image-set`, `*cross-fade`) and string tokens inside non-`url()` functions
+/// are rejected (returning `DISALLOWED_RESOURCE_URL`).
+/// When `resource_only` is `false`, enforces the full strict `ALLOWED_FUNCTIONS` allowlist
+/// and validates finite numeric syntax inside color functions.
+fn scan_value_functions(raw_val: &str, resource_only: bool) -> Result<(), CssSanitizerRejection> {
+    let bytes = raw_val.as_bytes();
+    let mut fn_stack: Vec<String> = Vec::new();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let close = find_closing_quote(raw_val, i).ok_or_else(|| {
                 CssSanitizerRejection::new(
                     CssSanitizerErrorCode::CssParseError,
-                    "Unclosed url() inside image-set().",
+                    "Unclosed string literal in CSS value.",
                     None,
                 )
             })?;
-            validate_resource_url(&trimmed[offset + 1..close])?;
-        } else if trimmed.starts_with('"') || trimmed.starts_with('\'') {
-            let q = trimmed.as_bytes()[0];
-            let end = trimmed[1..]
-                .find(q as char)
-                .map(|idx| idx + 1)
-                .ok_or_else(|| {
-                    CssSanitizerRejection::new(
-                        CssSanitizerErrorCode::CssParseError,
-                        "Unclosed string inside image-set().",
-                        None,
-                    )
-                })?;
-            validate_resource_url(&trimmed[..=end])?;
-        } else {
-            return Err(CssSanitizerRejection::new(
-                CssSanitizerErrorCode::DisallowedResourceUrl,
-                "Disallowed image-set() source.",
-                Some(trimmed.to_owned()),
-            ));
+            // Reject ANY string token inside ANY CSS function other than validated `url(...)`.
+            if !fn_stack.is_empty() {
+                return Err(CssSanitizerRejection::new(
+                    CssSanitizerErrorCode::DisallowedResourceUrl,
+                    "String arguments inside CSS functions are only allowed in local url('/api/assets/...') calls.",
+                    None,
+                ));
+            }
+            i = close + 1;
+            continue;
+        }
+
+        let is_ident_start = b.is_ascii_alphabetic() || b == b'-' || b == b'_' || b == b'\\';
+        if is_ident_start {
+            let start = i;
+            let end = consume_css_ident_raw(raw_val, start);
+            let ident = decode_css_escapes(&raw_val[start..end]).to_ascii_lowercase();
+            let mut j = end;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' {
+                let prev_ok = start == 0
+                    || !(bytes[start - 1].is_ascii_alphanumeric()
+                        || bytes[start - 1] == b'-'
+                        || bytes[start - 1] == b'_');
+                if prev_ok {
+                    let close = find_matching_paren(raw_val, j).ok_or_else(|| {
+                        CssSanitizerRejection::new(
+                            CssSanitizerErrorCode::CssParseError,
+                            "Unclosed CSS function.",
+                            None,
+                        )
+                    })?;
+                    let inner = &raw_val[j + 1..close];
+
+                    // Strict `url(...)` handling.
+                    if ident == "url" {
+                        if inner.contains('(') || inner.contains(')') {
+                            return Err(CssSanitizerRejection::new(
+                                CssSanitizerErrorCode::DisallowedResourceUrl,
+                                "Nested parentheses are not allowed inside url().",
+                                None,
+                            ));
+                        }
+                        validate_resource_url(inner)?;
+                        i = close + 1;
+                        continue;
+                    }
+
+                    // Always reject resource/execution functions (including vendor-prefixed `*image-set` / `cross-fade`).
+                    if is_resource_or_exec_function(&ident) {
+                        return Err(CssSanitizerRejection::new(
+                            CssSanitizerErrorCode::DisallowedResourceUrl,
+                            format!("Function {ident}() is not allowed in theme CSS."),
+                            None,
+                        ));
+                    }
+
+                    // Reject any non-allowlisted function.
+                    if !ALLOWED_FUNCTIONS.contains(&ident.as_str()) {
+                        if contains_string_token(inner) {
+                            return Err(CssSanitizerRejection::new(
+                                CssSanitizerErrorCode::DisallowedResourceUrl,
+                                format!("Function {ident}() with string argument is not allowed."),
+                                None,
+                            ));
+                        }
+                        if !resource_only {
+                            return Err(CssSanitizerRejection::new(
+                                CssSanitizerErrorCode::CssParseError,
+                                format!("CSS function {ident}() is not allowed in theme CSS."),
+                                Some(ident),
+                            ));
+                        }
+                    } else if !resource_only
+                        && matches!(ident.as_str(), "rgb" | "rgba" | "hsl" | "hsla" | "oklch")
+                    {
+                        let decoded_inner = decode_css_escapes(inner);
+                        if contains_non_finite_numeric_token(&decoded_inner) {
+                            return Err(CssSanitizerRejection::new(
+                                CssSanitizerErrorCode::CssParseError,
+                                "Non-finite numeric value inside CSS color function.",
+                                Some(format!("{ident}({decoded_inner})")),
+                            ));
+                        }
+                        if !decoded_inner.to_ascii_lowercase().contains("var(")
+                            && parse_css_color(&format!("{ident}({decoded_inner})")).is_none()
+                        {
+                            return Err(CssSanitizerRejection::new(
+                                CssSanitizerErrorCode::CssParseError,
+                                "Invalid CSS color function arguments.",
+                                Some(format!("{ident}({decoded_inner})")),
+                            ));
+                        }
+                    }
+
+                    fn_stack.push(ident);
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i = end.max(start + 1);
+            continue;
+        }
+
+        match b {
+            b'(' => {
+                fn_stack.push(String::new());
+                i += 1;
+            }
+            b')' => {
+                fn_stack.pop();
+                i += 1;
+            }
+            _ => {
+                let ch = raw_val[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+            }
         }
     }
+
     Ok(())
 }
 
@@ -582,6 +831,13 @@ fn validate_resource_url(raw_arg: &str) -> Result<(), CssSanitizerRejection> {
     } else {
         trimmed
     };
+    if unquoted.contains('"') || unquoted.contains('\'') {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::DisallowedResourceUrl,
+            "Invalid quoted resource URL.",
+            None,
+        ));
+    }
     let decoded = decode_css_escapes(unquoted);
     let url = decoded.trim();
     let lower = url.to_ascii_lowercase();
@@ -635,7 +891,17 @@ fn validate_resource_url(raw_arg: &str) -> Result<(), CssSanitizerRejection> {
     Ok(())
 }
 
-fn parse_and_validate_stylesheet(css: &str, depth: usize) -> Result<(), CssSanitizerRejection> {
+#[derive(Default, Clone)]
+struct StylesheetContrastState {
+    custom_props: BTreeMap<String, String>,
+    selector_colors: BTreeMap<String, (Option<Rgba>, Option<Rgba>)>,
+}
+
+fn parse_and_validate_stylesheet(
+    css: &str,
+    depth: usize,
+    contrast_state: &mut StylesheetContrastState,
+) -> Result<(), CssSanitizerRejection> {
     if depth > 4 {
         return Err(CssSanitizerRejection::new(
             CssSanitizerErrorCode::CssParseError,
@@ -690,11 +956,15 @@ fn parse_and_validate_stylesheet(css: &str, depth: usize) -> Result<(), CssSanit
             match at_name.as_str() {
                 "media" => {
                     validate_media_query(at_condition)?;
-                    parse_and_validate_stylesheet(inner, depth + 1)?;
+                    let mut nested_state = contrast_state.clone();
+                    parse_and_validate_stylesheet(inner, depth + 1, &mut nested_state)?;
+                    validate_accumulated_contrast(&nested_state)?;
                 }
                 "supports" => {
                     validate_supports_query(at_condition)?;
-                    parse_and_validate_stylesheet(inner, depth + 1)?;
+                    let mut nested_state = contrast_state.clone();
+                    parse_and_validate_stylesheet(inner, depth + 1, &mut nested_state)?;
+                    validate_accumulated_contrast(&nested_state)?;
                 }
                 _ => {
                     return Err(CssSanitizerRejection::new(
@@ -734,7 +1004,7 @@ fn parse_and_validate_stylesheet(css: &str, depth: usize) -> Result<(), CssSanit
         }
         let body = &css[next_idx..close_brace];
         let declarations = parse_declarations(body)?;
-        validate_rule(selector_list, &declarations)?;
+        validate_rule(selector_list, &declarations, contrast_state)?;
         i = close_brace + 1;
     }
 
@@ -889,13 +1159,15 @@ fn validate_supports_query(query: &str) -> Result<(), CssSanitizerRejection> {
             None,
         ));
     }
+    scan_value_functions(query, true)?;
     Ok(())
 }
 
 #[derive(Debug, Clone)]
 struct Declaration {
     property: String,
-    value: String,
+    raw_value: String,
+    decoded_value: String,
 }
 
 fn parse_declarations(body: &str) -> Result<Vec<Declaration>, CssSanitizerRejection> {
@@ -927,8 +1199,13 @@ fn parse_declarations(body: &str) -> Result<Vec<Declaration>, CssSanitizerReject
             ));
         };
         let prop = decode_css_escapes(prop_raw.trim()).to_ascii_lowercase();
-        let val = val_raw.trim();
-        if prop.is_empty() || val.is_empty() || !is_valid_property_name(&prop) {
+        let raw_value = val_raw.trim();
+        let decoded_value = decode_css_escapes(raw_value);
+        if prop.is_empty()
+            || raw_value.is_empty()
+            || decoded_value.trim().is_empty()
+            || !is_valid_property_name(&prop)
+        {
             return Err(CssSanitizerRejection::new(
                 CssSanitizerErrorCode::CssParseError,
                 "Invalid CSS property or empty value.",
@@ -937,7 +1214,8 @@ fn parse_declarations(body: &str) -> Result<Vec<Declaration>, CssSanitizerReject
         }
         decls.push(Declaration {
             property: prop,
-            value: val.to_owned(),
+            raw_value: raw_value.to_owned(),
+            decoded_value,
         });
     }
     Ok(decls)
@@ -958,6 +1236,7 @@ fn is_valid_property_name(prop: &str) -> bool {
 fn validate_rule(
     selector_list: &str,
     declarations: &[Declaration],
+    contrast_state: &mut StylesheetContrastState,
 ) -> Result<(), CssSanitizerRejection> {
     let selectors = split_top_level(selector_list, ',');
     if selectors.is_empty() {
@@ -988,43 +1267,452 @@ fn validate_rule(
         decoded_selectors.push(decode_css_escapes(trimmed));
     }
 
-    let hides_ui = declarations.iter().any(is_hiding_or_disabling_declaration);
-    let fixed_fullscreen_overlay = is_fixed_fullscreen_overlay(declarations);
-
+    // 1. Validate selectors first (namespace selectors, exfiltration, forbidden elements, protected UI, universal/root rules).
     for sel in &decoded_selectors {
         let lower = sel.to_ascii_lowercase();
-
-        // 1. Check pseudo-element full-screen overlay hijacking (PROTECTED_UI_HIDDEN).
-        if (lower.contains("::before")
-            || lower.contains("::after")
-            || lower.contains(":before")
-            || lower.contains(":after"))
-            && fixed_fullscreen_overlay
-        {
-            return Err(CssSanitizerRejection::new(
-                CssSanitizerErrorCode::ProtectedUiHidden,
-                "Pseudo-element fixed full-screen overlays are not allowed.",
-                Some(sel.clone()),
-            ));
-        }
-
-        // 2. Check protected UI hiding BEFORE broad selector checks so protected targets get the exact code.
-        if hides_ui && selector_targets_protected_ui(&lower) {
-            return Err(CssSanitizerRejection::new(
-                CssSanitizerErrorCode::ProtectedUiHidden,
-                "Theme CSS must not hide, obscure, or disable protected UI.",
-                Some(sel.clone()),
-            ));
-        }
-
-        // 3. Check disallowed selectors (DISALLOWED_SELECTOR).
         validate_selector_safety(sel, &lower, declarations)?;
     }
 
-    // 4. Check contrast ratios within this rule block (NEEDS_CONTRAST_LOW).
-    validate_rule_contrast(declarations)?;
+    // 2. Validate every declaration strictly: resource URLs -> property allowlist -> function allowlist.
+    for decl in declarations {
+        validate_declaration_strict(decl)?;
+    }
+
+    // 3. Validate contrast within this rule block AND accumulate for cross-rule checks.
+    validate_rule_contrast(declarations, &decoded_selectors, contrast_state)?;
 
     Ok(())
+}
+
+fn validate_declaration_strict(decl: &Declaration) -> Result<(), CssSanitizerRejection> {
+    let prop = decl.property.as_str();
+
+    // Pass 1: Reject resource URLs, legacy execution primitives, vendor-prefixed image-set/cross-fade,
+    // and any string inside a non-url() function BEFORE checking property allowlists.
+    scan_value_functions(&decl.raw_value, true)?;
+
+    // Pass 2: Strict property allowlist.
+    // Explicitly reject UI-hiding, layout-collapsing, overlay-hijacking, and relabeling properties
+    // anywhere on any selector with `PROTECTED_UI_HIDDEN`.
+    if is_hiding_or_layout_property(prop) {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::ProtectedUiHidden,
+            format!("CSS property `{prop}` is not allowed in theme CSS."),
+            Some(prop.to_owned()),
+        ));
+    }
+
+    if !is_allowed_property(prop) {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::CssParseError,
+            format!("CSS property `{prop}` is not in the allowed theme property list."),
+            Some(prop.to_owned()),
+        ));
+    }
+
+    // Pass 3: Enforce strict function allowlist and finite color arguments on allowed properties
+    // (including custom properties `--*`).
+    scan_value_functions(&decl.raw_value, false)?;
+
+    Ok(())
+}
+
+fn is_hiding_or_layout_property(prop: &str) -> bool {
+    matches!(
+        strip_vendor_prefix(prop),
+        "display"
+            | "visibility"
+            | "content-visibility"
+            | "opacity"
+            | "pointer-events"
+            | "content"
+            | "position"
+            | "inset"
+            | "inset-block"
+            | "inset-block-start"
+            | "inset-block-end"
+            | "inset-inline"
+            | "inset-inline-start"
+            | "inset-inline-end"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+            | "z-index"
+            | "transform"
+            | "transform-origin"
+            | "scale"
+            | "translate"
+            | "rotate"
+            | "zoom"
+            | "filter"
+            | "backdrop-filter"
+            | "clip"
+            | "clip-path"
+            | "mask"
+            | "mask-image"
+            | "width"
+            | "height"
+            | "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "inline-size"
+            | "block-size"
+            | "min-inline-size"
+            | "min-block-size"
+            | "max-inline-size"
+            | "max-block-size"
+            | "margin"
+            | "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "margin-inline"
+            | "margin-inline-start"
+            | "margin-inline-end"
+            | "margin-block"
+            | "margin-block-start"
+            | "margin-block-end"
+            | "padding"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "padding-inline"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "padding-block"
+            | "padding-block-start"
+            | "padding-block-end"
+            | "font-size"
+            | "text-indent"
+            | "overflow"
+            | "overflow-x"
+            | "overflow-y"
+            | "overflow-inline"
+            | "overflow-block"
+            | "isolation"
+            | "mix-blend-mode"
+            | "user-select"
+            | "cursor"
+            | "appearance"
+            | "all"
+            | "inert"
+            | "contain"
+    )
+}
+
+fn is_allowed_property(prop: &str) -> bool {
+    prop.starts_with("--")
+        || matches!(
+            prop,
+            // Color / surface properties
+            "color"
+                | "background"
+                | "background-color"
+                | "background-image"
+                | "accent-color"
+                | "caret-color"
+                | "fill"
+                | "stroke"
+                | "color-scheme"
+                // Border / outline / shadow properties
+                | "border"
+                | "border-color"
+                | "border-top-color"
+                | "border-right-color"
+                | "border-bottom-color"
+                | "border-left-color"
+                | "border-width"
+                | "border-style"
+                | "border-radius"
+                | "outline"
+                | "outline-color"
+                | "outline-style"
+                | "outline-width"
+                | "box-shadow"
+                | "text-shadow"
+                // Safe typography properties
+                | "font-family"
+                | "font-weight"
+                | "font-style"
+                | "letter-spacing"
+                | "line-height"
+                | "text-decoration-color"
+        )
+}
+
+#[derive(Debug)]
+struct AttrSelector {
+    has_namespace: bool,
+    name: String,
+    operator: Option<String>,
+    value: Option<String>,
+}
+
+fn parse_attribute_selectors(lower: &str) -> Result<Vec<AttrSelector>, CssSanitizerRejection> {
+    let bytes = lower.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut in_quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'[' {
+            let open = i;
+            i += 1;
+            let mut inner_quote: Option<u8> = None;
+            let mut close = None;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if let Some(q) = inner_quote {
+                    if c == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if c == q {
+                        inner_quote = None;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if c == b'"' || c == b'\'' {
+                    inner_quote = Some(c);
+                    i += 1;
+                    continue;
+                }
+                if c == b']' {
+                    close = Some(i);
+                    break;
+                }
+                i += 1;
+            }
+            let Some(close_idx) = close else {
+                return Err(CssSanitizerRejection::new(
+                    CssSanitizerErrorCode::CssParseError,
+                    "Unclosed attribute selector.",
+                    None,
+                ));
+            };
+            let inner = lower[open + 1..close_idx].trim();
+            out.push(parse_single_attr_selector(inner));
+            i = close_idx + 1;
+            continue;
+        }
+        i += 1;
+    }
+
+    Ok(out)
+}
+
+fn parse_single_attr_selector(inner: &str) -> AttrSelector {
+    let bytes = inner.as_bytes();
+    let mut i = 0;
+    let mut has_namespace = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            break;
+        }
+        if b == b'|' {
+            if i > 0 && i + 1 < bytes.len() && bytes[i + 1] == b'=' {
+                // Dash-match operator `|=`.
+                break;
+            }
+            has_namespace = true;
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'=' | b'~' | b'^' | b'$' | b'*') {
+            if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'|' {
+                has_namespace = true;
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+
+    let name = inner[..i].trim().to_owned();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+
+    let operator = if i + 1 < bytes.len()
+        && matches!(bytes[i], b'~' | b'|' | b'^' | b'$' | b'*')
+        && bytes[i + 1] == b'='
+    {
+        let op = inner[i..i + 2].to_owned();
+        i += 2;
+        Some(op)
+    } else if i < bytes.len() && bytes[i] == b'=' {
+        i += 1;
+        Some("=".to_owned())
+    } else {
+        None
+    };
+
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+
+    let value = if operator.is_some() && i < bytes.len() {
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            if let Some(end) = find_closing_quote(inner, i) {
+                Some(decode_css_escapes(&inner[i + 1..end]).to_ascii_lowercase())
+            } else {
+                Some(decode_css_escapes(&inner[i + 1..]).to_ascii_lowercase())
+            }
+        } else {
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            Some(decode_css_escapes(&inner[start..i]).to_ascii_lowercase())
+        }
+    } else {
+        None
+    };
+
+    AttrSelector {
+        has_namespace,
+        name,
+        operator,
+        value,
+    }
+}
+
+fn has_namespace_pipe_outside_attr(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    let mut bracket_depth = 0usize;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_quote = Some(b),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'|' if bracket_depth == 0 => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn extract_class_and_id_tokens(lower: &str) -> Vec<String> {
+    let bytes = lower.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut bracket_depth = 0usize;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => {
+                in_quote = Some(b);
+                i += 1;
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'.' | b'#' if bracket_depth == 0 => {
+                i += 1;
+                let start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+                {
+                    i += 1;
+                }
+                if i > start {
+                    out.push(lower[start..i].to_owned());
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn role_value_targets_protected_ui(op: Option<&str>, val: Option<&str>) -> bool {
+    const PROTECTED_ROLES: &[&str] = &[
+        "dialog",
+        "alertdialog",
+        "alert",
+        "navigation",
+        "group",
+        "button",
+        "main",
+        "banner",
+    ];
+    let Some(v) = val else {
+        return false;
+    };
+    let trimmed = v.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if PROTECTED_ROLES
+        .iter()
+        .any(|role| trimmed == *role || trimmed.split_whitespace().any(|w| w == *role))
+    {
+        return true;
+    }
+    match op {
+        Some("^=") => PROTECTED_ROLES.iter().any(|role| role.starts_with(trimmed)),
+        Some("$=") => PROTECTED_ROLES.iter().any(|role| role.ends_with(trimmed)),
+        Some("*=") => PROTECTED_ROLES.iter().any(|role| role.contains(trimmed)),
+        _ => false,
+    }
 }
 
 fn validate_selector_safety(
@@ -1032,35 +1720,98 @@ fn validate_selector_safety(
     lower: &str,
     declarations: &[Declaration],
 ) -> Result<(), CssSanitizerRejection> {
-    // Reject attribute exfiltration patterns.
-    const FORBIDDEN_ATTR_PATTERNS: &[&str] = &[
-        "input[value",
-        "textarea[value",
-        "select[value",
-        "[href^=",
-        "[href*=",
-        "[href$=",
-        "[src^=",
-        "[src*=",
-        "[src$=",
-        "[data-token",
-        "[data-secret",
-        "[data-auth",
-        "[data-password",
-        "[data-cookie",
-    ];
-    let compact: String = lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    for pat in FORBIDDEN_ATTR_PATTERNS {
-        if compact.contains(pat) {
+    // 1. Reject ANY namespace selector containing `|` (e.g. `[*|data-approval]`, `*|div`).
+    if has_namespace_pipe_outside_attr(lower) {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::DisallowedSelector,
+            "Namespace selectors are not allowed in theme CSS.",
+            Some(original.to_owned()),
+        ));
+    }
+
+    let attrs = parse_attribute_selectors(lower)?;
+    for attr in &attrs {
+        if attr.has_namespace || attr.name.contains('|') {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::DisallowedSelector,
+                "Attribute namespace selectors are not allowed in theme CSS.",
+                Some(original.to_owned()),
+            ));
+        }
+
+        // 2. Reject attribute exfiltration selectors anywhere (including inside :is()/:where()/:not()/:has()).
+        let is_exfil_attr = attr.name == "value"
+            || attr.name.starts_with("data-token")
+            || attr.name.starts_with("data-auth")
+            || attr.name.starts_with("data-password")
+            || attr.name.starts_with("data-cookie")
+            || (attr.name.starts_with("data-secret") && attr.operator.is_some())
+            || (matches!(attr.name.as_str(), "href" | "src") && attr.operator.is_some());
+        if is_exfil_attr {
             return Err(CssSanitizerRejection::new(
                 CssSanitizerErrorCode::DisallowedSelector,
                 "Selector matches a forbidden attribute or exfiltration pattern.",
                 Some(original.to_owned()),
             ));
         }
+
+        // 3. Reject ANY selector targeting protected UI attributes/roles/classes.
+        let is_protected_attr = attr.name.starts_with("data-protected-ui")
+            || attr.name.starts_with("data-approval")
+            || attr.name.starts_with("data-permission")
+            || attr.name.starts_with("data-security")
+            || attr.name.starts_with("data-handoff")
+            || attr.name.starts_with("data-decision")
+            || attr.name.starts_with("data-secret")
+            || (attr.name == "role"
+                && role_value_targets_protected_ui(
+                    attr.operator.as_deref(),
+                    attr.value.as_deref(),
+                ))
+            || (matches!(attr.name.as_str(), "class" | "id")
+                && attr.value.as_deref().is_some_and(|v| {
+                    [
+                        "approv",
+                        "permis",
+                        "secur",
+                        "handoff",
+                        "decis",
+                        "protected-ui",
+                    ]
+                    .iter()
+                    .any(|needle| v.contains(needle))
+                }));
+        if is_protected_attr {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::ProtectedUiHidden,
+                "Theme CSS must not target protected UI controls or dialogs.",
+                Some(original.to_owned()),
+            ));
+        }
     }
 
-    // Reject forbidden element type selectors.
+    // 4. Reject protected class / ID selectors anywhere (including inside :is()/:where()/:not()/:has()).
+    for token in extract_class_and_id_tokens(lower) {
+        if [
+            "approval",
+            "permission",
+            "security",
+            "handoff",
+            "decision",
+            "protected-ui",
+        ]
+        .iter()
+        .any(|needle| token.contains(needle))
+        {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::ProtectedUiHidden,
+                "Theme CSS must not target protected UI classes or identifiers.",
+                Some(original.to_owned()),
+            ));
+        }
+    }
+
+    // 5. Reject forbidden element type selectors anywhere (including inside :is()/:where()/:not()/:has()).
     const FORBIDDEN_ELEMENTS: &[&str] = &[
         "script", "style", "iframe", "webview", "object", "embed", "link", "meta", "base", "form",
         "noscript", "template", "applet", "frame", "frameset",
@@ -1076,11 +1827,11 @@ fn validate_selector_safety(
         }
     }
 
-    // Reject universal `*` selectors with layout/visibility/content mutations.
+    // 6. Reject universal `*` selectors with layout/visibility/content mutations.
     if has_universal_selector(lower)
         && declarations
             .iter()
-            .any(|d| is_universal_disallowed_property(&d.property))
+            .any(|d| is_hiding_or_layout_property(&d.property))
     {
         return Err(CssSanitizerRejection::new(
             CssSanitizerErrorCode::DisallowedSelector,
@@ -1089,7 +1840,7 @@ fn validate_selector_safety(
         ));
     }
 
-    // Reject `html` / `body` selectors outside safe variable/theme scoping.
+    // 7. Reject `html` / `body` selectors outside safe variable/theme scoping.
     if elements.iter().any(|e| e == "html" || e == "body")
         && declarations
             .iter()
@@ -1103,31 +1854,6 @@ fn validate_selector_safety(
     }
 
     Ok(())
-}
-
-fn is_universal_disallowed_property(prop: &str) -> bool {
-    matches!(
-        prop,
-        "display"
-            | "visibility"
-            | "opacity"
-            | "pointer-events"
-            | "content"
-            | "position"
-            | "width"
-            | "height"
-            | "max-width"
-            | "max-height"
-            | "min-width"
-            | "min-height"
-            | "clip"
-            | "clip-path"
-            | "transform"
-            | "z-index"
-            | "font-size"
-            | "content-visibility"
-            | "overflow"
-    )
 }
 
 fn is_safe_root_theme_property(prop: &str) -> bool {
@@ -1144,97 +1870,6 @@ fn is_safe_root_theme_property(prop: &str) -> bool {
         )
 }
 
-fn selector_targets_protected_ui(lower: &str) -> bool {
-    let compact: String = lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    const PROTECTED_SUBSTRINGS: &[&str] = &[
-        "[data-protected-ui",
-        "[data-approval",
-        "[data-permission",
-        "[data-security",
-        "[data-handoff",
-        "[data-decision",
-        "[data-secret",
-        "[role=\"alertdialog\"]",
-        "[role='alertdialog']",
-        "[role=alertdialog]",
-        "[role=\"dialog\"]",
-        "[role='dialog']",
-        "[role=dialog]",
-        "[role=\"alert\"]",
-        "[role='alert']",
-        "[role=alert]",
-        "[role=\"button\"]",
-        "[role='button']",
-        "[role=button]",
-        "[role=\"navigation\"]",
-        "[role='navigation']",
-        "[role=\"main\"]",
-        "[role='main']",
-        "[role=\"banner\"]",
-        "[role='banner']",
-        ".approval",
-        ".permission",
-        ".security",
-        ".handoff",
-        ".decision",
-        "#approval",
-        "#permission",
-        "#security",
-        "#handoff",
-        "#decision",
-    ];
-    if PROTECTED_SUBSTRINGS.iter().any(|p| compact.contains(p)) {
-        return true;
-    }
-    let elements = extract_type_selectors(lower);
-    elements
-        .iter()
-        .any(|e| matches!(e.as_str(), "button" | "main" | "header" | "nav" | "dialog"))
-}
-
-fn is_hiding_or_disabling_declaration(decl: &Declaration) -> bool {
-    let prop = decl.property.as_str();
-    let val_clean = strip_important(&decl.value).to_ascii_lowercase();
-
-    match prop {
-        "display" => val_clean == "none",
-        "visibility" => val_clean == "hidden" || val_clean == "collapse",
-        "content-visibility" => val_clean == "hidden",
-        "pointer-events" => val_clean == "none",
-        "opacity" => parse_opacity(&val_clean).is_some_and(|v| v < MIN_PROTECTED_OPACITY),
-        "width" | "height" | "max-width" | "max-height" | "font-size" => is_zero_length(&val_clean),
-        "clip-path" => val_clean != "none" && val_clean != "initial" && val_clean != "unset",
-        "clip" => val_clean != "auto" && val_clean != "none" && val_clean != "initial",
-        "transform" => is_hiding_transform(&val_clean),
-        "left" | "top" | "right" | "bottom" | "text-indent" | "margin-left" | "margin-top" => {
-            is_extreme_offscreen_offset(&val_clean)
-        }
-        "z-index" => val_clean
-            .parse::<i64>()
-            .is_ok_and(|z| !(0..9_999).contains(&z)),
-        _ => false,
-    }
-}
-
-fn is_fixed_fullscreen_overlay(declarations: &[Declaration]) -> bool {
-    let has_fixed = declarations.iter().any(|d| {
-        d.property == "position" && strip_important(&d.value).eq_ignore_ascii_case("fixed")
-    });
-    if !has_fixed {
-        return false;
-    }
-    declarations.iter().any(|d| {
-        let val = strip_important(&d.value).to_ascii_lowercase();
-        match d.property.as_str() {
-            "inset" => is_zero_length(&val) || val.split_whitespace().all(is_zero_length),
-            "z-index" => true,
-            "width" => val == "100%" || val == "100vw",
-            "height" => val == "100%" || val == "100vh",
-            _ => false,
-        }
-    })
-}
-
 fn strip_important(val: &str) -> &str {
     let trimmed = val.trim();
     if let Some(idx) = trimmed.to_ascii_lowercase().rfind("!important") {
@@ -1244,89 +1879,7 @@ fn strip_important(val: &str) -> &str {
     }
 }
 
-fn parse_opacity(val: &str) -> Option<f64> {
-    if let Some(pct) = val.strip_suffix('%') {
-        pct.trim().parse::<f64>().ok().map(|v| v / 100.0)
-    } else {
-        val.parse::<f64>().ok()
-    }
-}
-
-fn is_zero_length(val: &str) -> bool {
-    let trimmed = val.trim();
-    if trimmed == "0" {
-        return true;
-    }
-    let num_end = trimmed
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '+' || c == '-'))
-        .unwrap_or(trimmed.len());
-    if num_end == 0 {
-        return false;
-    }
-    let num = trimmed[..num_end].parse::<f64>().ok();
-    let unit = &trimmed[num_end..];
-    matches!(
-        unit,
-        "" | "px" | "em" | "rem" | "%" | "vw" | "vh" | "ch" | "ex" | "pt" | "cm" | "mm"
-    ) && num.is_some_and(|n| n.abs() <= f64::EPSILON)
-}
-
-fn is_hiding_transform(val: &str) -> bool {
-    let compact: String = val.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    if compact.contains("scale(0")
-        || compact.contains("scalex(0")
-        || compact.contains("scaley(0")
-        || compact.contains("scale3d(0")
-    {
-        return true;
-    }
-    // Check translate*(...) for large off-screen shifts.
-    for func in ["translate(", "translatex(", "translatey(", "translate3d("] {
-        let mut from = 0;
-        while let Some(rel) = compact[from..].find(func) {
-            let start = from + rel + func.len();
-            if let Some(end_rel) = compact[start..].find(')') {
-                let args = &compact[start..start + end_rel];
-                for arg in args.split(',') {
-                    if is_extreme_offscreen_offset(arg)
-                        || arg == "-100%"
-                        || arg == "100%"
-                        || arg == "-100vw"
-                        || arg == "100vw"
-                        || arg == "-100vh"
-                        || arg == "100vh"
-                    {
-                        return true;
-                    }
-                }
-            }
-            from = start;
-        }
-    }
-    false
-}
-
-fn is_extreme_offscreen_offset(val: &str) -> bool {
-    let trimmed = val.trim();
-    let num_end = trimmed
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '+' || c == '-'))
-        .unwrap_or(trimmed.len());
-    if num_end == 0 {
-        return false;
-    }
-    let Ok(num) = trimmed[..num_end].parse::<f64>() else {
-        return false;
-    };
-    let unit = &trimmed[num_end..];
-    match unit {
-        "px" | "" => num <= -500.0 || num >= 5000.0,
-        "vw" | "vh" | "%" => num.abs() >= 100.0,
-        "em" | "rem" => num <= -30.0 || num >= 300.0,
-        _ => false,
-    }
-}
-
-/// Extracts element type selector names outside `[...]` attribute blocks and `(...)` pseudo args.
+/// Extracts element type selector names outside `[...]` attribute blocks, including inside `:is()`/`:where()`/`:not()`/`:has()`.
 fn extract_type_selectors(lower: &str) -> Vec<String> {
     let bytes = lower.as_bytes();
     let mut out = Vec::new();
@@ -1395,7 +1948,7 @@ fn extract_type_selectors(lower: &str) -> Vec<String> {
                 // and functional pseudo names followed by `(`.
                 let next_is_paren = i < bytes.len() && bytes[i] == b'(';
                 if is_type_selector && !next_is_paren {
-                    // Inside `:nth-child(2n+1)` or `:not(script)`: ignore `odd`/`even` keywords.
+                    // Inside `:nth-child(2n+1)` or `:not(script)`: ignore `odd`/`even`/`of` keywords.
                     let word = &lower[start..i];
                     if paren_depth == 0 || !matches!(word, "odd" | "even" | "of") {
                         out.push(word.to_owned());
@@ -1484,26 +2037,99 @@ fn split_top_level(input: &str, sep: char) -> Vec<&str> {
     out
 }
 
-fn validate_rule_contrast(declarations: &[Declaration]) -> Result<(), CssSanitizerRejection> {
+fn normalize_selector_key(sel: &str) -> String {
+    sel.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn resolve_color_with_vars(raw: &str, custom_props: &BTreeMap<String, String>) -> Option<Rgba> {
+    let cleaned = strip_important(raw);
+    if let Some(c) = extract_color_from_shorthand(cleaned) {
+        return Some(c);
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if let Some(inner) = lower
+        .strip_prefix("var(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let mut parts = inner.splitn(2, ',');
+        let var_name = parts.next()?.trim();
+        if let Some(target_val) = custom_props.get(var_name)
+            && let Some(c) = extract_color_from_shorthand(strip_important(target_val))
+        {
+            return Some(c);
+        }
+        if let Some(fallback) = parts.next() {
+            return extract_color_from_shorthand(fallback.trim());
+        }
+    }
+    None
+}
+
+fn validate_rule_contrast(
+    declarations: &[Declaration],
+    decoded_selectors: &[String],
+    contrast_state: &mut StylesheetContrastState,
+) -> Result<(), CssSanitizerRejection> {
     let mut props: BTreeMap<&str, &str> = BTreeMap::new();
     for d in declarations {
-        props.insert(d.property.as_str(), strip_important(&d.value));
+        let cleaned = strip_important(&d.decoded_value);
+        props.insert(d.property.as_str(), cleaned);
+        if d.property.starts_with("--") {
+            contrast_state
+                .custom_props
+                .insert(d.property.clone(), cleaned.to_owned());
+        }
     }
 
-    // Standard `color` + `background-color` / `background` pair.
-    if let Some(&fg_raw) = props.get("color")
-        && let Some(&bg_raw) = props
-            .get("background-color")
-            .or_else(|| props.get("background"))
-        && let (Some(fg), Some(bg)) = (
-            parse_css_color(fg_raw),
-            extract_color_from_shorthand(bg_raw),
-        )
-    {
+    let rule_fg = props
+        .get("color")
+        .and_then(|v| resolve_color_with_vars(v, &contrast_state.custom_props));
+    let rule_bg = props
+        .get("background-color")
+        .or_else(|| props.get("background"))
+        .and_then(|v| resolve_color_with_vars(v, &contrast_state.custom_props));
+
+    // Standard `color` + `background-color` / `background` pair within this rule.
+    if let (Some(fg), Some(bg)) = (rule_fg, rule_bg) {
         check_pair_contrast("background", bg, "color", fg, MIN_TEXT_CONTRAST)?;
     }
 
-    // Custom property text pairs.
+    // Track per-selector `color` and `background` across multiple rules targeting the same selector.
+    if rule_fg.is_some() || rule_bg.is_some() {
+        for sel in decoded_selectors {
+            let key = normalize_selector_key(sel);
+            let entry = contrast_state
+                .selector_colors
+                .entry(key)
+                .or_insert((None, None));
+            if let Some(bg) = rule_bg {
+                entry.0 = Some(bg);
+            }
+            if let Some(fg) = rule_fg {
+                entry.1 = Some(fg);
+            }
+        }
+    }
+
+    // Custom property text pairs within this rule.
+    check_custom_prop_pairs(&props)?;
+
+    Ok(())
+}
+
+fn check_custom_prop_pairs<S: AsRef<str>>(
+    props: &BTreeMap<S, S>,
+) -> Result<(), CssSanitizerRejection> {
+    let get_prop = |name: &str| -> Option<&str> {
+        props
+            .iter()
+            .find(|(k, _)| k.as_ref() == name)
+            .map(|(_, v)| v.as_ref())
+    };
+
     const VAR_TEXT_PAIRS: &[(&str, &str)] = &[
         ("--background", "--foreground"),
         ("--surface", "--text"),
@@ -1511,15 +2137,14 @@ fn validate_rule_contrast(declarations: &[Declaration]) -> Result<(), CssSanitiz
         ("--card", "--card-foreground"),
     ];
     for &(bg_var, fg_var) in VAR_TEXT_PAIRS {
-        if let (Some(&bg_raw), Some(&fg_raw)) = (props.get(bg_var), props.get(fg_var))
+        if let (Some(bg_raw), Some(fg_raw)) = (get_prop(bg_var), get_prop(fg_var))
             && let (Some(bg), Some(fg)) = (parse_css_color(bg_raw), parse_css_color(fg_raw))
         {
             check_pair_contrast(bg_var, bg, fg_var, fg, MIN_TEXT_CONTRAST)?;
         }
     }
 
-    if let (Some(&bg_raw), Some(&fg_raw)) =
-        (props.get("--accent"), props.get("--accent-foreground"))
+    if let (Some(bg_raw), Some(fg_raw)) = (get_prop("--accent"), get_prop("--accent-foreground"))
         && let (Some(bg), Some(fg)) = (parse_css_color(bg_raw), parse_css_color(fg_raw))
     {
         check_pair_contrast(
@@ -1529,6 +2154,26 @@ fn validate_rule_contrast(declarations: &[Declaration]) -> Result<(), CssSanitiz
             fg,
             MIN_ACCENT_CONTRAST,
         )?;
+    }
+
+    Ok(())
+}
+
+fn validate_accumulated_contrast(
+    state: &StylesheetContrastState,
+) -> Result<(), CssSanitizerRejection> {
+    check_custom_prop_pairs(&state.custom_props)?;
+
+    for (selector, &(bg_opt, fg_opt)) in &state.selector_colors {
+        if let (Some(bg), Some(fg)) = (bg_opt, fg_opt) {
+            check_pair_contrast(
+                &format!("{selector} background"),
+                bg,
+                &format!("{selector} color"),
+                fg,
+                MIN_TEXT_CONTRAST,
+            )?;
+        }
     }
 
     Ok(())
@@ -1554,12 +2199,41 @@ fn check_pair_contrast(
     fg: Rgba,
     min_ratio: f64,
 ) -> Result<(), CssSanitizerRejection> {
-    if bg.a <= 0.0 {
-        return Ok(());
+    if !bg.is_finite() || !fg.is_finite() {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::NeedsContrastLow,
+            "Theme color contrast could not be verified for non-finite color values.",
+            Some(format!("{bg_name}/{fg_name}")),
+        ));
     }
-    let effective_fg = composite_over(fg, bg);
-    let ratio = contrast_ratio(bg, effective_fg);
-    if ratio + 0.005 < min_ratio {
+
+    // Do NOT skip transparent backgrounds: contrast cannot be guaranteed when background alpha is 0.
+    if bg.a <= 0.0 {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::NeedsContrastLow,
+            "Theme color contrast ratio cannot be guaranteed over a fully transparent background.",
+            Some(format!("{bg_name}/{fg_name} has alpha 0")),
+        ));
+    }
+
+    // For semi-transparent backgrounds (alpha < 1.0), composite over both default light and dark
+    // canvases and enforce the worst-case contrast ratio.
+    let ratio = if bg.a < 1.0 {
+        let bg_light = composite_over(bg, DEFAULT_LIGHT_CANVAS);
+        let fg_light = composite_over(fg, bg_light);
+        let r_light = contrast_ratio(bg_light, fg_light);
+
+        let bg_dark = composite_over(bg, DEFAULT_DARK_CANVAS);
+        let fg_dark = composite_over(fg, bg_dark);
+        let r_dark = contrast_ratio(bg_dark, fg_dark);
+
+        r_light.min(r_dark)
+    } else {
+        let effective_fg = composite_over(fg, bg);
+        contrast_ratio(bg, effective_fg)
+    };
+
+    if !ratio.is_finite() || ratio + 0.005 < min_ratio {
         return Err(CssSanitizerRejection::new(
             CssSanitizerErrorCode::NeedsContrastLow,
             "Theme color contrast ratio is below the minimum accessibility threshold.",
@@ -1578,6 +2252,12 @@ pub struct Rgba {
     pub g: f64,
     pub b: f64,
     pub a: f64,
+}
+
+impl Rgba {
+    fn is_finite(self) -> bool {
+        self.r.is_finite() && self.g.is_finite() && self.b.is_finite() && self.a.is_finite()
+    }
 }
 
 fn composite_over(fg: Rgba, bg: Rgba) -> Rgba {
@@ -1610,6 +2290,11 @@ pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
     let l2 = relative_luminance(b);
     let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
     (hi + 0.05) / (lo + 0.05)
+}
+
+fn parse_finite_f64(s: &str) -> Option<f64> {
+    let v = s.trim().parse::<f64>().ok()?;
+    v.is_finite().then_some(v)
 }
 
 /// Parses `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `hsla()`,
@@ -1723,57 +2408,49 @@ fn parse_alpha(raw: Option<&str>) -> Option<f64> {
         return Some(1.0);
     };
     if let Some(pct) = a.strip_suffix('%') {
-        pct.trim()
-            .parse::<f64>()
-            .ok()
-            .map(|v| (v / 100.0).clamp(0.0, 1.0))
+        parse_finite_f64(pct).map(|v| (v / 100.0).clamp(0.0, 1.0))
     } else {
-        a.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0))
+        parse_finite_f64(a).map(|v| v.clamp(0.0, 1.0))
     }
 }
 
 fn parse_rgb_channel(s: &str) -> Option<f64> {
     if let Some(pct) = s.strip_suffix('%') {
-        pct.trim()
-            .parse::<f64>()
-            .ok()
-            .map(|v| (v / 100.0).clamp(0.0, 1.0))
+        parse_finite_f64(pct).map(|v| (v / 100.0).clamp(0.0, 1.0))
     } else {
-        s.parse::<f64>().ok().map(|v| (v / 255.0).clamp(0.0, 1.0))
+        parse_finite_f64(s).map(|v| (v / 255.0).clamp(0.0, 1.0))
     }
 }
 
 fn parse_rgb_fn(inner: &str) -> Option<Rgba> {
     let (parts, alpha_raw) = split_color_components(inner)?;
-    Some(Rgba {
+    let rgba = Rgba {
         r: parse_rgb_channel(parts[0])?,
         g: parse_rgb_channel(parts[1])?,
         b: parse_rgb_channel(parts[2])?,
         a: parse_alpha(alpha_raw)?,
-    })
+    };
+    rgba.is_finite().then_some(rgba)
 }
 
 fn parse_angle_degrees(s: &str) -> Option<f64> {
     let deg = if let Some(v) = s.strip_suffix("deg") {
-        v.trim().parse::<f64>().ok()?
+        parse_finite_f64(v)?
     } else if let Some(v) = s.strip_suffix("rad") {
-        v.trim().parse::<f64>().ok()?.to_degrees()
+        parse_finite_f64(v)?.to_degrees()
     } else if let Some(v) = s.strip_suffix("turn") {
-        v.trim().parse::<f64>().ok()? * 360.0
+        parse_finite_f64(v)? * 360.0
     } else if let Some(v) = s.strip_suffix("grad") {
-        v.trim().parse::<f64>().ok()? * 0.9
+        parse_finite_f64(v)? * 0.9
     } else {
-        s.parse::<f64>().ok()?
+        parse_finite_f64(s)?
     };
-    Some(deg.rem_euclid(360.0))
+    let normalized = deg.rem_euclid(360.0);
+    normalized.is_finite().then_some(normalized)
 }
 
 fn parse_percentage(s: &str) -> Option<f64> {
-    s.strip_suffix('%')?
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .map(|v| (v / 100.0).clamp(0.0, 1.0))
+    parse_finite_f64(s.strip_suffix('%')?).map(|v| (v / 100.0).clamp(0.0, 1.0))
 }
 
 fn parse_hsl_fn(inner: &str) -> Option<Rgba> {
@@ -1794,12 +2471,13 @@ fn parse_hsl_fn(inner: &str) -> Option<Rgba> {
         240..=299 => (x, 0.0, c),
         _ => (c, 0.0, x),
     };
-    Some(Rgba {
+    let rgba = Rgba {
         r: (r1 + m).clamp(0.0, 1.0),
         g: (g1 + m).clamp(0.0, 1.0),
         b: (b1 + m).clamp(0.0, 1.0),
         a,
-    })
+    };
+    rgba.is_finite().then_some(rgba)
 }
 
 fn linear_to_srgb(c: f64) -> f64 {
@@ -1814,14 +2492,14 @@ fn linear_to_srgb(c: f64) -> f64 {
 fn parse_oklch_fn(inner: &str) -> Option<Rgba> {
     let (parts, alpha_raw) = split_color_components(inner)?;
     let l = if let Some(pct) = parts[0].strip_suffix('%') {
-        pct.trim().parse::<f64>().ok()? / 100.0
+        parse_finite_f64(pct)? / 100.0
     } else {
-        parts[0].parse::<f64>().ok()?
+        parse_finite_f64(parts[0])?
     };
     let c = if let Some(pct) = parts[1].strip_suffix('%') {
-        pct.trim().parse::<f64>().ok()? * 0.004
+        parse_finite_f64(pct)? * 0.004
     } else {
-        parts[1].parse::<f64>().ok()?
+        parse_finite_f64(parts[1])?
     };
     let h_deg = parse_angle_degrees(parts[2])?;
     let alpha = parse_alpha(alpha_raw)?;
@@ -1843,12 +2521,13 @@ fn parse_oklch_fn(inner: &str) -> Option<Rgba> {
     let lin_g = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
     let lin_b = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
 
-    Some(Rgba {
+    let rgba = Rgba {
         r: linear_to_srgb(lin_r),
         g: linear_to_srgb(lin_g),
         b: linear_to_srgb(lin_b),
         a: alpha,
-    })
+    };
+    rgba.is_finite().then_some(rgba)
 }
 
 fn parse_named_color(name: &str) -> Option<Rgba> {
@@ -1935,6 +2614,9 @@ mod tests {
             ".a, , .b { color: #111; }",
             ".a { missing-colon }",
             "@media print { .a { color: #000; } }",
+            ".a { border-radius: calc(4px + 2px); }",
+            ".a { color: attr(data-color); }",
+            ".a { animation: spin 1s linear infinite; }",
         ] {
             let err = sanitize_css(bad).unwrap_err();
             assert_eq!(err.code, CssSanitizerErrorCode::CssParseError, "{bad}");
@@ -1942,7 +2624,7 @@ mod tests {
     }
 
     #[test]
-    fn enforces_disallowed_resource_url_including_escape_and_comment_bypass() {
+    fn enforces_disallowed_resource_url_including_escape_vendor_and_comment_bypass() {
         for bad in [
             ".a { background: url(https://evil.example/a.png); }",
             ".a { background: url(http://evil.example/a.png); }",
@@ -1953,6 +2635,13 @@ mod tests {
             ".a { background: u\\72 l('https://evil.example/a.png'); }",
             ".a { background: url('/api/assets/../../etc/passwd'); }",
             ".a { background: image-set('https://evil.example/a.png' 1x); }",
+            ".a { background-image: -webkit-image-set(\"https://evil.example/a.png\" 1x); }",
+            ".a { background-image: -moz-image-set('https://evil.example/a.png' 1x); }",
+            ".a { background-image: -\\77 ebkit-image-set(\"https://evil.example/a.png\" 1x); }",
+            ".a { background-image: cross-fade(url('/api/assets/a.png'), url('/api/assets/b.png')); }",
+            ".a { background-image: -webkit-cross-fade(url('/api/assets/a.png'), url('/api/assets/b.png')); }",
+            ".a { background-image: src(\"https://evil.example/a.png\"); }",
+            ".a { color: var(--x, \"https://evil.example/a.png\"); }",
             ".a { width: expression(alert(1)); }",
             ".a { -moz-binding: url('/api/assets/x.xml'); }",
             ".a { behavior: url('/api/assets/x.htc'); }",
@@ -1976,9 +2665,16 @@ mod tests {
         for bad in [
             "script { color: #000; }",
             "iframe { border: 1px solid #333; }",
+            ":is(script) { color: #000; }",
+            ":where(iframe) { color: #000; }",
+            ":has(form) { color: #000; }",
             "input[value^=\"sk-\"] { background: #000; }",
+            ":is(input)[value^=a] { color: red; }",
+            ":where([value^=\"tok\"]) { color: red; }",
             "a[href^=\"https://\"] { color: #000; }",
+            "[src$=\".png\"] { color: #000; }",
             "[data-token^=\"a\"] { color: #000; }",
+            "[*|data-approval] { display: none; }",
             "* { display: none; }",
             "body { position: fixed; }",
             "html { padding: 999px; }",
@@ -1989,20 +2685,40 @@ mod tests {
     }
 
     #[test]
-    fn enforces_protected_ui_hidden_code() {
+    fn enforces_protected_ui_hidden_code_including_all_round1_bypass_payloads() {
         for bad in [
             "[data-protected-ui] { display: none; }",
             "[data-approval] { visibility: hidden; }",
+            "[data-approval] { display: n\\6f ne; }",
+            ":root { --h: none; } [data-approval] { display: var(--h); }",
             "[data-permission] { opacity: 0; }",
             "[data-security] { pointer-events: none; }",
             "[data-handoff] { width: 0px; }",
             "[data-decision] { transform: scale(0); }",
             "[role=\"alertdialog\"] { clip-path: inset(100%); }",
             "[role=\"dialog\"] { left: -9999px; }",
+            "[role~=dialog] { color: #111; }",
+            "[role=\"dialog\" i] { color: #111; }",
+            "[role=navigation] { color: #111; }",
+            "[role=group] { color: #111; }",
+            "[class*=approv] { color: #111; }",
             ".approval { content-visibility: hidden; }",
             "button { display: none !important; }",
             "main { opacity: 0.05; }",
             ".overlay::before { position: fixed; inset: 0; z-index: 9999; }",
+            ":root { display: none; }",
+            "div { display: none; }",
+            ".x { position: fixed; inset: 0; z-index: 2147483647; }",
+            "[data-approval-detail] button::after { content: \"Approve\"; }",
+            ".a::after { content: \"Approve\"; }",
+            ".a { opacity: calc(0); }",
+            ".a { filter: opacity(0); }",
+            ".a { scale: 0; }",
+            ".a { zoom: 0.01; }",
+            ".a { transform: matrix(0,0,0,0,0,0); }",
+            ".a { margin: -99999px; }",
+            ".a { height: calc(0px); }",
+            ".a { d\\69 splay: none; }",
         ] {
             let err = sanitize_css(bad).unwrap_err();
             assert_eq!(err.code, CssSanitizerErrorCode::ProtectedUiHidden, "{bad}");
@@ -2010,23 +2726,75 @@ mod tests {
     }
 
     #[test]
-    fn enforces_needs_contrast_low_for_css_and_theme_colors() {
+    fn enforces_needs_contrast_low_and_finite_numeric_hardening() {
         // Low-contrast CSS rule (light gray on white).
         let err = sanitize_css(".card { background-color: #ffffff; color: #cccccc; }").unwrap_err();
         assert_eq!(err.code, CssSanitizerErrorCode::NeedsContrastLow);
 
-        // Low-contrast custom property pair.
+        // Low-contrast custom property pair within one rule.
         let err = sanitize_css(
             ":root { --background: oklch(0.95 0.01 240); --foreground: oklch(0.85 0.01 240); }",
         )
         .unwrap_err();
         assert_eq!(err.code, CssSanitizerErrorCode::NeedsContrastLow);
 
-        // High-contrast CSS rule passes.
+        // Split custom property pair across two rules cannot bypass contrast check.
+        let err = sanitize_css(":root { --background: #ffffff; } :root { --foreground: #dddddd; }")
+            .unwrap_err();
+        assert_eq!(err.code, CssSanitizerErrorCode::NeedsContrastLow);
+
+        // Split `background-color` and `color` across two rules on the same selector.
+        let err = sanitize_css(".card { background-color: #ffffff; } .card { color: #dddddd; }")
+            .unwrap_err();
+        assert_eq!(err.code, CssSanitizerErrorCode::NeedsContrastLow);
+
+        // Transparent or near-transparent background does not skip contrast check.
+        let err =
+            sanitize_css(".card { background-color: transparent; color: #dddddd; }").unwrap_err();
+        assert_eq!(err.code, CssSanitizerErrorCode::NeedsContrastLow);
+
+        let err = sanitize_css(".card { background-color: rgba(0, 0, 0, 0.05); color: #ffffff; }")
+            .unwrap_err();
+        assert_eq!(err.code, CssSanitizerErrorCode::NeedsContrastLow);
+
+        // Non-finite numeric values (NaN / inf) are rejected in CSS color functions and contrast.
+        let err = sanitize_css(".card { background-color: #ffffff; color: rgba(1,2,3,NaN); }")
+            .unwrap_err();
+        assert_eq!(err.code, CssSanitizerErrorCode::CssParseError);
+        assert!(parse_css_color("rgba(1,2,3,NaN)").is_none());
+        assert!(parse_css_color("rgb(inf, 0, 0)").is_none());
+        assert!(parse_css_color("hsl(NaN, 50%, 50%)").is_none());
+        assert!(parse_css_color("oklch(NaN 0.1 200)").is_none());
+        let nan_pair = check_pair_contrast(
+            "bg",
+            Rgba {
+                r: f64::NAN,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            },
+            "fg",
+            Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
+            MIN_TEXT_CONTRAST,
+        )
+        .unwrap_err();
+        assert_eq!(nan_pair.code, CssSanitizerErrorCode::NeedsContrastLow);
+
+        // High-contrast CSS rules and legitimate safe theme CSS pass.
         let ok = sanitize_css(
-            "@media (prefers-color-scheme: dark) { :root { --canvas: #181818; --text: #ececec; } .card { background-color: #181818; color: #ececec; } }",
+            ":root { --accent: #0169cc; } .card { background-color: #ffffff; color: #0d0d0d; border-radius: 8px; }",
         );
         assert!(ok.is_ok(), "{ok:?}");
+
+        let ok_media = sanitize_css(
+            "@media (prefers-color-scheme: dark) { :root { --canvas: #181818; --text: #ececec; } .card { background-color: #181818; color: #ececec; } }",
+        );
+        assert!(ok_media.is_ok(), "{ok_media:?}");
 
         // Theme color role map contrast validation.
         let low = BTreeMap::from([
@@ -2059,5 +2827,7 @@ mod tests {
         assert!(validate_machine_color("red; display:none").is_err());
         assert!(validate_machine_color("url(https://evil.example)").is_err());
         assert!(validate_machine_color("transparent").is_err());
+        assert!(validate_machine_color("rgba(1,2,3,NaN)").is_err());
+        assert!(validate_machine_color("rgb(inf, 0, 0)").is_err());
     }
 }

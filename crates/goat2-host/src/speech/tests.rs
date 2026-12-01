@@ -888,3 +888,341 @@ async fn speech_service_download_respects_shutdown_cancellation() {
         .expect_err("download must fail after shutdown");
     assert!(matches!(err, ModelDownloadError::Cancelled));
 }
+
+#[tokio::test]
+async fn speech_ws_unattached_service_returns_503_while_attached_serves() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let unattached = SpeechService::new(tmp.path().to_path_buf(), "tok-503".to_owned());
+    assert!(!unattached.is_backend_attached());
+    assert_eq!(
+        unattached.fallback().active_backend(),
+        ActiveAccelerator::Cpu
+    );
+
+    let (port, server) = spawn_speech_server(unattached.clone()).await;
+
+    // Auth still checked before 503.
+    let err = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws/speech/s1"))
+        .await
+        .expect_err("unauth must fail with 401");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+        other => panic!("expected HTTP 401, got {other:?}"),
+    }
+
+    // Session id validation still checked before 503.
+    let err = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/bad$id?token=tok-503"
+    ))
+    .await
+    .expect_err("invalid session_id must fail with 400");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        }
+        other => panic!("expected HTTP 400, got {other:?}"),
+    }
+
+    // Valid auth + session_id fails closed with 503 Service Unavailable.
+    let err = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/valid-1?token=tok-503"
+    ))
+    .await
+    .expect_err("unattached backend must return 503");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        other => panic!("expected HTTP 503, got {other:?}"),
+    }
+    server.abort();
+
+    // Attached service via `with_components` serves normally.
+    let attached = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-ok".to_owned(),
+        MockSpeechBackend::simple(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    assert!(attached.is_backend_attached());
+    let (ok_port, ok_server) = spawn_speech_server(attached.clone()).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{ok_port}/ws/speech/valid-ok?token=tok-ok"
+    ))
+    .await
+    .expect("attached service accepts ws");
+    let _ = ws.close(None).await;
+    attached.shutdown().await;
+    ok_server.abort();
+}
+
+struct ConcurrentGpuCrashBackend {
+    gpu_barrier: Arc<tokio::sync::Barrier>,
+    cpu_chunks: AtomicUsize,
+}
+
+#[async_trait]
+impl SpeechBackend for ConcurrentGpuCrashBackend {
+    async fn transcribe_chunk(
+        &self,
+        _session_id: &str,
+        _config: &SpeechSessionConfig,
+        pcm16: &[u8],
+        accelerator: &ActiveAccelerator,
+    ) -> Result<Option<String>, SpeechBackendError> {
+        if accelerator.is_gpu() {
+            // Wait until both concurrent sessions are in-flight on GPU simultaneously.
+            self.gpu_barrier.wait().await;
+            return Err(SpeechBackendError::Crash(CrashKind::DeviceLost {
+                detail: "concurrent gpu crash".to_owned(),
+            }));
+        }
+        let n = self.cpu_chunks.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(Some(format!("cpu-retry-{n}:{}b", pcm16.len())))
+    }
+
+    async fn finish_session(
+        &self,
+        _session_id: &str,
+        _config: &SpeechSessionConfig,
+        total_bytes: u64,
+        accelerator: &ActiveAccelerator,
+    ) -> Result<String, SpeechBackendError> {
+        Ok(format!("final:{total_bytes}b:{}", accelerator.label()))
+    }
+}
+
+#[tokio::test]
+async fn speech_ws_concurrent_two_session_gpu_crash_retries_both_on_cpu() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let backend = Arc::new(ConcurrentGpuCrashBackend {
+        gpu_barrier: Arc::new(tokio::sync::Barrier::new(2)),
+        cpu_chunks: AtomicUsize::new(0),
+    });
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-conc".to_owned(),
+        backend,
+        AccelerationStateMachine::new(AccelerationPreference::Auto, true, "gpu-0"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+
+    let (mut ws_a, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/conc-a?token=tok-conc"
+    ))
+    .await
+    .expect("ws a");
+    let (mut ws_b, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/conc-b?token=tok-conc"
+    ))
+    .await
+    .expect("ws b");
+
+    ws_a.send(ClientMsg::Binary(vec![0x11; 1024].into()))
+        .await
+        .expect("send a");
+    ws_b.send(ClientMsg::Binary(vec![0x22; 2048].into()))
+        .await
+        .expect("send b");
+
+    for (ws, expected_sid, expected_len) in [
+        (&mut ws_a, "conc-a", 1024usize),
+        (&mut ws_b, "conc-b", 2048usize),
+    ] {
+        match recv_json_event(ws).await {
+            SpeechServerEvent::Fallback {
+                session_id,
+                previous_backend,
+                active_backend,
+                ..
+            } => {
+                assert_eq!(session_id, expected_sid);
+                assert_eq!(previous_backend, "gpu");
+                assert_eq!(active_backend, "cpu");
+            }
+            other => panic!("expected Fallback for {expected_sid}, got {other:?}"),
+        }
+        match recv_json_event(ws).await {
+            SpeechServerEvent::Partial {
+                session_id,
+                text,
+                accelerator,
+            } => {
+                assert_eq!(session_id, expected_sid);
+                assert_eq!(accelerator, "cpu");
+                assert!(text.ends_with(&format!(":{expected_len}b")));
+            }
+            other => panic!("expected Partial for {expected_sid}, got {other:?}"),
+        }
+
+        ws.send(ClientMsg::Text(
+            json!({"type": "finish"}).to_string().into(),
+        ))
+        .await
+        .expect("send finish");
+
+        match recv_json_event(ws).await {
+            SpeechServerEvent::Final {
+                session_id,
+                total_bytes,
+                accelerator,
+                ..
+            } => {
+                assert_eq!(session_id, expected_sid);
+                assert_eq!(total_bytes, expected_len as u64);
+                assert_eq!(accelerator, "cpu");
+            }
+            other => panic!("expected Final for {expected_sid}, got {other:?}"),
+        }
+    }
+
+    assert_eq!(service.fallback().active_backend(), ActiveAccelerator::Cpu);
+    service.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn speech_ws_oversized_single_frame_emits_frame_too_large_not_backpressure() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-big".to_owned(),
+        MockSpeechBackend::simple(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/big-frame?token=tok-big"
+    ))
+    .await
+    .expect("ws connect");
+
+    // Send a single binary frame larger than 128 KiB (within 256 KiB WS frame cap).
+    ws.send(ClientMsg::Binary(
+        vec![0x42; SPEECH_PCM_BACKPRESSURE_MAX_BYTES + 2].into(),
+    ))
+    .await
+    .expect("send oversized frame");
+
+    match recv_json_event(&mut ws).await {
+        SpeechServerEvent::Error { code, .. } => assert_eq!(code, "frame_too_large"),
+        other => panic!("expected frame_too_large Error (not Backpressure), got {other:?}"),
+    }
+
+    // Session remains healthy for subsequent valid PCM16 frames.
+    ws.send(ClientMsg::Binary(vec![0x24; 640].into()))
+        .await
+        .expect("send normal frame");
+    match recv_json_event(&mut ws).await {
+        SpeechServerEvent::Partial { text, .. } => assert_eq!(text, "chunk-1:640b:cpu"),
+        other => panic!("expected Partial after oversized frame, got {other:?}"),
+    }
+
+    service.shutdown().await;
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn model_download_rejects_symlink_part_and_uses_sha_scoped_part_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mgr = ModelDownloadManager::new(tmp.path());
+    let payload_v1 = vec![0x11u8; 4096];
+    let payload_v2 = vec![0x22u8; 4096];
+    let entry_v1 = sample_model_entry(&payload_v1);
+    let entry_v2 = sample_model_entry(&payload_v2);
+
+    // SHA-12 scoped `.part` paths differ between manifest revisions for the same filename.
+    let part_v1 = mgr.part_path(&entry_v1).expect("part v1");
+    let part_v2 = mgr.part_path(&entry_v2).expect("part v2");
+    let expected_v1_name = format!("{}.{}.part", entry_v1.filename, &entry_v1.sha256[..12]);
+    assert_eq!(
+        part_v1.file_name().and_then(|n| n.to_str()),
+        Some(expected_v1_name.as_str())
+    );
+    assert_ne!(part_v1, part_v2);
+
+    // Symlink at `.part` path is rejected fail-closed with InvalidManifest.
+    tokio::fs::create_dir_all(mgr.models_dir())
+        .await
+        .expect("mkdir");
+    let target_file = tmp.path().join("outside-target.bin");
+    tokio::fs::write(&target_file, b"untouched")
+        .await
+        .expect("write target");
+    std::os::unix::fs::symlink(&target_file, &part_v1).expect("create symlink");
+
+    let source = MockModelSource {
+        payload: payload_v1,
+        interrupt_first_at: None,
+        ignore_range: false,
+        calls: Mutex::new(Vec::new()),
+    };
+    let err = mgr
+        .download(&entry_v1, &source)
+        .await
+        .expect_err("symlink .part must be rejected");
+    assert!(matches!(err, ModelDownloadError::InvalidManifest(_)));
+    assert_eq!(source.calls.lock().unwrap().len(), 0);
+    assert_eq!(
+        tokio::fs::read(&target_file).await.expect("read target"),
+        b"untouched"
+    );
+
+    // Remove `.part` symlink and verify symlink at final_path is also rejected fail-closed.
+    tokio::fs::remove_file(&part_v1)
+        .await
+        .expect("remove part symlink");
+    let final_v1 = mgr.final_path(&entry_v1).expect("final v1");
+    std::os::unix::fs::symlink(&target_file, &final_v1).expect("create final symlink");
+    let err = mgr
+        .download(&entry_v1, &source)
+        .await
+        .expect_err("symlink final_path must be rejected");
+    assert!(matches!(err, ModelDownloadError::InvalidManifest(_)));
+    assert_eq!(source.calls.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn model_download_serializes_concurrent_downloads_of_same_filename() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mgr = Arc::new(ModelDownloadManager::new(tmp.path()));
+    let payload: Vec<u8> = (0..16_384).map(|i| (i % 239) as u8).collect();
+    let entry = sample_model_entry(&payload);
+
+    let source = Arc::new(MockModelSource {
+        payload,
+        interrupt_first_at: None,
+        ignore_range: false,
+        calls: Mutex::new(Vec::new()),
+    });
+
+    let mgr1 = mgr.clone();
+    let entry1 = entry.clone();
+    let src1 = source.clone();
+    let mgr2 = mgr.clone();
+    let entry2 = entry.clone();
+    let src2 = source.clone();
+
+    let (res1, res2) = tokio::join!(
+        async move { mgr1.download(&entry1, src1.as_ref()).await },
+        async move { mgr2.download(&entry2, src2.as_ref()).await },
+    );
+
+    let out1 = res1.expect("first concurrent download ok");
+    let out2 = res2.expect("second concurrent download ok");
+    assert_eq!(
+        source.calls.lock().unwrap().len(),
+        1,
+        "second downloader must observe AlreadyInstalled after lock release"
+    );
+    let downloaded_count = usize::from(matches!(out1, DownloadOutcome::Downloaded { .. }))
+        + usize::from(matches!(out2, DownloadOutcome::Downloaded { .. }));
+    let installed_count = usize::from(matches!(out1, DownloadOutcome::AlreadyInstalled { .. }))
+        + usize::from(matches!(out2, DownloadOutcome::AlreadyInstalled { .. }));
+    assert_eq!(downloaded_count, 1);
+    assert_eq!(installed_count, 1);
+}

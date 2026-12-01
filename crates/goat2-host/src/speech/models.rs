@@ -1,8 +1,9 @@
 //! Resumable speech model download manifest validation and SHA-256 verification.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -137,13 +138,23 @@ pub enum DownloadOutcome {
 #[derive(Debug, Clone)]
 pub struct ModelDownloadManager {
     models_dir: PathBuf,
+    file_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl ModelDownloadManager {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             models_dir: data_dir.join("speech").join("models"),
+            file_locks: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn lock_for_filename(&self, filename: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.file_locks.lock().unwrap_or_else(|p| p.into_inner());
+        locks
+            .entry(filename.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     pub fn models_dir(&self) -> &Path {
@@ -156,10 +167,13 @@ impl ModelDownloadManager {
         Ok(self.models_dir.join(&entry.filename))
     }
 
-    /// Validated staging `.part` path for an in-progress download.
+    /// Validated staging `.part` path scoped by the first 12 hex chars of the expected SHA-256.
     pub fn part_path(&self, entry: &SpeechModelEntry) -> Result<PathBuf, ModelDownloadError> {
         entry.validate()?;
-        Ok(self.models_dir.join(format!("{}.part", entry.filename)))
+        let sha12 = &entry.sha256[..12];
+        Ok(self
+            .models_dir
+            .join(format!("{}.{sha12}.part", entry.filename)))
     }
 
     /// Downloads (or resumes) a model without an external cancellation handle.
@@ -190,9 +204,20 @@ impl ModelDownloadManager {
             return Err(ModelDownloadError::Cancelled);
         }
 
+        let file_lock = self.lock_for_filename(&entry.filename);
+        let _download_guard = tokio::select! {
+            biased;
+            () = wait_true(&mut cancel) => {
+                return Err(ModelDownloadError::Cancelled);
+            }
+            guard = file_lock.lock_owned() => guard,
+        };
+
         tokio::fs::create_dir_all(&self.models_dir).await?;
-        let final_path = self.models_dir.join(&entry.filename);
-        let part_path = self.models_dir.join(format!("{}.part", entry.filename));
+        let final_path = self.final_path(entry)?;
+        let part_path = self.part_path(entry)?;
+        reject_if_symlink(&final_path).await?;
+        reject_if_symlink(&part_path).await?;
 
         if tokio::fs::try_exists(&final_path).await?
             && let Ok(actual) =
@@ -207,7 +232,12 @@ impl ModelDownloadManager {
 
         // Determine resume offset from any existing `.part` file.
         let mut range_start: u64 = 0;
-        if let Ok(meta) = tokio::fs::metadata(&part_path).await {
+        if let Ok(meta) = tokio::fs::symlink_metadata(&part_path).await {
+            if meta.file_type().is_symlink() {
+                return Err(ModelDownloadError::InvalidManifest(
+                    "symlink path is not allowed".to_owned(),
+                ));
+            }
             let existing_len = meta.len();
             if existing_len == entry.size_bytes {
                 // Already fully written to `.part`: verify and promote if intact, else restart.
@@ -241,6 +271,7 @@ impl ModelDownloadManager {
             opened = source.open(&entry.url, range_start) => opened?,
         };
 
+        reject_if_symlink(&part_path).await?;
         let (mut file, resumed_from_bytes, mut written_bytes) = if stream.start_offset == 0 {
             let file = tokio::fs::OpenOptions::new()
                 .create(true)
@@ -333,6 +364,21 @@ async fn wait_true(rx: &mut tokio::sync::watch::Receiver<bool>) {
     let _ = rx.wait_for(|stopped| *stopped).await;
 }
 
+async fn reject_if_symlink(path: &Path) -> Result<(), ModelDownloadError> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(ModelDownloadError::InvalidManifest(
+                    "symlink path is not allowed".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(ModelDownloadError::Io(err)),
+    }
+}
+
 /// Computes the full SHA-256 digest of a file on disk and verifies exact size and digest.
 pub async fn verify_file_sha256(
     path: &Path,
@@ -340,6 +386,7 @@ pub async fn verify_file_sha256(
     expected_sha256: &str,
 ) -> Result<String, ModelDownloadError> {
     validate_sha256_hex(expected_sha256)?;
+    reject_if_symlink(path).await?;
     let meta = tokio::fs::metadata(path).await?;
     if meta.len() != expected_size {
         return Err(ModelDownloadError::SizeMismatch {
@@ -394,6 +441,8 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
 }
 
 async fn atomic_promote(part_path: &Path, final_path: &Path) -> Result<(), ModelDownloadError> {
+    reject_if_symlink(part_path).await?;
+    reject_if_symlink(final_path).await?;
     tokio::fs::rename(part_path, final_path).await?;
     #[cfg(unix)]
     if let Some(parent) = final_path.parent() {

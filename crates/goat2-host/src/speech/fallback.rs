@@ -38,6 +38,10 @@ impl ActiveAccelerator {
     pub fn is_gpu(&self) -> bool {
         matches!(self, Self::Gpu { .. })
     }
+
+    pub fn is_cpu(&self) -> bool {
+        matches!(self, Self::Cpu)
+    }
 }
 
 /// Classification of a speech inference crash event.

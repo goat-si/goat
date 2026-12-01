@@ -250,3 +250,73 @@ test("screencapture failure, timeout, and empty output throw typed errors and cl
   );
   await assert.rejects(() => NodeFS.stat(dir3));
 });
+
+test("ERR_CHILD_PROCESS_STDIO_MAXBUFFER and external SIGKILL report CAPTURE_FAILED instead of CAPTURE_TIMEOUT", async () => {
+  for (const simulatedError of [
+    Object.assign(new Error("stdout maxBuffer length exceeded"), {
+      code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+      killed: true,
+      signal: "SIGTERM",
+    }),
+    Object.assign(new Error("killed externally"), {
+      killed: false,
+      signal: "SIGKILL",
+    }),
+  ]) {
+    let dir = "";
+    await assert.rejects(
+      () =>
+        captureMacSnapShot(
+          { mode: "display", timeoutMs: 5_000 },
+          {
+            platform: "darwin",
+            checkScreenRecordingAccess: () => "granted",
+            mkdtemp: async (prefix) => {
+              dir = await NodeFS.mkdtemp(prefix);
+              return dir;
+            },
+            execFile: async () => {
+              throw simulatedError;
+            },
+          },
+        ),
+      (err: unknown) => err instanceof MacSnapShotError && err.code === "CAPTURE_FAILED",
+    );
+    await assert.rejects(() => NodeFS.stat(dir));
+  }
+});
+
+test("sub-pixel rect dimensions that round to zero are rejected before TCC or disk access", async () => {
+  for (const rect of [
+    { x: 0, y: 0, width: 0.4, height: 100 },
+    { x: 0, y: 0, width: 100, height: 0.4 },
+  ]) {
+    let tccChecked = false;
+    let mkdtempCalled = false;
+
+    await assert.rejects(
+      () =>
+        captureMacSnapShot(
+          { mode: "rect", rect },
+          {
+            platform: "darwin",
+            checkScreenRecordingAccess: () => {
+              tccChecked = true;
+              return "granted";
+            },
+            mkdtemp: async (prefix) => {
+              mkdtempCalled = true;
+              return `${prefix}never`;
+            },
+          },
+        ),
+      (err: unknown) =>
+        err instanceof MacSnapShotError &&
+        err.code === "CAPTURE_FAILED" &&
+        /rounded width and height/.test(err.message),
+    );
+
+    assert.equal(tccChecked, false);
+    assert.equal(mkdtempCalled, false);
+  }
+});

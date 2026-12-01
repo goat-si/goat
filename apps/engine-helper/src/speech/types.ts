@@ -70,7 +70,7 @@ export type SpeechBridgeEvent =
   | {
       readonly type: "closed";
       readonly sessionId: string;
-      readonly reason: "finished" | "cancelled" | "disposed";
+      readonly reason: "finished" | "cancelled" | "disposed" | "error";
     };
 
 export class SpeechBackendCrashError extends Error {

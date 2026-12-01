@@ -14,19 +14,23 @@ import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import {
   REDUCED_MOTION_STORAGE_KEY,
   __resetAppearancePrefsForTests,
+  initializeAppearance,
 } from "../hooks/useAppearancePrefs.ts";
 import {
   THEME_STORAGE_KEY,
   __resetThemeStoreForTests,
   getRenderedAppearance,
   getThemeMode,
+  setTheme,
 } from "../hooks/useTheme.ts";
 import { setGoat2Location } from "../npm/tanstack-react-router.tsx";
 import { AppearanceSettingsScreen } from "./AppearanceSettingsScreen.tsx";
 import {
   ACTIVE_THEME_PALETTE_STORAGE_KEY,
   CUSTOM_THEMES_STORAGE_KEY,
+  MIN_IMPORT_CONTRAST,
   __resetThemePaletteForTests,
+  parseImportedThemeJson,
 } from "./appearanceThemeImport.ts";
 import { DEFAULT_HOST_SETTINGS } from "./generalSettingsHost.ts";
 import { V1I18n } from "./i18n.tsx";
@@ -262,6 +266,7 @@ describe("Settings › Appearance", () => {
     expect(option18).toBeDefined();
     await act(async () => {
       option18!.click();
+      await Promise.resolve();
     });
     expect(document.documentElement.style.fontSize).toBe("18px");
 
@@ -271,6 +276,7 @@ describe("Settings › Appearance", () => {
     )!;
     await act(async () => {
       codeSizeTrigger.click();
+      await Promise.resolve();
     });
     const option15 = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
       (el) => el.textContent?.trim() === "15 px",
@@ -278,6 +284,7 @@ describe("Settings › Appearance", () => {
     expect(option15).toBeDefined();
     await act(async () => {
       option15!.click();
+      await Promise.resolve();
     });
     expect(document.documentElement.style.getPropertyValue("--font-size-code")).toBe("15px");
     expect(document.documentElement.style.getPropertyValue("--diffs-font-size")).toBe("15px");
@@ -444,5 +451,75 @@ describe("Settings › Appearance", () => {
     expect(container.textContent).toContain("테마 JSON 가져오기");
     expect(container.textContent).toContain("에이전트 테마 변경");
     expect(container.textContent).toContain("동작 줄이기");
+  });
+
+  it("restores built-in and imported palettes at startup via initializeAppearance without mounting settings", () => {
+    const media = installMatchMediaMock(false);
+
+    // Simulate persisted built-in palette after reload (AppearanceSettingsScreen is never mounted).
+    localStorage.setItem(ACTIVE_THEME_PALETTE_STORAGE_KEY, "grove");
+    initializeAppearance();
+
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
+    const lightBg = document.documentElement.style.getPropertyValue("--background");
+    expect(lightBg).toContain("oklch(");
+
+    // Switching OS appearance to dark updates the palette variant automatically while settings is closed.
+    media.setMatches(true);
+    const darkBg = document.documentElement.style.getPropertyValue("--background");
+    expect(darkBg).toContain("oklch(");
+    expect(darkBg).not.toBe(lightBg);
+
+    // Simulate reload with an imported custom theme stored in localStorage.
+    __resetThemeStoreForTests();
+    __resetAppearancePrefsForTests();
+    __resetThemePaletteForTests();
+    localStorage.setItem(ACTIVE_THEME_PALETTE_STORAGE_KEY, "custom-midnight-paper");
+    localStorage.setItem(
+      CUSTOM_THEMES_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: "custom-midnight-paper",
+          label: "Midnight Paper",
+          appearance: "dark",
+          colors: {
+            canvas: "#151821",
+            text: "#e8edf5",
+            accent: "#2563eb",
+          },
+          source: "editor-json",
+        },
+      ]),
+    );
+    initializeAppearance();
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe(
+      "custom-midnight-paper",
+    );
+    expect(document.documentElement.style.getPropertyValue("--background")).toBe("#151821");
+
+    // Switching theme mode explicitly keeps the imported palette applied.
+    setTheme("light");
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe(
+      "custom-midnight-paper",
+    );
+  });
+
+  it("enforces WCAG AA 4.5:1 minimum contrast on imported theme JSON", () => {
+    expect(MIN_IMPORT_CONTRAST).toBe(4.5);
+    // #888888 on #ffffff has ~3.54:1 contrast (passes 3.0, must fail 4.5).
+    const res = parseImportedThemeJson(
+      JSON.stringify({
+        name: "Low Contrast",
+        colors: {
+          canvas: "#ffffff",
+          text: "#888888",
+        },
+      }),
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.errorCode).toBe("low_contrast");
+      expect(res.detail).toContain("4.5:1");
+    }
   });
 });

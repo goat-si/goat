@@ -2,7 +2,8 @@
 //!
 //! Policy per control-plane mutation path:
 //! - `environment.settings_update`, `provider.set_enabled`, `provider.set_default`,
-//!   `provider.check`, `machine.connect`: scope `settings.write`. Inside `RuntimeMode::FullAccess`,
+//!   `provider.check`, `machine.connect`, `appearance.theme_set`, `machine.color_set`:
+//!   scope `settings.write`. Inside `RuntimeMode::FullAccess`,
 //!   execute directly; outside `full-access`, open a person-only inline dock approval request
 //!   (`grant_*`, `RequestKind::Approval`, `RequestOrigin::Engine`) with Approve / Always allow
 //!   (person runs only) / Decline and return `SurfaceResult::NeedsHuman` without burning
@@ -87,6 +88,30 @@ impl GatePolicy {
                 ),
                 handoff_title: format!(
                     "This needs a person's {MACHINE_FORGET_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
+            "appearance.theme_set" => Ok(Self {
+                scope: SETTINGS_WRITE_SCOPE.to_owned(),
+                full_access_bypass: true,
+                allow_session: true,
+                summary: "Allow this agent to update the appearance theme?".to_owned(),
+                detail: format!(
+                    "The agent wants to run {path} to publish or clear this host's environment theme."
+                ),
+                handoff_title: format!(
+                    "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
+            "machine.color_set" => Ok(Self {
+                scope: SETTINGS_WRITE_SCOPE.to_owned(),
+                full_access_bypass: true,
+                allow_session: true,
+                summary: "Allow this agent to update the machine accent color?".to_owned(),
+                detail: format!(
+                    "The agent wants to run {path} to set or clear this machine's accent color."
+                ),
+                handoff_title: format!(
+                    "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
                 ),
             }),
             _ => Ok(Self {

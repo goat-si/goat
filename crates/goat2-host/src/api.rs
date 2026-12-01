@@ -1845,6 +1845,20 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = (caller, path, target);
         Ok(())
     }
+    /// Pre-authorization policy and sanitizer validation for appearance writes
+    /// (`appearance.theme_set`, `machine.color_set`): checks `enableAgentThemeWrites` and CSS/color
+    /// validation BEFORE prompting a person for `settings.write` approval or reserving
+    /// `clientRequestId`.
+    #[allow(clippy::result_large_err)]
+    async fn precheck_appearance_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), SurfaceResult> {
+        let _ = (caller, path, args);
+        Ok(())
+    }
     /// `environment.settings_read`: read host settings (redacted; person-only values omitted).
     async fn environment_settings_read(
         &self,

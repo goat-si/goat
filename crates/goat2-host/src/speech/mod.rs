@@ -146,18 +146,25 @@ pub struct SpeechService {
     models: ModelDownloadManager,
     fallback: AccelerationStateMachine,
     backend: Arc<dyn SpeechBackend>,
+    backend_attached: bool,
     shutdown_tx: watch::Sender<bool>,
     high_water_bytes: AtomicUsize,
 }
 
 impl SpeechService {
-    /// Creates a new speech service with the default local relay backend.
+    /// Creates a new speech service. By default no live transcription backend is attached (so
+    /// `/ws/speech/{session_id}` fails closed with `503 Service Unavailable`) unless
+    /// `GOAT2_ENABLE_SPEECH_RELAY=1` is explicitly set for local dev/testing.
     pub fn new(data_dir: PathBuf, ui_token: String) -> Arc<Self> {
-        Self::with_components(
+        let backend_attached = std::env::var("GOAT2_ENABLE_SPEECH_RELAY")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        Self::with_components_attached(
             data_dir,
             ui_token,
             Arc::new(LocalRelaySpeechBackend),
-            AccelerationStateMachine::new(AccelerationPreference::Auto, true, "default-gpu"),
+            AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+            backend_attached,
         )
     }
 
@@ -167,6 +174,16 @@ impl SpeechService {
         ui_token: String,
         backend: Arc<dyn SpeechBackend>,
         fallback: AccelerationStateMachine,
+    ) -> Arc<Self> {
+        Self::with_components_attached(data_dir, ui_token, backend, fallback, true)
+    }
+
+    fn with_components_attached(
+        data_dir: PathBuf,
+        ui_token: String,
+        backend: Arc<dyn SpeechBackend>,
+        fallback: AccelerationStateMachine,
+        backend_attached: bool,
     ) -> Arc<Self> {
         let models = ModelDownloadManager::new(&data_dir);
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
@@ -178,9 +195,14 @@ impl SpeechService {
             models,
             fallback,
             backend,
+            backend_attached,
             shutdown_tx,
             high_water_bytes: AtomicUsize::new(0),
         })
+    }
+
+    pub fn is_backend_attached(&self) -> bool {
+        self.backend_attached
     }
 
     pub fn data_dir(&self) -> &Path {

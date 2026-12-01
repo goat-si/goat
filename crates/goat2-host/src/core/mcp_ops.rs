@@ -5852,6 +5852,16 @@ impl McpHost for Host {
         Host::authorize_control_write(self, caller, path, target).await
     }
 
+    #[allow(clippy::result_large_err)]
+    async fn precheck_appearance_write(
+        &self,
+        _caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), SurfaceResult> {
+        crate::appearance::mcp::precheck(self, path, args)
+    }
+
     async fn environment_settings_read(
         &self,
         caller: &Caller,

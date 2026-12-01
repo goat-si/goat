@@ -73,6 +73,14 @@ async fn upgrade(
         return (StatusCode::BAD_REQUEST, "invalid speech session_id").into_response();
     }
 
+    if !service.is_backend_attached() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech transcription backend is not available",
+        )
+            .into_response();
+    }
+
     if service.is_shutting_down() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -459,6 +467,21 @@ async fn run_session(
                         }
                     }
                     Some(Ok(Message::Binary(payload))) => {
+                        if payload.len() > SPEECH_PCM_BACKPRESSURE_MAX_BYTES {
+                            send_event(
+                                &out_tx,
+                                SpeechServerEvent::Error {
+                                    code: "frame_too_large".to_owned(),
+                                    message: format!(
+                                        "PCM16 audio frame size {} exceeds maximum {} bytes",
+                                        payload.len(),
+                                        SPEECH_PCM_BACKPRESSURE_MAX_BYTES
+                                    ),
+                                },
+                            )
+                            .await;
+                            continue;
+                        }
                         if payload.is_empty() || payload.len() % 2 != 0 {
                             send_event(&out_tx, SpeechServerEvent::Error {
                                 code: "invalid_pcm16".to_owned(),
@@ -689,18 +712,17 @@ async fn transcribe_with_fallback(
             Ok(opt_text) => {
                 return Ok(opt_text.map(|t| (t, accel.label().to_owned())));
             }
-            Err(SpeechBackendError::Crash(kind)) if attempt == 0 => {
+            Err(SpeechBackendError::Crash(kind)) if attempt == 0 && accel.is_gpu() => {
+                let fallback_label = kind.reason_label();
                 let decision = service.fallback().record_crash(kind);
-                if decision.fallback_triggered {
+                if decision.fallback_triggered || decision.active_backend.is_cpu() {
                     send_event(
                         out_tx,
                         SpeechServerEvent::Fallback {
                             session_id: session_id.to_owned(),
-                            previous_backend: decision.previous_backend.label().to_owned(),
+                            previous_backend: accel.label().to_owned(),
                             active_backend: decision.active_backend.label().to_owned(),
-                            reason: decision
-                                .reason
-                                .unwrap_or_else(|| "GPU crash fallback".to_owned()),
+                            reason: decision.reason.unwrap_or(fallback_label),
                         },
                     )
                     .await;
@@ -708,9 +730,7 @@ async fn transcribe_with_fallback(
                     continue;
                 }
                 return Err(ConsumerStop::Error(
-                    decision
-                        .reason
-                        .unwrap_or_else(|| "speech backend crashed".to_owned()),
+                    decision.reason.unwrap_or(fallback_label),
                 ));
             }
             Err(err) => return Err(ConsumerStop::Error(err.to_string())),
@@ -741,18 +761,17 @@ async fn finish_with_fallback(
         };
         match outcome {
             Ok(text) => return Ok((text, accel.label().to_owned())),
-            Err(SpeechBackendError::Crash(kind)) if attempt == 0 => {
+            Err(SpeechBackendError::Crash(kind)) if attempt == 0 && accel.is_gpu() => {
+                let fallback_label = kind.reason_label();
                 let decision = service.fallback().record_crash(kind);
-                if decision.fallback_triggered {
+                if decision.fallback_triggered || decision.active_backend.is_cpu() {
                     send_event(
                         out_tx,
                         SpeechServerEvent::Fallback {
                             session_id: session_id.to_owned(),
-                            previous_backend: decision.previous_backend.label().to_owned(),
+                            previous_backend: accel.label().to_owned(),
                             active_backend: decision.active_backend.label().to_owned(),
-                            reason: decision
-                                .reason
-                                .unwrap_or_else(|| "GPU crash fallback".to_owned()),
+                            reason: decision.reason.unwrap_or(fallback_label),
                         },
                     )
                     .await;
@@ -760,9 +779,7 @@ async fn finish_with_fallback(
                     continue;
                 }
                 return Err(ConsumerStop::Error(
-                    decision
-                        .reason
-                        .unwrap_or_else(|| "speech backend crashed".to_owned()),
+                    decision.reason.unwrap_or(fallback_label),
                 ));
             }
             Err(err) => return Err(ConsumerStop::Error(err.to_string())),

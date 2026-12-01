@@ -354,6 +354,15 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "memory_not_found" => before(NotFound),
         "memory_forgotten" => before(FailedPrecondition),
         "memory_unavailable" => before(Unavailable),
+        // Appearance theme & machine accent color writes: validated before persistence and written atomically.
+        "AGENT_THEME_DISABLED" => fixable(FailedPrecondition),
+        "CSS_TOO_LARGE" => fixable(InvalidRequest),
+        "CSS_PARSE_ERROR" => fixable(InvalidRequest),
+        "DISALLOWED_RESOURCE_URL" => fixable(InvalidRequest),
+        "DISALLOWED_SELECTOR" => fixable(InvalidRequest),
+        "PROTECTED_UI_HIDDEN" => fixable(InvalidRequest),
+        "NEEDS_CONTRAST_LOW" => fixable(InvalidRequest),
+        "appearance_write_failed" => fixable(Internal),
         _ => return None,
     })
 }

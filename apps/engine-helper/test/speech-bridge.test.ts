@@ -277,3 +277,266 @@ test("cancelSession and dispose cleanly abort active work and invoke backend cle
   );
   assert.throws(() => bridge.startSession({ sessionId: "after-dispose" }));
 });
+
+test("finishSession succeeds without TypeError when pump is already idle", async () => {
+  const events: SpeechBridgeEvent[] = [];
+  let partialSeenResolve: (() => void) | undefined;
+  const partialSeen = new Promise<void>((resolve) => {
+    partialSeenResolve = resolve;
+  });
+
+  const bridge = new SpeechWorkerBridge({
+    gpuBackend: createMockBackend("gpu"),
+    cpuBackend: createMockBackend("cpu"),
+    onEvent: (event) => {
+      events.push(event);
+      if (event.type === "partial") {
+        partialSeenResolve?.();
+      }
+    },
+  });
+
+  bridge.startSession({ sessionId: "sess-idle-finish" });
+  const feed = bridge.feedPcm16("sess-idle-finish", new Uint8Array(1600));
+  assert.equal(feed.accepted, true);
+
+  // Wait until the chunk is processed and the pump transitions back to idle.
+  await partialSeen;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const transcript = await bridge.finishSession("sess-idle-finish");
+  assert.equal(transcript, "gpu-final:1600b");
+  assert.equal(bridge.activeSessionCount(), 0);
+  assert.deepEqual(
+    events.map((e) => e.type),
+    ["ready", "partial", "final", "closed"],
+  );
+
+  await bridge.dispose();
+});
+
+test("concurrent two-session GPU crash retries both sessions cleanly on CPU", async () => {
+  let bothEnteredResolve: (() => void) | undefined;
+  const bothEntered = new Promise<void>((resolve) => {
+    bothEnteredResolve = resolve;
+  });
+  let releaseCrash: (() => void) | undefined;
+  const crashGate = new Promise<void>((resolve) => {
+    releaseCrash = resolve;
+  });
+  let inFlightCount = 0;
+
+  const gpuBackend: SpeechTranscriptionBackend = {
+    mode: "gpu",
+    async transcribeChunk() {
+      inFlightCount += 1;
+      if (inFlightCount === 2) {
+        bothEnteredResolve?.();
+      }
+      await crashGate;
+      throw new SpeechBackendCrashError("device_lost", "concurrent gpu device lost");
+    },
+    async finish() {
+      throw new SpeechBackendCrashError("device_lost", "concurrent gpu finish lost");
+    },
+  };
+
+  const events: SpeechBridgeEvent[] = [];
+  const bridge = new SpeechWorkerBridge({
+    gpuBackend,
+    cpuBackend: createMockBackend("cpu"),
+    onEvent: (event) => events.push(event),
+  });
+
+  bridge.startSession({ sessionId: "sess-a" });
+  bridge.startSession({ sessionId: "sess-b" });
+  bridge.feedPcm16("sess-a", new Uint8Array(1024));
+  bridge.feedPcm16("sess-b", new Uint8Array(2048));
+
+  await bothEntered;
+  releaseCrash?.();
+
+  const [textA, textB] = await Promise.all([
+    bridge.finishSession("sess-a"),
+    bridge.finishSession("sess-b"),
+  ]);
+
+  assert.equal(textA, "cpu-final:1024b");
+  assert.equal(textB, "cpu-final:2048b");
+  assert.equal(bridge.activeMode(), "cpu");
+  assert.equal(bridge.isFallbackActive(), true);
+  assert.equal(
+    events.filter((e) => e.type === "error" && e.code === "transcription_failed").length,
+    0,
+  );
+  assert.equal(
+    events.filter((e) => e.type === "fallback" && e.sessionId === "sess-a").length,
+    1,
+  );
+  assert.equal(
+    events.filter((e) => e.type === "fallback" && e.sessionId === "sess-b").length,
+    1,
+  );
+
+  await bridge.dispose();
+});
+
+test("cancelSession during in-flight finishSession settles with cancellation for both resolve and reject", async () => {
+  // Case 1: Backend finish resolves AFTER cancelSession is invoked.
+  let finishEnteredResolve1: (() => void) | undefined;
+  const finishEntered1 = new Promise<void>((resolve) => {
+    finishEnteredResolve1 = resolve;
+  });
+  let releaseFinish1: (() => void) | undefined;
+  const finishGate1 = new Promise<void>((resolve) => {
+    releaseFinish1 = resolve;
+  });
+
+  const events1: SpeechBridgeEvent[] = [];
+  const bridge1 = new SpeechWorkerBridge({
+    cpuBackend: {
+      mode: "cpu",
+      async transcribeChunk() {
+        return null;
+      },
+      async finish() {
+        finishEnteredResolve1?.();
+        await finishGate1;
+        return "late-resolved-text";
+      },
+    },
+    onEvent: (event) => events1.push(event),
+  });
+
+  bridge1.startSession({ sessionId: "sess-cancel-resolve" });
+  const finishPromise1 = bridge1.finishSession("sess-cancel-resolve");
+  // Attach rejection handler immediately to avoid unhandledRejection before assert.
+  const finishAssertion1 = assert.rejects(() => finishPromise1, /cancelled/);
+  await finishEntered1;
+
+  const cancelPromise1 = bridge1.cancelSession("sess-cancel-resolve");
+  releaseFinish1?.();
+  await cancelPromise1;
+  await finishAssertion1;
+
+  assert.equal(events1.filter((e) => e.type === "error").length, 0);
+  assert.equal(events1.filter((e) => e.type === "final").length, 0);
+  assert.deepEqual(
+    events1.filter((e) => e.type === "closed"),
+    [{ type: "closed", sessionId: "sess-cancel-resolve", reason: "cancelled" }],
+  );
+  await bridge1.dispose();
+
+  // Case 2: Backend finish rejects AFTER cancelSession is invoked.
+  let finishEnteredResolve2: (() => void) | undefined;
+  const finishEntered2 = new Promise<void>((resolve) => {
+    finishEnteredResolve2 = resolve;
+  });
+  let releaseFinish2: (() => void) | undefined;
+  const finishGate2 = new Promise<void>((resolve) => {
+    releaseFinish2 = resolve;
+  });
+
+  const events2: SpeechBridgeEvent[] = [];
+  const bridge2 = new SpeechWorkerBridge({
+    cpuBackend: {
+      mode: "cpu",
+      async transcribeChunk() {
+        return null;
+      },
+      async finish() {
+        finishEnteredResolve2?.();
+        await finishGate2;
+        throw new Error("aborted in backend finish");
+      },
+    },
+    onEvent: (event) => events2.push(event),
+  });
+
+  bridge2.startSession({ sessionId: "sess-cancel-reject" });
+  const finishPromise2 = bridge2.finishSession("sess-cancel-reject");
+  const finishAssertion2 = assert.rejects(() => finishPromise2, /cancelled/);
+  await finishEntered2;
+
+  const cancelPromise2 = bridge2.cancelSession("sess-cancel-reject");
+  releaseFinish2?.();
+  await cancelPromise2;
+  await finishAssertion2;
+
+  assert.equal(events2.filter((e) => e.type === "error").length, 0);
+  assert.equal(events2.filter((e) => e.type === "final").length, 0);
+  assert.deepEqual(
+    events2.filter((e) => e.type === "closed"),
+    [{ type: "closed", sessionId: "sess-cancel-reject", reason: "cancelled" }],
+  );
+  await bridge2.dispose();
+});
+
+test("cancelSession notifies every backend used across mid-session fallback and finish errors close with error", async () => {
+  const gpuCancelled: string[] = [];
+  const cpuCancelled: string[] = [];
+  let gpuCallCount = 0;
+
+  const gpuBackend: SpeechTranscriptionBackend = {
+    mode: "gpu",
+    async transcribeChunk() {
+      gpuCallCount += 1;
+      if (gpuCallCount === 1) {
+        return "gpu-partial-1";
+      }
+      throw new SpeechBackendCrashError("out_of_memory", "gpu oom on chunk 2");
+    },
+    async finish() {
+      return "gpu-final";
+    },
+    cancel(sessionId) {
+      gpuCancelled.push(sessionId);
+    },
+  };
+
+  let cpuChunkSeenResolve: (() => void) | undefined;
+  const cpuChunkSeen = new Promise<void>((resolve) => {
+    cpuChunkSeenResolve = resolve;
+  });
+
+  const cpuBackend: SpeechTranscriptionBackend = {
+    mode: "cpu",
+    async transcribeChunk() {
+      cpuChunkSeenResolve?.();
+      return "cpu-partial-2";
+    },
+    async finish() {
+      throw new Error("unrecoverable cpu finish failure");
+    },
+    cancel(sessionId) {
+      cpuCancelled.push(sessionId);
+    },
+  };
+
+  const events: SpeechBridgeEvent[] = [];
+  const bridge = new SpeechWorkerBridge({
+    gpuBackend,
+    cpuBackend,
+    onEvent: (event) => events.push(event),
+  });
+
+  bridge.startSession({ sessionId: "sess-both-modes" });
+  bridge.feedPcm16("sess-both-modes", new Uint8Array(640));
+  bridge.feedPcm16("sess-both-modes", new Uint8Array(640));
+  await cpuChunkSeen;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  await bridge.cancelSession("sess-both-modes");
+  assert.deepEqual(gpuCancelled, ["sess-both-modes"]);
+  assert.deepEqual(cpuCancelled, ["sess-both-modes"]);
+
+  // Unrecoverable finish failure emits closed: "error" (not "finished").
+  bridge.startSession({ sessionId: "sess-err-close" });
+  await assert.rejects(() => bridge.finishSession("sess-err-close"), /unrecoverable cpu finish/);
+  assert.deepEqual(
+    events.filter((e) => e.type === "closed" && e.sessionId === "sess-err-close"),
+    [{ type: "closed", sessionId: "sess-err-close", reason: "error" }],
+  );
+
+  await bridge.dispose();
+});

@@ -14,8 +14,18 @@ import {
   TYPOGRAPHY_ADVANCED_STORAGE_KEY,
   applyAppearanceFontVariables,
 } from "../../appearanceFonts";
+import {
+  ACTIVE_THEME_PALETTE_STORAGE_KEY,
+  CUSTOM_THEMES_STORAGE_KEY,
+  __resetThemePaletteForTests,
+  applyStoredThemePalette,
+} from "../goat2/appearanceThemeImport.ts";
 import { getClientSettings, subscribeClientSettings, updateClientSettings } from "./useSettings.ts";
-import { initializeTheme } from "./useTheme.ts";
+import {
+  getRenderedAppearance,
+  initializeTheme,
+  subscribeRenderedAppearance,
+} from "./useTheme.ts";
 
 export const REDUCED_MOTION_STORAGE_KEY = "goat2:reduced-motion";
 export const HIGH_CONTRAST_VALUE = 135;
@@ -25,6 +35,7 @@ const LOCAL_STORAGE_CHANGE_EVENT = "goat:local_storage_change";
 const reducedMotionListeners = new Set<() => void>();
 let cachedReducedMotion: boolean | null = null;
 let clientSettingsUnsubscribe: (() => void) | null = null;
+let renderedAppearanceUnsubscribe: (() => void) | null = null;
 let storageListenerBound = false;
 
 function readStoredReducedMotion(): boolean {
@@ -152,6 +163,8 @@ export function applyAppearanceDom(): void {
   } else {
     root.removeAttribute("data-reduced-motion");
   }
+
+  applyStoredThemePalette(getRenderedAppearance());
 }
 
 function handleStorageEvent(event: StorageEvent): void {
@@ -161,7 +174,11 @@ function handleStorageEvent(event: StorageEvent): void {
     for (const listener of reducedMotionListeners) listener();
     return;
   }
-  if (event.key === TYPOGRAPHY_ADVANCED_STORAGE_KEY) {
+  if (
+    event.key === TYPOGRAPHY_ADVANCED_STORAGE_KEY ||
+    event.key === ACTIVE_THEME_PALETTE_STORAGE_KEY ||
+    event.key === CUSTOM_THEMES_STORAGE_KEY
+  ) {
     applyAppearanceDom();
   }
 }
@@ -179,6 +196,11 @@ export function initializeAppearance(): void {
   applyAppearanceDom();
   if (clientSettingsUnsubscribe === null) {
     clientSettingsUnsubscribe = subscribeClientSettings(() => {
+      applyAppearanceDom();
+    });
+  }
+  if (renderedAppearanceUnsubscribe === null) {
+    renderedAppearanceUnsubscribe = subscribeRenderedAppearance(() => {
       applyAppearanceDom();
     });
   }
@@ -214,12 +236,17 @@ export function __resetAppearancePrefsForTests(): void {
     clientSettingsUnsubscribe();
     clientSettingsUnsubscribe = null;
   }
+  if (renderedAppearanceUnsubscribe !== null) {
+    renderedAppearanceUnsubscribe();
+    renderedAppearanceUnsubscribe = null;
+  }
   if (storageListenerBound && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
     window.removeEventListener("storage", handleStorageEvent);
     window.removeEventListener(LOCAL_STORAGE_CHANGE_EVENT, handleLocalStorageChangeEvent);
     storageListenerBound = false;
   }
   cachedReducedMotion = null;
+  __resetThemePaletteForTests();
   if (typeof document !== "undefined" && document.documentElement) {
     const root = document.documentElement;
     root.style.removeProperty("font-size");
