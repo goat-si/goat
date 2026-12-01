@@ -27,6 +27,7 @@ vi.mock("../../state/shell", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     environmentShell: {},
+    requiresPrimaryEnvironment: () => true,
     allEnvironmentProjectSnapshotsReadyAtom: Atom.make(true),
     allEnvironmentShellsBootstrappedAtom: Atom.make(true),
     pendingEnvironmentShellIdsAtom: Atom.make([]),
