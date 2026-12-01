@@ -3,6 +3,8 @@ export const IPC_CHANNELS = Object.freeze({
   DEEP_LINK_READY: "goat2:deep-link-ready",
   GET_AVAILABLE_EDITORS: "goat2:get-available-editors",
   HOST_INFO: "goat2:host-info",
+  MAC_PERMISSION_HELPER: "goat2:mac-permission-helper",
+  OPEN_PERMISSION_GUIDE: "goat2:open-permission-guide",
   OPEN_SYSTEM_SETTINGS: "goat2:open-system-settings",
   OPEN_FILE: "goat2:open-file",
   OPEN_FILE_READY: "goat2:open-file-ready",

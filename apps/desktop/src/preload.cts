@@ -171,6 +171,10 @@ const preview: DesktopPreviewBridge = Object.freeze({
 } satisfies DesktopPreviewBridge);
 
 const trustedDesktopApi = Object.freeze({
+  openPermissionGuide: (pane: string): Promise<boolean> => {
+    if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
+    return ipcRenderer.invoke("goat2:open-permission-guide", pane);
+  },
   openSystemSettings: (pane: string): Promise<boolean> => {
     if (!["screen-recording", "accessibility", "input-monitoring", "full-disk-access", "microphone", "notifications", "automation"].includes(pane)) return Promise.resolve(false);
     return ipcRenderer.invoke("goat2:open-system-settings", pane);

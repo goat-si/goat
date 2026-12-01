@@ -63,6 +63,12 @@ export function PermissionsSettingsMain() {
       if (!opened) setError("Could not open System Settings. Try again.");
     }).catch(() => setError("Could not open System Settings. Try again."));
   };
+  const openGuide = (pane: "accessibility" | "screen-recording") => {
+    setError(null);
+    void window.goat2Desktop?.openPermissionGuide?.(pane).then((opened) => {
+      if (!opened) setError("Could not open System Settings. Try again.");
+    }).catch(() => setError("Could not open System Settings. Try again."));
+  };
   if (!permissionsAvailable()) return null;
   return <div data-settings-page="permissions" style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px" }}>
@@ -73,6 +79,7 @@ export function PermissionsSettingsMain() {
         const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel(notification) : null;
         return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)" }}>
           <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{status}</div>}</div>
+          {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={`Open guide for ${title}`} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>Open guide</button>}
           <button type="button" aria-label={`Open System Settings for ${title}`} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>Open System Settings</button>
         </div>;
       })}

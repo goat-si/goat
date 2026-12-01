@@ -25,6 +25,7 @@ export interface DesktopThreadDeepLink {
 
 export interface Goat2DesktopBridge {
   readonly platform: string;
+  openPermissionGuide?(pane: "screen-recording" | "accessibility"): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation"): Promise<boolean>;
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;

@@ -1,0 +1,52 @@
+// Adapted from GOAT 1 apps/desktop/src/permissions/MacPermissionHelper.test.ts @ 916b5ccc1b2.
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { it } from "node:test";
+import { MacPermissionHelper } from "./MacPermissionHelper.ts";
+import { IPC_CHANNELS } from "../ipcChannels.ts";
+import type { SettingsWindow } from "./MacSettingsWindow.ts";
+function fixture() {
+  const ipc = new EventEmitter(), windows: FakeWindow[] = [], drags: unknown[] = [], finder: string[] = [], messages: unknown[][] = [];
+  let tick = () => {}, settings: (state: SettingsWindow) => void = () => {}, unavailable = () => {}, stopped = 0;
+  const icon = { isEmpty: () => false, resize: () => icon, toDataURL: () => "data:image/png;base64,abc" };
+  class FakeWindow extends EventEmitter {
+    destroyed = false; visible = false; url = ""; bounds = { x: 0, y: 0, width: 560, height: 140 };
+    webContents = Object.assign(new EventEmitter(), { mainFrame: {}, startDrag: (v: unknown) => drags.push(v), send: (...v: unknown[]) => messages.push(v), setWindowOpenHandler: () => {} });
+    constructor(_options: unknown) { super(); windows.push(this); }
+    isDestroyed() { return this.destroyed; } destroy() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } } close() { this.destroy(); }
+    async loadURL(url: string) { this.url = url; } hide() { this.visible = false; } showInactive() { this.visible = true; }
+    isVisible() { return this.visible; } isFocused() { return false; } getBounds() { return this.bounds; } setBounds(v: typeof this.bounds) { this.bounds = v; }
+  }
+  const electron = { app: { getPath: () => "/Applications/GOAT.app/Contents/MacOS/GOAT" }, BrowserWindow: FakeWindow, ipcMain: ipc,
+    shell: { showItemInFolder: (path: string) => finder.push(path) }, screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }) },
+    nativeImage: { createFromPath: () => icon, createThumbnailFromPath: async () => icon } } as unknown as typeof import("electron");
+  const watch = (change: typeof settings, error: typeof unavailable) => { settings = change; unavailable = error; return () => { stopped++; }; };
+  const timers = { setInterval: ((fn: () => void) => { tick = fn; return 1; }) as unknown as typeof setInterval, clearInterval: (() => {}) as typeof clearInterval };
+  return { helper: new MacPermissionHelper(electron, watch, timers), windows, ipc, drags, finder, messages, tick: async () => { tick(); await Promise.resolve(); await Promise.resolve(); }, settings: (v: SettingsWindow) => settings(v), unavailable: () => unavailable(), stopped: () => stopped };
+}
+const target = { bundlePath: "/Applications/GOAT.app/Contents/Helpers/Helper.app", name: `Helper <&"'` };
+const open = (f: ReturnType<typeof fixture>, grant: () => boolean | Promise<boolean> = () => false) => f.helper.show("accessibility", "/preload.cjs", null, ["/icon.png"], grant, target);
+it("escapes the name and routes only trusted frame drag, finder and close", async () => {
+  const f = fixture(); await open(f); const w = f.windows[0]!; assert.match(decodeURIComponent(w.url), /Helper &lt;&amp;&quot;&#39;/);
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  f.ipc.emit(IPC_CHANNELS.MAC_PERMISSION_HELPER, { ...event, senderFrame: {} }, "drag"); assert.equal(f.drags.length, 0);
+  f.ipc.emit(IPC_CHANNELS.MAC_PERMISSION_HELPER, event, "drag"); assert.equal((f.drags[0] as { file: string }).file, target.bundlePath);
+  f.ipc.emit(IPC_CHANNELS.MAC_PERMISSION_HELPER, event, "finder"); assert.deepEqual(f.finder, [target.bundlePath]);
+  f.ipc.emit(IPC_CHANNELS.MAC_PERMISSION_HELPER, event, "close"); assert.equal(w.destroyed, true); assert.equal(f.stopped(), 1);
+});
+it("switches to unanswered after two failures and back after recovery", async () => {
+  const f = fixture(); let failing = false; await open(f, () => { if (failing) throw new Error("unanswered"); return false; });
+  failing = true; await f.tick(); assert.equal(f.messages.length, 0); await f.tick(); assert.deepEqual(f.messages, [[IPC_CHANNELS.MAC_PERMISSION_HELPER, "unanswered"]]);
+  failing = false; await f.tick(); assert.deepEqual(f.messages[1], [IPC_CHANNELS.MAC_PERMISSION_HELPER, "waiting"]); f.helper.close();
+});
+it("follows Settings, hides when unavailable, and closes with Settings", async () => {
+  const f = fixture(); await open(f); const w = f.windows[0]!;
+  f.settings({ x: 300, y: 100, width: 740, height: 600, frontmost: true }); assert.deepEqual(w.bounds, { x: 498, y: 708, width: 560, height: 140 }); assert.equal(w.visible, true);
+  f.unavailable(); assert.equal(w.visible, false); f.settings({ x: 300, y: 100, width: 740, height: 600, frontmost: false }); assert.equal(w.visible, false);
+  f.settings(null); assert.equal(w.destroyed, true);
+});
+it("closes when granted and suppresses superseded opens", async () => {
+  const f = fixture(); let granted = false; await open(f, () => granted); granted = true; await f.tick(); assert.equal(f.windows[0]!.destroyed, true);
+  let release!: (v: boolean) => void; const pending = new Promise<boolean>(resolve => { release = resolve; });
+  const first = open(f, () => pending); await open(f); release(false); assert.equal(await first, false); assert.equal(f.windows.length, 2); f.helper.close();
+});

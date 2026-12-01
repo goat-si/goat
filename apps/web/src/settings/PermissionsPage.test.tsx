@@ -71,6 +71,19 @@ describe("permissions", () => {
     expect(el.textContent).toContain("Try again later.");
     await act(async () => root.unmount()); el.remove();
   });
+  it("offers guide actions for the two computer-use permissions", async () => {
+    watch.mockImplementation((cb) => { cb(null); return () => {}; });
+    const openPermissionGuide = vi.fn().mockResolvedValue(true);
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin", openPermissionGuide } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+    await act(async () => root.render(<PermissionsSettingsMain />));
+    const buttons = [...el.querySelectorAll<HTMLButtonElement>('button[aria-label^="Open guide for"]')];
+    expect(buttons).toHaveLength(2);
+    await act(async () => { buttons[0]!.click(); buttons[1]!.click(); });
+    expect(openPermissionGuide.mock.calls).toEqual([["accessibility"], ["screen-recording"]]);
+    await act(async () => root.unmount()); el.remove();
+  });
   it("clears earlier grants when a malformed refresh arrives", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     command.mockReset(); watch.mockImplementation((cb) => { cb(true); return () => {}; });
