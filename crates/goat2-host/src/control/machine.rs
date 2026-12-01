@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{
@@ -29,6 +30,8 @@ use crate::core::Host;
 pub enum DrainRegistryError {
     InvalidNodeId,
     Transition(DrainTransitionError),
+    StoreCorrupt(String),
+    PersistFailed(String),
 }
 
 impl std::fmt::Display for DrainRegistryError {
@@ -39,6 +42,12 @@ impl std::fmt::Display for DrainRegistryError {
                 "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters)."
             ),
             Self::Transition(err) => err.fmt(f),
+            Self::StoreCorrupt(reason) => {
+                write!(f, "drain state store is corrupt (fail-closed): {reason}")
+            }
+            Self::PersistFailed(reason) => {
+                write!(f, "failed to persist drain state: {reason}")
+            }
         }
     }
 }
@@ -49,6 +58,18 @@ impl std::error::Error for DrainRegistryError {}
 pub struct MachineDrainRegistry {
     states: Mutex<BTreeMap<String, DrainState>>,
     path: Option<PathBuf>,
+    corrupt_error: Option<String>,
+    next_listener_id: AtomicU64,
+    listeners: Mutex<BTreeMap<u64, Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl std::fmt::Debug for MachineDrainRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MachineDrainRegistry")
+            .field("path", &self.path)
+            .field("corrupt_error", &self.corrupt_error)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for MachineDrainRegistry {
@@ -63,33 +84,136 @@ impl MachineDrainRegistry {
         Self {
             states: Mutex::new(BTreeMap::new()),
             path: None,
+            corrupt_error: None,
+            next_listener_id: AtomicU64::new(1),
+            listeners: Mutex::new(BTreeMap::new()),
         }
     }
 
     /// Load or initialize a registry persisted at `<data_dir>/mesh/drain-state.json`.
     pub fn load(data_dir: &Path) -> Self {
-        let path = data_dir.join("mesh").join("drain-state.json");
+        Self::open(data_dir.join("mesh").join("drain-state.json"))
+    }
+
+    /// Open a registry backed by a specific `drain-state.json` path.
+    ///
+    /// A missing file (`NotFound`) initializes a healthy empty registry. Any read or parse
+    /// error records `corrupt_error` without overwriting the file on disk, forcing reads and
+    /// admission to fail closed to [DrainState::Cordoned] and mutations to return
+    /// [DrainRegistryError::StoreCorrupt].
+    pub fn open(path: PathBuf) -> Self {
         let mut states = BTreeMap::new();
-        if let Ok(bytes) = std::fs::read(&path)
-            && let Ok(raw) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes)
-        {
-            for (node_id, state_str) in raw {
-                if validate_device_id(&node_id)
-                    && let Some(state) = DrainState::parse(&state_str)
-                    && state != DrainState::Active
-                {
-                    states.insert(node_id, state);
+        let mut corrupt_error = None;
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
+                Ok(raw) => {
+                    let mut parsed = BTreeMap::new();
+                    let mut invalid_entry: Option<String> = None;
+                    for (node_id, state_str) in raw {
+                        if !validate_device_id(&node_id) {
+                            invalid_entry =
+                                Some(format!("invalid nodeId entry in drain store: '{node_id}'"));
+                            break;
+                        }
+                        let Some(state) = DrainState::parse(&state_str) else {
+                            invalid_entry = Some(format!(
+                                "invalid drain state '{state_str}' for node '{node_id}'"
+                            ));
+                            break;
+                        };
+                        if state != DrainState::Active {
+                            parsed.insert(node_id, state);
+                        }
+                    }
+                    if let Some(reason) = invalid_entry {
+                        tracing::warn!(
+                            path = %path.display(),
+                            %reason,
+                            "drain state store contains invalid entries; failing closed"
+                        );
+                        corrupt_error = Some(reason);
+                    } else {
+                        states = parsed;
+                    }
                 }
+                Err(err) => {
+                    let reason = format!("failed to parse drain state store: {err}");
+                    tracing::warn!(
+                        path = %path.display(),
+                        %reason,
+                        "drain state store is corrupt; failing closed"
+                    );
+                    corrupt_error = Some(reason);
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                let reason = format!("failed to read drain state store: {err}");
+                tracing::warn!(
+                    path = %path.display(),
+                    %reason,
+                    "drain state store could not be read; failing closed"
+                );
+                corrupt_error = Some(reason);
             }
         }
         Self {
             states: Mutex::new(states),
             path: Some(path),
+            corrupt_error,
+            next_listener_id: AtomicU64::new(1),
+            listeners: Mutex::new(BTreeMap::new()),
         }
     }
 
-    /// Read the current [DrainState] for `node_id` (defaults to [DrainState::Active]).
+    /// True if the backing drain-state file failed to read or parse on open (fail-closed mode).
+    pub fn is_corrupt(&self) -> bool {
+        self.corrupt_error.is_some()
+    }
+
+    /// Human-readable reason why this registry is in fail-closed corrupt mode, if any.
+    pub fn corrupt_reason(&self) -> Option<&str> {
+        self.corrupt_error.as_deref()
+    }
+
+    /// Register a callback invoked immediately after any persisted drain-state change.
+    /// Returns a listener token that can be passed to [Self::remove_change_listener].
+    pub fn add_change_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) -> u64 {
+        let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
+        self.listeners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, listener);
+        id
+    }
+
+    /// Remove a previously registered change listener.
+    pub fn remove_change_listener(&self, id: u64) {
+        self.listeners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&id);
+    }
+
+    fn notify_listeners(&self) {
+        let callbacks: Vec<Arc<dyn Fn() + Send + Sync>> = self
+            .listeners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for cb in callbacks {
+            cb();
+        }
+    }
+
+    /// Read the current [DrainState] for `node_id` (fails closed to [DrainState::Cordoned] when
+    /// the store is corrupt; otherwise defaults to [DrainState::Active]).
     pub fn state(&self, node_id: &str) -> DrainState {
+        if self.corrupt_error.is_some() {
+            return DrainState::Cordoned;
+        }
         self.states
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -106,36 +230,53 @@ impl MachineDrainRegistry {
             .clone()
     }
 
-    /// Transition `node_id` via [DrainState::cordon].
-    pub fn cordon(&self, node_id: &str) -> Result<DrainState, DrainRegistryError> {
+    fn apply_transition(
+        &self,
+        node_id: &str,
+        transition: impl FnOnce(DrainState) -> Result<DrainState, DrainRegistryError>,
+    ) -> Result<DrainState, DrainRegistryError> {
         if !validate_device_id(node_id) {
             return Err(DrainRegistryError::InvalidNodeId);
         }
-        let mut map = self.states.lock().unwrap_or_else(|p| p.into_inner());
-        let next = map
-            .get(node_id)
-            .copied()
-            .unwrap_or(DrainState::Active)
-            .cordon();
-        Self::write_entry(&mut map, node_id, next);
-        self.persist_locked(&map);
+        if let Some(ref reason) = self.corrupt_error {
+            return Err(DrainRegistryError::StoreCorrupt(reason.clone()));
+        }
+        let (next, changed) = {
+            let mut map = self.states.lock().unwrap_or_else(|p| p.into_inner());
+            let prev = map.get(node_id).copied();
+            let current = prev.unwrap_or(DrainState::Active);
+            let next = transition(current)?;
+            let changed = next != current;
+            if changed {
+                Self::write_entry(&mut map, node_id, next);
+                if let Err(err) = self.persist_locked(&map) {
+                    match prev {
+                        Some(old) => {
+                            map.insert(node_id.to_owned(), old);
+                        }
+                        None => {
+                            map.remove(node_id);
+                        }
+                    }
+                    return Err(err);
+                }
+            }
+            (next, changed)
+        };
+        if changed {
+            self.notify_listeners();
+        }
         Ok(next)
+    }
+
+    /// Transition `node_id` via [DrainState::cordon].
+    pub fn cordon(&self, node_id: &str) -> Result<DrainState, DrainRegistryError> {
+        self.apply_transition(node_id, |current| Ok(current.cordon()))
     }
 
     /// Transition `node_id` via [DrainState::uncordon] back to [DrainState::Active].
     pub fn uncordon(&self, node_id: &str) -> Result<DrainState, DrainRegistryError> {
-        if !validate_device_id(node_id) {
-            return Err(DrainRegistryError::InvalidNodeId);
-        }
-        let mut map = self.states.lock().unwrap_or_else(|p| p.into_inner());
-        let next = map
-            .get(node_id)
-            .copied()
-            .unwrap_or(DrainState::Active)
-            .uncordon();
-        Self::write_entry(&mut map, node_id, next);
-        self.persist_locked(&map);
-        Ok(next)
+        self.apply_transition(node_id, |current| Ok(current.uncordon()))
     }
 
     /// Begin draining `node_id` given its current `active_runs` count.
@@ -144,18 +285,7 @@ impl MachineDrainRegistry {
         node_id: &str,
         active_runs: u32,
     ) -> Result<DrainState, DrainRegistryError> {
-        if !validate_device_id(node_id) {
-            return Err(DrainRegistryError::InvalidNodeId);
-        }
-        let mut map = self.states.lock().unwrap_or_else(|p| p.into_inner());
-        let next = map
-            .get(node_id)
-            .copied()
-            .unwrap_or(DrainState::Active)
-            .begin_drain(active_runs);
-        Self::write_entry(&mut map, node_id, next);
-        self.persist_locked(&map);
-        Ok(next)
+        self.apply_transition(node_id, |current| Ok(current.begin_drain(active_runs)))
     }
 
     /// Advance a `Draining` node to `Drained` if `active_runs == 0`.
@@ -164,17 +294,9 @@ impl MachineDrainRegistry {
         node_id: &str,
         active_runs: u32,
     ) -> Result<DrainState, DrainRegistryError> {
-        if !validate_device_id(node_id) {
-            return Err(DrainRegistryError::InvalidNodeId);
-        }
-        let mut map = self.states.lock().unwrap_or_else(|p| p.into_inner());
-        let current = map.get(node_id).copied().unwrap_or(DrainState::Active);
-        let next = current.observe_active_runs(active_runs);
-        if next != current {
-            Self::write_entry(&mut map, node_id, next);
-            self.persist_locked(&map);
-        }
-        Ok(next)
+        self.apply_transition(node_id, |current| {
+            Ok(current.observe_active_runs(active_runs))
+        })
     }
 
     /// Complete draining `node_id`; fails closed unless currently `Draining` with zero active runs.
@@ -183,17 +305,11 @@ impl MachineDrainRegistry {
         node_id: &str,
         active_runs: u32,
     ) -> Result<DrainState, DrainRegistryError> {
-        if !validate_device_id(node_id) {
-            return Err(DrainRegistryError::InvalidNodeId);
-        }
-        let mut map = self.states.lock().unwrap_or_else(|p| p.into_inner());
-        let current = map.get(node_id).copied().unwrap_or(DrainState::Active);
-        let next = current
-            .complete_drain(active_runs)
-            .map_err(DrainRegistryError::Transition)?;
-        Self::write_entry(&mut map, node_id, next);
-        self.persist_locked(&map);
-        Ok(next)
+        self.apply_transition(node_id, |current| {
+            current
+                .complete_drain(active_runs)
+                .map_err(DrainRegistryError::Transition)
+        })
     }
 
     /// Evaluate target placement admission while enforcing `node_id`'s current [DrainState].
@@ -217,22 +333,26 @@ impl MachineDrainRegistry {
         }
     }
 
-    fn persist_locked(&self, map: &BTreeMap<String, DrainState>) {
+    fn persist_locked(&self, map: &BTreeMap<String, DrainState>) -> Result<(), DrainRegistryError> {
         let Some(ref path) = self.path else {
-            return;
+            return Ok(());
         };
         let encoded: BTreeMap<&str, &str> =
             map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let Ok(bytes) = serde_json::to_vec_pretty(&encoded) else {
-            return;
-        };
+        let bytes = serde_json::to_vec_pretty(&encoded)
+            .map_err(|err| DrainRegistryError::PersistFailed(err.to_string()))?;
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)
+                .map_err(|err| DrainRegistryError::PersistFailed(err.to_string()))?;
         }
         let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
+        std::fs::write(&tmp, bytes)
+            .map_err(|err| DrainRegistryError::PersistFailed(err.to_string()))?;
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(DrainRegistryError::PersistFailed(err.to_string()));
         }
+        Ok(())
     }
 }
 
@@ -280,18 +400,22 @@ fn mirror_drain_state_to_links(host: &Host, node_id: &str, state: DrainState) {
     }
 }
 
-fn active_runs_for_machine(host: &Host, node_id: &str) -> u32 {
+fn active_runs_for_machine(host: &Host, node_id: &str) -> Option<u32> {
     if WsHost::this_machine(host).is_some_and(|m| m.node_id == node_id) {
-        if let Some(status) = WsHost::host_status(host) {
-            return status.admission.running;
-        }
-        return host
+        let cards_running = host
             .inner
             .store
             .cards()
             .into_iter()
-            .filter(|c| c.archived_at.is_none() && c.status == ThreadStatus::Running)
+            .filter(|c| {
+                c.archived_at.is_none()
+                    && (c.status == ThreadStatus::Running || c.active_run_id.is_some())
+            })
             .count() as u32;
+        let admission_running = WsHost::host_status(host)
+            .map(|s| s.admission.running)
+            .unwrap_or(0);
+        return Some(admission_running.max(cards_running));
     }
     if let Some(links) = host
         .inner
@@ -301,13 +425,40 @@ fn active_runs_for_machine(host: &Host, node_id: &str) -> u32 {
         .as_ref()
         && let Some(cached) = links.cached_host_status(node_id)
     {
-        return cached
-            .admission
-            .as_ref()
-            .map(|a| a.running)
-            .unwrap_or(cached.threads.running);
+        if let Some(admission) = cached.admission.as_ref() {
+            return Some(admission.running.max(cached.threads.running));
+        }
+        if let Some(work) = cached.work.as_ref() {
+            return Some(work.running.max(cached.threads.running));
+        }
     }
-    0
+    None
+}
+
+/// Observe the local machine's live active-run count and advance `Draining -> Drained` when zero
+/// active runs remain, persisting cleanly.
+pub(crate) fn observe_local_active_runs(host: &Host) {
+    let Some(local_machine) = WsHost::this_machine(host) else {
+        return;
+    };
+    let Some(active_runs) = active_runs_for_machine(host, &local_machine.node_id) else {
+        return;
+    };
+    let registry = drain_registry_for_host(host);
+    match registry.observe_active_runs(&local_machine.node_id, active_runs) {
+        Ok(state) => {
+            if state == DrainState::Drained {
+                mirror_drain_state_to_links(host, &local_machine.node_id, state);
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                node = %local_machine.node_id,
+                %err,
+                "failed to advance local drain state after observing active runs"
+            );
+        }
+    }
 }
 
 fn drain_registry_error_to_surface(err: DrainRegistryError) -> SurfaceResult {
@@ -336,6 +487,18 @@ fn drain_registry_error_to_surface(err: DrainRegistryError) -> SurfaceResult {
             ErrorCode::FailedPrecondition,
             "active_runs_remaining",
             format!("Cannot complete drain while {active_runs} active run(s) remain."),
+            true,
+        ),
+        DrainRegistryError::StoreCorrupt(reason) => SurfaceResult::err(
+            ErrorCode::Internal,
+            "drain_store_corrupt",
+            format!("Machine drain state store is corrupt (fail-closed): {reason}"),
+            false,
+        ),
+        DrainRegistryError::PersistFailed(reason) => SurfaceResult::err(
+            ErrorCode::Internal,
+            "drain_persist_failed",
+            format!("Failed to persist machine drain state: {reason}"),
             true,
         ),
     }
@@ -373,22 +536,24 @@ pub fn uncordon_machine(host: &Host, node_id: &str) -> SurfaceResult {
     }
 }
 
-/// Begin draining `node_id`: enters `Draining` when active runs remain, or `Drained` at zero runs.
+/// Begin draining `node_id`: enters `Draining` when active runs remain or are unknown, or
+/// `Drained` only when active runs are known to be zero.
 pub fn drain_machine(
     host: &Host,
     node_id: &str,
     active_runs_override: Option<u32>,
 ) -> SurfaceResult {
     let registry = drain_registry_for_host(host);
-    let active_runs =
-        active_runs_override.unwrap_or_else(|| active_runs_for_machine(host, node_id));
-    match registry.begin_drain(node_id, active_runs) {
+    let known_active_runs = active_runs_override.or_else(|| active_runs_for_machine(host, node_id));
+    // Fail closed when remote active runs are unknown: keep in Draining rather than Drained.
+    let effective_active_runs = known_active_runs.unwrap_or(1);
+    match registry.begin_drain(node_id, effective_active_runs) {
         Ok(state) => {
             mirror_drain_state_to_links(host, node_id, state);
             SurfaceResult::ok(json!({
                 "nodeId": node_id,
                 "drainState": state.as_str(),
-                "activeRuns": active_runs,
+                "activeRuns": known_active_runs,
                 "acceptingPlacements": state.is_accepting_placements(),
             }))
         }
@@ -396,22 +561,22 @@ pub fn drain_machine(
     }
 }
 
-/// Explicitly complete draining `node_id`; fails closed unless `Draining` with zero active runs.
+/// Explicitly complete draining `node_id`; fails closed unless `Draining` with zero known active runs.
 pub fn complete_drain_machine(
     host: &Host,
     node_id: &str,
     active_runs_override: Option<u32>,
 ) -> SurfaceResult {
     let registry = drain_registry_for_host(host);
-    let active_runs =
-        active_runs_override.unwrap_or_else(|| active_runs_for_machine(host, node_id));
-    match registry.complete_drain(node_id, active_runs) {
+    let known_active_runs = active_runs_override.or_else(|| active_runs_for_machine(host, node_id));
+    let effective_active_runs = known_active_runs.unwrap_or(1);
+    match registry.complete_drain(node_id, effective_active_runs) {
         Ok(state) => {
             mirror_drain_state_to_links(host, node_id, state);
             SurfaceResult::ok(json!({
                 "nodeId": node_id,
                 "drainState": state.as_str(),
-                "activeRuns": active_runs,
+                "activeRuns": known_active_runs,
                 "acceptingPlacements": state.is_accepting_placements(),
             }))
         }
@@ -521,6 +686,8 @@ pub(crate) async fn status(
             false,
         );
     }
+
+    observe_local_active_runs(host);
 
     let this_machine = WsHost::this_machine(host);
     let (mut machines, mut alerts) = match WsHost::fleet(host) {

@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::api::{ErrorCode, HostStatusArgs, HostStatusPlacementArgs, SurfaceResult, WsHost};
-use crate::control::machine::{machine_drain_state, relay_telemetry_json};
+use crate::control::machine::{
+    machine_drain_state, observe_local_active_runs, relay_telemetry_json,
+};
 use crate::core::Host;
 use crate::pen_links::PeerStatusError;
 use crate::ws::peer::{
@@ -64,11 +66,14 @@ pub(crate) async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult 
             || local_machine.as_ref().is_some_and(|m| m.node_id == target)
         {
             let local_status = build_local_status(host).await;
+            let local_drain = local_status
+                .drain_state
+                .unwrap_or_else(|| machine_drain_state(host, &local_status.machine.node_id));
             let entries = vec![entry_from_peer_status(
                 None,
                 &local_status,
                 None,
-                DrainState::Active,
+                local_drain,
                 None,
             )];
             return build_response(entries, args.placement.as_ref());
@@ -171,11 +176,14 @@ pub(crate) async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult 
 
     // Local entry (always first).
     let local_status = build_local_status(host).await;
+    let local_drain = local_status
+        .drain_state
+        .unwrap_or_else(|| machine_drain_state(host, &local_status.machine.node_id));
     let mut entries = vec![entry_from_peer_status(
         None,
         &local_status,
         None,
-        DrainState::Active,
+        local_drain,
         None,
     )];
 
@@ -265,6 +273,7 @@ pub(crate) async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult 
 }
 
 async fn build_local_status(host: &Host) -> PeerHostStatus {
+    observe_local_active_runs(host);
     let machine = WsHost::this_machine(host).unwrap_or_else(|| MachineRef {
         node_id: "local".to_owned(),
         name: goat2_fleet::label::machine_label(),
@@ -327,10 +336,8 @@ fn effective_relay_telemetry(
 ) -> Option<RelayTrafficCounters> {
     match (local_counters, remote_reported) {
         (Some(mut local), Some(remote)) => {
-            if local.total_bytes() == 0 && !local.is_relayed() && local.direct_connections == 0 {
-                return Some(remote.clone());
-            }
-            if local.active_relay_url.is_none() {
+            // Never let an unverified remote self-report mark a locally direct link as relayed.
+            if local.relayed_connections > 0 && local.active_relay_url.is_none() {
                 local.active_relay_url = remote.active_relay_url.clone();
             }
             Some(local)
@@ -350,7 +357,7 @@ fn entry_from_peer_status(
 ) -> EvaluatedEntry {
     let drain_state = effective_drain_state(local_drain_override, status.drain_state);
     let relay_telemetry =
-        effective_relay_telemetry(local_relay_counters, status.relay_telemetry.as_ref());
+        effective_relay_telemetry(local_relay_counters, status.relay_telemetry.as_deref());
 
     let metrics = metrics_json(status);
     let mut obj = serde_json::Map::new();

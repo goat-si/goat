@@ -591,13 +591,13 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
         work: None,
         threads: Default::default(),
         providers: Vec::new(),
-        relay_telemetry: Some(RelayTrafficCounters {
+        relay_telemetry: Some(Box::new(RelayTrafficCounters {
             bytes_in: 4096,
             bytes_out: 2048,
             relayed_connections: 1,
             direct_connections: 2,
             active_relay_url: Some("https://relay.example.invalid".to_owned()),
-        }),
+        })),
         drain_state: Some(DrainState::Draining),
     };
 
@@ -614,5 +614,96 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
 
     let decoded: PeerHostStatus = serde_json::from_value(raw).unwrap();
     assert_eq!(decoded, sample);
+}
+
+#[tokio::test]
+async fn bound_drain_registry_is_single_source_of_truth_and_closes_rpc_streams_immediately() {
+    use crate::control::machine::MachineDrainRegistry;
+    use crate::ws::peer::{PEER_HOST_STATUS_PATH, PEER_RPC_PATH};
+    use goat2_fleet::admission::DrainState;
+
+    let (dir, host, _url) = setup().await;
+    let registry = Arc::new(MachineDrainRegistry::load(dir.path()));
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "peer"]));
+    access.bind_drain_registry(registry.clone(), "this-host".to_owned());
+
+    let streams = serve(&host, &access);
+
+    // Active registry allows /mesh/rpc and reports drainState = "active".
+    assert_eq!(access.drain_state(), DrainState::Active);
+    assert!(access.peer_may("peer", PeerCapability::RemoteDispatch));
+    let mut rpc_ws = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
+
+    // Cordoning via MachineDrainRegistry immediately denies RemoteDispatch, closes open /mesh/rpc,
+    // and updates /mesh/host_status consistently.
+    assert_eq!(registry.cordon("this-host"), Ok(DrainState::Cordoned));
+    assert_eq!(access.drain_state(), DrainState::Cordoned);
+    assert!(!access.peer_may("peer", PeerCapability::RemoteDispatch));
+    assert!(access.peer_may("peer", PeerCapability::ReadHostStatus));
+    assert_eq!(
+        next_frame(&mut rpc_ws).await,
+        None,
+        "open /mesh/rpc stream closes immediately when bound registry cordons host"
+    );
+    assert_eq!(
+        dial_status_code(&streams, "peer", PEER_RPC_PATH).await,
+        Some(403),
+        "new /mesh/rpc dial refused while bound registry is cordoned"
+    );
+
+    let mut status_ws = dial(&streams, "peer", PEER_HOST_STATUS_PATH).await.unwrap();
+    let status = next_frame(&mut status_ws).await.expect("status payload");
+    assert_eq!(status["drainState"], "cordoned");
+
+    // Uncordoning via registry restores RemoteDispatch and /mesh/host_status.
+    assert_eq!(registry.uncordon("this-host"), Ok(DrainState::Active));
+    assert_eq!(access.drain_state(), DrainState::Active);
+    assert!(access.peer_may("peer", PeerCapability::RemoteDispatch));
+    let mut rpc_ws_2 = dial(&streams, "peer", PEER_RPC_PATH).await.unwrap();
+
+    // Begin drain via registry also closes open /mesh/rpc immediately.
+    assert_eq!(
+        registry.begin_drain("this-host", 1),
+        Ok(DrainState::Draining)
+    );
+    assert_eq!(access.drain_state(), DrainState::Draining);
+    assert!(!access.peer_may("peer", PeerCapability::RemoteDispatch));
+    assert_eq!(next_frame(&mut rpc_ws_2).await, None);
+}
+
+#[tokio::test]
+async fn corrupt_bound_drain_registry_fails_closed_on_remote_dispatch() {
+    use crate::control::machine::MachineDrainRegistry;
+    use crate::ws::peer::{PEER_HOST_STATUS_PATH, PEER_RPC_PATH};
+    use goat2_fleet::admission::DrainState;
+
+    let (dir, host, _url) = setup().await;
+    let mesh_dir = dir.path().join("mesh");
+    std::fs::create_dir_all(&mesh_dir).unwrap();
+    std::fs::write(mesh_dir.join("drain-state.json"), b"{corrupt json").unwrap();
+
+    let registry = Arc::new(MachineDrainRegistry::load(dir.path()));
+    assert!(registry.is_corrupt());
+    assert!(registry.corrupt_reason().is_some());
+
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "peer"]));
+    access.bind_drain_registry(registry, "this-host".to_owned());
+
+    assert_eq!(access.drain_state(), DrainState::Cordoned);
+    assert!(!access.peer_may("peer", PeerCapability::RemoteDispatch));
+    assert!(access.peer_may("peer", PeerCapability::ReadHostStatus));
+
+    let streams = serve(&host, &access);
+    assert_eq!(
+        dial_status_code(&streams, "peer", PEER_RPC_PATH).await,
+        Some(403),
+        "corrupt drain registry must fail closed on /mesh/rpc"
+    );
+
+    let mut status_ws = dial(&streams, "peer", PEER_HOST_STATUS_PATH).await.unwrap();
+    let status = next_frame(&mut status_ws).await.expect("status payload");
+    assert_eq!(status["drainState"], "cordoned");
 }
 

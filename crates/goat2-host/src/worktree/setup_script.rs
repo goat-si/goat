@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -90,33 +90,62 @@ pub struct SetupScriptEnvOptions<'a> {
     pub home: Option<&'a Path>,
 }
 
-/// Returns the single machine-shared `pnpm` store directory for `home`.
-pub fn shared_pnpm_store_dir(home: Option<&Path>) -> Option<PathBuf> {
-    let home = home.filter(|h| !h.as_os_str().is_empty())?;
-    #[cfg(target_os = "macos")]
-    {
-        Some(home.join("Library").join("pnpm").join("store").join("v11"))
+static PROBED_PNPM_STORE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+fn probe_pnpm_store_path() -> Option<PathBuf> {
+    let output = std::process::Command::new("pnpm")
+        .args(["store", "path"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    #[cfg(windows)]
-    {
-        Some(
-            home.join("AppData")
-                .join("Local")
-                .join("pnpm")
-                .join("store")
-                .join("v11"),
-        )
+    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+}
+
+/// Resolves the shared `pnpm` store directory from explicit environment overrides
+/// (`npm_config_store_dir` / `PNPM_STORE_DIR`) or falls back to probing `pnpm store path`.
+/// Returns `None` when neither environment overrides nor a probed store path are available.
+pub fn resolve_pnpm_store_dir_from_env_or_probe<F>(
+    npm_config_store_dir: Option<&str>,
+    pnpm_store_dir: Option<&str>,
+    probe: F,
+) -> Option<PathBuf>
+where
+    F: FnOnce() -> Option<PathBuf>,
+{
+    if let Some(dir) = npm_config_store_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        Some(
-            home.join(".local")
-                .join("share")
-                .join("pnpm")
-                .join("store")
-                .join("v11"),
-        )
+        return Some(PathBuf::from(dir));
     }
+    if let Some(dir) = pnpm_store_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    probe().filter(|p| !p.as_os_str().is_empty())
+}
+
+/// Returns the single machine-shared `pnpm` store directory.
+///
+/// Preserves `npm_config_store_dir` or `PNPM_STORE_DIR` when already set in the environment;
+/// otherwise probes `pnpm store path` once and caches the result. Returns `None` when `pnpm`
+/// is unavailable instead of guessing a store path.
+pub fn shared_pnpm_store_dir(_home: Option<&Path>) -> Option<PathBuf> {
+    let env_npm = std::env::var("npm_config_store_dir").ok();
+    let env_pnpm = std::env::var("PNPM_STORE_DIR").ok();
+    resolve_pnpm_store_dir_from_env_or_probe(env_npm.as_deref(), env_pnpm.as_deref(), || {
+        PROBED_PNPM_STORE_DIR
+            .get_or_init(probe_pnpm_store_path)
+            .clone()
+    })
 }
 
 /// Builds the full setup script environment including `GOAT_SCRATCH` and the shared `pnpm` store.
@@ -142,7 +171,20 @@ pub fn setup_script_env_with_options(
 
 /// File storing SHA-256 approved setup script digests under `<data_dir>`.
 pub const APPROVED_SETUP_SCRIPTS_FILE: &str = "approved-setup-scripts.json";
+/// Environment variable that enables fail-closed SHA-256 enforcement even before
+/// `approved-setup-scripts.json` is initialized.
+pub const ENFORCE_SETUP_SCRIPT_DIGEST_ENV: &str = "GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST";
 const APPROVED_SETUP_SCRIPTS_VERSION: u32 = 1;
+
+/// Returns whether `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is enabled (`"1"` or `"true"`).
+pub fn setup_script_digest_enforcement_env_enabled() -> bool {
+    std::env::var(ENFORCE_SETUP_SCRIPT_DIGEST_ENV)
+        .ok()
+        .is_some_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+}
 
 fn format_sha256_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -152,10 +194,14 @@ fn is_valid_sha256_hex(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Deterministic SHA-256 hex digest over canonicalized setup script fields
-/// (`name`, `command`, and sync/async execution mode).
-pub fn compute_script_sha256(script: &ProjectScriptSpec) -> String {
-    let mut hasher = Sha256::new();
+/// Canonical project-root key used to scope approved setup script digests per project.
+pub fn project_root_key(project_root: &Path) -> String {
+    let real = std::fs::canonicalize(project_root)
+        .unwrap_or_else(|_| super::directory::normalize(project_root));
+    real.to_string_lossy().into_owned()
+}
+
+fn update_script_base_hash(hasher: &mut Sha256, script: &ProjectScriptSpec) {
     hasher.update(script.name.as_bytes());
     hasher.update(b"\0");
     hasher.update(script.command.as_bytes());
@@ -165,7 +211,374 @@ pub fn compute_script_sha256(script: &ProjectScriptSpec) -> String {
     } else {
         hasher.update(b"sync");
     }
+}
+
+/// Deterministic SHA-256 hex digest over canonicalized setup script fields
+/// (`name`, `command`, and sync/async execution mode).
+pub fn compute_script_sha256(script: &ProjectScriptSpec) -> String {
+    let mut hasher = Sha256::new();
+    update_script_base_hash(&mut hasher, script);
     format_sha256_hex(&hasher.finalize())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ShellToken {
+    Word(String),
+    Separator,
+    Redirect,
+}
+
+fn tokenize_shell_command(command: &str) -> Vec<ShellToken> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut chars = command.chars().peekable();
+
+    let flush_word = |buf: &mut String, out: &mut Vec<ShellToken>| {
+        if !buf.is_empty() {
+            out.push(ShellToken::Word(std::mem::take(buf)));
+        }
+    };
+
+    while let Some(c) = chars.next() {
+        if escaped {
+            current.push(c);
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                current.push(c);
+            }
+            continue;
+        }
+        if in_double {
+            match c {
+                '"' => in_double = false,
+                '\\' => {
+                    if let Some(&next) = chars.peek() {
+                        if matches!(next, '"' | '\\' | '$' | '`' | '\n') {
+                            current.push(chars.next().unwrap());
+                        } else {
+                            current.push('\\');
+                        }
+                    } else {
+                        current.push('\\');
+                    }
+                }
+                _ => current.push(c),
+            }
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '\n' => {
+                flush_word(&mut current, &mut tokens);
+                tokens.push(ShellToken::Separator);
+            }
+            c if c.is_ascii_whitespace() => {
+                flush_word(&mut current, &mut tokens);
+            }
+            ';' => {
+                flush_word(&mut current, &mut tokens);
+                tokens.push(ShellToken::Separator);
+            }
+            '|' => {
+                flush_word(&mut current, &mut tokens);
+                if chars.peek() == Some(&'|') {
+                    chars.next();
+                }
+                tokens.push(ShellToken::Separator);
+            }
+            '&' => {
+                flush_word(&mut current, &mut tokens);
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                    tokens.push(ShellToken::Separator);
+                } else if chars.peek() == Some(&'>') {
+                    chars.next();
+                    if chars.peek() == Some(&'>') {
+                        chars.next();
+                    }
+                    tokens.push(ShellToken::Redirect);
+                } else {
+                    tokens.push(ShellToken::Separator);
+                }
+            }
+            '>' | '<' => {
+                let is_fd_prefix =
+                    !current.is_empty() && current.bytes().all(|b| b.is_ascii_digit());
+                if is_fd_prefix {
+                    current.clear();
+                } else {
+                    flush_word(&mut current, &mut tokens);
+                }
+                if chars.peek() == Some(&c) || (c == '>' && chars.peek() == Some(&'&')) {
+                    chars.next();
+                }
+                tokens.push(ShellToken::Redirect);
+            }
+            _ => current.push(c),
+        }
+    }
+    flush_word(&mut current, &mut tokens);
+    tokens
+}
+
+fn is_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name.bytes().enumerate().all(|(i, b)| {
+            if i == 0 {
+                b.is_ascii_alphabetic() || b == b'_'
+            } else {
+                b.is_ascii_alphanumeric() || b == b'_'
+            }
+        })
+}
+
+fn is_script_interpreter(word: &str) -> bool {
+    let base = Path::new(word)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(word);
+    matches!(
+        base,
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "ksh"
+            | "fish"
+            | "node"
+            | "bun"
+            | "deno"
+            | "tsx"
+            | "ts-node"
+            | "python"
+            | "python3"
+            | "ruby"
+            | "perl"
+            | "php"
+            | "pwsh"
+            | "source"
+            | "."
+    )
+}
+
+fn is_relative_file_candidate(word: &str) -> bool {
+    if word.is_empty() || word.starts_with('-') || word.starts_with('/') || word.contains("://") {
+        return false;
+    }
+    // Reject Windows drive-letter absolute paths or NUL bytes.
+    if word.contains('\0')
+        || (word.len() >= 2
+            && word.as_bytes()[0].is_ascii_alphabetic()
+            && word.as_bytes()[1] == b':')
+    {
+        return false;
+    }
+    true
+}
+
+fn extract_referenced_script_candidates(command: &str) -> Vec<String> {
+    let tokens = tokenize_shell_command(command);
+    let mut candidates = Vec::new();
+    let mut segment: Vec<(String, bool)> = Vec::new();
+    let mut skip_redirect_target = false;
+
+    let mut flush_segment = |seg: &mut Vec<(String, bool)>| {
+        if seg.is_empty() {
+            return;
+        }
+        let words: Vec<&str> = seg
+            .iter()
+            .filter_map(|(w, is_redir)| (!is_redir).then_some(w.as_str()))
+            .collect();
+        let mut idx = 0;
+        while idx < words.len() && is_env_assignment(words[idx]) {
+            idx += 1;
+        }
+        // Unwrap leading `env` / `exec` wrappers.
+        while idx < words.len() {
+            let base = Path::new(words[idx])
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(words[idx]);
+            if base == "env" {
+                idx += 1;
+                while idx < words.len() {
+                    let w = words[idx];
+                    if is_env_assignment(w) {
+                        idx += 1;
+                    } else if matches!(w, "-u" | "--unset" | "-C" | "--chdir" | "-S") {
+                        idx += 2;
+                    } else if w.starts_with('-') {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+            } else if base == "exec" {
+                idx += 1;
+            } else {
+                break;
+            }
+        }
+        if idx < words.len() {
+            let cmd = words[idx];
+            if is_relative_file_candidate(cmd) && (cmd.contains('/') || cmd.contains('\\')) {
+                candidates.push(cmd.to_owned());
+            } else if is_script_interpreter(cmd) {
+                let mut arg_idx = idx + 1;
+                while arg_idx < words.len() {
+                    let w = words[arg_idx];
+                    if matches!(w, "-c" | "-e" | "--eval" | "-m" | "--print" | "-p") {
+                        // Inline code / module invocation: do not treat the inline argument as a file.
+                        break;
+                    }
+                    if w == "--" {
+                        arg_idx += 1;
+                        if let Some(&script_arg) = words.get(arg_idx)
+                            && is_relative_file_candidate(script_arg)
+                        {
+                            candidates.push(script_arg.to_owned());
+                        }
+                        break;
+                    }
+                    if w.starts_with('-') {
+                        arg_idx += 1;
+                        continue;
+                    }
+                    if is_relative_file_candidate(w) {
+                        candidates.push(w.to_owned());
+                    }
+                    break;
+                }
+            }
+        }
+        // Also capture any explicit relative `./...` or `../...` path token (non-redirection).
+        for &w in &words {
+            if (w.starts_with("./") || w.starts_with("../")) && is_relative_file_candidate(w) {
+                candidates.push(w.to_owned());
+            }
+        }
+        seg.clear();
+    };
+
+    for tok in tokens {
+        match tok {
+            ShellToken::Separator => {
+                skip_redirect_target = false;
+                flush_segment(&mut segment);
+            }
+            ShellToken::Redirect => {
+                skip_redirect_target = true;
+            }
+            ShellToken::Word(word) => {
+                segment.push((word, skip_redirect_target));
+                skip_redirect_target = false;
+            }
+        }
+    }
+    flush_segment(&mut segment);
+    candidates
+}
+
+/// Deterministic SHA-256 hex digest over setup script metadata AND the exact file bytes of any
+/// local relative script files referenced inside `worktree`.
+///
+/// Rejects symlinks or relative paths that escape `worktree` fail-closed.
+pub fn compute_script_sha256_in_worktree(
+    script: &ProjectScriptSpec,
+    worktree: &Path,
+) -> Result<String, ScriptDigestError> {
+    let real_worktree =
+        std::fs::canonicalize(worktree).map_err(|err| ScriptDigestError::StoreUnreadable {
+            detail: format!("could not resolve worktree {}: {err}", worktree.display()),
+        })?;
+
+    let mut referenced_files: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for raw_rel in extract_referenced_script_candidates(&script.command) {
+        let rel = Path::new(&raw_rel);
+        let joined = worktree.join(rel);
+        let has_parent_dir = rel.components().any(|c| matches!(c, Component::ParentDir));
+
+        match std::fs::symlink_metadata(&joined) {
+            Ok(_) => {
+                let real_target = std::fs::canonicalize(&joined).map_err(|err| {
+                    ScriptDigestError::StoreUnreadable {
+                        detail: format!(
+                            "could not resolve referenced script \"{raw_rel}\" in {}: {err}",
+                            worktree.display()
+                        ),
+                    }
+                })?;
+                if !real_target.starts_with(&real_worktree) {
+                    return Err(ScriptDigestError::StoreUnreadable {
+                        detail: format!(
+                            "referenced script \"{raw_rel}\" escapes worktree {}",
+                            worktree.display()
+                        ),
+                    });
+                }
+                if real_target.is_file() {
+                    let key = real_target
+                        .strip_prefix(&real_worktree)
+                        .unwrap_or(&real_target)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    referenced_files.insert(key, real_target);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if has_parent_dir {
+                    let normalized = super::directory::normalize(&real_worktree.join(rel));
+                    if !normalized.starts_with(&real_worktree) {
+                        return Err(ScriptDigestError::StoreUnreadable {
+                            detail: format!(
+                                "referenced script \"{raw_rel}\" escapes worktree {}",
+                                worktree.display()
+                            ),
+                        });
+                    }
+                }
+            }
+            Err(err) => {
+                return Err(ScriptDigestError::StoreUnreadable {
+                    detail: format!(
+                        "could not inspect referenced script \"{raw_rel}\" in {}: {err}",
+                        worktree.display()
+                    ),
+                });
+            }
+        }
+    }
+
+    let mut hasher = Sha256::new();
+    update_script_base_hash(&mut hasher, script);
+    for (rel_key, file_path) in referenced_files {
+        let bytes =
+            std::fs::read(&file_path).map_err(|err| ScriptDigestError::StoreUnreadable {
+                detail: format!(
+                    "could not read referenced script \"{rel_key}\" ({}): {err}",
+                    file_path.display()
+                ),
+            })?;
+        hasher.update(b"\0file:");
+        hasher.update(rel_key.as_bytes());
+        hasher.update(b"\0");
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    Ok(format_sha256_hex(&hasher.finalize()))
 }
 
 /// Computes the lowercase hex SHA-256 digest of a hook or script file on disk.
@@ -231,12 +644,17 @@ impl std::error::Error for ScriptDigestError {}
 #[serde(rename_all = "camelCase")]
 struct ApprovedScriptDigestsFile {
     version: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    projects: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     scripts: BTreeMap<String, String>,
 }
 
-/// Persisted or in-memory set of SHA-256 approved setup script digests.
+/// Persisted or in-memory set of SHA-256 approved setup script digests, keyed by
+/// `(project_root_key, script_name)` so approvals never collide across projects.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApprovedScriptDigests {
+    projects: BTreeMap<String, BTreeMap<String, String>>,
     scripts: BTreeMap<String, String>,
 }
 
@@ -245,14 +663,63 @@ impl ApprovedScriptDigests {
         Self::default()
     }
 
-    /// Computes and approves the SHA-256 digest of `script`, returning the digest.
+    /// Computes and approves the SHA-256 digest of `script` scoped to `project_root` (including
+    /// any referenced local script files inside `worktree`), returning the digest.
+    pub fn approve_project_script(
+        &mut self,
+        project_root: &Path,
+        worktree: &Path,
+        script: &ProjectScriptSpec,
+    ) -> Result<String, ScriptDigestError> {
+        let digest = compute_script_sha256_in_worktree(script, worktree)?;
+        self.approve_project_digest(project_root, script.name.clone(), digest.clone());
+        Ok(digest)
+    }
+
+    /// Approves an explicit SHA-256 hex digest for `(project_root, script_name)`.
+    pub fn approve_project_digest(
+        &mut self,
+        project_root: &Path,
+        script_name: impl Into<String>,
+        sha256_hex: impl Into<String>,
+    ) {
+        let key = project_root_key(project_root);
+        self.projects
+            .entry(key)
+            .or_default()
+            .insert(script_name.into(), sha256_hex.into().to_ascii_lowercase());
+    }
+
+    /// Removes approval for `(project_root, script_name)`.
+    pub fn revoke_project_script(&mut self, project_root: &Path, script_name: &str) -> bool {
+        let key = project_root_key(project_root);
+        let removed = self
+            .projects
+            .get_mut(&key)
+            .is_some_and(|scripts| scripts.remove(script_name).is_some());
+        if self.projects.get(&key).is_some_and(BTreeMap::is_empty) {
+            self.projects.remove(&key);
+        }
+        removed
+    }
+
+    /// Returns the approved digest for `(project_root, script_name)`, if present.
+    pub fn expected_project_digest(&self, project_root: &Path, script_name: &str) -> Option<&str> {
+        let key = project_root_key(project_root);
+        self.projects
+            .get(&key)
+            .and_then(|scripts| scripts.get(script_name))
+            .map(String::as_str)
+    }
+
+    /// Computes and approves the command-only SHA-256 digest of `script`, returning the digest.
     pub fn approve_script(&mut self, script: &ProjectScriptSpec) -> String {
         let digest = compute_script_sha256(script);
         self.scripts.insert(script.name.clone(), digest.clone());
         digest
     }
 
-    /// Approves an explicit SHA-256 hex digest for `script_name`.
+    /// Approves an explicit command-only SHA-256 hex digest for `script_name`.
     pub fn approve_digest(
         &mut self,
         script_name: impl Into<String>,
@@ -262,24 +729,24 @@ impl ApprovedScriptDigests {
             .insert(script_name.into(), sha256_hex.into().to_ascii_lowercase());
     }
 
-    /// Removes approval for `script_name`.
+    /// Removes command-only approval for `script_name`.
     pub fn revoke_script(&mut self, script_name: &str) -> bool {
         self.scripts.remove(script_name).is_some()
     }
 
-    /// Returns the approved digest for `script_name`, if present.
+    /// Returns the command-only approved digest for `script_name`, if present.
     pub fn expected_digest(&self, script_name: &str) -> Option<&str> {
         self.scripts.get(script_name).map(String::as_str)
     }
 
-    /// Loads `<data_dir>/approved-setup-scripts.json`. A missing file yields an empty approval
-    /// table (which fails closed on any setup script); any unreadable or malformed file fails
-    /// closed with [`ScriptDigestError::StoreUnreadable`].
-    pub fn load_from_data_dir(data_dir: &Path) -> Result<Self, ScriptDigestError> {
+    /// Loads `<data_dir>/approved-setup-scripts.json`, distinguishing a missing file (`Ok(None)`)
+    /// from a present file (`Ok(Some(_))`). Any unreadable or malformed file fails closed with
+    /// [`ScriptDigestError::StoreUnreadable`].
+    pub fn load_from_data_dir_optional(data_dir: &Path) -> Result<Option<Self>, ScriptDigestError> {
         let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => {
                 return Err(ScriptDigestError::StoreUnreadable {
                     detail: format!("could not read {}: {err}", path.display()),
@@ -299,6 +766,25 @@ impl ApprovedScriptDigests {
                 ),
             });
         }
+        let mut projects = BTreeMap::new();
+        for (project_key, script_map) in parsed.projects {
+            let mut validated = BTreeMap::new();
+            for (name, digest) in script_map {
+                let normalized = digest.to_ascii_lowercase();
+                if !is_valid_sha256_hex(&normalized) {
+                    return Err(ScriptDigestError::StoreUnreadable {
+                        detail: format!(
+                            "invalid SHA-256 digest for project \"{project_key}\" script \"{name}\" in {}",
+                            path.display()
+                        ),
+                    });
+                }
+                validated.insert(name, normalized);
+            }
+            if !validated.is_empty() {
+                projects.insert(project_key, validated);
+            }
+        }
         let mut scripts = BTreeMap::new();
         for (name, digest) in parsed.scripts {
             let normalized = digest.to_ascii_lowercase();
@@ -312,7 +798,14 @@ impl ApprovedScriptDigests {
             }
             scripts.insert(name, normalized);
         }
-        Ok(Self { scripts })
+        Ok(Some(Self { projects, scripts }))
+    }
+
+    /// Loads `<data_dir>/approved-setup-scripts.json`. A missing file yields an empty approval
+    /// table (which fails closed on any setup script); any unreadable or malformed file fails
+    /// closed with [`ScriptDigestError::StoreUnreadable`].
+    pub fn load_from_data_dir(data_dir: &Path) -> Result<Self, ScriptDigestError> {
+        Ok(Self::load_from_data_dir_optional(data_dir)?.unwrap_or_default())
     }
 
     /// Atomically persists `<data_dir>/approved-setup-scripts.json` via write-and-rename.
@@ -326,6 +819,7 @@ impl ApprovedScriptDigests {
         ));
         let payload = ApprovedScriptDigestsFile {
             version: APPROVED_SETUP_SCRIPTS_VERSION,
+            projects: self.projects.clone(),
             scripts: self.scripts.clone(),
         };
         let mut bytes = serde_json::to_vec_pretty(&payload)?;
@@ -350,17 +844,76 @@ impl ApprovedScriptDigests {
     }
 }
 
+/// Approves a project's setup script (hashing command metadata plus any local relative script
+/// files in `worktree`) and persists it to `<data_dir>/approved-setup-scripts.json`.
+pub fn approve_project_setup_script(
+    data_dir: &Path,
+    project_root: &Path,
+    worktree: &Path,
+    script: &ProjectScriptSpec,
+) -> Result<String, ScriptDigestError> {
+    let mut approved = ApprovedScriptDigests::load_from_data_dir(data_dir)?;
+    let digest = approved.approve_project_script(project_root, worktree, script)?;
+    approved
+        .save_to_data_dir(data_dir)
+        .map_err(|err| ScriptDigestError::StoreUnreadable {
+            detail: format!(
+                "could not persist {}: {err}",
+                data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).display()
+            ),
+        })?;
+    Ok(digest)
+}
+
 /// Policy controlling where setup script SHA-256 approvals are loaded from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum SetupScriptApproval {
-    /// Load approvals from `<data_dir>/approved-setup-scripts.json` (fail-closed).
+    /// Load approvals from `<data_dir>/approved-setup-scripts.json`.
+    ///
+    /// Fails closed whenever the file exists (including corrupt/unreadable files) or when
+    /// `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is enabled; allows execution when neither is active so
+    /// existing projects keep working until approvals are initialized.
     #[default]
     FromDataDir,
-    /// Use an explicit in-memory approval set (fail-closed for unapproved or modified scripts).
+    /// Load approvals from `<data_dir>/approved-setup-scripts.json` and always enforce
+    /// fail-closed even when the approval file does not exist yet.
+    StrictFromDataDir,
+    /// Use an explicit in-memory approval set (always fail-closed for unapproved or modified scripts).
     Explicit(ApprovedScriptDigests),
 }
 
-/// Fail-closed SHA-256 verification of a worktree setup script against `approved`.
+/// Fail-closed SHA-256 verification of a project's worktree setup script (including referenced
+/// local relative script files in `worktree`) against `approved`.
+pub fn verify_setup_script_digest_for_project(
+    project_root: &Path,
+    worktree: &Path,
+    script: &ProjectScriptSpec,
+    approved: &ApprovedScriptDigests,
+) -> Result<String, ScriptDigestError> {
+    let actual = compute_script_sha256_in_worktree(script, worktree)?;
+    let Some(expected) = approved.expected_project_digest(project_root, &script.name) else {
+        return Err(ScriptDigestError::Unapproved {
+            script_name: script.name.clone(),
+            digest: actual,
+        });
+    };
+    if !is_valid_sha256_hex(expected) {
+        return Err(ScriptDigestError::StoreUnreadable {
+            detail: format!("invalid approved digest for script \"{}\"", script.name),
+        });
+    }
+    if expected.eq_ignore_ascii_case(&actual) {
+        Ok(actual)
+    } else {
+        Err(ScriptDigestError::DigestMismatch {
+            script_name: script.name.clone(),
+            expected: expected.to_ascii_lowercase(),
+            actual,
+        })
+    }
+}
+
+/// Fail-closed SHA-256 verification of a worktree setup script against `approved` (command-only).
 pub fn verify_setup_script_digest(
     script: &ProjectScriptSpec,
     approved: &ApprovedScriptDigests,

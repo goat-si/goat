@@ -1306,3 +1306,193 @@ async fn host_cordon_drain_projects_to_machine_status_host_status_and_placement_
         AdmitDecision::Admitted(_)
     ));
 }
+
+#[test]
+fn corrupt_drain_state_file_fails_closed_and_preserves_disk_contents() {
+    use super::machine::{DrainRegistryError, MachineDrainRegistry};
+    use goat2_fleet::admission::{
+        AdmitContext, AdmitDecision, DrainState, FencedRefusal, PlacementKey,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let mesh_dir = dir.path().join("mesh");
+    std::fs::create_dir_all(&mesh_dir).unwrap();
+    let file_path = mesh_dir.join("drain-state.json");
+    let corrupt_bytes = b"{not valid json!!!";
+    std::fs::write(&file_path, corrupt_bytes).unwrap();
+
+    let reg = MachineDrainRegistry::open(file_path.clone());
+    assert!(reg.is_corrupt());
+    assert!(reg.corrupt_reason().is_some());
+
+    // Reads fail closed to Cordoned.
+    assert_eq!(reg.state("node-1"), DrainState::Cordoned);
+
+    // Placement admission fails closed with Cordoned.
+    let key = PlacementKey {
+        owner_key: "goal:corrupt".to_owned(),
+        attempt: 1,
+        issued_at_ms: 1_790_000_000_000,
+        fence: 1,
+    };
+    let ctx = AdmitContext {
+        now_ms: 1_790_000_000_000,
+        watermark_ms: 0,
+        placer_rows: 0,
+        cordoned: false,
+        pending: 0,
+        live: 0,
+        max_threads: None,
+    };
+    assert!(matches!(
+        reg.admit_placement("node-1", None, key, "placer-a", "d1", &ctx),
+        AdmitDecision::RefusedFenced(row) if row.refused == Some(FencedRefusal::Cordoned)
+    ));
+
+    // All mutations return StoreCorrupt and never overwrite the corrupt file on disk.
+    assert!(matches!(
+        reg.cordon("node-1"),
+        Err(DrainRegistryError::StoreCorrupt(_))
+    ));
+    assert!(matches!(
+        reg.uncordon("node-1"),
+        Err(DrainRegistryError::StoreCorrupt(_))
+    ));
+    assert!(matches!(
+        reg.begin_drain("node-1", 0),
+        Err(DrainRegistryError::StoreCorrupt(_))
+    ));
+    assert!(matches!(
+        reg.observe_active_runs("node-1", 0),
+        Err(DrainRegistryError::StoreCorrupt(_))
+    ));
+    assert!(matches!(
+        reg.complete_drain("node-1", 0),
+        Err(DrainRegistryError::StoreCorrupt(_))
+    ));
+    assert_eq!(std::fs::read(&file_path).unwrap(), corrupt_bytes);
+
+    // Invalid state value inside valid JSON also fails closed.
+    let invalid_path = mesh_dir.join("invalid-state.json");
+    std::fs::write(&invalid_path, br#"{"node-1":"bogus"}"#).unwrap();
+    let reg_invalid = MachineDrainRegistry::open(invalid_path);
+    assert!(reg_invalid.is_corrupt());
+    assert_eq!(reg_invalid.state("node-1"), DrainState::Cordoned);
+}
+
+#[test]
+fn unwritable_drain_persist_path_returns_error_and_rolls_back_memory_state() {
+    use super::machine::{DrainRegistryError, MachineDrainRegistry};
+    use goat2_fleet::admission::DrainState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let reg = MachineDrainRegistry::load(dir.path());
+    assert!(!reg.is_corrupt());
+
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let n_clone = notifications.clone();
+    let _listener = reg.add_change_listener(Arc::new(move || {
+        n_clone.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    // Replace `<data_dir>/mesh` with a regular file so persistence fails reliably across OS/UID.
+    let blocker = dir.path().join("mesh");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+
+    // cordon fails with PersistFailed, rolls back to Active, and fires no notification.
+    assert!(matches!(
+        reg.cordon("node-1"),
+        Err(DrainRegistryError::PersistFailed(_))
+    ));
+    assert_eq!(reg.state("node-1"), DrainState::Active);
+    assert_eq!(notifications.load(Ordering::SeqCst), 0);
+
+    // begin_drain fails with PersistFailed and rolls back to Active.
+    assert!(matches!(
+        reg.begin_drain("node-1", 2),
+        Err(DrainRegistryError::PersistFailed(_))
+    ));
+    assert_eq!(reg.state("node-1"), DrainState::Active);
+    assert_eq!(notifications.load(Ordering::SeqCst), 0);
+
+    // Remove the blocker: cordon persists cleanly, then block again and verify uncordon rolls back.
+    std::fs::remove_file(&blocker).unwrap();
+    assert_eq!(reg.cordon("node-1"), Ok(DrainState::Cordoned));
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+
+    // Replace `<data_dir>/mesh/drain-state.json` with a directory so rename fails on uncordon.
+    let state_file = blocker.join("drain-state.json");
+    std::fs::remove_file(&state_file).unwrap();
+    std::fs::create_dir(&state_file).unwrap();
+    assert!(matches!(
+        reg.uncordon("node-1"),
+        Err(DrainRegistryError::PersistFailed(_))
+    ));
+    assert_eq!(
+        reg.state("node-1"),
+        DrainState::Cordoned,
+        "failed uncordon must roll back in-memory state to Cordoned"
+    );
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn draining_local_transitions_to_drained_on_zero_runs_and_unknown_remote_stays_draining() {
+    use super::machine::{
+        MachineDrainRegistry, complete_drain_machine, drain_machine, machine_drain_state,
+    };
+    use crate::api::HostStatusArgs;
+    use goat2_fleet::admission::DrainState;
+
+    let (host, _engine, dir) = make_host(sample_probe(
+        None,
+        vec![sample_model("gpt-6.1-terra", Some(false))],
+    ))
+    .await;
+
+    // 1. Draining a remote machine with no cached status stays in Draining (never jumps to Drained).
+    let remote_drain = ok_val(drain_machine(&host, "remote-unknown", None));
+    assert_eq!(remote_drain["drainState"], "draining");
+    assert!(remote_drain["activeRuns"].is_null());
+    assert_eq!(
+        machine_drain_state(&host, "remote-unknown"),
+        DrainState::Draining
+    );
+
+    // Completing drain without known zero active runs also fails closed.
+    let (code, reason, _) = err_parts(complete_drain_machine(&host, "remote-unknown", None));
+    assert_eq!(code, ErrorCode::FailedPrecondition);
+    assert_eq!(reason, "active_runs_remaining");
+    assert_eq!(
+        machine_drain_state(&host, "remote-unknown"),
+        DrainState::Draining
+    );
+
+    // 2. Local machine put into Draining transitions automatically to Drained when host.status
+    //    observes 0 live local active runs, and persists the transition cleanly.
+    let local_draining = ok_val(drain_machine(&host, "local-dev", Some(1)));
+    assert_eq!(local_draining["drainState"], "draining");
+    assert_eq!(
+        machine_drain_state(&host, "local-dev"),
+        DrainState::Draining
+    );
+
+    let hs = ok_val(
+        crate::mcp::host_status::execute(
+            &host,
+            HostStatusArgs {
+                local: Some(true),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(hs["hosts"][0]["drainState"], "drained");
+    assert_eq!(machine_drain_state(&host, "local-dev"), DrainState::Drained);
+    assert_eq!(
+        MachineDrainRegistry::load(dir.path()).state("local-dev"),
+        DrainState::Drained,
+        "Draining -> Drained transition must persist cleanly to disk"
+    );
+}

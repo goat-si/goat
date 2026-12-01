@@ -336,3 +336,105 @@ async fn relay_counters_drain_state_and_fleet_telemetry_projection() {
     pen.set_machine_drain_state("device-a", DrainState::Active);
     assert_eq!(pen.machine_drain_state("device-a"), DrainState::Active);
 }
+
+#[tokio::test]
+async fn relay_telemetry_tracks_active_links_without_reconnect_inflation_or_unverified_override() {
+    let (bindings, alerts) = (
+        Arc::new(Bindings::in_memory()),
+        Arc::new(IdentityAlerts::default()),
+    );
+    let pen = links(bindings.clone(), alerts.clone());
+    pen.sync(&[member(A), member(B)]);
+    assert_eq!(
+        d(&bindings, &alerts, A, "device-a"),
+        Decision::Link(hello("device-a").machine)
+    );
+    assert_eq!(
+        d(&bindings, &alerts, B, "device-b"),
+        Decision::Link(hello("device-b").machine)
+    );
+
+    // Repeated reconnects on the same peer must NOT inflate direct_connections / relayed_connections.
+    for _ in 0..5 {
+        pen.record_connection_path(A, false, None);
+    }
+    pen.record_relay_traffic(A, 100, 50, None);
+    let ca = pen.relay_counters_for_node(A);
+    assert_eq!(ca.direct_connections, 1);
+    assert_eq!(ca.relayed_connections, 0);
+    assert_eq!(ca.active_relay_url, None);
+    assert!(!ca.is_relayed());
+    assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
+
+    // Unverified remote self-report must NOT mark a locally direct link as relayed.
+    pen.record_reported_relay_url(A, Some("https://spoofed-relay.example.invalid".to_owned()));
+    pen.record_relay_traffic(
+        A,
+        200,
+        25,
+        Some("https://spoofed-relay.example.invalid".to_owned()),
+    );
+    let ca_after_report = pen.relay_counters_for_node(A);
+    assert_eq!(ca_after_report.direct_connections, 1);
+    assert_eq!(ca_after_report.relayed_connections, 0);
+    assert_eq!(ca_after_report.active_relay_url, None);
+    assert!(!ca_after_report.is_relayed());
+    assert_eq!(ca_after_report.bytes_in, 300);
+    assert_eq!(ca_after_report.bytes_out, 75);
+    assert_eq!(pen.active_path_for_node(A), Some(MachinePath::Direct));
+    assert_eq!(
+        pen.reported_relay_url_for_node(A).as_deref(),
+        Some("https://spoofed-relay.example.invalid")
+    );
+
+    // Repeated relayed reconnects on B stay at relayed_connections = 1.
+    for _ in 0..4 {
+        pen.record_connection_path(B, true, Some("https://relay-b.example.invalid".to_owned()));
+    }
+    pen.record_relay_traffic(B, 512, 256, None);
+    let cb = pen.relay_counters_for_node(B);
+    assert_eq!(cb.direct_connections, 0);
+    assert_eq!(cb.relayed_connections, 1);
+    assert_eq!(
+        cb.active_relay_url.as_deref(),
+        Some("https://relay-b.example.invalid")
+    );
+    assert!(cb.is_relayed());
+
+    // Aggregate reflects exactly 1 direct + 1 relayed active link.
+    let agg = pen.aggregate_relay_counters();
+    assert_eq!(agg.direct_connections, 1);
+    assert_eq!(agg.relayed_connections, 1);
+    assert_eq!(agg.bytes_in, 812);
+    assert_eq!(agg.bytes_out, 331);
+
+    // Disconnecting B clears its active path and active_relay_url while preserving monotonic bytes.
+    pen.record_connection_disconnected(B);
+    let cb_disc = pen.relay_counters_for_node(B);
+    assert_eq!(cb_disc.direct_connections, 0);
+    assert_eq!(cb_disc.relayed_connections, 0);
+    assert_eq!(cb_disc.active_relay_url, None);
+    assert!(!cb_disc.is_relayed());
+    assert_eq!(cb_disc.bytes_in, 512);
+    assert_eq!(cb_disc.bytes_out, 256);
+    assert_eq!(pen.active_path_for_node(B), None);
+
+    // Aggregate now reports 1 direct and 0 relayed, with preserved monotonic bytes.
+    let agg_after_disc = pen.aggregate_relay_counters();
+    assert_eq!(agg_after_disc.direct_connections, 1);
+    assert_eq!(agg_after_disc.relayed_connections, 0);
+    assert_eq!(agg_after_disc.active_relay_url, None);
+    assert_eq!(agg_after_disc.bytes_in, 812);
+    assert_eq!(agg_after_disc.bytes_out, 331);
+
+    // Reconnecting B as direct switches cleanly without stale relay URL.
+    pen.record_connection_path(B, false, None);
+    let cb_direct = pen.relay_counters_for_node(B);
+    assert_eq!(cb_direct.direct_connections, 1);
+    assert_eq!(cb_direct.relayed_connections, 0);
+    assert_eq!(cb_direct.active_relay_url, None);
+    assert!(!cb_direct.is_relayed());
+    let agg_both_direct = pen.aggregate_relay_counters();
+    assert_eq!(agg_both_direct.direct_connections, 2);
+    assert_eq!(agg_both_direct.relayed_connections, 0);
+}

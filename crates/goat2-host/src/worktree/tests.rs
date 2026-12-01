@@ -4075,16 +4075,6 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
     let root = repo(dir.path(), "source");
     let marker = dir.path().join("setup-allowed");
     let script = format!("echo attempt >> attempts; test -f '{}'", marker.display());
-    let spec = ProjectScriptSpec {
-        id: "Setup".into(),
-        name: "Setup".into(),
-        command: script.clone(),
-        run_on_worktree_create: true,
-        run_async: Some(false),
-    };
-    let mut approved = super::setup_script::ApprovedScriptDigests::new();
-    approved.approve_script(&spec);
-    approved.save_to_data_dir(dir.path()).unwrap();
     std::fs::write(root.join("goat.json"), serde_json::json!({"scripts":[{"name":"Setup","command":script,"runOnWorktreeCreate":true,"async":false}]}).to_string()).unwrap();
     sh(&root, &["add", "goat.json"]);
     sh(&root, &["commit", "-qm", "setup"]);
@@ -5401,14 +5391,18 @@ mod worktree_safety_tests {
     use super::*;
     use crate::worktree::create::verify_worktree_hook_digest;
     use crate::worktree::directory::{
-        cache_scratch_root, is_raw_tmp_path, resolve_worktree_scratch_dir, validate_scratch_path,
+        cache_scratch_root, is_raw_tmp_path, resolve_worktree_scratch_dir, scratch_dir,
+        scratch_root, validate_scratch_path,
     };
-    use crate::worktree::prepare::{PrepareExtras, PrepareRequest, prepare};
+    use crate::worktree::prepare::{PrepareExtras, PrepareRequest, prepare, prepare_with_approval};
+    use crate::worktree::remove_host::{RemoveRequest, host_remove_worktree};
     use crate::worktree::setup_script::{
-        APPROVED_SETUP_SCRIPTS_FILE, ApprovedScriptDigests, ScriptDigestError,
-        SetupScriptEnvOptions, compute_file_sha256, compute_script_sha256,
-        setup_script_env_with_options, shared_pnpm_store_dir, verify_hook_file_digest,
-        verify_setup_script_digest,
+        APPROVED_SETUP_SCRIPTS_FILE, ApprovedScriptDigests, ScriptDigestError, SetupScriptApproval,
+        SetupScriptEnvOptions, approve_project_setup_script, compute_file_sha256,
+        compute_script_sha256, compute_script_sha256_in_worktree,
+        resolve_pnpm_store_dir_from_env_or_probe, setup_script_env_with_options,
+        shared_pnpm_store_dir, verify_hook_file_digest, verify_setup_script_digest,
+        verify_setup_script_digest_for_project,
     };
 
     #[test]
@@ -5435,13 +5429,41 @@ mod worktree_safety_tests {
     }
 
     #[test]
-    fn shared_pnpm_store_and_scratch_env_are_injected() {
+    fn shared_pnpm_store_and_scratch_env_respect_env_and_probe() {
+        // Explicit npm_config_store_dir takes precedence over PNPM_STORE_DIR and probe.
+        let probed = std::sync::atomic::AtomicBool::new(false);
+        let from_npm = resolve_pnpm_store_dir_from_env_or_probe(
+            Some("/custom/npm-store"),
+            Some("/custom/pnpm-store"),
+            || {
+                probed.store(true, std::sync::atomic::Ordering::SeqCst);
+                Some(PathBuf::from("/probed/store"))
+            },
+        );
+        assert_eq!(from_npm, Some(PathBuf::from("/custom/npm-store")));
+        assert!(!probed.load(std::sync::atomic::Ordering::SeqCst));
+
+        // PNPM_STORE_DIR takes precedence over probe when npm_config_store_dir is absent/blank.
+        let from_pnpm = resolve_pnpm_store_dir_from_env_or_probe(
+            Some("  "),
+            Some("/custom/pnpm-store"),
+            || Some(PathBuf::from("/probed/store")),
+        );
+        assert_eq!(from_pnpm, Some(PathBuf::from("/custom/pnpm-store")));
+
+        // Falls back to probe callback when env overrides are absent.
+        let from_probe =
+            resolve_pnpm_store_dir_from_env_or_probe(None, None, || Some(PathBuf::from("/probed")));
+        assert_eq!(from_probe, Some(PathBuf::from("/probed")));
+
+        // Returns None instead of guessing a hard-coded store path when pnpm is unavailable.
+        assert_eq!(
+            resolve_pnpm_store_dir_from_env_or_probe(None, None, || None),
+            None
+        );
+
         let home = PathBuf::from("/tmp/home-pnpm-test");
         let scratch = home.join(".cache/goat2/scratch/wt-123456");
-        let store = shared_pnpm_store_dir(Some(&home)).unwrap();
-        assert!(store.ends_with("pnpm/store/v11"), "{}", store.display());
-        assert!(shared_pnpm_store_dir(None).is_none());
-
         let env = setup_script_env_with_options(
             Path::new("/repo"),
             Some(Path::new("/repo-wt")),
@@ -5452,11 +5474,16 @@ mod worktree_safety_tests {
         );
         let lookup = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         assert_eq!(lookup("GOAT_SCRATCH"), Some(scratch.to_str().unwrap()));
-        assert_eq!(
-            lookup("npm_config_store_dir"),
-            Some(store.to_str().unwrap())
-        );
-        assert_eq!(lookup("PNPM_STORE_DIR"), Some(store.to_str().unwrap()));
+        if let Some(store) = shared_pnpm_store_dir(Some(&home)) {
+            assert_eq!(
+                lookup("npm_config_store_dir"),
+                Some(store.to_str().unwrap())
+            );
+            assert_eq!(lookup("PNPM_STORE_DIR"), Some(store.to_str().unwrap()));
+        } else {
+            assert_eq!(lookup("npm_config_store_dir"), None);
+            assert_eq!(lookup("PNPM_STORE_DIR"), None);
+        }
     }
 
     #[tokio::test]
@@ -5479,10 +5506,13 @@ mod worktree_safety_tests {
     }
 
     #[tokio::test]
-    async fn unapproved_setup_script_is_rejected_fail_closed_and_never_runs() {
+    async fn unapproved_setup_script_is_rejected_fail_closed_under_strict_explicit_and_initialized_store()
+     {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
         let root = repo(dir.path(), "project");
         let sentinel = dir.path().join("must-not-exist");
         let command = format!("touch '{}'", sentinel.display());
@@ -5502,32 +5532,73 @@ mod worktree_safety_tests {
         sh(&root, &["add", "goat.json"]);
         sh(&root, &["commit", "-qm", "add unapproved setup"]);
 
-        let req = PrepareRequest {
+        let mk_req = |branch: &str| PrepareRequest {
             project_title: "project".into(),
-            project_root: root,
+            project_root: root.clone(),
             strategy: serde_json::from_value(serde_json::json!({
                 "type": "worktree",
                 "baseRef": "main",
-                "branch": "gate-unapproved",
+                "branch": branch,
                 "startFromOrigin": false
             }))
             .unwrap(),
-            default_dir: dir.path().join("data/worktrees"),
+            default_dir: data_dir.join("worktrees"),
             worktrees_directory: String::new(),
-            home: Some(home),
+            home: Some(home.clone()),
             shell: PathBuf::from("/bin/sh"),
             extras: PrepareExtras::default(),
             resume: None,
             planned_branch: None,
         };
-        let err = prepare(&Git::default(), &req).await.unwrap_err();
+
+        // 1. StrictFromDataDir fails closed even when approved-setup-scripts.json does not exist yet.
+        let strict_err = prepare_with_approval(
+            &Git::default(),
+            &mk_req("gate-strict"),
+            &SetupScriptApproval::StrictFromDataDir,
+            &|_| Ok(()),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
-            err.reason,
+            strict_err.reason,
             goat2_contracts::PreparationFailureReason::SetupScript
         );
-        assert!(!err.can_retry);
-        assert!(err.error.contains("Setup"), "{}", err.error);
-        assert!(err.error.contains("sha256:"), "{}", err.error);
+        assert!(!strict_err.can_retry);
+        assert!(strict_err.error.contains("Setup"), "{}", strict_err.error);
+        assert!(strict_err.error.contains("sha256:"), "{}", strict_err.error);
+        assert!(!sentinel.exists());
+
+        // 2. Explicit empty approval set fails closed.
+        let explicit_err = prepare_with_approval(
+            &Git::default(),
+            &mk_req("gate-explicit"),
+            &SetupScriptApproval::Explicit(ApprovedScriptDigests::new()),
+            &|_| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            explicit_err.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(!explicit_err.can_retry);
+        assert!(!sentinel.exists());
+
+        // 3. Default FromDataDir fails closed once approved-setup-scripts.json is initialized.
+        ApprovedScriptDigests::new()
+            .save_to_data_dir(&data_dir)
+            .unwrap();
+        let init_err = prepare(&Git::default(), &mk_req("gate-initialized"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            init_err.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(!init_err.can_retry);
+        assert!(init_err.error.contains("Setup"), "{}", init_err.error);
+        assert!(init_err.error.contains("sha256:"), "{}", init_err.error);
         assert!(
             !sentinel.exists(),
             "unapproved setup script must never execute"
@@ -5535,7 +5606,7 @@ mod worktree_safety_tests {
     }
 
     #[tokio::test]
-    async fn approved_setup_script_runs_with_scratch_and_pnpm_env_and_rejects_tampering() {
+    async fn approved_setup_script_runs_with_scratch_env_and_rejects_tampering() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let data_dir = dir.path().join("data");
@@ -5554,14 +5625,13 @@ mod worktree_safety_tests {
             run_on_worktree_create: true,
             run_async: Some(false),
         };
-        let mut approved = ApprovedScriptDigests::new();
-        let digest = approved.approve_script(&spec);
+        let digest = approve_project_setup_script(&data_dir, &root, &root, &spec).unwrap();
         assert_eq!(digest.len(), 64);
+        let loaded = ApprovedScriptDigests::load_from_data_dir(&data_dir).unwrap();
         assert_eq!(
-            verify_setup_script_digest(&spec, &approved).unwrap(),
+            verify_setup_script_digest_for_project(&root, &root, &spec, &loaded).unwrap(),
             digest
         );
-        approved.save_to_data_dir(&data_dir).unwrap();
 
         std::fs::write(
             root.join("goat.json"),
@@ -5600,10 +5670,9 @@ mod worktree_safety_tests {
         let prepared = prepare(&Git::default(), &req).await.unwrap();
         assert!(prepared.workspace.worktree_path.is_some());
         let captured = std::fs::read_to_string(&out_file).unwrap();
-        let parts: Vec<&str> = captured.trim().split('|').collect();
+        let parts: Vec<&str> = captured.trim_end_matches('\n').split('|').collect();
         assert_eq!(parts.len(), 3, "captured={captured:?}");
         let expected_scratch_root = home.join(".cache/goat2/scratch");
-        let expected_store = shared_pnpm_store_dir(Some(&home)).unwrap();
         assert!(
             Path::new(parts[0]).starts_with(&expected_scratch_root),
             "GOAT_SCRATCH={} expected under {}",
@@ -5611,8 +5680,10 @@ mod worktree_safety_tests {
             expected_scratch_root.display()
         );
         assert!(Path::new(parts[0]).is_dir());
-        assert_eq!(Path::new(parts[1]), expected_store.as_path());
-        assert_eq!(Path::new(parts[2]), expected_store.as_path());
+        if let Some(expected_store) = shared_pnpm_store_dir(Some(&home)) {
+            assert_eq!(Path::new(parts[1]), expected_store.as_path());
+            assert_eq!(Path::new(parts[2]), expected_store.as_path());
+        }
 
         // Tamper with goat.json after approval: digest mismatch must fail closed without executing.
         let tampered_sentinel = dir.path().join("tampered-ran");
@@ -5654,6 +5725,306 @@ mod worktree_safety_tests {
     }
 
     #[test]
+    fn project_scoped_approvals_do_not_collide_across_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let project_a = dir.path().join("project-a");
+        let project_b = dir.path().join("project-b");
+        std::fs::create_dir_all(&project_a).unwrap();
+        std::fs::create_dir_all(&project_b).unwrap();
+
+        let script_a = ProjectScriptSpec {
+            id: "Setup".into(),
+            name: "Setup".into(),
+            command: "echo project-a".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let script_b = ProjectScriptSpec {
+            id: "Setup".into(),
+            name: "Setup".into(),
+            command: "echo project-b".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+
+        let digest_a =
+            approve_project_setup_script(&data_dir, &project_a, &project_a, &script_a).unwrap();
+        let digest_b =
+            approve_project_setup_script(&data_dir, &project_b, &project_b, &script_b).unwrap();
+        assert_ne!(digest_a, digest_b);
+
+        let loaded = ApprovedScriptDigests::load_from_data_dir(&data_dir).unwrap();
+        assert_eq!(
+            verify_setup_script_digest_for_project(&project_a, &project_a, &script_a, &loaded)
+                .unwrap(),
+            digest_a,
+            "approving project B must not overwrite project A's approval"
+        );
+        assert_eq!(
+            verify_setup_script_digest_for_project(&project_b, &project_b, &script_b, &loaded)
+                .unwrap(),
+            digest_b
+        );
+        // Project A's script must not verify under Project B and vice versa.
+        assert!(matches!(
+            verify_setup_script_digest_for_project(&project_b, &project_b, &script_a, &loaded),
+            Err(ScriptDigestError::DigestMismatch { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn referenced_local_script_file_modification_and_symlink_escape_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let root = repo(dir.path(), "project");
+
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        let marker = dir.path().join("local-script-ran");
+        let script_path = root.join("scripts/setup.sh");
+        std::fs::write(
+            &script_path,
+            format!("#!/bin/sh\necho ok > '{}'\n", marker.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let spec = ProjectScriptSpec {
+            id: "Setup".into(),
+            name: "Setup".into(),
+            command: "./scripts/setup.sh".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": "./scripts/setup.sh",
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json", "scripts/setup.sh"]);
+        sh(&root, &["commit", "-qm", "add local setup script"]);
+
+        // Approve the script including ./scripts/setup.sh file bytes.
+        let digest_initial = approve_project_setup_script(&data_dir, &root, &root, &spec).unwrap();
+        assert_ne!(digest_initial, compute_script_sha256(&spec));
+
+        let mk_req = |branch: &str| PrepareRequest {
+            project_title: "project".into(),
+            project_root: root.clone(),
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": branch,
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            default_dir: data_dir.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(home.clone()),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+
+        // Approved version runs cleanly.
+        prepare(&Git::default(), &mk_req("local-ok")).await.unwrap();
+        assert!(marker.exists());
+        std::fs::remove_file(&marker).unwrap();
+
+        // Modify ./scripts/setup.sh on disk (without changing goat.json!) -> SHA-256 mismatch fails closed!
+        let evil_marker = dir.path().join("evil-script-ran");
+        std::fs::write(
+            &script_path,
+            format!("#!/bin/sh\necho evil > '{}'\n", evil_marker.display()),
+        )
+        .unwrap();
+        sh(&root, &["add", "scripts/setup.sh"]);
+        sh(&root, &["commit", "-qm", "modify local setup script"]);
+
+        let err = prepare(&Git::default(), &mk_req("local-tampered"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(!err.can_retry);
+        assert!(err.error.contains("SHA-256 mismatch"), "{}", err.error);
+        assert!(
+            !evil_marker.exists(),
+            "modified local script file must never execute"
+        );
+
+        // Symlink escaping worktree must fail closed.
+        let outside = dir.path().join("outside.sh");
+        std::fs::write(&outside, "#!/bin/sh\necho outside\n").unwrap();
+        let escape_link = root.join("scripts/escape.sh");
+        std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+        let escape_spec = ProjectScriptSpec {
+            id: "Escape".into(),
+            name: "Escape".into(),
+            command: "bash ./scripts/escape.sh".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        assert!(matches!(
+            compute_script_sha256_in_worktree(&escape_spec, &root),
+            Err(ScriptDigestError::StoreUnreadable { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn corrupt_approval_store_always_fails_closed_under_default_from_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join(APPROVED_SETUP_SCRIPTS_FILE), "{corrupt").unwrap();
+
+        let root = repo(dir.path(), "project");
+        let sentinel = dir.path().join("corrupt-store-ran");
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": format!("touch '{}'", sentinel.display()),
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root, &["add", "goat.json"]);
+        sh(&root, &["commit", "-qm", "add setup"]);
+
+        let req = PrepareRequest {
+            project_title: "project".into(),
+            project_root: root,
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": "corrupt-store",
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            default_dir: data_dir.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(home),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+        let err = prepare(&Git::default(), &req).await.unwrap_err();
+        assert_eq!(
+            err.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(!err.can_retry);
+        assert!(err.error.contains("invalid JSON"), "{}", err.error);
+        assert!(!sentinel.exists());
+    }
+
+    #[tokio::test]
+    async fn host_remove_worktree_cleans_up_cache_and_legacy_scratch_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_log, sink) = collect();
+        let mut inp = input(&root, &data_dir, "remove/scratch-cleanup");
+        inp.home = Some(home.clone());
+        let created = create_worktree(&git, &inp, &sink).await.unwrap();
+        release_worktree(&git, &root, &created).await;
+
+        let cache_scratch = created.scratch.clone().unwrap();
+        assert!(cache_scratch.is_dir());
+        std::fs::write(cache_scratch.join("cache-artifact.txt"), "cached\n").unwrap();
+
+        // Also seed a legacy <data_dir>/scratch/<name>-<hash> folder for the same worktree.
+        let legacy_scratch = scratch_dir(&scratch_root(&data_dir.join("worktrees")), &created.path);
+        assert_ne!(cache_scratch, legacy_scratch);
+        std::fs::create_dir_all(&legacy_scratch).unwrap();
+        std::fs::write(legacy_scratch.join("legacy-artifact.txt"), "legacy\n").unwrap();
+
+        let (store, _) = crate::store::LaneAStore::open(&data_dir).unwrap();
+        let mut opts = crate::core::HostOptions::new(
+            data_dir.clone(),
+            1,
+            "t".into(),
+            root.display().to_string(),
+        );
+        opts.skills_home_dir = Some(home.clone());
+        let host = crate::core::Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(&data_dir).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        host.inner
+            .projects
+            .as_ref()
+            .unwrap()
+            .create(crate::projects::ProjectCreate {
+                project_id: goat2_contracts::ProjectId::from("p-scratch"),
+                title: goat2_contracts::ProjectText::parse("project").unwrap(),
+                workspace_root: root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+
+        let removed = host_remove_worktree(
+            &host,
+            &RemoveRequest {
+                path: Some(created.path.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(removed.removed);
+        assert!(!created.path.exists());
+        assert!(
+            !cache_scratch.exists(),
+            "cache scratch dir {} must be deleted on worktree removal",
+            cache_scratch.display()
+        );
+        assert!(
+            !legacy_scratch.exists(),
+            "legacy scratch dir {} must be deleted on worktree removal",
+            legacy_scratch.display()
+        );
+
+        host.shutdown().await;
+    }
+
+    #[test]
     fn corrupt_approval_store_and_hook_digest_verification_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(APPROVED_SETUP_SCRIPTS_FILE), "{corrupt").unwrap();
@@ -5681,7 +6052,7 @@ mod worktree_safety_tests {
             Err(ScriptDigestError::StoreUnreadable { .. })
         ));
 
-        // Determinism of script digest over async flag change.
+        // Command-only digest helper still works and distinguishes sync vs async.
         let sync_spec = ProjectScriptSpec {
             id: "s".into(),
             name: "Setup".into(),
@@ -5693,6 +6064,12 @@ mod worktree_safety_tests {
             run_async: Some(true),
             ..sync_spec.clone()
         };
+        let mut cmd_only = ApprovedScriptDigests::new();
+        let sync_digest = cmd_only.approve_script(&sync_spec);
+        assert_eq!(
+            verify_setup_script_digest(&sync_spec, &cmd_only).unwrap(),
+            sync_digest
+        );
         assert_ne!(
             compute_script_sha256(&sync_spec),
             compute_script_sha256(&async_spec)

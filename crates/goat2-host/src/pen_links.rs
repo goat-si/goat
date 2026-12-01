@@ -704,6 +704,38 @@ impl InterestState {
     }
 }
 
+/// Per-peer relay/direct transport telemetry state.
+///
+/// Keeps monotonic byte totals separate from the currently active local link transport path
+/// (`Option<MachinePath>`) so reconnecting a peer never inflates active connection counts,
+/// disconnecting clears `active_path` and `active_relay_url`, and unverified remote self-reports
+/// (`reported_relay_url`) never mark a locally direct link as relayed.
+#[derive(Debug, Clone, Default)]
+struct PeerRelayState {
+    bytes_in: u64,
+    bytes_out: u64,
+    active_path: Option<MachinePath>,
+    active_relay_url: Option<String>,
+    reported_relay_url: Option<String>,
+}
+
+impl PeerRelayState {
+    fn to_counters(&self) -> RelayTrafficCounters {
+        let (direct_connections, relayed_connections, active_relay_url) = match &self.active_path {
+            Some(MachinePath::Direct) => (1, 0, None),
+            Some(MachinePath::Relay) => (0, 1, self.active_relay_url.clone()),
+            Some(MachinePath::Unknown(_)) | None => (0, 0, None),
+        };
+        RelayTrafficCounters {
+            bytes_in: self.bytes_in,
+            bytes_out: self.bytes_out,
+            relayed_connections,
+            direct_connections,
+            active_relay_url,
+        }
+    }
+}
+
 /// Every member's link for one Pen service run (dropped with the run: links and tasks stop).
 pub struct PenLinks {
     transport: Arc<dyn PeerTransport>,
@@ -718,8 +750,8 @@ pub struct PenLinks {
     /// Monotonic tick woken on any member connect/disconnect/status/binding change.
     state_tx: watch::Sender<u64>,
     members: Mutex<HashMap<String, Member>>,
-    /// Per-Pen-node relay and direct traffic byte counters.
-    relay_counters: Mutex<BTreeMap<String, RelayTrafficCounters>>,
+    /// Per-Pen-node relay and direct transport telemetry state.
+    relay_counters: Mutex<BTreeMap<String, PeerRelayState>>,
     /// Per-device drain states observed from peer status or updated locally.
     drain_states: Mutex<BTreeMap<String, DrainState>>,
 }
@@ -798,7 +830,8 @@ impl PenLinks {
         })
     }
 
-    /// Record inbound/outbound traffic bytes for a Pen node, optionally noting an active relay URL.
+    /// Record inbound/outbound traffic bytes for a Pen node, optionally noting a locally confirmed
+    /// active relay URL (never overrides a link whose local path is already confirmed direct).
     pub fn record_relay_traffic(
         &self,
         pen_node_id: &str,
@@ -811,16 +844,19 @@ impl PenLinks {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let entry = map.entry(pen_node_id.to_owned()).or_default();
-        entry.add_bytes(bytes_in, bytes_out);
-        if let Some(url) = relay_url.filter(|u| !u.trim().is_empty()) {
+        entry.bytes_in = entry.bytes_in.saturating_add(bytes_in);
+        entry.bytes_out = entry.bytes_out.saturating_add(bytes_out);
+        if let Some(url) = relay_url.filter(|u| !u.trim().is_empty())
+            && entry.active_path != Some(MachinePath::Direct)
+        {
+            entry.active_path = Some(MachinePath::Relay);
             entry.active_relay_url = Some(url);
-            if entry.relayed_connections == 0 {
-                entry.relayed_connections = 1;
-            }
         }
     }
 
-    /// Record whether a Pen node's active connection uses a relay or a direct path.
+    /// Record whether a Pen node's active local transport link uses a relay or a direct path.
+    /// Reconnecting the same peer updates its current path in place without inflating active
+    /// connection counts.
     pub fn record_connection_path(
         &self,
         pen_node_id: &str,
@@ -833,13 +869,54 @@ impl PenLinks {
             .unwrap_or_else(|p| p.into_inner());
         let entry = map.entry(pen_node_id.to_owned()).or_default();
         if relayed {
-            entry.relayed_connections = entry.relayed_connections.saturating_add(1);
-            if let Some(url) = relay_url.filter(|u| !u.trim().is_empty()) {
-                entry.active_relay_url = Some(url);
-            }
+            entry.active_path = Some(MachinePath::Relay);
+            entry.active_relay_url = relay_url.filter(|u| !u.trim().is_empty());
         } else {
-            entry.direct_connections = entry.direct_connections.saturating_add(1);
+            entry.active_path = Some(MachinePath::Direct);
+            entry.active_relay_url = None;
         }
+    }
+
+    /// Clear a Pen node's active transport path and active relay URL on disconnect while keeping
+    /// its monotonic `bytes_in` / `bytes_out` counters intact.
+    pub fn record_connection_disconnected(&self, pen_node_id: &str) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = map.get_mut(pen_node_id) {
+            entry.active_path = None;
+            entry.active_relay_url = None;
+        }
+    }
+
+    /// Store an unverified relay URL self-reported by a remote peer without mutating the local
+    /// transport link's `active_path` or `active_relay_url`.
+    pub fn record_reported_relay_url(&self, pen_node_id: &str, relay_url: Option<String>) {
+        let mut map = self
+            .relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = map.entry(pen_node_id.to_owned()).or_default();
+        entry.reported_relay_url = relay_url.filter(|u| !u.trim().is_empty());
+    }
+
+    /// Return the currently active local transport path for `pen_node_id`, if connected.
+    pub fn active_path_for_node(&self, pen_node_id: &str) -> Option<MachinePath> {
+        self.relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .and_then(|entry| entry.active_path.clone())
+    }
+
+    /// Return the last unverified relay URL self-reported by `pen_node_id`, if any.
+    pub fn reported_relay_url_for_node(&self, pen_node_id: &str) -> Option<String> {
+        self.relay_counters
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .and_then(|entry| entry.reported_relay_url.clone())
     }
 
     /// Return relay/direct traffic counters tracked for a specific Pen node id.
@@ -848,7 +925,7 @@ impl PenLinks {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(pen_node_id)
-            .cloned()
+            .map(PeerRelayState::to_counters)
             .unwrap_or_default()
     }
 
@@ -859,11 +936,13 @@ impl PenLinks {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if let Some(node_id) = self.bindings.node_of(device_id)
-            && let Some(counters) = map.get(&node_id)
+            && let Some(entry) = map.get(&node_id)
         {
-            return counters.clone();
+            return entry.to_counters();
         }
-        map.get(device_id).cloned().unwrap_or_default()
+        map.get(device_id)
+            .map(PeerRelayState::to_counters)
+            .unwrap_or_default()
     }
 
     /// Return aggregate relay/direct traffic counters summed across all tracked peers.
@@ -873,8 +952,8 @@ impl PenLinks {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut total = RelayTrafficCounters::default();
-        for counters in map.values() {
-            total.merge(counters);
+        for entry in map.values() {
+            total.merge(&entry.to_counters());
         }
         total
     }
@@ -943,7 +1022,7 @@ impl PenLinks {
     /// Follow the mesh's members: a new member gets its probe task, one that left loses its link and alert (its binding
     /// stays, see the module doc).
     pub fn sync(self: &Arc<Self>, members: &[SnapshotMember]) {
-        {
+        let gone = {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let now: HashMap<&str, &SnapshotMember> = members
                 .iter()
@@ -955,17 +1034,17 @@ impl PenLinks {
                 .filter(|n| !now.contains_key(n.as_str()))
                 .cloned()
                 .collect();
-            for node in gone {
-                if let Some(m) = held.remove(&node) {
+            for node in &gone {
+                if let Some(m) = held.remove(node) {
                     m.task.abort();
                     if let Some(st) = m.status_task {
                         st.abort();
                     }
                 }
-                if let Some(device) = self.bindings.device_of(&node) {
+                if let Some(device) = self.bindings.device_of(node) {
                     self.links.remove(&device);
                 }
-                self.alerts.clear(&node);
+                self.alerts.clear(node);
             }
             for (node, info) in now {
                 if let Some(existing) = held.get_mut(node) {
@@ -988,6 +1067,10 @@ impl PenLinks {
                     );
                 }
             }
+            gone
+        };
+        for node in gone {
+            self.record_connection_disconnected(&node);
         }
         self.reconcile_links();
         self.notify_change();
@@ -1262,11 +1345,14 @@ impl PenLinks {
                 self.on_link_identity_refused(pen_node_id);
                 return Err(PeerStatusError::IdentityMismatch);
             }
-            let relay_url = status
+            let reported_relay_url = status
                 .relay_telemetry
-                .as_ref()
+                .as_deref()
                 .and_then(|t| t.active_relay_url.clone());
-            self.record_relay_traffic(pen_node_id, payload_bytes, 0, relay_url);
+            // Record inbound status bytes without trusting an unverified remote self-report to
+            // mark the local transport link as relayed.
+            self.record_relay_traffic(pen_node_id, payload_bytes, 0, None);
+            self.record_reported_relay_url(pen_node_id, reported_relay_url);
             if let Some(reported_drain) = status.drain_state {
                 let mut map = self.drain_states.lock().unwrap_or_else(|p| p.into_inner());
                 if reported_drain == DrainState::Active {
@@ -1505,11 +1591,9 @@ impl PenLinks {
             let sample = m.last_status.as_ref().and_then(|s| s.sample.clone());
             let work = m.last_status.as_ref().and_then(|s| s.work.clone());
             let cached = (!connected && sample.is_some()).then_some(true);
-            let relayed = self.relay_counters_for_node(node_id).is_relayed();
-            let path = connected.then_some(if relayed {
-                MachinePath::Relay
-            } else {
-                MachinePath::Direct
+            let path = connected.then(|| {
+                self.active_path_for_node(node_id)
+                    .unwrap_or(MachinePath::Direct)
             });
             machines.push(FleetMachine {
                 status: MachineStatus {
@@ -1549,6 +1633,7 @@ impl PenLinks {
                 }
             }
         }
+        self.record_connection_disconnected(&node);
         self.restart_members(&[node.as_str()]);
         self.notify_change();
         true
@@ -1582,6 +1667,8 @@ impl PenLinks {
                     }
                 }
             }
+            self.record_connection_disconnected(pen_node);
+            self.record_connection_disconnected(former);
             self.restart_members(&[pen_node, former]);
         }
         self.reconcile_links();
@@ -1599,6 +1686,7 @@ impl PenLinks {
         let mut wanted_by_node: BTreeMap<String, MachineInterest> = BTreeMap::new();
         let mut to_attach: Vec<(String, SnapshotMember)> = Vec::new();
         let mut to_detach: Vec<String> = Vec::new();
+        let mut disconnected_nodes: Vec<String> = Vec::new();
         {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             for (node_id, m) in held.iter_mut() {
@@ -1628,9 +1716,15 @@ impl PenLinks {
                     if self.links.has_link(&device_id) {
                         to_detach.push(device_id);
                     }
-                    m.connected = false;
+                    if m.connected {
+                        m.connected = false;
+                        disconnected_nodes.push(node_id.clone());
+                    }
                 }
             }
+        }
+        for node_id in disconnected_nodes {
+            self.record_connection_disconnected(&node_id);
         }
         self.wanted_tx.send_if_modified(|cur| {
             let changed = *cur != wanted_by_node;
@@ -1684,7 +1778,7 @@ impl PenLinks {
             m.last_seen_at = Some(now);
             m.conn_gen
         };
-        if !self.relay_counters_for_node(pen_node_id).is_relayed() {
+        if self.active_path_for_node(pen_node_id) != Some(MachinePath::Relay) {
             self.record_connection_path(pen_node_id, false, None);
         }
         self.notify_change();
@@ -1712,6 +1806,7 @@ impl PenLinks {
             }
         };
         if changed {
+            self.record_connection_disconnected(pen_node_id);
             self.notify_change();
         }
     }
@@ -1723,6 +1818,7 @@ impl PenLinks {
                 m.connected = false;
             }
         }
+        self.record_connection_disconnected(pen_node_id);
         self.notify_change();
     }
 
@@ -1734,6 +1830,7 @@ impl PenLinks {
                 m.version_mismatch = true;
             }
         }
+        self.record_connection_disconnected(pen_node_id);
         self.notify_change();
     }
 
@@ -1806,6 +1903,7 @@ impl PenLinks {
             if let Some(device) = self.bindings.device_of(&node) {
                 self.links.remove(&device);
             }
+            self.record_connection_disconnected(&node);
         }
         self.wanted_tx.send_if_modified(|cur| {
             let changed = !cur.is_empty();
