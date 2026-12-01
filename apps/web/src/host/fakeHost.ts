@@ -20,7 +20,7 @@ import { composerSkillToWire, DEFAULT_FAKE_COMPOSER_SKILLS, DEFAULT_FAKE_DESKTOP
 import type { ComposerSkillEntry } from "../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem,
+  BotProfile, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
 } from "./wire.ts";
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
@@ -163,6 +163,9 @@ export class FakeHost implements Transport {
   private projectSubs = new Set<string>();
   private hostStatusSubs = new Set<string>();
   private fleetSubs = new Set<string>();
+  private usageSubs = new Set<string>();
+  private usageLedgerOverride: UsageLedgerSnapshot | null = null;
+  private usageRefused: { code: string; message: string } | null = null;
   private settings: HostSettings = {
     goatBotAlerts: "needs_you",
     newWorktreesStartFromOrigin: true,
@@ -467,9 +470,184 @@ export class FakeHost implements Transport {
     }
     return null;
   }
+  /** Tests/E2E: inject or update the CLI usage ledger snapshot pushed to subscribe_usage / query_usage. */
+  setUsageLedger(snapshot: UsageLedgerSnapshot | null) {
+    this.usageRefused = null;
+    this.usageLedgerOverride = snapshot;
+    if (snapshot !== null) {
+      for (const subId of this.usageSubs) {
+        this.emit({ type: "usage", subId, snapshot });
+      }
+    }
+  }
+  /** Tests: simulate an older host or disabled usage ledger returning an error. */
+  refuseUsageLedger(code = "not_available", message = "Usage ledger is not available on this host.") {
+    this.usageRefused = { code, message };
+    for (const subId of this.usageSubs) {
+      this.emit({ type: "error", subId, code, message });
+    }
+    this.usageSubs.clear();
+  }
+  private getUsageLedgerSnapshot(): UsageLedgerSnapshot {
+    if (this.usageLedgerOverride !== null) return this.usageLedgerOverride;
+    return this.buildDemoUsageLedgerSnapshot();
+  }
+  private buildDemoUsageLedgerSnapshot(): UsageLedgerSnapshot {
+    const nowIso = this.opts.now();
+    const nowMs = Number.isFinite(Date.parse(nowIso)) ? Date.parse(nowIso) : Date.now();
+    const dayStr = (offsetDays: number) => new Date(nowMs - offsetDays * 86_400_000).toISOString().slice(0, 10);
+    const makeAgg = (
+      eventCount: number,
+      inputTokens: number,
+      cacheReadTokens: number,
+      cacheWriteTokens: number,
+      outputTokens: number,
+      reasoningTokens: number,
+      estimatedCostUsd: number,
+      reportedCostUsd?: number,
+    ): UsageLedgerAggregate => {
+      const totalTokens = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens + reasoningTokens;
+      const denom = inputTokens + cacheReadTokens + cacheWriteTokens;
+      const effectiveCostUsd = reportedCostUsd ?? estimatedCostUsd;
+      return {
+        eventCount,
+        inputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        outputTokens,
+        reasoningTokens,
+        totalTokens,
+        cacheHitRate: denom > 0 ? cacheReadTokens / denom : 0,
+        estimatedCostUsd,
+        ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
+        effectiveCostUsd,
+        pricedEventCount: eventCount,
+        unpricedEventCount: 0,
+      };
+    };
+    const sumAgg = (items: ReadonlyArray<UsageLedgerAggregate>): UsageLedgerAggregate => {
+      let eventCount = 0, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0, reasoningTokens = 0, estimatedCostUsd = 0, effectiveCostUsd = 0;
+      let reportedSum = 0;
+      let hasReported = false;
+      for (const a of items) {
+        eventCount += a.eventCount;
+        inputTokens += a.inputTokens;
+        cacheReadTokens += a.cacheReadTokens;
+        cacheWriteTokens += a.cacheWriteTokens;
+        outputTokens += a.outputTokens;
+        reasoningTokens += a.reasoningTokens;
+        estimatedCostUsd += a.estimatedCostUsd;
+        effectiveCostUsd += a.effectiveCostUsd;
+        if (a.reportedCostUsd !== undefined) { reportedSum += a.reportedCostUsd; hasReported = true; }
+      }
+      const totalTokens = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens + reasoningTokens;
+      const denom = inputTokens + cacheReadTokens + cacheWriteTokens;
+      return {
+        eventCount,
+        inputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        outputTokens,
+        reasoningTokens,
+        totalTokens,
+        cacheHitRate: denom > 0 ? cacheReadTokens / denom : 0,
+        estimatedCostUsd,
+        ...(hasReported ? { reportedCostUsd: reportedSum } : {}),
+        effectiveCostUsd,
+        pricedEventCount: eventCount,
+        unpricedEventCount: 0,
+      };
+    };
+    const linkedThreadId = this.world.threads["t-reviewer"] ? "t-reviewer" : Object.keys(this.world.threads)[0] ?? "cli-codex-demo-1";
+
+    const todayCodex = makeAgg(6, 95_000, 320_000, 0, 48_000, 12_000, 1.42);
+    const todayClaude = makeAgg(4, 62_000, 180_000, 44_000, 36_000, 0, 1.85, 1.85);
+    const today: UsageLedgerBucket = {
+      window: "today",
+      totals: sumAgg([todayCodex, todayClaude]),
+      byProvider: [
+        { provider: "codex", aggregate: todayCodex },
+        { provider: "claude", aggregate: todayClaude },
+      ],
+      byModel: [
+        { provider: "codex", model: "gpt-6.1-sol", aggregate: todayCodex },
+        { provider: "claude", model: "claude-opus-4-6", aggregate: todayClaude },
+      ],
+      byDay: [
+        { day: dayStr(0), provider: "codex", aggregate: todayCodex },
+        { day: dayStr(0), provider: "claude", aggregate: todayClaude },
+      ],
+      bySession: [
+        { provider: "codex", sessionId: linkedThreadId, models: ["gpt-6.1-sol"], firstSeen: nowIso, lastSeen: nowIso, aggregate: todayCodex },
+        { provider: "claude", sessionId: "claude-cli-today-1", models: ["claude-opus-4-6"], firstSeen: nowIso, lastSeen: nowIso, aggregate: todayClaude },
+      ],
+    };
+
+    const wCodex = makeAgg(24, 420_000, 1_480_000, 0, 210_000, 64_000, 6.18);
+    const wClaude = makeAgg(16, 290_000, 860_000, 195_000, 165_000, 0, 8.45, 8.45);
+    const week7d: UsageLedgerBucket = {
+      window: "week7d",
+      totals: sumAgg([wCodex, wClaude]),
+      byProvider: [
+        { provider: "codex", aggregate: wCodex },
+        { provider: "claude", aggregate: wClaude },
+      ],
+      byModel: [
+        { provider: "codex", model: "gpt-6.1-sol", aggregate: wCodex },
+        { provider: "claude", model: "claude-opus-4-6", aggregate: wClaude },
+      ],
+      byDay: [
+        { day: dayStr(5), provider: "codex", aggregate: makeAgg(5, 85_000, 310_000, 0, 42_000, 12_000, 1.24) },
+        { day: dayStr(4), provider: "claude", aggregate: makeAgg(6, 110_000, 320_000, 75_000, 62_000, 0, 3.2, 3.2) },
+        { day: dayStr(3), provider: "codex", aggregate: makeAgg(7, 130_000, 460_000, 0, 65_000, 20_000, 1.92) },
+        { day: dayStr(2), provider: "claude", aggregate: makeAgg(6, 118_000, 360_000, 76_000, 67_000, 0, 3.4, 3.4) },
+        { day: dayStr(1), provider: "codex", aggregate: makeAgg(6, 110_000, 390_000, 0, 55_000, 20_000, 1.6) },
+        { day: dayStr(0), provider: "codex", aggregate: todayCodex },
+        { day: dayStr(0), provider: "claude", aggregate: todayClaude },
+      ],
+      bySession: [
+        { provider: "codex", sessionId: linkedThreadId, models: ["gpt-6.1-sol"], firstSeen: nowIso, lastSeen: nowIso, aggregate: wCodex },
+        { provider: "claude", sessionId: "claude-cli-7d-session", models: ["claude-opus-4-6"], firstSeen: nowIso, lastSeen: nowIso, aggregate: wClaude },
+      ],
+    };
+
+    const mCodex = makeAgg(78, 1_420_000, 5_100_000, 0, 710_000, 210_000, 21.4);
+    const mClaude = makeAgg(52, 960_000, 2_900_000, 640_000, 540_000, 0, 28.9, 28.9);
+    const month30d: UsageLedgerBucket = {
+      window: "month30d",
+      totals: sumAgg([mCodex, mClaude]),
+      byProvider: [
+        { provider: "codex", aggregate: mCodex },
+        { provider: "claude", aggregate: mClaude },
+      ],
+      byModel: [
+        { provider: "codex", model: "gpt-6.1-sol", aggregate: mCodex },
+        { provider: "claude", model: "claude-opus-4-6", aggregate: mClaude },
+      ],
+      byDay: [
+        { day: dayStr(18), provider: "codex", aggregate: makeAgg(18, 350_000, 1_200_000, 0, 175_000, 50_000, 5.2) },
+        { day: dayStr(14), provider: "claude", aggregate: makeAgg(18, 330_000, 1_020_000, 220_000, 185_000, 0, 10.1, 10.1) },
+        { day: dayStr(10), provider: "codex", aggregate: makeAgg(22, 410_000, 1_450_000, 0, 200_000, 62_000, 6.2) },
+        ...week7d.byDay,
+      ],
+      bySession: [
+        { provider: "codex", sessionId: linkedThreadId, models: ["gpt-6.1-sol"], firstSeen: nowIso, lastSeen: nowIso, aggregate: mCodex },
+        { provider: "claude", sessionId: "claude-cli-30d-session", models: ["claude-opus-4-6"], firstSeen: nowIso, lastSeen: nowIso, aggregate: mClaude },
+      ],
+    };
+
+    return {
+      generatedAt: nowIso,
+      today,
+      week7d,
+      month30d,
+      all: { ...month30d, window: "all" },
+    };
+  }
+
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.terminals.resetConnection();
+    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.usageSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -524,6 +702,39 @@ export class FakeHost implements Transport {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
+    if (frame.type === "subscribe_usage") {
+      if (this.usageRefused) {
+        this.emit({ type: "error", subId: frame.subId, code: this.usageRefused.code, message: this.usageRefused.message });
+      } else {
+        this.usageSubs.add(frame.subId);
+        this.emit({ type: "usage", subId: frame.subId, snapshot: this.getUsageLedgerSnapshot() });
+      }
+      return;
+    }
+    if (frame.type === "query_usage") {
+      if (this.usageRefused) {
+        this.emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: false,
+          error: { code: "unavailable", reason: this.usageRefused.code, message: this.usageRefused.message, retryable: false },
+        });
+      } else {
+        const snapshot = this.getUsageLedgerSnapshot();
+        this.emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: true,
+          value: { usageLedger: snapshot },
+        });
+        if (frame.refresh === true) {
+          for (const subId of this.usageSubs) {
+            this.emit({ type: "usage", subId, snapshot });
+          }
+        }
+      }
+      return;
+    }
     switch (frame.type) {
       case "subscribe_cards": {
         this.cardSubs.add(frame.subId);
@@ -566,6 +777,7 @@ export class FakeHost implements Transport {
         this.hostStatusSubs.delete(frame.subId);
         this.fleetSubs.delete(frame.subId);
         this.phoneSubs.delete(frame.subId);
+        this.usageSubs.delete(frame.subId);
         this.memory?.unsubscribe(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
@@ -675,7 +887,7 @@ export class FakeHost implements Transport {
         else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "memory is not available on this host" });
         return;
       default:
-        this.command(frame);
+        if ("reqId" in frame && "clientRequestId" in frame) this.command(frame);
     }
   }
 

@@ -46,6 +46,7 @@ import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
+import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
 
 /**
  * Frames the host sends.
@@ -54,7 +55,7 @@ import type { TurnItem } from "./TurnItem.ts";
  * would be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a
  * `command_result` error (a command), never sent cut.
  */
-export type HostFrame = { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
+export type HostFrame = { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
  * Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only.
  */

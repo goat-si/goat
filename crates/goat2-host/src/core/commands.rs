@@ -2180,6 +2180,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeInbox { .. }
         | Command::SubscribeAttention { .. }
         | Command::SubscribeSettings { .. }
+        | Command::SubscribeUsage { .. }
+        | Command::QueryUsage { .. }
         | Command::SubscribeProjects { .. }
         | Command::SubscribeHostStatus { .. }
         | Command::SubscribeMemory { .. }
@@ -5240,6 +5242,16 @@ impl WsHost for Host {
 
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         Some(self.inner.checkpoints.clone())
+    }
+
+    fn watch_usage(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
+        Some(self.inner.usage_ledger.subscribe())
+    }
+
+    async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+        Some(self.inner.usage_ledger.query(refresh).await)
     }
 
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

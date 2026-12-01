@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use goat2_contracts::MachineInterest;
+use goat2_contracts::{MachineInterest, UsageLedgerWindow};
 
 /// Top-level usage text printed for `-h` / `--help`.
 pub const HELP_TEXT: &str = "\
@@ -25,7 +25,8 @@ Commands:
   machines connect <node_id> [--name <name>] [--interest focus|visible|summary]
   machines trust <pen_node_id> <device_id>
   machines forget <node_id>
-  computer-use on|off";
+  computer-use on|off
+  usage [--window today|7d|30d|all] [--refresh]";
 
 /// Parsed CLI invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +79,10 @@ pub enum CliCommand {
     },
     ComputerUse {
         enabled: bool,
+    },
+    Usage {
+        window: UsageLedgerWindow,
+        refresh: bool,
     },
 }
 
@@ -210,6 +215,7 @@ fn parse_command(rest: &[String], json: bool) -> Result<CliCommand, ParseError> 
         "provider" | "providers" => parse_provider(tail, json),
         "machines" | "machine" => parse_machines(tail, json),
         "computer-use" => parse_computer_use(tail, json),
+        "usage" => parse_usage(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",
             format!("unknown option: {other}"),
@@ -551,6 +557,62 @@ fn parse_computer_use(args: &[String], json: bool) -> Result<CliCommand, ParseEr
             json,
         )),
     }
+}
+
+fn parse_usage_window(raw: &str, json: bool) -> Result<UsageLedgerWindow, ParseError> {
+    match raw {
+        "today" => Ok(UsageLedgerWindow::Today),
+        "7d" | "week7d" => Ok(UsageLedgerWindow::Week7d),
+        "30d" | "month30d" => Ok(UsageLedgerWindow::Month30d),
+        "all" => Ok(UsageLedgerWindow::All),
+        _ => Err(ParseError::new(
+            "invalid_arguments",
+            format!("invalid --window value '{raw}'; expected today, 7d, 30d, or all"),
+            json,
+        )),
+    }
+}
+
+fn parse_usage(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut window = UsageLedgerWindow::Today;
+    let mut refresh = false;
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--refresh" => {
+                refresh = true;
+                idx += 1;
+            }
+            "--window" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--window requires one of: today, 7d, 30d, all",
+                        json,
+                    ));
+                };
+                window = parse_usage_window(val, json)?;
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--window=") {
+                    window = parse_usage_window(val, json)?;
+                    idx += 1;
+                } else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!(
+                            "unexpected argument '{other}'; usage: goat2 usage [--window today|7d|30d|all] [--refresh]"
+                        ),
+                        json,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(CliCommand::Usage { window, refresh })
 }
 
 fn reject_flag(arg: &str, json: bool) -> Result<(), ParseError> {

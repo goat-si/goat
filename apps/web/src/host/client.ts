@@ -7,7 +7,7 @@ import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutpu
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
-import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard, ThreadId, UsageLedgerSnapshot } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
@@ -161,6 +161,8 @@ export interface HostSnapshot {
   outbox: ReturnType<Outbox["list"]>;
   /** Fake host in use (verification / demo); the UI marks it. */
   demo: string | null;
+  /** Local CLI usage ledger snapshot (subscribe_usage / query_usage); null until received or when unsupported. */
+  usageLedger?: UsageLedgerSnapshot | null;
 }
 
 let seq = 0;
@@ -242,6 +244,10 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
+  /** Ref-counted CLI usage ledger subscription (subscribe_usage / query_usage). */
+  private usageWatchers = 0;
+  private usageSubId: string | null = null;
+  private usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
   /** In-flight forward-compatible read reqIds settled immediately if an older host replies with unscoped `bad_frame`. */
@@ -306,7 +312,7 @@ export class HostClient {
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
       this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
-    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo };
+    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null };
     this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
@@ -543,6 +549,7 @@ export class HostClient {
       if (this.providerSubscribers() > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
+      if (this.usageWatchers > 0) this.subscribeUsage();
       this.phonesFeed.onOpen();
       this.memoryFeed.onOpen();
       this.hostCapability.onOpen();
@@ -556,6 +563,12 @@ export class HostClient {
     } else if (s === "closed") {
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
+      this.usageSubId = null;
+      for (const waiter of this.usagePending.values()) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(null);
+      }
+      this.usagePending.clear();
       this.phonesFeed.onClosed();
       this.memoryFeed.onClosed();
       this.hostCapability.onClosed();
@@ -589,6 +602,21 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    if (frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame") && frame.reqId === undefined && frame.subId === undefined) {
+      const msg = typeof frame.message === "string" ? frame.message : "";
+      if (this.usageSubId !== null && msg.includes("subscribe_usage")) {
+        this.usageSubId = null;
+        return;
+      }
+      if (this.usagePending.size > 0 && (msg.includes("query_usage") || this.forwardReadReqIds.size === 0)) {
+        for (const [reqId, waiter] of [...this.usagePending]) {
+          this.usagePending.delete(reqId);
+          clearTimeout(waiter.timer);
+          waiter.resolve(null);
+        }
+        return;
+      }
+    }
     if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && this.forwardReadReqIds.size > 0) {
       for (const reqId of [...this.forwardReadReqIds]) {
         this.forwardReadReqIds.delete(reqId);
@@ -753,6 +781,27 @@ export class HostClient {
       this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
       return;
     }
+    // Usage ledger (subscribe_usage / query_usage): tolerate older hosts gracefully without breaking the WS connection.
+    if (frame.type === "usage") {
+      if (frame.subId === this.usageSubId) {
+        const parsed = extractUsageLedgerSnapshot(frame.snapshot);
+        if (parsed) this.set({ usageLedger: parsed });
+      }
+      return;
+    }
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.usageSubId) {
+      this.usageSubId = null;
+      return;
+    }
+    if (frame.type === "error" && frame.reqId !== undefined) {
+      const waiter = this.usagePending.get(frame.reqId);
+      if (waiter) {
+        this.usagePending.delete(frame.reqId);
+        clearTimeout(waiter.timer);
+        waiter.resolve(null);
+        return;
+      }
+    }
     if (this.hostCapability.onFrame(frame)) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
@@ -771,6 +820,15 @@ export class HostClient {
       return;
     }
     if (frame.type === "command_result") {
+      const usageWaiter = this.usagePending.get(frame.reqId);
+      if (usageWaiter) {
+        this.usagePending.delete(frame.reqId);
+        clearTimeout(usageWaiter.timer);
+        const parsed = frame.ok ? extractUsageLedgerFromCommandValue(frame.value) : null;
+        if (parsed) this.set({ usageLedger: parsed });
+        usageWaiter.resolve(parsed);
+        return;
+      }
       this.outbox.onResult(frame);
       const r = this.pending.get(frame.reqId);
       if (r) { this.pending.delete(frame.reqId); r(frame); }
@@ -1450,6 +1508,51 @@ export class HostClient {
     this.machineInterest.setDocumentHidden(hidden);
   }
 
+  /**
+   * Ref-counted lazy subscription to the host's local CLI usage ledger (`subscribe_usage`).
+   * Subscribes on the first watcher, re-subscribes on reconnect while watchers > 0, and
+   * unsubscribes when the last watcher unmounts. Older hosts returning `unknown_frame` or
+   * `not_available` are tolerated cleanly without disrupting the connection.
+   */
+  watchUsageLedger(): () => void {
+    this.usageWatchers += 1;
+    if (this.usageWatchers === 1 && this.usageSubId === null && this.snapshot.connection === "open") {
+      this.subscribeUsage();
+    }
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.usageWatchers = Math.max(0, this.usageWatchers - 1);
+      if (this.usageWatchers > 0) return;
+      if (this.usageSubId !== null && this.snapshot.connection === "open") {
+        this.send({ type: "unsubscribe", subId: this.usageSubId });
+      }
+      this.usageSubId = null;
+    };
+  }
+  private subscribeUsage() {
+    this.usageSubId = `usage-${++this.subCounter}`;
+    this.send({ type: "subscribe_usage", subId: this.usageSubId });
+  }
+
+  /**
+   * Requests a fresh scan of the host's local CLI usage ledger (`query_usage { refresh: true }`).
+   * Updates `snapshot.usageLedger` on reply and resolves to `null` cleanly on older hosts or disconnect.
+   */
+  refreshUsageLedger(): Promise<UsageLedgerSnapshot | null> {
+    if (this.snapshot.connection !== "open") return Promise.resolve(null);
+    const reqId = newId();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.usagePending.delete(reqId)) return;
+        resolve(null);
+      }, this.commandTimeoutMs);
+      this.usagePending.set(reqId, { resolve, timer });
+      this.send({ type: "query_usage", reqId, refresh: true });
+    });
+  }
+
   /** The pending computer-use permission capability, watched only while its page is open. */
   watchPermissionsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb); }
   /** True when the host advertises per-thread computer-use app list/revoke on `host_status.computerUseApps` (C5-47). */
@@ -1741,4 +1844,44 @@ export class HostClient {
     }
     this.transport.close();
   }
+}
+
+function isUsageLedgerBucketLike(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  return (
+    typeof rec.window === "string" &&
+    rec.totals !== null &&
+    typeof rec.totals === "object" &&
+    Array.isArray(rec.byProvider) &&
+    Array.isArray(rec.byModel) &&
+    Array.isArray(rec.byDay) &&
+    Array.isArray(rec.bySession)
+  );
+}
+
+function extractUsageLedgerSnapshot(value: unknown): UsageLedgerSnapshot | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  if (
+    typeof rec.generatedAt !== "string" ||
+    !isUsageLedgerBucketLike(rec.today) ||
+    !isUsageLedgerBucketLike(rec.week7d) ||
+    !isUsageLedgerBucketLike(rec.month30d) ||
+    !isUsageLedgerBucketLike(rec.all)
+  ) {
+    return null;
+  }
+  return value as UsageLedgerSnapshot;
+}
+
+function extractUsageLedgerFromCommandValue(value: unknown): UsageLedgerSnapshot | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  return (
+    extractUsageLedgerSnapshot(rec.usageLedger) ??
+    extractUsageLedgerSnapshot(rec.snapshot) ??
+    extractUsageLedgerSnapshot(rec.usage) ??
+    extractUsageLedgerSnapshot(rec)
+  );
 }

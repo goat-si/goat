@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use goat2_contracts::{AgentSurfaceErrorCode, CommandError, MachineInterest};
+use goat2_contracts::{AgentSurfaceErrorCode, CommandError, MachineInterest, UsageLedgerWindow};
 use serde_json::{Value, json};
 
 use super::args::{CliCommand, ParsedCli, parse};
@@ -430,4 +430,112 @@ fn scrubs_credentials_in_text_and_formatted_outputs() {
     let parsed: Value = serde_json::from_str(&approval_out.stdout).unwrap();
     assert_eq!(parsed["status"], "needs_approval");
     assert_eq!(parsed["handoffId"], "hoff-99");
+}
+
+#[test]
+fn parses_usage_command_and_formats_output() {
+    assert_eq!(
+        parse_slice(&["usage"]).unwrap().command,
+        CliCommand::Usage {
+            window: UsageLedgerWindow::Today,
+            refresh: false,
+        }
+    );
+    assert_eq!(
+        parse_slice(&["usage", "--window", "7d", "--refresh"])
+            .unwrap()
+            .command,
+        CliCommand::Usage {
+            window: UsageLedgerWindow::Week7d,
+            refresh: true,
+        }
+    );
+    assert_eq!(
+        parse_slice(&["usage", "--window=30d"]).unwrap().command,
+        CliCommand::Usage {
+            window: UsageLedgerWindow::Month30d,
+            refresh: false,
+        }
+    );
+    assert_eq!(
+        parse_slice(&["usage", "--window", "all"]).unwrap().command,
+        CliCommand::Usage {
+            window: UsageLedgerWindow::All,
+            refresh: false,
+        }
+    );
+    assert!(parse_slice(&["usage", "--window", "year"]).is_err());
+    assert!(parse_slice(&["usage", "--window"]).is_err());
+    assert!(parse_slice(&["usage", "--unknown"]).is_err());
+
+    let cmd = CliCommand::Usage {
+        window: UsageLedgerWindow::Today,
+        refresh: false,
+    };
+    let payload = json!({
+        "generatedAt": "2026-12-01T18:00:00Z",
+        "window": "today",
+        "bucket": {
+            "window": "today",
+            "totals": {
+                "eventCount": 2,
+                "inputTokens": 1000,
+                "cacheReadTokens": 500,
+                "cacheWriteTokens": 0,
+                "outputTokens": 250,
+                "reasoningTokens": 50,
+                "totalTokens": 1800,
+                "cacheHitRate": 0.3333,
+                "estimatedCostUsd": 0.0125,
+                "effectiveCostUsd": 0.0125,
+                "pricedEventCount": 2,
+                "unpricedEventCount": 0
+            },
+            "byProvider": [
+                {
+                    "provider": "codex",
+                    "aggregate": {
+                        "eventCount": 2,
+                        "totalTokens": 1800,
+                        "effectiveCostUsd": 0.0125
+                    }
+                }
+            ],
+            "byModel": [
+                {
+                    "provider": "codex",
+                    "model": "gpt-5.4",
+                    "aggregate": {
+                        "eventCount": 2,
+                        "totalTokens": 1800,
+                        "effectiveCostUsd": 0.0125
+                    }
+                }
+            ],
+            "byDay": [],
+            "bySession": []
+        }
+    });
+
+    let human = format_outcome(&CliOutcome::Applied(payload.clone()), Some(&cmd), false);
+    assert_eq!(human.exit_code, EXIT_OK);
+    assert!(human.stderr.is_empty());
+    assert!(
+        human
+            .stdout
+            .contains("Usage (today, generated 2026-12-01T18:00:00Z)")
+    );
+    assert!(human.stdout.contains("1800 tokens"));
+    assert!(human.stdout.contains("$0.0125"));
+    assert!(human.stdout.contains("By provider:"));
+    assert!(human.stdout.contains("codex\t1800 tokens"));
+    assert!(human.stdout.contains("By model:"));
+    assert!(human.stdout.contains("codex/gpt-5.4\t1800 tokens"));
+
+    let as_json = format_outcome(&CliOutcome::Applied(payload), Some(&cmd), true);
+    assert_eq!(as_json.exit_code, EXIT_OK);
+    let decoded: Value = serde_json::from_str(&as_json.stdout).unwrap();
+    assert_eq!(decoded["status"], "ok");
+    assert_eq!(decoded["window"], "today");
+    assert_eq!(decoded["bucket"]["totals"]["totalTokens"], 1800);
 }

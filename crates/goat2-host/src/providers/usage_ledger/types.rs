@@ -296,6 +296,15 @@ pub struct ModelUsageRow {
     pub aggregate: UsageAggregate,
 }
 
+/// Usage aggregated for a single `(day, provider)` pair (`day` formatted `YYYY-MM-DD`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUsageRow {
+    pub day: String,
+    pub provider: UsageProvider,
+    pub aggregate: UsageAggregate,
+}
+
 /// Usage aggregated for a single `(provider, session_id)` pair.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -319,6 +328,7 @@ pub struct UsageBucketReport {
     pub totals: UsageAggregate,
     pub by_provider: Vec<ProviderUsageRow>,
     pub by_model: Vec<ModelUsageRow>,
+    pub by_day: Vec<DailyUsageRow>,
     pub by_session: Vec<SessionUsageRow>,
 }
 

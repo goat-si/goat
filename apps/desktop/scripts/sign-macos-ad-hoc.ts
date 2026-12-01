@@ -172,9 +172,10 @@ export function resolveMacSigningOptions(
 }
 
 /**
- * Signs standalone host binaries in `Contents/Resources/bin/*` (goat2-host, goat2-acp-mcp-bridge,
- * goat2-screen-cell, hc) with the chosen identity. With Developer ID signing, hardened runtime and
- * timestamp are enabled so goat2-host satisfies the GOAT Computer Use helper's Team ID parent check.
+ * Signs standalone host binaries in `Contents/Resources/bin/*` (goat2-host, goat2,
+ * goat2-acp-mcp-bridge, goat2-screen-cell, hc) with the chosen identity. With Developer ID signing,
+ * hardened runtime and timestamp are enabled so goat2-host satisfies the GOAT Computer Use helper's
+ * Team ID parent check.
  */
 export function signBundledHostBinaries(app: string, identity: string): void {
   const binDir = join(app.replace(/\/+$/, ""), "Contents", "Resources", "bin");

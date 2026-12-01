@@ -871,6 +871,52 @@ async fn connection(socket: WebSocket, app: App) {
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
+                            ClientFrame::SubscribeUsage { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.watch_usage() {
+                                    Some(rx) => {
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let handle = tokio::spawn(async move { usage_feed(rx, tx, id).await });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "usage ledger is not available on this host"),
+                                }
+                            }
+                            ClientFrame::QueryUsage { req_id, refresh } => {
+                                let host = app.host.clone();
+                                let tx = tx.clone();
+                                let refresh = refresh.unwrap_or(false);
+                                tokio::spawn(async move {
+                                    match host.query_usage(refresh).await {
+                                        Some(snapshot) => {
+                                            send(
+                                                &tx,
+                                                HostFrame::command_ok(
+                                                    req_id,
+                                                    goat2_contracts::CommandValue {
+                                                        usage_ledger: Some(Box::new(snapshot)),
+                                                        ..goat2_contracts::CommandValue::default()
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                        None => {
+                                            send(
+                                                &tx,
+                                                HostFrame::command_err(
+                                                    req_id,
+                                                    crate::api::command_error(
+                                                        crate::api::Reason::NotAvailable,
+                                                        "usage ledger is not available on this host",
+                                                    ),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                });
+                            }
                             ClientFrame::SubscribeFleet { sub_id } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_host_status() {
@@ -1152,6 +1198,27 @@ async fn settings_feed(
                 sub_id: sub_id.clone(),
                 settings,
                 external_mcp_injection_enabled: Some(true),
+            },
+        );
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// subscribe_usage: sends the current cached usage snapshot immediately and subsequent changes.
+async fn usage_feed(
+    mut rx: tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>,
+    tx: Tx,
+    sub_id: String,
+) {
+    loop {
+        let snapshot = rx.borrow_and_update().clone();
+        send(
+            &tx,
+            HostFrame::Usage {
+                sub_id: sub_id.clone(),
+                snapshot: Box::new(snapshot),
             },
         );
         if rx.changed().await.is_err() {
@@ -10771,5 +10838,158 @@ mod tests {
             );
         }
         drop(ws);
+    }
+
+    #[tokio::test]
+    async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
+        use crate::api::{Caller, EnvironmentUsageArgs, McpHost};
+        use crate::providers::usage_ledger::UsageLedgerConfig;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_home = dir.path().join("home");
+        let sessions_dir = fake_home
+            .join(".codex")
+            .join("sessions")
+            .join("2026")
+            .join("12");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let now_ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        std::fs::write(
+            sessions_dir.join("sess-ws.jsonl"),
+            format!(
+                "{{\"type\":\"turn_context\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"model\":\"gpt-5.4\"}}}}\n\
+                 {{\"type\":\"event_msg\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"input_tokens\":300,\"cached_input_tokens\":100,\"output_tokens\":50,\"reasoning_output_tokens\":0,\"total_tokens\":450}}}}}}}}\n"
+            ),
+        )
+        .unwrap();
+
+        let (lane_store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
+        let mut opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().display().to_string(),
+        );
+        opts.usage_ledger_config = Some(UsageLedgerConfig::new(
+            &fake_home,
+            Some(dir.path().to_path_buf()),
+        ));
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+        host.start(&[]).await.unwrap();
+
+        let app = router(host.clone());
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("ws://{addr}/ws");
+
+        let mut ws = connect(&url).await;
+
+        // 1. subscribe_usage immediately delivers a Usage frame and then receives the scanned update.
+        write(&mut ws, json!({"type": "subscribe_usage", "subId": "u1"})).await;
+        let first = read_until(&mut ws, |f| f["type"] == "usage" && f["subId"] == "u1").await;
+        let populated = if first["snapshot"]["all"]["totals"]["eventCount"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+        {
+            first
+        } else {
+            read_until(&mut ws, |f| {
+                f["type"] == "usage"
+                    && f["subId"] == "u1"
+                    && f["snapshot"]["all"]["totals"]["eventCount"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        >= 1
+            })
+            .await
+        };
+        assert_eq!(populated["snapshot"]["today"]["totals"]["totalTokens"], 350);
+        assert_eq!(
+            populated["snapshot"]["today"]["byDay"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 2. query_usage with refresh: true picks up newly written session logs.
+        std::fs::write(
+            sessions_dir.join("sess-ws-2.jsonl"),
+            format!(
+                "{{\"type\":\"turn_context\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"model\":\"gpt-5.4\"}}}}\n\
+                 {{\"type\":\"event_msg\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"input_tokens\":200,\"cached_input_tokens\":0,\"output_tokens\":50,\"reasoning_output_tokens\":0,\"total_tokens\":250}}}}}}}}\n"
+            ),
+        )
+        .unwrap();
+        write(
+            &mut ws,
+            json!({"type": "query_usage", "reqId": "q1", "refresh": true}),
+        )
+        .await;
+        let res = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "q1"
+        })
+        .await;
+        assert_eq!(res["ok"], true, "{res}");
+        assert_eq!(
+            res["value"]["usageLedger"]["all"]["totals"]["eventCount"],
+            2
+        );
+        assert_eq!(
+            res["value"]["usageLedger"]["all"]["totals"]["totalTokens"],
+            600
+        );
+
+        // 3. MCP environment.usage returns single window or full snapshot.
+        let caller = Caller {
+            thread_id: ThreadId::from("thr-test"),
+            run_id: goat2_contracts::RunId::from("run-test"),
+            process_generation: 1,
+            kind: goat2_contracts::ThreadKind::User,
+        };
+        let single = host
+            .environment_usage(
+                &caller,
+                EnvironmentUsageArgs {
+                    window: Some(goat2_contracts::UsageLedgerWindow::Today),
+                    refresh: Some(false),
+                },
+            )
+            .await;
+        let single_val = serde_json::to_value(&single).unwrap();
+        assert_eq!(single_val["status"], "ok");
+        assert_eq!(single_val["value"]["window"], "today");
+        assert_eq!(single_val["value"]["bucket"]["totals"]["totalTokens"], 600);
+
+        let full = host
+            .environment_usage(
+                &caller,
+                EnvironmentUsageArgs {
+                    window: None,
+                    refresh: Some(false),
+                },
+            )
+            .await;
+        let full_val = serde_json::to_value(&full).unwrap();
+        assert_eq!(full_val["status"], "ok");
+        assert_eq!(full_val["value"]["all"]["totals"]["totalTokens"], 600);
+        assert!(full_val["value"]["week7d"].is_object());
+        assert!(full_val["value"]["month30d"].is_object());
+
+        write(&mut ws, json!({"type": "unsubscribe", "subId": "u1"})).await;
+        drop(ws);
+        server.abort();
+        host.shutdown().await;
     }
 }

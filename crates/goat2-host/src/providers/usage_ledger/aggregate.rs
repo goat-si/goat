@@ -8,12 +8,12 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 
 use super::pricing::calculate_cost;
 use super::types::{
-    ModelUsageRow, ProviderUsageRow, SessionUsageRow, UsageAggregate, UsageBucketReport,
-    UsageEvent, UsageLedgerSnapshot, UsageProvider, UsageWindow,
+    DailyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow, UsageAggregate,
+    UsageBucketReport, UsageEvent, UsageLedgerSnapshot, UsageProvider, UsageWindow,
 };
 
 fn start_of_utc_day(now: DateTime<Utc>) -> DateTime<Utc> {
@@ -21,6 +21,36 @@ fn start_of_utc_day(now: DateTime<Utc>) -> DateTime<Utc> {
         .and_hms_opt(0, 0, 0)
         .expect("valid midnight")
         .and_utc()
+}
+
+/// Start of the calendar day containing `now` in timezone `tz`, converted to UTC.
+pub fn start_of_day_in_tz<Tz: TimeZone>(now: DateTime<Utc>, tz: &Tz) -> DateTime<Utc> {
+    let local_now = now.with_timezone(tz);
+    let date = local_now.date_naive();
+    let midnight = date.and_hms_opt(0, 0, 0).expect("valid midnight");
+    match tz.from_local_datetime(&midnight) {
+        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
+        chrono::LocalResult::None => (1..=180)
+            .find_map(|mins| {
+                let candidate = midnight + Duration::minutes(mins);
+                tz.from_local_datetime(&candidate)
+                    .earliest()
+                    .map(|dt| dt.with_timezone(&Utc))
+            })
+            .unwrap_or_else(|| start_of_utc_day(now)),
+    }
+}
+
+fn infer_offset_from_day_start(now: DateTime<Utc>, today_start: DateTime<Utc>) -> FixedOffset {
+    let mut secs = (start_of_utc_day(now) - today_start)
+        .num_seconds()
+        .rem_euclid(86_400);
+    if secs > 14 * 3_600 {
+        secs -= 86_400;
+    }
+    FixedOffset::east_opt(secs as i32)
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC offset"))
 }
 
 /// Returns `true` when an event with `timestamp` falls within `window` relative to `now`
@@ -214,6 +244,7 @@ struct BucketAcc {
     totals: AggregateAcc,
     by_provider: BTreeMap<UsageProvider, AggregateAcc>,
     by_model: BTreeMap<UsageProvider, BTreeMap<String, AggregateAcc>>,
+    by_day: BTreeMap<(String, UsageProvider), AggregateAcc>,
     by_session: BTreeMap<UsageProvider, BTreeMap<String, SessionAcc>>,
 }
 
@@ -224,11 +255,12 @@ impl BucketAcc {
             totals: AggregateAcc::default(),
             by_provider: BTreeMap::new(),
             by_model: BTreeMap::new(),
+            by_day: BTreeMap::new(),
             by_session: BTreeMap::new(),
         }
     }
 
-    fn add(&mut self, event: &UsageEvent, cost: EventCost) {
+    fn add<Tz: TimeZone>(&mut self, event: &UsageEvent, cost: EventCost, tz: &Tz) {
         self.totals.add(event, cost);
         self.by_provider
             .entry(event.provider)
@@ -242,6 +274,18 @@ impl BucketAcc {
             let mut acc = AggregateAcc::default();
             acc.add(event, cost);
             models.insert(event.model.clone(), acc);
+        }
+
+        if let Some(ts) = event.timestamp {
+            let day = ts
+                .with_timezone(tz)
+                .date_naive()
+                .format("%Y-%m-%d")
+                .to_string();
+            self.by_day
+                .entry((day, event.provider))
+                .or_default()
+                .add(event, cost);
         }
 
         let sessions = self.by_session.entry(event.provider).or_default();
@@ -313,14 +357,44 @@ impl BucketAcc {
                 .then_with(|| a.session_id.cmp(&b.session_id))
         });
 
+        let by_day: Vec<DailyUsageRow> = self
+            .by_day
+            .into_iter()
+            .map(|((day, provider), acc)| DailyUsageRow {
+                day,
+                provider,
+                aggregate: acc.finalize(),
+            })
+            .collect();
+
         UsageBucketReport {
             window: self.window,
             totals: self.totals.finalize(),
             by_provider,
             by_model,
+            by_day,
             by_session,
         }
     }
+}
+
+/// Aggregate all deduplicated events falling inside a single [`UsageWindow`] using the supplied
+/// timezone `tz` for both [`UsageWindow::Today`] and `by_day` calendar dates.
+pub fn aggregate_window_with_tz<Tz: TimeZone>(
+    events: &[UsageEvent],
+    window: UsageWindow,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> UsageBucketReport {
+    let today_start = start_of_day_in_tz(now, tz);
+    let mut bucket = BucketAcc::new(window);
+    for event in deduplicate_events(events.iter()) {
+        if window_contains_with_day_start(window, event.timestamp, now, today_start) {
+            let cost = event_cost(&event);
+            bucket.add(&event, cost, tz);
+        }
+    }
+    bucket.finalize()
 }
 
 /// Aggregate all deduplicated events falling inside a single [`UsageWindow`] using a
@@ -331,11 +405,12 @@ pub fn aggregate_window_with_day_start(
     now: DateTime<Utc>,
     today_start: DateTime<Utc>,
 ) -> UsageBucketReport {
+    let offset = infer_offset_from_day_start(now, today_start);
     let mut bucket = BucketAcc::new(window);
     for event in deduplicate_events(events.iter()) {
         if window_contains_with_day_start(window, event.timestamp, now, today_start) {
             let cost = event_cost(&event);
-            bucket.add(&event, cost);
+            bucket.add(&event, cost, &offset);
         }
     }
     bucket.finalize()
@@ -347,15 +422,25 @@ pub fn aggregate_window(
     window: UsageWindow,
     now: DateTime<Utc>,
 ) -> UsageBucketReport {
-    aggregate_window_with_day_start(events, window, now, start_of_utc_day(now))
+    aggregate_window_with_tz(events, window, now, &Utc)
 }
 
-/// Build a full multi-window [`UsageLedgerSnapshot`] with cross-file deduplication and
-/// a caller-supplied `today_start` boundary (e.g., local-timezone midnight converted to UTC).
-pub fn build_snapshot_from_iter_with_day_start<'a>(
+/// Build a full multi-window [`UsageLedgerSnapshot`] with cross-file deduplication using the
+/// supplied timezone `tz` for both [`UsageWindow::Today`] and `by_day` calendar dates.
+pub fn build_snapshot_from_iter_with_tz<'a, Tz: TimeZone>(
+    events: impl Iterator<Item = &'a UsageEvent>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> UsageLedgerSnapshot {
+    let today_start = start_of_day_in_tz(now, tz);
+    build_snapshot_from_iter_inner(events, now, today_start, tz)
+}
+
+fn build_snapshot_from_iter_inner<'a, Tz: TimeZone>(
     events: impl Iterator<Item = &'a UsageEvent>,
     now: DateTime<Utc>,
     today_start: DateTime<Utc>,
+    tz: &Tz,
 ) -> UsageLedgerSnapshot {
     let week_cutoff = now - Duration::days(7);
     let month_cutoff = now - Duration::days(30);
@@ -367,16 +452,16 @@ pub fn build_snapshot_from_iter_with_day_start<'a>(
 
     for event in deduplicate_events(events) {
         let cost = event_cost(&event);
-        all.add(&event, cost);
+        all.add(&event, cost, tz);
         if let Some(ts) = event.timestamp {
             if ts >= today_start {
-                today.add(&event, cost);
+                today.add(&event, cost, tz);
             }
             if ts >= week_cutoff {
-                week_7d.add(&event, cost);
+                week_7d.add(&event, cost, tz);
             }
             if ts >= month_cutoff {
-                month_30d.add(&event, cost);
+                month_30d.add(&event, cost, tz);
             }
         }
     }
@@ -390,12 +475,23 @@ pub fn build_snapshot_from_iter_with_day_start<'a>(
     }
 }
 
+/// Build a full multi-window [`UsageLedgerSnapshot`] with cross-file deduplication and
+/// a caller-supplied `today_start` boundary (e.g., local-timezone midnight converted to UTC).
+pub fn build_snapshot_from_iter_with_day_start<'a>(
+    events: impl Iterator<Item = &'a UsageEvent>,
+    now: DateTime<Utc>,
+    today_start: DateTime<Utc>,
+) -> UsageLedgerSnapshot {
+    let offset = infer_offset_from_day_start(now, today_start);
+    build_snapshot_from_iter_inner(events, now, today_start, &offset)
+}
+
 /// Build a full multi-window [`UsageLedgerSnapshot`] in a single pass over `events` (UTC day).
 pub fn build_snapshot_from_iter<'a>(
     events: impl Iterator<Item = &'a UsageEvent>,
     now: DateTime<Utc>,
 ) -> UsageLedgerSnapshot {
-    build_snapshot_from_iter_with_day_start(events, now, start_of_utc_day(now))
+    build_snapshot_from_iter_with_tz(events, now, &Utc)
 }
 
 /// Build a full multi-window [`UsageLedgerSnapshot`] from a slice of usage events.
@@ -785,5 +881,75 @@ mod tests {
         assert_eq!(saturated.totals.input_tokens, u64::MAX);
         assert_eq!(saturated.totals.total_tokens, u64::MAX);
         assert!((0.0..=1.0).contains(&saturated.totals.cache_hit_rate));
+    }
+
+    #[test]
+    fn by_day_groups_and_sorts_deterministically_with_timezone() {
+        let now = parse_utc("2026-12-01T01:00:00Z"); // 2026-12-01 10:00 KST (+09:00)
+        let kst = FixedOffset::east_opt(9 * 3600).unwrap();
+        let tokens = TokenCounts {
+            input_tokens: 100,
+            output_tokens: 50,
+            ..Default::default()
+        };
+        let events = [
+            // 2026-11-30 16:00Z == 2026-12-01 01:00 KST (today in KST, yesterday in UTC)
+            make_event(
+                UsageProvider::Claude,
+                "unknown-m",
+                "s1",
+                Some("2026-11-30T16:00:00Z"),
+                tokens,
+                Some(0.02),
+            ),
+            // 2026-11-30 16:30Z == 2026-12-01 01:30 KST
+            make_event(
+                UsageProvider::Codex,
+                "unknown-m",
+                "s2",
+                Some("2026-11-30T16:30:00Z"),
+                tokens,
+                Some(0.01),
+            ),
+            // 2026-11-30 14:00Z == 2026-11-30 23:00 KST (yesterday in KST)
+            make_event(
+                UsageProvider::Codex,
+                "unknown-m",
+                "s3",
+                Some("2026-11-30T14:00:00Z"),
+                tokens,
+                Some(0.03),
+            ),
+            // Missing timestamp is excluded from by_day but kept in All totals.
+            make_event(UsageProvider::Other, "unknown-m", "s4", None, tokens, None),
+        ];
+
+        // UTC grouping: all 3 timestamped events fall on 2026-11-30.
+        let utc_all = aggregate_window(&events, UsageWindow::All, now);
+        assert_eq!(utc_all.totals.event_count, 4);
+        assert_eq!(utc_all.by_day.len(), 2);
+        assert_eq!(utc_all.by_day[0].day, "2026-11-30");
+        assert_eq!(utc_all.by_day[0].provider, UsageProvider::Codex);
+        assert_eq!(utc_all.by_day[0].aggregate.event_count, 2);
+        assert_eq!(utc_all.by_day[1].day, "2026-11-30");
+        assert_eq!(utc_all.by_day[1].provider, UsageProvider::Claude);
+        assert_eq!(utc_all.by_day[1].aggregate.event_count, 1);
+
+        // KST grouping: 14:00Z -> 2026-11-30; 16:00Z & 16:30Z -> 2026-12-01 (and included in Today!).
+        let kst_snap = build_snapshot_from_iter_with_tz(events.iter(), now, &kst);
+        assert_eq!(kst_snap.today.totals.event_count, 2);
+        assert_eq!(kst_snap.today.by_day.len(), 2);
+        assert_eq!(kst_snap.today.by_day[0].day, "2026-12-01");
+        assert_eq!(kst_snap.today.by_day[0].provider, UsageProvider::Codex);
+        assert_eq!(kst_snap.today.by_day[1].day, "2026-12-01");
+        assert_eq!(kst_snap.today.by_day[1].provider, UsageProvider::Claude);
+
+        assert_eq!(kst_snap.all.by_day.len(), 3);
+        assert_eq!(kst_snap.all.by_day[0].day, "2026-11-30");
+        assert_eq!(kst_snap.all.by_day[0].provider, UsageProvider::Codex);
+        assert_eq!(kst_snap.all.by_day[1].day, "2026-12-01");
+        assert_eq!(kst_snap.all.by_day[1].provider, UsageProvider::Codex);
+        assert_eq!(kst_snap.all.by_day[2].day, "2026-12-01");
+        assert_eq!(kst_snap.all.by_day[2].provider, UsageProvider::Claude);
     }
 }

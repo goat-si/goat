@@ -580,6 +580,27 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    /// Start the usage ledger feed: sends `usage` on subscribe and whenever aggregated usage changes.
+    SubscribeUsage {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+    },
+    /// One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with
+    /// `value.usageLedger` (never deduped or stored).
+    QueryUsage {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh: Option<bool>,
+    },
     /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
     #[serde(deserialize_with = "closed_subscribe_projects")]
     #[schemars(extend("additionalProperties" = false))]
@@ -3898,6 +3919,15 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub memory_rebuild_index: Option<crate::MemoryRebuildIndexResult>,
+    /// Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::UsageLedgerSnapshot")]
+    pub usage_ledger: Option<Box<crate::UsageLedgerSnapshot>>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -4013,6 +4043,11 @@ pub enum HostFrame {
     MemoryStatus {
         sub_id: String,
         status: crate::MemoryStatusSnapshot,
+    },
+    /// Multi-window usage ledger snapshot, sent on `subscribe_usage` and on change.
+    Usage {
+        sub_id: String,
+        snapshot: Box<crate::UsageLedgerSnapshot>,
     },
     /// Whole, live, non-persisted host status snapshot.
     HostStatus {

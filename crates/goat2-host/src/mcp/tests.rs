@@ -143,6 +143,14 @@ impl McpHost for Fake {
             .push("environment.settings_update");
         SurfaceResult::ok(json!({}))
     }
+    async fn environment_usage(
+        &self,
+        _: &api::Caller,
+        _: api::EnvironmentUsageArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("environment.usage");
+        SurfaceResult::ok(json!({}))
+    }
     async fn provider_set_enabled(
         &self,
         _: &api::Caller,
@@ -1516,6 +1524,9 @@ fn registry_examples_decode() {
                 "environment.settings_update" => {
                     serde_json::from_value::<api::EnvironmentSettingsUpdateArgs>(a).map(|_| ())
                 }
+                "environment.usage" => {
+                    serde_json::from_value::<api::EnvironmentUsageArgs>(a).map(|_| ())
+                }
                 "provider.set_enabled" => {
                     serde_json::from_value::<api::ProviderSetEnabledArgs>(a).map(|_| ())
                 }
@@ -1731,6 +1742,7 @@ fn registry_schema_fields_match_structs() {
             "host.status" => fields::<api::HostStatusArgs>(e),
             "environment.settings_read" => fields::<api::EnvironmentSettingsReadArgs>(e),
             "environment.settings_update" => fields::<api::EnvironmentSettingsUpdateArgs>(e),
+            "environment.usage" => fields::<api::EnvironmentUsageArgs>(e),
             "provider.set_enabled" => fields::<api::ProviderSetEnabledArgs>(e),
             "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
             "provider.check" => fields::<api::ProviderCheckArgs>(e),
@@ -1919,6 +1931,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "host.status"
                 | "environment.settings_read"
                 | "environment.settings_update"
+                | "environment.usage"
                 | "provider.set_enabled"
                 | "provider.set_default"
                 | "provider.check"
@@ -3487,6 +3500,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
     let expected = [
         "environment.settings_read",
         "environment.settings_update",
+        "environment.usage",
         "provider.set_enabled",
         "provider.set_default",
         "provider.check",
@@ -3509,7 +3523,11 @@ async fn control_plane_paths_are_discoverable_via_describe() {
     for (resource, expected_paths) in [
         (
             "environment",
-            vec!["environment.settings_read", "environment.settings_update"],
+            vec![
+                "environment.settings_read",
+                "environment.settings_update",
+                "environment.usage",
+            ],
         ),
         (
             "machine",

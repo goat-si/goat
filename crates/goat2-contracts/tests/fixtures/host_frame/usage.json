@@ -1,0 +1,91 @@
+{
+  "type": "usage",
+  "subId": "sub-usage-1",
+  "snapshot": {
+    "generatedAt": "2026-12-01T18:00:00Z",
+    "today": {
+      "window": "today",
+      "totals": {
+        "eventCount": 1,
+        "inputTokens": 100,
+        "cacheReadTokens": 50,
+        "cacheWriteTokens": 0,
+        "outputTokens": 25,
+        "reasoningTokens": 0,
+        "totalTokens": 175,
+        "cacheHitRate": 0.3333333333333333,
+        "estimatedCostUsd": 0.001,
+        "effectiveCostUsd": 0.001,
+        "pricedEventCount": 1,
+        "unpricedEventCount": 0
+      },
+      "byProvider": [],
+      "byModel": [],
+      "byDay": [],
+      "bySession": []
+    },
+    "week7d": {
+      "window": "week7d",
+      "totals": {
+        "eventCount": 0,
+        "inputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "totalTokens": 0,
+        "cacheHitRate": 0.0,
+        "estimatedCostUsd": 0.0,
+        "effectiveCostUsd": 0.0,
+        "pricedEventCount": 0,
+        "unpricedEventCount": 0
+      },
+      "byProvider": [],
+      "byModel": [],
+      "byDay": [],
+      "bySession": []
+    },
+    "month30d": {
+      "window": "month30d",
+      "totals": {
+        "eventCount": 0,
+        "inputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "totalTokens": 0,
+        "cacheHitRate": 0.0,
+        "estimatedCostUsd": 0.0,
+        "effectiveCostUsd": 0.0,
+        "pricedEventCount": 0,
+        "unpricedEventCount": 0
+      },
+      "byProvider": [],
+      "byModel": [],
+      "byDay": [],
+      "bySession": []
+    },
+    "all": {
+      "window": "all",
+      "totals": {
+        "eventCount": 0,
+        "inputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "totalTokens": 0,
+        "cacheHitRate": 0.0,
+        "estimatedCostUsd": 0.0,
+        "effectiveCostUsd": 0.0,
+        "pricedEventCount": 0,
+        "unpricedEventCount": 0
+      },
+      "byProvider": [],
+      "byModel": [],
+      "byDay": [],
+      "bySession": []
+    }
+  }
+}

@@ -161,13 +161,14 @@ test("Redesigned Usage Dashboard Light mode: Remaining, Tokens & cost, Model pri
   await usage.getByRole("button", { name: "Tokens & cost", exact: true }).click();
   await expect(usage).toContainText("By type");
   await expect(usage).toContainText("By model");
-  await expect(usage).toContainText("Top threads");
-  await expect(usage.locator("[data-usage-history-notice]")).toContainText("UsageService");
+  await expect(usage.locator("[data-usage-range-selector]")).toBeVisible();
+  await expect(usage.locator("[data-usage-daily-chart]")).toBeVisible();
+  await expect(usage.locator("[data-usage-history-notice]")).toContainText("Local CLI usage ledger");
   await page.screenshot({ path: join(out, "usage-light-tokens.png") });
 
-  // Open Model prices dialog from Unpriced inline button
-  await usage.locator('[data-usage-unpriced-model="gemini-3-pro"]').click();
-  await expect(page.locator("#usage-price-model")).toHaveValue("gemini-3-pro");
+  // Open Model prices dialog
+  await usage.locator("[data-usage-model-prices-trigger]").click();
+  await expect(page.locator("#usage-price-model")).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
   // Verify clicking a Top Thread jumps out of Usage into that thread

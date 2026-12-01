@@ -127,6 +127,9 @@ describe("externalLauncher helpers", () => {
       GOAT2_DEV_INSPECT: "1",
       GOAT2_APP_OWNER_ID: "owner-secret",
       GOAT2_ENGINE_HELPER_ENTRY: "/app/helper.js",
+      GOAT2_FORGE_HELPER_ENTRY: "/app/forge-helper/dist/main.js",
+      GOAT2_FORGE_HELPER_NODE: "/Applications/GOAT 2 (Dev).app/Contents/MacOS/GOAT 2 (Dev)",
+      GOAT2_FORGE_HELPER_RUN_AS_NODE: "1",
       NODE_OPTIONS: "--in\\spect=9229",
     });
     assert.equal(cleaned.PATH, "/usr/bin");
@@ -134,6 +137,9 @@ describe("externalLauncher helpers", () => {
     assert.equal(cleaned.GOAT2_DEV_INSPECT, undefined);
     assert.equal(cleaned.GOAT2_APP_OWNER_ID, undefined);
     assert.equal(cleaned.GOAT2_ENGINE_HELPER_ENTRY, undefined);
+    assert.equal(cleaned.GOAT2_FORGE_HELPER_ENTRY, undefined);
+    assert.equal(cleaned.GOAT2_FORGE_HELPER_NODE, undefined);
+    assert.equal(cleaned.GOAT2_FORGE_HELPER_RUN_AS_NODE, undefined);
     assert.equal(cleaned.NODE_OPTIONS, undefined);
 
     const benign = sanitizeExternalLaunchEnv({

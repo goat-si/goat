@@ -49,6 +49,7 @@ import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
 import type { ThreadWorkspaceRestoreResult } from "./ThreadWorkspaceRestoreResult.ts";
 import type { ThreadWorkspaceStatus } from "./ThreadWorkspaceStatus.ts";
 import type { TurnItem } from "./TurnItem.ts";
+import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
 import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
 import type { WorkspaceFile } from "./WorkspaceFile.ts";
 import type { WorkspaceFileWritten } from "./WorkspaceFileWritten.ts";
@@ -236,4 +237,8 @@ memoryCompact?: MemoryCompactResult,
 /**
  * Result of `memory_rebuild_index`.
  */
-memoryRebuildIndex?: MemoryRebuildIndexResult, };
+memoryRebuildIndex?: MemoryRebuildIndexResult,
+/**
+ * Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
+ */
+usageLedger?: UsageLedgerSnapshot, };

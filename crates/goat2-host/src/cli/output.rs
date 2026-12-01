@@ -270,10 +270,133 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 );
             }
         }
+        Some(CliCommand::Usage { .. }) => {
+            if let Some(rendered) = render_usage_human(value) {
+                return rendered;
+            }
+        }
         Some(CliCommand::Help) | None => {}
     }
 
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+fn render_usage_human(value: &Value) -> Option<String> {
+    let bucket = value.get("bucket")?;
+    let totals = bucket.get("totals")?;
+    let window = value
+        .get("window")
+        .and_then(Value::as_str)
+        .or_else(|| bucket.get("window").and_then(Value::as_str))
+        .unwrap_or("today");
+    let generated_at = value
+        .get("generatedAt")
+        .and_then(Value::as_str)
+        .unwrap_or("-");
+
+    let event_count = totals
+        .get("eventCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if event_count == 0 {
+        return Some(format!(
+            "Usage ({window}, generated {generated_at})\nNo usage recorded."
+        ));
+    }
+
+    let total_tokens = totals
+        .get("totalTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let input_tokens = totals
+        .get("inputTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_read = totals
+        .get("cacheReadTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_write = totals
+        .get("cacheWriteTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = totals
+        .get("outputTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let reasoning_tokens = totals
+        .get("reasoningTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_hit_pct = totals
+        .get("cacheHitRate")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        * 100.0;
+    let effective_cost = totals
+        .get("effectiveCostUsd")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+
+    let mut lines = vec![
+        format!("Usage ({window}, generated {generated_at})"),
+        format!(
+            "Totals: {total_tokens} tokens (in {input_tokens}, cache-read {cache_read}, cache-write {cache_write}, out {output_tokens}, reasoning {reasoning_tokens}) | cache hit {cache_hit_pct:.1}% | ${effective_cost:.4} ({event_count} events)"
+        ),
+    ];
+
+    if let Some(providers) = bucket.get("byProvider").and_then(Value::as_array)
+        && !providers.is_empty()
+    {
+        lines.push("By provider:".to_owned());
+        for row in providers {
+            let provider = row.get("provider").and_then(Value::as_str).unwrap_or("-");
+            let agg = row.get("aggregate");
+            let tokens = agg
+                .and_then(|a| a.get("totalTokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cost = agg
+                .and_then(|a| a.get("effectiveCostUsd"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let events = agg
+                .and_then(|a| a.get("eventCount"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            lines.push(format!(
+                "  {provider}\t{tokens} tokens\t${cost:.4}\t({events} events)"
+            ));
+        }
+    }
+
+    if let Some(models) = bucket.get("byModel").and_then(Value::as_array)
+        && !models.is_empty()
+    {
+        lines.push("By model:".to_owned());
+        for row in models {
+            let provider = row.get("provider").and_then(Value::as_str).unwrap_or("-");
+            let model = row.get("model").and_then(Value::as_str).unwrap_or("-");
+            let agg = row.get("aggregate");
+            let tokens = agg
+                .and_then(|a| a.get("totalTokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cost = agg
+                .and_then(|a| a.get("effectiveCostUsd"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let events = agg
+                .and_then(|a| a.get("eventCount"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            lines.push(format!(
+                "  {provider}/{model}\t{tokens} tokens\t${cost:.4}\t({events} events)"
+            ));
+        }
+    }
+
+    Some(lines.join("\n"))
 }
 
 fn format_scalar_or_json(value: &Value) -> String {

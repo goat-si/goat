@@ -67,6 +67,9 @@ pub struct HelperConfig {
     pub timeout: Duration,
     /// Maximum lifetime of a starting generation. `None` uses twice the per-call budget.
     pub initialization_timeout: Option<Duration>,
+    /// When `true`, sets `ELECTRON_RUN_AS_NODE=1` on the spawned helper process (for bundled
+    /// Electron binaries acting as Node).
+    pub run_as_node: bool,
 }
 
 /// A single lazily started supervisor shared by all calls to this backend.
@@ -636,6 +639,9 @@ impl Inner {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
+        }
+        if self.config.run_as_node {
+            command.env("ELECTRON_RUN_AS_NODE", "1");
         }
         #[cfg(unix)]
         {
@@ -1763,6 +1769,7 @@ mod tests {
             initialize: json!({}),
             timeout: Duration::from_secs(5),
             initialization_timeout: None,
+            run_as_node: false,
         }));
         let (mut generation, receiver) = generation();
         Arc::get_mut(&mut generation).unwrap().owner = Arc::downgrade(&backend.inner);
@@ -2129,6 +2136,7 @@ mod tests {
             initialize: json!({}),
             timeout,
             initialization_timeout: None,
+            run_as_node: false,
         });
         let (mut generation, receiver) = generation();
         let state = Arc::get_mut(&mut generation).unwrap();
@@ -2481,6 +2489,7 @@ mod credential_writer_tests {
             initialize: json!({}),
             timeout: Duration::from_secs(5),
             initialization_timeout: None,
+            run_as_node: false,
         }));
         *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
         let source = GitLabCliCredentialSource::new(
@@ -2570,6 +2579,7 @@ mod credential_writer_tests {
             initialize: json!({}),
             timeout: Duration::from_secs(5),
             initialization_timeout: None,
+            run_as_node: false,
         });
         *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
         for kind in [SecretKind::ApiToken, SecretKind::AccessToken] {
@@ -2838,6 +2848,7 @@ mod credential_writer_tests {
             initialize: json!({}),
             timeout: Duration::from_secs(5),
             initialization_timeout: None,
+            run_as_node: false,
         });
         let (mut generation, _receiver) = generation();
         Arc::get_mut(&mut generation).unwrap().owner = Arc::downgrade(&backend.inner);
@@ -2910,5 +2921,40 @@ mod credential_writer_tests {
             !format!("{:?} {:?}", identity, backend.inner.pauses.lock().unwrap())
                 .contains("CANARY-pause-secret")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_propagates_electron_run_as_node_only_when_configured() {
+        for run_as_node in [true, false] {
+            let backend = HelperBackend::new(HelperConfig {
+                program: PathBuf::from("/bin/sh"),
+                args: vec![
+                    OsString::from("-c"),
+                    OsString::from("printf '%s' \"${ELECTRON_RUN_AS_NODE-UNSET}\""),
+                ],
+                initialize: json!({}),
+                timeout: Duration::from_secs(10),
+                initialization_timeout: None,
+                run_as_node,
+            });
+            let (_generation, mut child, stdin, mut stdout, _rx) = backend.inner.spawn().unwrap();
+            drop(stdin);
+            let mut output = String::new();
+            tokio::time::timeout(Duration::from_secs(10), stdout.read_to_string(&mut output))
+                .await
+                .expect("helper stdout deadline")
+                .expect("helper stdout read");
+            let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+                .await
+                .expect("helper exit deadline")
+                .expect("helper wait");
+            assert!(status.success(), "helper exited with {status}");
+            if run_as_node {
+                assert_eq!(output, "1");
+            } else {
+                assert_eq!(output, "UNSET");
+            }
+        }
     }
 }

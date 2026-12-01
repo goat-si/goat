@@ -22,6 +22,7 @@ export interface UsageHeaderProps {
   readonly eligibleCount: number;
   readonly totalTokens: number;
   readonly threadCount: number;
+  readonly countUnit?: "thread" | "session";
   readonly tab: UsageTab;
   readonly onTabChange: (tab: UsageTab) => void;
   readonly presentProviders: ReadonlyArray<UsageProviderKind>;
@@ -38,6 +39,7 @@ export function UsageHeader({
   eligibleCount,
   totalTokens,
   threadCount,
+  countUnit = "thread",
   tab,
   onTabChange,
   presentProviders,
@@ -55,10 +57,14 @@ export function UsageHeader({
         ? `${formatCount(reportingCount)} ${reportingCount === 1 ? "provider" : "providers"} reporting`
         : "No providers reporting";
 
+  const unitSingular = countUnit === "session" ? "session" : "thread";
+  const unitPlural = countUnit === "session" ? "sessions" : "threads";
   const tokenSummary =
     totalTokens > 0
-      ? `${formatTokens(totalTokens)} tokens · ${formatCount(threadCount)} ${threadCount === 1 ? "thread" : "threads"}`
-      : "No thread tokens yet";
+      ? `${formatTokens(totalTokens)} tokens · ${formatCount(threadCount)} ${threadCount === 1 ? unitSingular : unitPlural}`
+      : countUnit === "session"
+        ? "No usage in this range"
+        : "No thread tokens yet";
 
   const visibleProviderCount = presentProviders.filter((kind) => !hiddenProviders.has(kind)).length;
   const hasActiveFilter = visibleProviderCount < presentProviders.length;

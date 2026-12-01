@@ -1,32 +1,49 @@
 import { useState } from "react";
-import type { UsageModelPriceOverride, UsageProviderKind } from "@goat/contracts";
+import type {
+  TimestampFormat,
+  UsageModelPriceOverride,
+  UsageProviderKind,
+} from "@goat/contracts";
 import {
   formatCount,
   formatPercent,
   formatTokens,
   formatUsd,
 } from "@goat/shared/usageFormat";
+import type { HourlyTotals } from "@goat/shared/usageMerge";
 import type {
+  LedgerChartSeries,
+  LedgerSessionRow,
+  LedgerTokenBreakdown,
   ProviderTokenShare,
   ThreadTokenBreakdown,
   TopThreadUsageRow,
+  UsageLedgerRange,
 } from "@goat2/usage-model";
 import { ChevronRightIcon } from "~/components/solar";
 import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
 import { Badge } from "../../../components/ui/badge";
 import { Button, InlineButton } from "../../../components/ui/button";
 import { Toggle, ToggleGroup } from "../../../components/ui/toggle-group";
+import { UsageProviderChart } from "../../../components/usage/UsageProviderChart";
 import { UsageShareBar } from "../../../components/usage/UsageShareBar";
 import { costTypeSegments, tokenTypeSegments } from "../../../components/usage/usageBreakdown";
+import { formatShortTimestamp } from "../../../timestampFormat";
 import { ModelPricesDialog } from "./ModelPricesDialog";
 import { asV1DriverKind, providerColorForDriver } from "./usageData";
 
 export type TokensMetric = "tokens" | "cost";
 
 export interface TokensCostViewProps {
-  readonly breakdown: ThreadTokenBreakdown;
+  readonly breakdown: ThreadTokenBreakdown | LedgerTokenBreakdown;
   readonly metric: TokensMetric;
   readonly onMetricChange: (metric: TokensMetric) => void;
+  readonly range?: UsageLedgerRange;
+  readonly onRangeChange?: (range: UsageLedgerRange) => void;
+  readonly chartSeries?: LedgerChartSeries | null;
+  readonly ledgerGeneratedAt?: string | null;
+  readonly timestampFormat?: TimestampFormat;
+  readonly timeZone?: string;
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly onClearProviderFilters: () => void;
   readonly priceOverrides: Readonly<Record<string, UsageModelPriceOverride>>;
@@ -37,6 +54,29 @@ export interface TokensCostViewProps {
 }
 
 const DEFAULT_VISIBLE_THREADS = 5;
+const EMPTY_HOURS: readonly string[] = [];
+const EMPTY_HOURLY: readonly HourlyTotals[] = [];
+
+const RANGE_OPTIONS: ReadonlyArray<{ readonly value: UsageLedgerRange; readonly label: string }> = [
+  { value: "today", label: "Today" },
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
+  { value: "all", label: "All" },
+];
+
+function isUsageLedgerRange(value: string | undefined): value is UsageLedgerRange {
+  return value === "today" || value === "7d" || value === "30d" || value === "all";
+}
+
+function isLedgerBreakdown(
+  breakdown: ThreadTokenBreakdown | LedgerTokenBreakdown,
+): breakdown is LedgerTokenBreakdown {
+  return "source" in breakdown && breakdown.source === "ledger";
+}
+
+function isExternalCliSession(row: TopThreadUsageRow | LedgerSessionRow): boolean {
+  return "isCliSession" in row && row.isCliSession === true;
+}
 
 function TotalMetricCell({
   label,
@@ -115,9 +155,76 @@ function TopThreadRow({
   row,
   onOpen,
 }: {
-  readonly row: TopThreadUsageRow;
+  readonly row: TopThreadUsageRow | LedgerSessionRow;
   readonly onOpen: (threadId: string) => void;
 }) {
+  const externalCli = isExternalCliSession(row);
+  const content = (
+    <>
+      <ProviderInstanceIcon
+        driverKind={asV1DriverKind(row.driver)}
+        displayName={row.providerLabel}
+        indicatorBackground="var(--background)"
+        className="size-5 shrink-0"
+        iconClassName="size-3.5 text-foreground/80"
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="truncate text-sm font-medium text-foreground">{row.title}</span>
+          {externalCli ? (
+            <Badge variant="outline" size="sm">
+              CLI session
+            </Badge>
+          ) : row.archived ? (
+            <Badge variant="outline" size="sm">
+              Archived
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+          <span>{row.providerLabel}</span>
+          <span aria-hidden>·</span>
+          <span className="truncate font-mono text-[11px]">{row.model}</span>
+          {row.contextPercent !== null ? (
+            <>
+              <span aria-hidden>·</span>
+              <span className="tabular-nums">{Math.round(row.contextPercent)}% context</span>
+            </>
+          ) : null}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-3 text-right">
+        <div className="flex flex-col items-end">
+          <span className="text-sm font-medium text-foreground tabular-nums">
+            {formatTokens(row.totalTokens)}
+          </span>
+          {row.costUsd !== null ? (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {row.costEstimated ? "~" : ""}
+              {formatUsd(row.costUsd)}
+            </span>
+          ) : null}
+        </div>
+        {externalCli ? null : (
+          <ChevronRightIcon className="size-4 text-muted-foreground" aria-hidden />
+        )}
+      </div>
+    </>
+  );
+
+  if (externalCli) {
+    return (
+      <li className="list-none">
+        <div
+          data-usage-session-row={row.threadId}
+          className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left"
+        >
+          {content}
+        </div>
+      </li>
+    );
+  }
+
   return (
     <li className="list-none">
       <button
@@ -126,48 +233,7 @@ function TopThreadRow({
         onClick={() => onOpen(row.threadId)}
         className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <ProviderInstanceIcon
-          driverKind={asV1DriverKind(row.driver)}
-          displayName={row.providerLabel}
-          indicatorBackground="var(--background)"
-          className="size-5 shrink-0"
-          iconClassName="size-3.5 text-foreground/80"
-        />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate text-sm font-medium text-foreground">{row.title}</span>
-            {row.archived ? (
-              <Badge variant="outline" size="sm">
-                Archived
-              </Badge>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-            <span>{row.providerLabel}</span>
-            <span aria-hidden>·</span>
-            <span className="truncate font-mono text-[11px]">{row.model}</span>
-            {row.contextPercent !== null ? (
-              <>
-                <span aria-hidden>·</span>
-                <span className="tabular-nums">{Math.round(row.contextPercent)}% context</span>
-              </>
-            ) : null}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-3 text-right">
-          <div className="flex flex-col items-end">
-            <span className="text-sm font-medium text-foreground tabular-nums">
-              {formatTokens(row.totalTokens)}
-            </span>
-            {row.costUsd !== null ? (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {row.costEstimated ? "~" : ""}
-                {formatUsd(row.costUsd)}
-              </span>
-            ) : null}
-          </div>
-          <ChevronRightIcon className="size-4 text-muted-foreground" aria-hidden />
-        </div>
+        {content}
       </button>
     </li>
   );
@@ -177,6 +243,12 @@ export function TokensCostView({
   breakdown,
   metric,
   onMetricChange,
+  range = "7d",
+  onRangeChange,
+  chartSeries = null,
+  ledgerGeneratedAt = null,
+  timestampFormat = "locale",
+  timeZone = "UTC",
   hiddenProviders,
   onClearProviderFilters,
   priceOverrides,
@@ -189,6 +261,8 @@ export function TokensCostView({
   const [prefillModel, setPrefillModel] = useState<string | null>(null);
   const [showAllThreads, setShowAllThreads] = useState(false);
 
+  const ledger = isLedgerBreakdown(breakdown);
+  const cacheWriteTokens = ledger ? breakdown.totalCacheWriteTokens : 0;
   const overrideCount = Object.keys(priceOverrides).length;
   const activeModels = [...new Set(breakdown.models.map((row) => row.model))];
 
@@ -210,7 +284,7 @@ export function TokensCostView({
   const tokenSegments = tokenTypeSegments({
     uncachedInputTokens: breakdown.totalUncachedInputTokens,
     cachedInputTokens: breakdown.totalCachedInputTokens,
-    cacheCreationTokens: 0,
+    cacheCreationTokens: cacheWriteTokens,
     outputTokens: breakdown.totalOutputTokens,
   });
   const hasTokenSegments = tokenSegments.some((segment) => segment.value > 0);
@@ -244,35 +318,72 @@ export function TokensCostView({
         ? `${breakdown.hasEstimatedCost ? "~" : ""}${formatUsd(breakdown.totalCostUsd)}`
         : "—";
 
-  const threadWord = breakdown.threadCount === 1 ? "thread" : "threads";
+  const unitWord = ledger
+    ? breakdown.threadCount === 1
+      ? "session"
+      : "sessions"
+    : breakdown.threadCount === 1
+      ? "thread"
+      : "threads";
   const heroSubtitle =
     metric === "tokens"
-      ? `tokens across ${formatCount(breakdown.threadCount)} ${threadWord}`
+      ? `tokens across ${formatCount(breakdown.threadCount)} ${unitWord}`
       : breakdown.totalCostUsd === null
         ? "Set model prices to estimate"
-        : `${breakdown.hasEstimatedCost ? "est." : "reported"} across ${formatCount(breakdown.threadCount)} ${threadWord}${
+        : `${breakdown.hasEstimatedCost ? "est." : "reported"} across ${formatCount(breakdown.threadCount)} ${unitWord}${
             breakdown.unpricedShare > 0
               ? ` · ${formatPercent(breakdown.unpricedShare, 0)} unpriced`
               : ""
           }`;
 
+  const hasChart =
+    chartSeries !== null && chartSeries.days.length > 0 && chartSeries.providers.length > 0;
+
+  const scannedLabel =
+    ledgerGeneratedAt !== null && Number.isFinite(Date.parse(ledgerGeneratedAt))
+      ? formatShortTimestamp(ledgerGeneratedAt, timestampFormat)
+      : null;
+
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ToggleGroup
-          aria-label="Tokens or cost metric"
-          variant="segmented"
-          value={[metric]}
-          onValueChange={(next) => {
-            const picked = next[0];
-            if (picked === "tokens" || picked === "cost") {
-              onMetricChange(picked);
-            }
-          }}
-        >
-          <Toggle value="tokens">Tokens</Toggle>
-          <Toggle value="cost">Cost</Toggle>
-        </ToggleGroup>
+        <div className="flex flex-wrap items-center gap-2">
+          <ToggleGroup
+            aria-label="Tokens or cost metric"
+            variant="segmented"
+            value={[metric]}
+            onValueChange={(next) => {
+              const picked = next[0];
+              if (picked === "tokens" || picked === "cost") {
+                onMetricChange(picked);
+              }
+            }}
+          >
+            <Toggle value="tokens">Tokens</Toggle>
+            <Toggle value="cost">Cost</Toggle>
+          </ToggleGroup>
+
+          {ledger && onRangeChange ? (
+            <ToggleGroup
+              aria-label="Usage time range"
+              data-usage-range-selector=""
+              variant="segmented"
+              value={[range]}
+              onValueChange={(next) => {
+                const picked = next[0];
+                if (isUsageLedgerRange(picked)) {
+                  onRangeChange(picked);
+                }
+              }}
+            >
+              {RANGE_OPTIONS.map((option) => (
+                <Toggle key={option.value} value={option.value}>
+                  {option.label}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          ) : null}
+        </div>
 
         <Button
           size="xs"
@@ -290,8 +401,9 @@ export function TokensCostView({
           className="flex flex-wrap items-center justify-between gap-3 py-6 text-sm text-muted-foreground"
         >
           <span>
-            No threads have reported token usage yet. Run a turn in any thread to populate live
-            token breakdowns.
+            {ledger
+              ? "No CLI usage recorded in this time range."
+              : "No threads have reported token usage yet. Run a turn in any thread to populate live token breakdowns."}
           </span>
           {hiddenProviders.size > 0 ? (
             <Button size="xs" variant="outline" onClick={onClearProviderFilters}>
@@ -366,6 +478,30 @@ export function TokensCostView({
             </div>
           </section>
 
+          {hasChart ? (
+            <section
+              aria-label="Daily usage chart"
+              data-usage-daily-chart=""
+              className="flex flex-col gap-2"
+            >
+              <h2 className="text-sm font-medium text-foreground">
+                {metric === "cost" ? "Daily cost" : "Daily tokens"}
+              </h2>
+              <UsageProviderChart
+                providers={chartSeries.providers}
+                days={chartSeries.days}
+                daily={chartSeries.daily}
+                hours={EMPTY_HOURS}
+                hourly={EMPTY_HOURLY}
+                metric={metric}
+                referenceTime={ledgerGeneratedAt ?? undefined}
+                resolution="day"
+                timeZone={timeZone}
+                hour12={timestampFormat !== "24-hour"}
+              />
+            </section>
+          ) : null}
+
           <section
             aria-label="Token and cost totals"
             className="grid grid-cols-2 gap-4 border-y border-border/60 py-4 sm:grid-cols-5"
@@ -382,6 +518,9 @@ export function TokensCostView({
             <TotalMetricCell
               label="Cached input"
               value={formatTokens(breakdown.totalCachedInputTokens)}
+              sublabel={
+                cacheWriteTokens > 0 ? `+ ${formatTokens(cacheWriteTokens)} cache write` : undefined
+              }
             />
             <TotalMetricCell
               label="Uncached input"
@@ -412,7 +551,9 @@ export function TokensCostView({
                     <tr className="border-b border-border/60 text-left text-muted-foreground">
                       <th scope="col" className="py-2 pr-3 font-medium">Model</th>
                       <th scope="col" className="px-3 py-2 font-medium">Provider</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">Threads</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        {ledger ? "Sessions" : "Threads"}
+                      </th>
                       <th scope="col" className="px-3 py-2 text-right font-medium">Tokens</th>
                       <th scope="col" className="px-3 py-2 text-right font-medium">Cache hit</th>
                       <th scope="col" className="py-2 pl-3 text-right font-medium">Cost</th>
@@ -488,9 +629,14 @@ export function TokensCostView({
           ) : null}
 
           {breakdown.topThreads.length > 0 ? (
-            <section aria-label="Top threads" className="flex flex-col gap-2">
+            <section
+              aria-label={ledger ? "Top sessions" : "Top threads"}
+              className="flex flex-col gap-2"
+            >
               <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-medium text-foreground">Top threads</h2>
+                <h2 className="text-sm font-medium text-foreground">
+                  {ledger ? "Top sessions" : "Top threads"}
+                </h2>
                 {breakdown.topThreads.length > DEFAULT_VISIBLE_THREADS ? (
                   <Button
                     size="xs"
@@ -503,7 +649,10 @@ export function TokensCostView({
                   </Button>
                 ) : null}
               </div>
-              <ul aria-label="Top threads by tokens" className="-mx-2.5 flex flex-col gap-0.5">
+              <ul
+                aria-label={ledger ? "Top sessions by tokens" : "Top threads by tokens"}
+                className="-mx-2.5 flex flex-col gap-0.5"
+              >
                 {visibleThreads.map((row) => (
                   <TopThreadRow key={row.threadId} row={row} onOpen={onOpenThread} />
                 ))}
@@ -514,8 +663,9 @@ export function TokensCostView({
       )}
 
       <p data-usage-history-notice="" className="pt-2 text-xs text-muted-foreground/80">
-        Live figures reflect active host thread snapshots; 24h / 7d / 30d / 90d historical spend
-        and transcript charts arrive with the Rust UsageService.
+        {ledger
+          ? `Local CLI usage ledger (Codex & Claude logs)${scannedLabel ? ` · last scanned ${scannedLabel}` : ""}`
+          : "Live figures reflect active host thread snapshots; 24h / 7d / 30d / 90d historical spend and transcript charts arrive with the Rust UsageService."}
       </p>
 
       <ModelPricesDialog

@@ -55,6 +55,7 @@ import { createTrayPicks } from "./tray/trayPicks.ts";
 import { parseTrayMenuPayload, type TrayAction } from "./tray/trayMenuPayload.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
+import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
 import {
   classifyIncomingDeepLink,
   registerDefaultProtocolClients,
@@ -351,6 +352,12 @@ function shippedHostVersion(): string | null {
   }
 }
 const engineHelperEntry = applyEngineHelperEnv(hostEnv, {
+  packaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  execPath: process.execPath,
+  exists: existsSync,
+});
+const forgeHelperEntry = applyForgeHelperEnv(hostEnv, {
   packaged: app.isPackaged,
   resourcesPath: process.resourcesPath,
   execPath: process.execPath,
@@ -1255,6 +1262,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
     log(`engine helper: ${engineHelperEntry ?? "none (Cursor, OpenCode and Muse are not offered)"}`);
+    log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
     // v1 DesktopAppIdentity.configure: About shows the app version and the build commit.
     app.setAboutPanelOptions({
       applicationName: DISPLAY_NAME,

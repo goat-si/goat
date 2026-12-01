@@ -14,6 +14,7 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     ClientFrame, CommandError, CommandValue, FleetSnapshot, HostFrame, HostSettings, MachineRef,
     ModelSelection, ProviderConfigPatch, ProviderInstanceId, ServerProviderEntry,
+    UsageLedgerSnapshot, UsageLedgerWindow,
 };
 use serde_json::{Map, Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -459,6 +460,25 @@ impl HostClient {
         }
     }
 
+    /// Queries the multi-window Usage Ledger snapshot via `query_usage`.
+    pub async fn query_usage(&mut self, refresh: bool) -> Result<UsageLedgerSnapshot, CliOutcome> {
+        let req_id = self.next_id("usage");
+        let frame = ClientFrame::QueryUsage {
+            req_id: req_id.clone(),
+            refresh: refresh.then_some(true),
+        };
+        let value = self.send_command(&req_id, &frame, COMMAND_TIMEOUT).await?;
+        value
+            .and_then(|v| v.usage_ledger)
+            .map(|b| *b)
+            .ok_or_else(|| {
+                CliOutcome::error(
+                    "protocol_error",
+                    "goat2-host returned an empty usage ledger response",
+                )
+            })
+    }
+
     /// Gracefully closes the WebSocket connection.
     pub async fn close(mut self) {
         let _ = self.ws.close(None).await;
@@ -499,6 +519,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         } => execute_machines_trust(data_dir, pen_node_id, device_id).await,
         CliCommand::MachinesForget { node_id } => execute_machines_forget(data_dir, node_id).await,
         CliCommand::ComputerUse { enabled } => execute_computer_use(data_dir, *enabled).await,
+        CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
     }
 }
 
@@ -1075,6 +1096,37 @@ async fn execute_computer_use(data_dir: &Path, enabled: bool) -> CliOutcome {
     CliOutcome::Applied(json!({
         "computerUseEnabled": enabled,
     }))
+}
+
+async fn execute_usage(data_dir: &Path, window: UsageLedgerWindow, refresh: bool) -> CliOutcome {
+    let mut client = match HostClient::connect(data_dir).await {
+        Ok(c) => c,
+        Err(err) => return err,
+    };
+
+    let res = client.query_usage(refresh).await;
+    let secrets = client.secrets.clone();
+    client.close().await;
+
+    let snapshot = match res {
+        Ok(s) => s,
+        Err(err) => return err,
+    };
+
+    let bucket = match window {
+        UsageLedgerWindow::Today => &snapshot.today,
+        UsageLedgerWindow::Week7d => &snapshot.week_7d,
+        UsageLedgerWindow::Month30d => &snapshot.month_30d,
+        UsageLedgerWindow::All => &snapshot.all,
+    };
+
+    let mut payload = json!({
+        "generatedAt": snapshot.generated_at,
+        "window": window,
+        "bucket": bucket,
+    });
+    crate::control::redact_value(&mut payload, &secrets);
+    CliOutcome::Applied(payload)
 }
 
 fn update_settings_frame(

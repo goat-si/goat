@@ -4800,6 +4800,45 @@ impl McpHost for Host {
         crate::control::settings::update(self, caller, args).await
     }
 
+    async fn environment_usage(
+        &self,
+        _caller: &Caller,
+        args: crate::api::EnvironmentUsageArgs,
+    ) -> SurfaceResult {
+        let snapshot = self
+            .inner
+            .usage_ledger
+            .query(args.refresh.unwrap_or(false))
+            .await;
+        let payload = match args.window {
+            Some(window) => {
+                let bucket = match window {
+                    goat2_contracts::UsageLedgerWindow::Today => &snapshot.today,
+                    goat2_contracts::UsageLedgerWindow::Week7d => &snapshot.week_7d,
+                    goat2_contracts::UsageLedgerWindow::Month30d => &snapshot.month_30d,
+                    goat2_contracts::UsageLedgerWindow::All => &snapshot.all,
+                };
+                serde_json::json!({
+                    "generatedAt": snapshot.generated_at,
+                    "window": window,
+                    "bucket": bucket,
+                })
+            }
+            None => match serde_json::to_value(&snapshot) {
+                Ok(v) => v,
+                Err(_) => {
+                    return SurfaceResult::err(
+                        ErrorCode::Internal,
+                        "serialization_failed",
+                        "failed to serialize usage ledger snapshot",
+                        false,
+                    );
+                }
+            },
+        };
+        SurfaceResult::ok(payload)
+    }
+
     async fn provider_set_enabled(
         &self,
         caller: &Caller,

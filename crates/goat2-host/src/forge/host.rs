@@ -827,13 +827,24 @@ impl ForgeHost {
     }
 }
 
-/// Optional production `HelperConfig` from `GOAT2_FORGE_HELPER_NODE` + `GOAT2_FORGE_HELPER_ENTRY`.
+/// Optional production `HelperConfig` from `GOAT2_FORGE_HELPER_NODE` + `GOAT2_FORGE_HELPER_ENTRY`
+/// (+ optional `GOAT2_FORGE_HELPER_RUN_AS_NODE=1` for bundled Electron binaries).
 /// Returns `None` unless explicitly configured (zero ambient guessing at startup).
 fn default_helper_config() -> Option<HelperConfig> {
-    let program = std::env::var_os("GOAT2_FORGE_HELPER_NODE")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)?;
-    let entry = std::env::var_os("GOAT2_FORGE_HELPER_ENTRY").filter(|v| !v.is_empty())?;
+    helper_config_from_vars(
+        std::env::var_os("GOAT2_FORGE_HELPER_NODE"),
+        std::env::var_os("GOAT2_FORGE_HELPER_ENTRY"),
+        std::env::var_os("GOAT2_FORGE_HELPER_RUN_AS_NODE"),
+    )
+}
+
+fn helper_config_from_vars(
+    node: Option<std::ffi::OsString>,
+    entry: Option<std::ffi::OsString>,
+    run_as_node: Option<std::ffi::OsString>,
+) -> Option<HelperConfig> {
+    let program = node.filter(|v| !v.is_empty()).map(PathBuf::from)?;
+    let entry = entry.filter(|v| !v.is_empty())?;
     if !program.is_absolute() {
         return None;
     }
@@ -843,6 +854,7 @@ fn default_helper_config() -> Option<HelperConfig> {
         initialize: json!({ "protocol": 1, "driver": "v1" }),
         timeout: Duration::from_secs(30),
         initialization_timeout: Some(Duration::from_secs(30)),
+        run_as_node: run_as_node.is_some_and(|v| v == "1"),
     })
 }
 
@@ -1171,5 +1183,69 @@ impl ForgePrDriver for GhCliPrDriver {
             mergeability: None,
             rebase_required: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod host_config_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn helper_config_from_vars_parses_run_as_node_and_serves_forge() {
+        let node_path = if cfg!(windows) {
+            r"C:\Program Files\GOAT\GOAT.exe"
+        } else {
+            "/Applications/GOAT.app/Contents/MacOS/GOAT"
+        };
+        let entry_path = if cfg!(windows) {
+            r"C:\Program Files\GOAT\resources\forge-helper.cjs"
+        } else {
+            "/Applications/GOAT.app/Contents/Resources/forge-helper.cjs"
+        };
+
+        // 1. With GOAT2_FORGE_HELPER_RUN_AS_NODE=1 -> run_as_node == true.
+        let cfg_on = helper_config_from_vars(
+            Some(OsString::from(node_path)),
+            Some(OsString::from(entry_path)),
+            Some(OsString::from("1")),
+        )
+        .expect("helper config with run_as_node=1");
+        assert_eq!(cfg_on.program, PathBuf::from(node_path));
+        assert_eq!(cfg_on.args, vec![OsString::from(entry_path)]);
+        assert!(cfg_on.run_as_node);
+
+        // 2. With GOAT2_FORGE_HELPER_RUN_AS_NODE unset -> run_as_node == false.
+        let cfg_off = helper_config_from_vars(
+            Some(OsString::from(node_path)),
+            Some(OsString::from(entry_path)),
+            None,
+        )
+        .expect("helper config with run_as_node unset");
+        assert!(!cfg_off.run_as_node);
+
+        // 3. Relative program path or missing vars -> None.
+        assert!(
+            helper_config_from_vars(
+                Some(OsString::from("node")),
+                Some(OsString::from(entry_path)),
+                Some(OsString::from("1")),
+            )
+            .is_none()
+        );
+        assert!(helper_config_from_vars(None, Some(OsString::from(entry_path)), None).is_none());
+        assert!(helper_config_from_vars(Some(OsString::from(node_path)), None, None).is_none());
+
+        // 4. ForgeHost constructed with this configured helper reports serves_forge() == true.
+        let dir = tempfile::tempdir().unwrap();
+        let host_explicit = ForgeHost::open(
+            dir.path().to_path_buf(),
+            Some(ForgeHostConfig {
+                helper: Some(Arc::new(HelperBackend::new(cfg_on))),
+                ..Default::default()
+            }),
+            None,
+        );
+        assert!(host_explicit.serves_forge());
     }
 }

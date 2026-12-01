@@ -501,11 +501,13 @@ else
   echo "==> checks: test suites skipped (fast Dev build; --with-tests runs typecheck, cargo test --workspace and FSEvents)"
 fi
 
-echo "==> goat2-host, goat2-acp-mcp-bridge, goat2-screen-cell (cargo build --release)"
+echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (cargo build --release)"
 # GOAT2_BUILD_COMMIT stamps `goat2-host version` (host.json "version"), so the app can tell a
 # running service host of another build from its own (lane R-L, PRD /lifecycle).
 GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
 HOST_BIN="$REPO/target/release/goat2-host"
+# Wave A-3: thin CLI for inspecting and configuring a running local goat2-host (built alongside goat2-host).
+CLI_BIN="$REPO/target/release/goat2"
 # Lane P2-B: ACP agents reach GOAT tools through this stdio<->HTTP MCP proxy; the ACP driver looks
 # for it beside the running goat2-host.
 BRIDGE_BIN="$REPO/target/release/goat2-acp-mcp-bridge"
@@ -531,6 +533,11 @@ pnpm --filter @goat2/desktop build
 echo "==> apps/engine-helper (tsc, pnpm deploy --prod, prune)"
 HELPER_DEPLOY="$REPO/build/engine-helper-deploy"
 "$REPO/scripts/stage-engine-helper.sh" "$HELPER_DEPLOY"
+# Wave A-3: the forge helper (apps/forge-helper) ships as package.json + dist/ + production
+# node_modules, slimmed and checked by scripts/stage-forge-helper.sh (zero *.map, size budget).
+echo "==> apps/forge-helper (vite build, pnpm deploy --prod, prune)"
+FORGE_HELPER_DEPLOY="$REPO/build/forge-helper-deploy"
+"$REPO/scripts/stage-forge-helper.sh" "$FORGE_HELPER_DEPLOY"
 
 # Lane P3-T terminal: herdr-core `hc`, run by goat2-host (terminal::paths looks beside goat2-host,
 # so Contents/Resources/bin/hc). The release tarball is fetched by URL and must match this SHA-256,
@@ -678,6 +685,7 @@ echo "==> packing Resources/app.asar + ElectronAsarIntegrity"
 node apps/desktop/scripts/pack-app-asar.ts "$APP_STAGE" "$RES/app.asar" --info-plist "$INFO" --key Resources/app.asar
 rm -rf "$APP_STAGE"
 cp "$HOST_BIN" "$RES/bin/goat2-host"
+cp "$CLI_BIN" "$RES/bin/goat2"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
 cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
 install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
@@ -689,6 +697,10 @@ mkdir -p "$RES/engine-helper"
 cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
 ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
 ditto "$HELPER_DEPLOY/node_modules" "$RES/engine-helper/node_modules"
+mkdir -p "$RES/forge-helper"
+cp "$FORGE_HELPER_DEPLOY/package.json" "$RES/forge-helper/package.json"
+ditto "$FORGE_HELPER_DEPLOY/dist" "$RES/forge-helper/dist"
+ditto "$FORGE_HELPER_DEPLOY/node_modules" "$RES/forge-helper/node_modules"
 
 echo "==> Electron fuses (6 security locks; Node inspector off unless GOAT2_DEV_INSPECT=1; B1 RunAsNode configurable)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"
@@ -703,10 +715,16 @@ fi
 node apps/desktop/scripts/sign-macos-ad-hoc.ts "${SIGN_APP_ARGS[@]}"
 codesign --verify --deep --strict "$APP"
 codesign --verify --strict "$RES/bin/goat2-host"
+[[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 HOST_TEAM="$(codesign -dvvv "$RES/bin/goat2-host" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$HOST_TEAM" != "$APP_TEAM" ]]; then
   echo "goat2-host TeamIdentifier '$HOST_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
+  exit 1
+fi
+CLI_TEAM="$(codesign -dvvv "$RES/bin/goat2" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$CLI_TEAM" != "$APP_TEAM" ]]; then
+  echo "goat2 TeamIdentifier '$CLI_TEAM' does not match $APP_NAME TeamIdentifier '$APP_TEAM': not installing" >&2
   exit 1
 fi
 
@@ -729,6 +747,19 @@ echo "==> checks: engine helper loads its engines in the signed app"
     for (const sdk of ["@cursor/sdk", "@opencode-ai/sdk/v2", "@opencode/client", "@muse-code/sdk"]) await import(sdk);
     console.log("engine helper: cursor, opencode, muse and their SDKs load");
   ') || { echo "the bundled engine helper does not load: not installing $APP_NAME" >&2; exit 1; }
+echo "==> checks: forge helper initializes and shuts down in the signed app"
+FORGE_CHECK="$(printf '%s\n%s\n' \
+  '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \
+  '{"id":2,"method":"shutdown"}' | \
+  env -i PATH=/usr/bin:/bin HOME="$HOME" ELECTRON_RUN_AS_NODE=1 \
+    "$APP/Contents/MacOS/$APP_NAME" "$RES/forge-helper/dist/main.js")" \
+  || { echo "the bundled forge helper failed to run: not installing $APP_NAME" >&2; exit 1; }
+[[ "$FORGE_CHECK" == *'"driver":"v1"'* ]] \
+  || { echo "the bundled forge helper did not initialize with driver v1: not installing $APP_NAME" >&2; exit 1; }
+# The bundled goat2 CLI must run and print its usage text.
+CLI_CHECK="$(env -i "$RES/bin/goat2" --help 2>&1 || true)"
+[[ "$CLI_CHECK" == *"Usage: goat2"* ]] \
+  || { echo "the bundled goat2 CLI does not run: not installing $APP_NAME" >&2; exit 1; }
 # Without its endpoint the bridge refuses with this message and exit 2: proof the bundled binary runs.
 BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 [[ "$BRIDGE_CHECK" == *"requires GOAT_ACP_MCP_ENDPOINT"* ]] \
@@ -743,6 +774,9 @@ cu_helper_check "$APP" || exit 1
 # The screen-cell child must sit beside goat2-host, executable and signed with the bundle.
 [[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
   || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
+# The bundled forge helper must carry no sourcemaps.
+[[ -z "$(find "$RES/forge-helper" -name '*.js.map' -print -quit)" ]] \
+  || { echo "the bundled forge helper contains a .js.map: not installing $APP_NAME" >&2; exit 1; }
 # The bundle must carry no .dSYM (AGENTS.md disk hygiene).
 [[ -z "$(find "$APP" -name '*.dSYM' -print -quit)" ]] \
   || { echo "the app bundle contains a .dSYM: not installing $APP_NAME" >&2; exit 1; }

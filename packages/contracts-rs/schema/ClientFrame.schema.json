@@ -2738,6 +2738,47 @@
       "type": "object"
     },
     {
+      "description": "Start the usage ledger feed: sends `usage` on subscribe and whenever aggregated usage changes.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_usage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with\n`value.usageLedger` (never deduped or stored).",
+      "properties": {
+        "refresh": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "query_usage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId"
+      ],
+      "type": "object"
+    },
+    {
       "additionalProperties": false,
       "description": "Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.",
       "properties": {

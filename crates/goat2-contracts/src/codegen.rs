@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 150] = [
+pub const ROOTS: [&str; 151] = [
     "WorktreeInventory",
     "WorktreeInventoryRow",
     "WorktreeInventoryThread",
@@ -119,6 +119,7 @@ pub const ROOTS: [&str; 150] = [
     "ProviderCapabilities",
     "ProviderProbeResult",
     "ProviderUsageSnapshot",
+    "UsageLedgerSnapshot",
     "PullRequestDetailTab",
     "PullRequestSummary",
     "PullRequestRef",
@@ -339,6 +340,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DiffScope>(&cfg)?;
         export::<EngineDiagnosis>(&cfg)?;
         export::<ProviderUsageSnapshot>(&cfg)?;
+        export::<UsageLedgerSnapshot>(&cfg)?;
         export::<PullRequestDetailTab>(&cfg)?;
         export::<PullRequestSummary>(&cfg)?;
         export::<PullRequestRef>(&cfg)?;
@@ -699,6 +701,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DiffScope>(&mut files, "DiffScope");
     schema_file::<EngineDiagnosis>(&mut files, "EngineDiagnosis");
     schema_file::<ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
+    schema_file::<UsageLedgerSnapshot>(&mut files, "UsageLedgerSnapshot");
     schema_file::<PullRequestDetailTab>(&mut files, "PullRequestDetailTab");
     schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
     schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
@@ -899,6 +902,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "diff_scope",
         "engine_diagnosis",
         "provider_usage_snapshot",
+        "usage_ledger_snapshot",
         "pull_request_detail_tab",
         "pull_request_summary",
         "pull_request_ref",

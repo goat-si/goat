@@ -1,0 +1,5 @@
+{
+  "type": "query_usage",
+  "reqId": "req-usage-1",
+  "refresh": true
+}

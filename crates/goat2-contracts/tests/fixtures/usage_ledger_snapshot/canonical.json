@@ -1,0 +1,187 @@
+{
+  "generatedAt": "2026-12-01T18:00:00Z",
+  "today": {
+    "window": "today",
+    "totals": {
+      "eventCount": 2,
+      "inputTokens": 1000,
+      "cacheReadTokens": 500,
+      "cacheWriteTokens": 100,
+      "outputTokens": 250,
+      "reasoningTokens": 50,
+      "totalTokens": 1900,
+      "cacheHitRate": 0.3125,
+      "estimatedCostUsd": 0.0125,
+      "reportedCostUsd": 0.01,
+      "effectiveCostUsd": 0.0125,
+      "pricedEventCount": 2,
+      "unpricedEventCount": 0
+    },
+    "byProvider": [
+      {
+        "provider": "codex",
+        "aggregate": {
+          "eventCount": 1,
+          "inputTokens": 600,
+          "cacheReadTokens": 400,
+          "cacheWriteTokens": 0,
+          "outputTokens": 150,
+          "reasoningTokens": 50,
+          "totalTokens": 1200,
+          "cacheHitRate": 0.4,
+          "estimatedCostUsd": 0.0025,
+          "effectiveCostUsd": 0.0025,
+          "pricedEventCount": 1,
+          "unpricedEventCount": 0
+        }
+      },
+      {
+        "provider": "claude",
+        "aggregate": {
+          "eventCount": 1,
+          "inputTokens": 400,
+          "cacheReadTokens": 100,
+          "cacheWriteTokens": 100,
+          "outputTokens": 100,
+          "reasoningTokens": 0,
+          "totalTokens": 700,
+          "cacheHitRate": 0.16666666666666666,
+          "estimatedCostUsd": 0.01,
+          "reportedCostUsd": 0.01,
+          "effectiveCostUsd": 0.01,
+          "pricedEventCount": 1,
+          "unpricedEventCount": 0
+        }
+      }
+    ],
+    "byModel": [
+      {
+        "provider": "claude",
+        "model": "claude-sonnet-4-5",
+        "aggregate": {
+          "eventCount": 1,
+          "inputTokens": 400,
+          "cacheReadTokens": 100,
+          "cacheWriteTokens": 100,
+          "outputTokens": 100,
+          "reasoningTokens": 0,
+          "totalTokens": 700,
+          "cacheHitRate": 0.16666666666666666,
+          "estimatedCostUsd": 0.01,
+          "reportedCostUsd": 0.01,
+          "effectiveCostUsd": 0.01,
+          "pricedEventCount": 1,
+          "unpricedEventCount": 0
+        }
+      }
+    ],
+    "byDay": [
+      {
+        "day": "2026-12-01",
+        "provider": "codex",
+        "aggregate": {
+          "eventCount": 1,
+          "inputTokens": 600,
+          "cacheReadTokens": 400,
+          "cacheWriteTokens": 0,
+          "outputTokens": 150,
+          "reasoningTokens": 50,
+          "totalTokens": 1200,
+          "cacheHitRate": 0.4,
+          "estimatedCostUsd": 0.0025,
+          "effectiveCostUsd": 0.0025,
+          "pricedEventCount": 1,
+          "unpricedEventCount": 0
+        }
+      }
+    ],
+    "bySession": [
+      {
+        "provider": "codex",
+        "sessionId": "sess-1",
+        "models": [
+          "gpt-5.4"
+        ],
+        "firstSeen": "2026-12-01T17:00:00Z",
+        "lastSeen": "2026-12-01T17:30:00Z",
+        "aggregate": {
+          "eventCount": 1,
+          "inputTokens": 600,
+          "cacheReadTokens": 400,
+          "cacheWriteTokens": 0,
+          "outputTokens": 150,
+          "reasoningTokens": 50,
+          "totalTokens": 1200,
+          "cacheHitRate": 0.4,
+          "estimatedCostUsd": 0.0025,
+          "effectiveCostUsd": 0.0025,
+          "pricedEventCount": 1,
+          "unpricedEventCount": 0
+        }
+      }
+    ]
+  },
+  "week7d": {
+    "window": "week7d",
+    "totals": {
+      "eventCount": 0,
+      "inputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "outputTokens": 0,
+      "reasoningTokens": 0,
+      "totalTokens": 0,
+      "cacheHitRate": 0.0,
+      "estimatedCostUsd": 0.0,
+      "effectiveCostUsd": 0.0,
+      "pricedEventCount": 0,
+      "unpricedEventCount": 0
+    },
+    "byProvider": [],
+    "byModel": [],
+    "byDay": [],
+    "bySession": []
+  },
+  "month30d": {
+    "window": "month30d",
+    "totals": {
+      "eventCount": 0,
+      "inputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "outputTokens": 0,
+      "reasoningTokens": 0,
+      "totalTokens": 0,
+      "cacheHitRate": 0.0,
+      "estimatedCostUsd": 0.0,
+      "effectiveCostUsd": 0.0,
+      "pricedEventCount": 0,
+      "unpricedEventCount": 0
+    },
+    "byProvider": [],
+    "byModel": [],
+    "byDay": [],
+    "bySession": []
+  },
+  "all": {
+    "window": "all",
+    "totals": {
+      "eventCount": 0,
+      "inputTokens": 0,
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "outputTokens": 0,
+      "reasoningTokens": 0,
+      "totalTokens": 0,
+      "cacheHitRate": 0.0,
+      "estimatedCostUsd": 0.0,
+      "effectiveCostUsd": 0.0,
+      "pricedEventCount": 0,
+      "unpricedEventCount": 0
+    },
+    "byProvider": [],
+    "byModel": [],
+    "byDay": [],
+    "bySession": []
+  }
+}

@@ -479,6 +479,17 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::MemoryStatusSnapshot>> {
         None
     }
+    /// Live multi-window usage ledger feed (`subscribe_usage`); None = usage ledger not wired.
+    fn watch_usage(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
+        None
+    }
+    /// One-shot multi-window usage ledger query (`query_usage`); None = usage ledger not wired.
+    async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+        let _ = refresh;
+        None
+    }
     /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
         None
@@ -1211,6 +1222,16 @@ pub struct EnvironmentSettingsReadArgs {
     pub keys: Option<Vec<String>>,
 }
 
+/// `environment.usage` (`goat_environment_usage`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvironmentUsageArgs {
+    #[serde(default)]
+    pub window: Option<goat2_contracts::UsageLedgerWindow>,
+    #[serde(default)]
+    pub refresh: Option<bool>,
+}
+
 /// `environment.settings_update` (`goat_environment_settings_update`) arguments.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1674,6 +1695,20 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "environment.settings_read is not supported here",
+            false,
+        )
+    }
+    /// `environment.usage`: read aggregated local token & cost usage from the host Usage Ledger.
+    async fn environment_usage(
+        &self,
+        caller: &Caller,
+        args: EnvironmentUsageArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "environment.usage is not supported here",
             false,
         )
     }

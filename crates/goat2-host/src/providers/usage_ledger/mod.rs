@@ -11,6 +11,7 @@ pub mod aggregate;
 pub mod cursor;
 pub mod pricing;
 pub mod scanner;
+pub mod service;
 pub mod types;
 
 #[cfg(test)]
@@ -21,8 +22,9 @@ use std::borrow::Cow;
 use chrono::{DateTime, Utc};
 
 pub use aggregate::{
-    aggregate_window, aggregate_window_with_day_start, build_snapshot, build_snapshot_from_iter,
-    build_snapshot_from_iter_with_day_start, deduplicate_events, window_contains,
+    aggregate_window, aggregate_window_with_day_start, aggregate_window_with_tz, build_snapshot,
+    build_snapshot_from_iter, build_snapshot_from_iter_with_day_start,
+    build_snapshot_from_iter_with_tz, deduplicate_events, start_of_day_in_tz, window_contains,
     window_contains_with_day_start,
 };
 pub use cursor::{
@@ -33,10 +35,14 @@ pub use pricing::{
     CostBreakdown, CostCalculation, ModelPricing, calculate_cost, estimate_cost, lookup_pricing,
     normalize_model_slug, sanitize_reported_cost,
 };
+pub use service::{
+    DEFAULT_REFRESH_INTERVAL, MAX_WIRE_SESSIONS, UsageLedgerService, empty_wire_snapshot,
+    to_wire_snapshot,
+};
 pub use types::{
-    ModelUsageRow, ProviderUsageRow, ScanStats, SessionUsageRow, TokenCounts, UsageAggregate,
-    UsageBucketReport, UsageEvent, UsageLedgerConfig, UsageLedgerSnapshot, UsageProvider,
-    UsageWindow,
+    DailyUsageRow, ModelUsageRow, ProviderUsageRow, ScanStats, SessionUsageRow, TokenCounts,
+    UsageAggregate, UsageBucketReport, UsageEvent, UsageLedgerConfig, UsageLedgerSnapshot,
+    UsageProvider, UsageWindow,
 };
 
 /// Incremental CLI usage scanner, cursor cache, and multi-window aggregator.
@@ -141,6 +147,11 @@ impl UsageLedger {
     /// Build a multi-window usage snapshot relative to the current UTC clock.
     pub fn snapshot(&self) -> UsageLedgerSnapshot {
         self.snapshot_at(Utc::now())
+    }
+
+    /// Build a multi-window usage snapshot aligned to the host's local calendar day and timezone.
+    pub fn snapshot_local(&self) -> UsageLedgerSnapshot {
+        service::snapshot_in_local_tz(self)
     }
 
     /// Build a deterministic multi-window usage snapshot relative to `now` (UTC day).

@@ -172,6 +172,9 @@ pub struct HostOptions {
     /// Wait budget for person-only grant approvals (`require_grant`); defaults to
     /// [crate::grants::DEFAULT_GRANT_WAIT]. Tests may shorten it to test `needs_human` timeouts.
     pub grant_wait: Duration,
+    /// Optional override for the incremental Usage Ledger configuration (tests inject isolated
+    /// temp directories so they never scan the host user's `$HOME`).
+    pub usage_ledger_config: Option<crate::providers::usage_ledger::UsageLedgerConfig>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -276,6 +279,7 @@ impl HostOptions {
             project_script_shell: None,
             terminal_config: None,
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
+            usage_ledger_config: None,
         }
     }
 
@@ -662,6 +666,8 @@ pub(crate) struct Inner {
     pub search: OnceLock<Arc<crate::search::SearchIndex>>,
     /// Markdown-first memory store & Pen 2 memory sync service (Lane MS-H).
     pub memory: Arc<crate::memory::MemoryService>,
+    /// Non-blocking incremental Usage Ledger service.
+    pub usage_ledger: Arc<crate::providers::usage_ledger::UsageLedgerService>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -889,6 +895,20 @@ impl Host {
             opts.forge.clone(),
             Some(secret_reader.clone()),
         );
+        let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
+            let home = opts
+                .skills_home_dir
+                .clone()
+                .or_else(crate::skills::default_home_dir)
+                .unwrap_or_else(|| opts.data_dir.clone());
+            crate::providers::usage_ledger::UsageLedgerConfig::new(
+                home,
+                Some(opts.data_dir.clone()),
+            )
+        });
+        let usage_ledger = Arc::new(crate::providers::usage_ledger::UsageLedgerService::new(
+            usage_ledger_config,
+        ));
         let assets = Arc::new(crate::assets::AssetService::new(
             opts.data_dir.join("threads"),
             store.clone(),
@@ -1017,6 +1037,7 @@ impl Host {
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
                 memory,
+                usage_ledger,
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
@@ -1290,6 +1311,7 @@ impl Host {
         self.spawn_secret_sweep();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
+        self.inner.usage_ledger.start_background();
         self.spawn_memory_sync_trigger_loop();
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
@@ -1309,6 +1331,10 @@ impl Host {
     /// Admits an engine start, or None once shutdown began (nothing new starts after that).
     pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
         &self.inner.memory
+    }
+
+    pub fn usage_ledger(&self) -> &Arc<crate::providers::usage_ledger::UsageLedgerService> {
+        &self.inner.usage_ledger
     }
 
     fn spawn_memory_sync_trigger_loop(&self) {
@@ -1432,6 +1458,7 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
         self.inner.remote_dispatch.shutdown();
         if let Some(links) = self.inner.remote_links.get() {

@@ -130,6 +130,7 @@ fn config(entry: &str, args: Vec<OsString>, timeout: Duration) -> HelperConfig {
         initialize: json!({"protocol":1,"driver":"fake","fake":{"pullRequests":[summary(1), summary(2)]}}),
         timeout,
         initialization_timeout: None,
+        run_as_node: false,
     }
 }
 fn supervised(events: &Path, extra: Value, timeout: Duration) -> Arc<HelperBackend> {
@@ -265,6 +266,7 @@ async fn provider_tree_dies_on_helper_sigkill_and_generation_retirement() {
             initialize: json!({"protocol":1,"driver":"fake"}),
             timeout: Duration::from_secs(30),
             initialization_timeout: None,
+            run_as_node: false,
         }));
         let pending = tokio::spawn({
             let backend = backend.clone();
@@ -325,6 +327,7 @@ async fn obsolete_group_announcement_retires_helper() {
         initialize: json!({"protocol":1,"driver":"fake"}),
         timeout: Duration::from_secs(30),
         initialization_timeout: None,
+        run_as_node: false,
     }));
     let pending = tokio::spawn({
         let backend = backend.clone();
@@ -384,6 +387,7 @@ async fn helper_death_before_handoff_never_launches_credentialed_child() {
         initialize: json!({"protocol":1,"driver":"fake"}),
         timeout: Duration::from_secs(30),
         initialization_timeout: None,
+        run_as_node: false,
     }));
     let pending = tokio::spawn({
         let backend = backend.clone();

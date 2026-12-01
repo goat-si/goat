@@ -1631,6 +1631,10 @@
             }
           ]
         },
+        "usageLedger": {
+          "$ref": "#/$defs/UsageLedgerSnapshot",
+          "description": "Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid."
+        },
         "workspaceFile": {
           "$ref": "#/$defs/WorkspaceFile",
           "description": "`workspace_read_file`: the file's text (or one page of it)."
@@ -13626,6 +13630,298 @@
         }
       ]
     },
+    "UsageLedgerAggregate": {
+      "description": "Aggregated token and USD cost totals for a window or group in the Usage Ledger.",
+      "properties": {
+        "cacheHitRate": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "cacheReadTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cacheWriteTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "effectiveCostUsd": {
+          "format": "double",
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "estimatedCostUsd": {
+          "format": "double",
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "eventCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pricedEventCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reasoningTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reportedCostUsd": {
+          "format": "double",
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "totalTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unpricedEventCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "eventCount",
+        "inputTokens",
+        "cacheReadTokens",
+        "cacheWriteTokens",
+        "outputTokens",
+        "reasoningTokens",
+        "totalTokens",
+        "cacheHitRate",
+        "estimatedCostUsd",
+        "effectiveCostUsd",
+        "pricedEventCount",
+        "unpricedEventCount"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerBucket": {
+      "description": "Complete grouped Usage Ledger report for one time window.",
+      "properties": {
+        "byDay": {
+          "items": {
+            "$ref": "#/$defs/UsageLedgerDailyRow"
+          },
+          "type": "array"
+        },
+        "byModel": {
+          "items": {
+            "$ref": "#/$defs/UsageLedgerModelRow"
+          },
+          "type": "array"
+        },
+        "byProvider": {
+          "items": {
+            "$ref": "#/$defs/UsageLedgerProviderRow"
+          },
+          "type": "array"
+        },
+        "bySession": {
+          "items": {
+            "$ref": "#/$defs/UsageLedgerSessionRow"
+          },
+          "type": "array"
+        },
+        "totals": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "window": {
+          "$ref": "#/$defs/UsageLedgerWindow"
+        }
+      },
+      "required": [
+        "window",
+        "totals",
+        "byProvider",
+        "byModel",
+        "byDay",
+        "bySession"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerDailyRow": {
+      "description": "Usage aggregated for a single `(day, provider)` pair (`day` formatted `YYYY-MM-DD`).",
+      "properties": {
+        "aggregate": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "day": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/UsageLedgerProvider"
+        }
+      },
+      "required": [
+        "day",
+        "provider",
+        "aggregate"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerModelRow": {
+      "description": "Usage aggregated for a single `(provider, model)` pair.",
+      "properties": {
+        "aggregate": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "model": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/UsageLedgerProvider"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "aggregate"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerProvider": {
+      "anyOf": [
+        {
+          "enum": [
+            "codex",
+            "claude",
+            "gemini",
+            "grok",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "UsageLedgerProviderRow": {
+      "description": "Usage aggregated for a single provider.",
+      "properties": {
+        "aggregate": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "provider": {
+          "$ref": "#/$defs/UsageLedgerProvider"
+        }
+      },
+      "required": [
+        "provider",
+        "aggregate"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerSessionRow": {
+      "description": "Usage aggregated for a single `(provider, sessionId)` pair.",
+      "properties": {
+        "aggregate": {
+          "$ref": "#/$defs/UsageLedgerAggregate"
+        },
+        "firstSeen": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSeen": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "provider": {
+          "$ref": "#/$defs/UsageLedgerProvider"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "sessionId",
+        "models",
+        "aggregate"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerSnapshot": {
+      "description": "Multi-window Usage Ledger snapshot produced by the host.",
+      "properties": {
+        "all": {
+          "$ref": "#/$defs/UsageLedgerBucket"
+        },
+        "generatedAt": {
+          "type": "string"
+        },
+        "month30d": {
+          "$ref": "#/$defs/UsageLedgerBucket"
+        },
+        "today": {
+          "$ref": "#/$defs/UsageLedgerBucket"
+        },
+        "week7d": {
+          "$ref": "#/$defs/UsageLedgerBucket"
+        }
+      },
+      "required": [
+        "generatedAt",
+        "today",
+        "week7d",
+        "month30d",
+        "all"
+      ],
+      "type": "object"
+    },
+    "UsageLedgerWindow": {
+      "description": "Time aggregation bucket for the Usage Ledger.",
+      "enum": [
+        "today",
+        "week7d",
+        "month30d",
+        "all"
+      ],
+      "type": "string"
+    },
     "UsageWindowKind": {
       "anyOf": [
         {
@@ -15096,6 +15392,27 @@
         "type",
         "subId",
         "status"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Multi-window usage ledger snapshot, sent on `subscribe_usage` and on change.",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/UsageLedgerSnapshot"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "usage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "snapshot"
       ],
       "type": "object"
     },

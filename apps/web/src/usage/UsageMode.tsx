@@ -1,8 +1,9 @@
-// Usage mode (P6-U #6E): opens from RailUsage, Cmd+U / Ctrl+U, or CommandPalette "Open usage".
-// Mounts V1UsageScreen inside a V1Boundary over live W4-1 ProviderUsage + hostState.cards[*].contextUsage.
+// Usage mode (P6-U #6E + Wave A-3): opens from RailUsage, Cmd+U / Ctrl+U, or CommandPalette "Open usage".
+// Mounts V1UsageScreen inside a V1Boundary over live W4-1 ProviderUsage + CLI usage ledger + hostState.cards[*].contextUsage.
 import { useCallback, useEffect, type ReactNode } from "react";
 import { setV1Location, V1Boundary, V1UsageScreen } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import { useProviderCall, useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { SETTINGS_PROVIDERS_PATH } from "../settings/SettingsMode.tsx";
@@ -17,9 +18,13 @@ export function UsageMode(props: {
   readonly bots: ReadonlyArray<BotRowData>;
 }) {
   const { setUi, top, rail, cards, bots } = props;
+  const client = useClient();
+  const usageLedger = useHostSelector((s) => s.usageLedger ?? null, Object.is);
   const entries = useProviderEntries();
   const providersRefused = useProvidersRefused();
   const providerCall = useProviderCall();
+
+  useEffect(() => client.watchUsageLedger(), [client]);
 
   useEffect(() => {
     setV1Location({ pathname: "/usage", search: {} });
@@ -29,6 +34,10 @@ export function UsageMode(props: {
   const refreshProviders = useCallback(async () => {
     await providerCall("server.refreshProviders", {});
   }, [providerCall]);
+
+  const refreshUsage = async () => {
+    await client.refreshUsageLedger();
+  };
 
   const openThread = useCallback(
     (threadId: string) => {
@@ -73,7 +82,9 @@ export function UsageMode(props: {
             entries={entries}
             providersRefused={providersRefused}
             cards={cards}
+            usageLedger={usageLedger}
             onRefreshProviders={refreshProviders}
+            onRefreshUsage={refreshUsage}
             onOpenThread={openThread}
             onOpenProviderSettings={openProviderSettings}
           />

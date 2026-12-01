@@ -883,6 +883,10 @@ async fn dispatch(
             )
             .await
         }
+        "environment.usage" => {
+            host.environment_usage(caller, decode!(args, e, api::EnvironmentUsageArgs))
+                .await
+        }
         "provider.set_enabled" => {
             host.provider_set_enabled(caller, decode!(args, e, api::ProviderSetEnabledArgs))
                 .await
@@ -1160,6 +1164,9 @@ impl Service {
             "environment.settings_update" => {
                 serde_json::from_value::<api::EnvironmentSettingsUpdateArgs>(args.clone())
                     .map(|_| ())
+            }
+            "environment.usage" => {
+                serde_json::from_value::<api::EnvironmentUsageArgs>(args.clone()).map(|_| ())
             }
             "provider.set_enabled" => {
                 serde_json::from_value::<api::ProviderSetEnabledArgs>(args.clone()).map(|_| ())

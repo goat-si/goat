@@ -1,8 +1,9 @@
 // GOAT 2 Usage Dashboard: calm, focused Remaining (live rate limits) and Tokens & cost views
-// backed by @goat2/usage-model over live W4-1 ProviderUsage + hostState.cards[*].contextUsage.
+// backed by @goat2/usage-model over live W4-1 ProviderUsage + local CLI usage ledger + hostState.cards[*].contextUsage.
 import { useState } from "react";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageModelPriceOverride, UsageProviderKind } from "@goat/contracts";
+import type { UsageLedgerRange, UsageLedgerSnapshot } from "@goat2/usage-model";
 import {
   readUsagePagePreferences,
   saveUsagePagePreferences,
@@ -13,11 +14,14 @@ import { RemainingView } from "./RemainingView";
 import { TokensCostView, type TokensMetric } from "./TokensCostView";
 import { UsageHeader, type UsageTab } from "./UsageHeader";
 import {
+  aggregateLedgerBucket,
   aggregateThreadTokenUsage,
-  availableUsageProviders,
+  availableUsageProvidersWithLedger,
+  buildLedgerDailyChartSeries,
   buildQuotaView,
   isSafeOverrideKey,
   readLocalPriceOverrides,
+  selectLedgerBucket,
   writeLocalPriceOverrides,
 } from "./usageData";
 import "./usage.css";
@@ -29,8 +33,18 @@ export interface V1UsageScreenProps {
   readonly onRefreshProviders: () => Promise<void>;
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
+  readonly usageLedger?: UsageLedgerSnapshot | null;
+  readonly onRefreshUsage?: () => Promise<void>;
   /** Optional deterministic clock (tests & screenshot specs). */
   readonly now?: number;
+}
+
+function resolveBrowserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
 }
 
 function persistUsagePreferences(
@@ -53,6 +67,8 @@ export function V1UsageScreen({
   onRefreshProviders,
   onOpenThread,
   onOpenProviderSettings,
+  usageLedger = null,
+  onRefreshUsage,
   now: fixedNow,
 }: V1UsageScreenProps) {
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
@@ -65,6 +81,7 @@ export function V1UsageScreen({
   const [tokensMetric, setTokensMetric] = useState<TokensMetric>(() =>
     readUsagePagePreferences().metric === "cost" ? "cost" : "tokens",
   );
+  const [range, setRange] = useState<UsageLedgerRange>("7d");
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
     () => new Set(readUsagePagePreferences().hiddenProviders ?? []),
   );
@@ -73,6 +90,8 @@ export function V1UsageScreen({
   );
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+
+  const timeZone = resolveBrowserTimeZone();
 
   const handleTabChange = (nextTab: UsageTab) => {
     setTab(nextTab);
@@ -103,7 +122,13 @@ export function V1UsageScreen({
     setRefreshing(true);
     setRefreshError(null);
     try {
-      await onRefreshProviders();
+      const tasks: Array<Promise<unknown>> = [onRefreshProviders()];
+      if (onRefreshUsage) tasks.push(onRefreshUsage());
+      const results = await Promise.allSettled(tasks);
+      const firstRejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (firstRejected) {
+        throw firstRejected.reason;
+      }
       if (fixedNow === undefined) setRefreshTickNow(Date.now());
     } catch (error) {
       setRefreshError(
@@ -148,10 +173,28 @@ export function V1UsageScreen({
     writeLocalPriceOverrides({});
   };
 
-  const presentProviders = availableUsageProviders(entries, cards);
+  const hasLedger = usageLedger !== null;
+  const presentProviders = availableUsageProvidersWithLedger(entries, cards, usageLedger);
   const hasActiveFilter = presentProviders.some((kind) => hiddenProviders.has(kind));
   const quotaView = buildQuotaView(entries ?? [], now, hiddenProviders);
-  const breakdown = aggregateThreadTokenUsage(cards, entries, priceOverrides, hiddenProviders);
+  const ledgerBucket = hasLedger ? selectLedgerBucket(usageLedger, range) : null;
+  const breakdown = ledgerBucket
+    ? aggregateLedgerBucket({
+        bucket: ledgerBucket,
+        cards,
+        priceOverrides,
+        hiddenProviders,
+      })
+    : aggregateThreadTokenUsage(cards, entries, priceOverrides, hiddenProviders);
+  const chartSeries = ledgerBucket
+    ? buildLedgerDailyChartSeries(
+        ledgerBucket,
+        hiddenProviders,
+        range,
+        now,
+        fixedNow !== undefined ? "UTC" : timeZone,
+      )
+    : null;
 
   return (
     <div
@@ -164,6 +207,7 @@ export function V1UsageScreen({
         eligibleCount={quotaView.eligibleCount}
         totalTokens={breakdown.totalTokens}
         threadCount={breakdown.threadCount}
+        countUnit={hasLedger ? "session" : "thread"}
         tab={tab}
         onTabChange={handleTabChange}
         presentProviders={presentProviders}
@@ -203,6 +247,12 @@ export function V1UsageScreen({
               breakdown={breakdown}
               metric={tokensMetric}
               onMetricChange={handleTokensMetricChange}
+              range={range}
+              onRangeChange={setRange}
+              chartSeries={chartSeries}
+              ledgerGeneratedAt={usageLedger?.generatedAt ?? null}
+              timestampFormat={timestampFormat}
+              timeZone={fixedNow !== undefined ? "UTC" : timeZone}
               hiddenProviders={hiddenProviders}
               onClearProviderFilters={handleClearProviderFilters}
               priceOverrides={priceOverrides}

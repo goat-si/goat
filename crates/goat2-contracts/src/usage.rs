@@ -266,3 +266,200 @@ impl From<ProviderUsageSnapshot> for ProviderWireUsage {
         }
     }
 }
+
+mod non_neg_f64 {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    pub fn check(value: f64) -> Result<f64, String> {
+        if value.is_finite() && value >= 0.0 {
+            Ok(value)
+        } else {
+            Err(format!(
+                "expected a finite non-negative number, got {value}"
+            ))
+        }
+    }
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(check(*value).map_err(<S::Error as ser::Error>::custom)?)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        check(f64::deserialize(deserializer)?).map_err(<D::Error as de::Error>::custom)
+    }
+}
+
+mod non_neg_f64_opt {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    pub fn serialize<S: Serializer>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(v) => serializer.serialize_some(
+                &super::non_neg_f64::check(*v).map_err(<S::Error as ser::Error>::custom)?,
+            ),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<f64>, D::Error> {
+        let opt = Option::<f64>::deserialize(deserializer)?;
+        match opt {
+            Some(v) => super::non_neg_f64::check(v)
+                .map(Some)
+                .map_err(<D::Error as de::Error>::custom),
+            None => Ok(None),
+        }
+    }
+}
+
+crate::open_enum! {
+    /// Provider family recorded in the Usage Ledger.
+    pub enum UsageLedgerProvider {
+        Codex => "codex",
+        Claude => "claude",
+        Gemini => "gemini",
+        Grok => "grok",
+        Other => "other",
+    }
+}
+
+/// Time aggregation bucket for the Usage Ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageLedgerWindow {
+    Today,
+    Week7d,
+    Month30d,
+    All,
+}
+
+/// Aggregated token and USD cost totals for a window or group in the Usage Ledger.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerAggregate {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub event_count: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub input_tokens: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub cache_read_tokens: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub cache_write_tokens: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub output_tokens: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub reasoning_tokens: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub total_tokens: u64,
+    #[serde(with = "crate::serde_util::fraction")]
+    #[ts(as = "f64")]
+    #[schemars(with = "f64", range(min = 0.0, max = 1.0))]
+    pub cache_hit_rate: f64,
+    #[serde(with = "non_neg_f64")]
+    #[ts(as = "f64")]
+    #[schemars(with = "f64", range(min = 0.0))]
+    pub estimated_cost_usd: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "non_neg_f64_opt"
+    )]
+    #[ts(as = "Option<f64>", optional)]
+    #[schemars(with = "Option<f64>", range(min = 0.0))]
+    pub reported_cost_usd: Option<f64>,
+    #[serde(with = "non_neg_f64")]
+    #[ts(as = "f64")]
+    #[schemars(with = "f64", range(min = 0.0))]
+    pub effective_cost_usd: f64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub priced_event_count: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub unpriced_event_count: u64,
+}
+
+/// Usage aggregated for a single provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerProviderRow {
+    pub provider: UsageLedgerProvider,
+    pub aggregate: UsageLedgerAggregate,
+}
+
+/// Usage aggregated for a single `(provider, model)` pair.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerModelRow {
+    pub provider: UsageLedgerProvider,
+    pub model: String,
+    pub aggregate: UsageLedgerAggregate,
+}
+
+/// Usage aggregated for a single `(day, provider)` pair (`day` formatted `YYYY-MM-DD`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerDailyRow {
+    pub day: String,
+    pub provider: UsageLedgerProvider,
+    pub aggregate: UsageLedgerAggregate,
+}
+
+/// Usage aggregated for a single `(provider, sessionId)` pair.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerSessionRow {
+    pub provider: UsageLedgerProvider,
+    pub session_id: String,
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub first_seen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_seen: Option<String>,
+    pub aggregate: UsageLedgerAggregate,
+}
+
+/// Complete grouped Usage Ledger report for one time window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerBucket {
+    pub window: UsageLedgerWindow,
+    pub totals: UsageLedgerAggregate,
+    pub by_provider: Vec<UsageLedgerProviderRow>,
+    pub by_model: Vec<UsageLedgerModelRow>,
+    pub by_day: Vec<UsageLedgerDailyRow>,
+    pub by_session: Vec<UsageLedgerSessionRow>,
+}
+
+/// Multi-window Usage Ledger snapshot produced by the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedgerSnapshot {
+    pub generated_at: String,
+    pub today: UsageLedgerBucket,
+    #[serde(rename = "week7d")]
+    pub week_7d: UsageLedgerBucket,
+    #[serde(rename = "month30d")]
+    pub month_30d: UsageLedgerBucket,
+    pub all: UsageLedgerBucket,
+}
