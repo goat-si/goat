@@ -7,9 +7,11 @@ import "./v1/seam/v1-entry.css";
 import { initializeAppearance, V1I18n } from "@v1/surfaces";
 import { App } from "./App.tsx";
 import { HostProvider, createHostFromLocation } from "./host/HostProvider.tsx";
+import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import { UiStore } from "./ui-state/uiState.ts";
 import { sceneUi } from "./scenes.ts";
 
+guardDomAgainstPageTranslation();
 initializeAppearance();
 
 const host = createHostFromLocation();

@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
+import { chunkCycleGuardPlugin } from "./vite-plugin-chunk-cycle-guard.ts";
 import { v1Aliases } from "./vite-plugin-v1.ts";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -41,7 +42,7 @@ async function thirdPartyLicenses(): Promise<Plugin> {
 // P3-F PDF viewer, as v1 vite.config.ts:379 and :512-518: PDF.js wasm decoders are assets, kept under a fixed versioned
 // name because PDF.js resolves its decoder modules and ICC data relative to wasmUrl.
 export default defineConfig({
-  plugins: [v1Aliases(webRoot), react({ compiler: true }), thirdPartyLicenses()],
+  plugins: [v1Aliases(webRoot), chunkCycleGuardPlugin(), react({ compiler: true }), thirdPartyLicenses()],
   worker: { format: "es", plugins: () => [v1Aliases(webRoot)] },
   assetsInclude: ["**/*.wasm"],
   build: {

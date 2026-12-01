@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// Runs GOAT 2's static quality ratchets against scripts/ratchets.json.
+//
+//   pnpm check:ratchets                          verify every ratchet is <= ceiling
+//   node scripts/check-ratchets.ts --verbose     include sample locations when passing
+//   node scripts/check-ratchets.ts --lower       lower ceilings where current < max (never raises)
+//   node scripts/check-ratchets.ts --init        snapshot current counts as the initial ceiling
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  evaluateRatchets,
+  formatRatchetReport,
+  listBudgetedRepoFiles,
+  measureRepoRatchets,
+  RATCHET_DESCRIPTIONS,
+  RATCHET_IDS,
+  type RatchetCeilingEntry,
+  type RatchetConfig,
+  type RatchetId,
+} from "./lib/ratchets.ts";
+
+const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
+const repoRoot = NodePath.resolve(scriptsDir, "..");
+const configPath = NodePath.join(scriptsDir, "ratchets.json");
+
+const args = new Set(process.argv.slice(2));
+const initMode = args.has("--init");
+const lowerMode = args.has("--lower");
+const verboseMode = args.has("--verbose");
+
+function currentHeadSha(): string {
+  return NodeChildProcess.execFileSync("git", ["rev-parse", "--short=11", "HEAD"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  }).trim();
+}
+
+const files = listBudgetedRepoFiles(repoRoot);
+const measured = measureRepoRatchets(repoRoot, files);
+
+if (initMode) {
+  const ratchets = {} as Record<RatchetId, RatchetCeilingEntry>;
+  for (const id of RATCHET_IDS) {
+    ratchets[id] = {
+      max: measured[id].length,
+      description: RATCHET_DESCRIPTIONS[id],
+    };
+  }
+  const next: RatchetConfig = {
+    baselineCommit: currentHeadSha(),
+    ratchets,
+  };
+  NodeFS.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  console.log(formatRatchetReport(evaluateRatchets(measured, next), files.length));
+  process.exit(0);
+}
+
+const config = JSON.parse(NodeFS.readFileSync(configPath, "utf8")) as RatchetConfig;
+const evaluations = evaluateRatchets(measured, config);
+console.log(formatRatchetReport(evaluations, files.length, { verbose: verboseMode }));
+
+const failed = evaluations.some((item) => item.status === "fail");
+if (failed) {
+  process.exit(1);
+}
+
+if (lowerMode) {
+  const ratchets = {} as Record<RatchetId, RatchetCeilingEntry>;
+  let loweredCount = 0;
+  for (const item of evaluations) {
+    const nextMax = Math.min(item.current, item.max);
+    if (nextMax < item.max) loweredCount++;
+    ratchets[item.id] = {
+      max: nextMax,
+      description: item.description,
+    };
+  }
+  const next: RatchetConfig = {
+    baselineCommit: config.baselineCommit,
+    ratchets,
+  };
+  NodeFS.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  console.log(
+    loweredCount > 0
+      ? `Lowered ${loweredCount} ratchet ceiling(s) in scripts/ratchets.json.`
+      : "All ratchets are already at their current counts.",
+  );
+}
