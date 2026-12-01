@@ -101,3 +101,10 @@ fn legacy_fork_pointer_accepts_missing_epoch() {
     let fork: goat2_contracts::ForkedFrom = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(fork).unwrap(), value);
 }
+
+#[test]
+fn old_input_line_keeps_its_exact_wire_bytes() {
+    let old = r#"{"v":1,"seq":1,"at":"2026-11-28T10:00:00Z","type":"input.accepted","inputId":"example","from":{"kind":"user"},"mode":"steer","text":"example","clientRequestId":"example"}"#;
+    let line: LogLine = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&line).unwrap(), old);
+}

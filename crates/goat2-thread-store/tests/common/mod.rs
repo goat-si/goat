@@ -58,6 +58,9 @@ pub fn input(id: &str, text: &str) -> LogEvent {
 
 pub fn input_mode(id: &str, text: &str, mode: InputMode) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
         input_id: InputId::new(id),
         from: InputSource::User,
         mode,

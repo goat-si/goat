@@ -4911,6 +4911,20 @@ export const log_event__input_accepted_merge_back = {
   "type": "input.accepted"
 } satisfies LogEvent;
 
+export const log_event__input_accepted_sender = {
+  "clientRequestId": "example",
+  "createdBy": "agent",
+  "creationSource": "mcp",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "mode": "steer",
+  "senderThreadId": "thread-1",
+  "text": "example",
+  "type": "input.accepted"
+} satisfies LogEvent;
+
 export const log_event__input_accepted_starts_run = {
   "clientRequestId": "example",
   "from": {
@@ -6380,6 +6394,23 @@ export const log_line__input_accepted_merge_back = {
     "seq": 3,
     "threadId": "fork"
   },
+  "text": "example",
+  "type": "input.accepted",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__input_accepted_sender = {
+  "at": "2026-11-28T10:00:00Z",
+  "clientRequestId": "example",
+  "createdBy": "agent",
+  "creationSource": "mcp",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "mode": "steer",
+  "senderThreadId": "thread-1",
+  "seq": 1,
   "text": "example",
   "type": "input.accepted",
   "v": 1

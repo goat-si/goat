@@ -1596,6 +1596,9 @@ async fn restart_settles_runs_and_wakes_parents() {
                 .append(
                     &unknown_thread,
                     vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
                         input_id: "in_held".into(),
                         from: InputSource::User,
                         mode: InputMode::Followup,
@@ -2345,6 +2348,9 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                     vec![
                         reported("run_b", "second result"),
                         LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                            created_by: None,
+                            sender_thread_id: None,
+                            creation_source: None,
                             input_id: "in_wake_b".into(),
                             from: InputSource::Child {
                                 thread_id: child.clone(),

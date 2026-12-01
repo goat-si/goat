@@ -1235,6 +1235,14 @@
           "description": "Idempotency key, kept so the host dedupes across restarts. Host-generated for child and\nsystem inputs.",
           "type": "string"
         },
+        "createdBy": {
+          "$ref": "#/$defs/Actor",
+          "description": "Authenticated caller, set by the host (including the MCP session's thread), never by a UI\nclient. `from` remains the input source; these fields identify who inside it sent the input.\nThe host adds the sender note only to engine text, never logged text: for an agent thread,\n`[GOAT: the agent in GOAT thread \"<id>\" sent this message, not the user.]`; for MCP without\na sender thread, `[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.\nA leading slash command or $skill receives no note (v1 LEADING_COMMAND)."
+        },
+        "creationSource": {
+          "$ref": "#/$defs/CreationSource",
+          "description": "Authenticated caller's source; `mcp` denotes an agent tool call."
+        },
         "from": {
           "$ref": "#/$defs/InputSource"
         },
@@ -1252,6 +1260,10 @@
           "description": "Keyed digest of canonical source, target and requested run arguments.",
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
+        },
+        "senderThreadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The sending agent's own authenticated thread, including a parent thread.send or user.send."
         },
         "source": {
           "$ref": "#/$defs/MergeBackSource",

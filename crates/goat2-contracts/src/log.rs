@@ -18,7 +18,7 @@ use crate::ids::{
 use crate::limits::LOG_FORMAT_VERSION;
 use crate::model::{ModelSelection, RuntimeMode};
 use crate::subscribe::ThreadCursor;
-use crate::turn_item::{BlobRef, ChatAttachment, TurnItem};
+use crate::turn_item::{Actor, BlobRef, ChatAttachment, CreationSource, TurnItem};
 
 /// First line of `goat.jsonl`: `{"v":1,"epoch":"<uuid>"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -456,6 +456,38 @@ pub struct InputAccepted {
     /// Idempotency key, kept so the host dedupes across restarts. Host-generated for child and
     /// system inputs.
     pub client_request_id: String,
+    /// Authenticated caller, set by the host (including the MCP session's thread), never by a UI
+    /// client. `from` remains the input source; these fields identify who inside it sent the input.
+    /// The host adds the sender note only to engine text, never logged text: for an agent thread,
+    /// `[GOAT: the agent in GOAT thread "<id>" sent this message, not the user.]`; for MCP without
+    /// a sender thread, `[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.
+    /// A leading slash command or $skill receives no note (v1 LEADING_COMMAND).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Actor")]
+    pub created_by: Option<Actor>,
+    /// The sending agent's own authenticated thread, including a parent thread.send or user.send.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadId")]
+    pub sender_thread_id: Option<ThreadId>,
+    /// Authenticated caller's source; `mcp` denotes an agent tool call.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CreationSource")]
+    pub creation_source: Option<CreationSource>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

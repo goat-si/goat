@@ -605,6 +605,9 @@ mod tests {
                             .append(
                                 &id,
                                 vec![LogEvent::InputAccepted(InputAccepted {
+                                    created_by: None,
+                                    sender_thread_id: None,
+                                    creation_source: None,
                                     input_id: format!("in_{w}_{i}").into(),
                                     from: InputSource::User,
                                     kind: None,

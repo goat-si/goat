@@ -96,6 +96,9 @@ fn item(run: &str, id: &str, body: serde_json::Value) -> LogEvent {
 
 fn input(id: &str) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
         input_id: InputId::new(id),
         from: InputSource::User,
         mode: InputMode::Followup,

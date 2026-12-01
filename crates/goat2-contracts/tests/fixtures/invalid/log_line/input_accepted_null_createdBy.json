@@ -1,0 +1,16 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "clientRequestId": "example",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "mode": "steer",
+  "seq": 1,
+  "text": "example",
+  "type": "input.accepted",
+  "v": 1,
+  "createdBy": null,
+  "senderThreadId": "thread-1",
+  "creationSource": "mcp"
+}

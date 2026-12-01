@@ -1803,6 +1803,9 @@ impl Actor {
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
         let starts_run = self.admits_start(&input.from, &mode, self.held && !releases_hold);
         let accepted = InputAccepted {
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
             input_id: input_id.clone(),
             from: input.from.clone(),
             mode: mode.clone(),

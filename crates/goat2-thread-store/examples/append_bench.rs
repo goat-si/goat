@@ -63,6 +63,9 @@ fn start_run(store: &Store, t: &ThreadId) {
             t,
             vec![
                 LogEvent::InputAccepted(InputAccepted {
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
                     input_id: InputId::new("i1"),
                     from: InputSource::User,
                     mode: InputMode::Followup,
