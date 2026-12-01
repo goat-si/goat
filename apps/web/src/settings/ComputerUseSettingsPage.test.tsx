@@ -10,7 +10,11 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
-import { deriveComputerUseHelperStatus, isSafeRevealPath } from "../host/computerUseViewModel.ts";
+import {
+  deriveComputerUseHelperStatus,
+  isSafeRevealPath,
+  resolvePermissionGuideTarget,
+} from "../host/computerUseViewModel.ts";
 import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "./SettingsNav.tsx";
 import { PermissionsSettingsMain } from "./PermissionsPage.tsx";
@@ -366,6 +370,217 @@ describe("Settings > Computer use", () => {
     expect(container.textContent).toContain("tccutil reset Accessibility si.goat.desktop.nightly.computer-use");
     expect(container.textContent).toContain("tccutil reset ScreenCapture si.goat.desktop.nightly.computer-use");
     expect(container.textContent).toContain("toggling the switch off and back on");
+  });
+
+  it("passes resolved helperPath bundle target to Open guide and Open System Settings, and rejects untrusted/non-.app paths", async () => {
+    const helperPath =
+      "/Users/test/.goat2-dev/computer-use-helper/GOAT 2 Computer Use (Dev).app";
+    expect(
+      resolvePermissionGuideTarget({
+        ...BASE_PERMISSIONS,
+        helperPath,
+        grantee: { name: "GOAT 2 Computer Use (Dev)", bundleId: "si.goat.goat2.dev.computer-use" },
+      }),
+    ).toEqual({ bundlePath: helperPath, name: "GOAT 2 Computer Use (Dev)" });
+    expect(
+      resolvePermissionGuideTarget({
+        ...BASE_PERMISSIONS,
+        showInFinderPath: "/Applications/GOAT 2 (Dev).app",
+        grantee: { name: "GOAT 2 (Dev)", bundleId: "si.goat.goat2.dev" },
+      }),
+    ).toEqual({ bundlePath: "/Applications/GOAT 2 (Dev).app", name: "GOAT 2 (Dev)" });
+    expect(resolvePermissionGuideTarget({ ...BASE_PERMISSIONS, helperPath: "../evil.app" })).toBeUndefined();
+    expect(resolvePermissionGuideTarget({ ...BASE_PERMISSIONS, helperPath: "/Applications/../evil.app" })).toBeUndefined();
+    expect(resolvePermissionGuideTarget({ ...BASE_PERMISSIONS, helperPath: "/opt/goat/computer-use" })).toBeUndefined();
+    expect(resolvePermissionGuideTarget(null)).toBeUndefined();
+
+    const openSystemSettings = vi.fn().mockResolvedValue(true);
+    const openPermissionGuide = vi.fn().mockResolvedValue(true);
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "darwin", openSystemSettings, openPermissionGuide },
+    });
+
+    // 1. Valid helperPath passes { bundlePath, name } to both Open guide and Open System Settings.
+    const withHelper = makeFakeClient((f) =>
+      f.enableComputerUsePermissionsScene({
+        ...BASE_PERMISSIONS,
+        state: "permission_missing",
+        accessibility: "missing",
+        screenRecording: "missing",
+        helperSource: "bundled",
+        helperPath,
+        grantee: { name: "GOAT 2 Computer Use (Dev)", bundleId: "si.goat.goat2.dev.computer-use" },
+      }),
+    );
+    const view1 = await renderWithHost(withHelper.client, <ComputerUseSettingsMain />);
+    await act(async () => {
+      view1.container.querySelector<HTMLButtonElement>('button[aria-label="Open guide for Accessibility"]')!.click();
+      view1.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Open System Settings for Screen & System Audio Recording"]')!
+        .click();
+    });
+    expect(openPermissionGuide).toHaveBeenCalledWith("accessibility", {
+      bundlePath: helperPath,
+      name: "GOAT 2 Computer Use (Dev)",
+    });
+    expect(openSystemSettings).toHaveBeenCalledWith("screen-recording", {
+      bundlePath: helperPath,
+      name: "GOAT 2 Computer Use (Dev)",
+    });
+
+    // 2. Malformed/non-.app helperPath omits target so desktop uses its smart helper default.
+    openPermissionGuide.mockClear();
+    openSystemSettings.mockClear();
+    const withUntrusted = makeFakeClient((f) =>
+      f.enableComputerUsePermissionsScene({
+        ...BASE_PERMISSIONS,
+        state: "permission_missing",
+        accessibility: "missing",
+        helperPath: "../evil.app",
+        showInFinderPath: "/opt/goat/computer-use",
+      }),
+    );
+    const view2 = await renderWithHost(withUntrusted.client, <ComputerUseSettingsMain />);
+    await act(async () => {
+      view2.container.querySelector<HTMLButtonElement>('button[aria-label="Open guide for Accessibility"]')!.click();
+      view2.container.querySelector<HTMLButtonElement>('button[aria-label="Open System Settings for Accessibility"]')!.click();
+    });
+    expect(openPermissionGuide).toHaveBeenCalledWith("accessibility");
+    expect(openPermissionGuide.mock.calls[0]).toHaveLength(1);
+    expect(openSystemSettings).toHaveBeenCalledWith("accessibility");
+    expect(openSystemSettings.mock.calls[0]).toHaveLength(1);
+  });
+
+  it("auto-closes the permission guide and clears the waiting hint when a watched grant arrives while unfocused", async () => {
+    vi.useFakeTimers();
+    try {
+      let focused = true;
+      vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+
+      const openSystemSettings = vi.fn().mockResolvedValue(true);
+      const openPermissionGuide = vi.fn().mockResolvedValue(true);
+      const closePermissionGuide = vi.fn().mockResolvedValue(true);
+      Object.defineProperty(window, "goat2Desktop", {
+        configurable: true,
+        value: { platform: "darwin", openSystemSettings, openPermissionGuide, closePermissionGuide },
+      });
+
+      const helperPath = "/Users/test/.goat2-dev/computer-use-helper/GOAT Computer Use.app";
+      const missingPerms: ComputerUsePermissions = {
+        ...BASE_PERMISSIONS,
+        state: "permission_missing",
+        accessibility: "missing",
+        screenRecording: "missing",
+        helperSource: "installed",
+        helperPath,
+      };
+      const { client, fake } = makeFakeClient((f) => f.enableComputerUsePermissionsScene(missingPerms));
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      cleanups.push(() => {
+        act(() => root.unmount());
+        container.remove();
+      });
+      await act(async () => {
+        root.render(
+          <HostProvider value={{ client, now: () => new Date(), desktop: true, build: null }}>
+            <ComputerUseSettingsMain />
+          </HostProvider>,
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      });
+
+      // Open guide for Accessibility -> waiting hint appears.
+      const guideBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Open guide for Accessibility"]');
+      expect(guideBtn).not.toBeNull();
+      await act(async () => {
+        guideBtn!.click();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain("Drag GOAT Computer Use from the panel into the list");
+      expect(closePermissionGuide).not.toHaveBeenCalled();
+
+      // Simulate user switching to System Settings (window loses focus) and toggling Accessibility on.
+      focused = false;
+      fake.updateComputerUsePermissionsScene({
+        ...missingPerms,
+        accessibility: "granted",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1550);
+      });
+
+      expect(closePermissionGuide).toHaveBeenCalledTimes(1);
+      expect(container.textContent).not.toContain("Drag GOAT Computer Use from the panel into the list");
+
+      // Also verify Open System Settings arms auto-close for Screen Recording while unfocused.
+      focused = true;
+      const settingsBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Open System Settings for Screen & System Audio Recording"]',
+      );
+      await act(async () => {
+        settingsBtn!.click();
+        await Promise.resolve();
+      });
+      focused = false;
+      fake.updateComputerUsePermissionsScene({
+        ...missingPerms,
+        state: "ready",
+        accessibility: "granted",
+        screenRecording: "granted",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1550);
+      });
+      expect(closePermissionGuide).toHaveBeenCalledTimes(2);
+
+      // Clicking Open guide on an already-granted permission does not auto-close the guide.
+      focused = true;
+      await act(async () => {
+        guideBtn!.click();
+        await Promise.resolve();
+      });
+      expect(closePermissionGuide).toHaveBeenCalledTimes(2);
+
+      // If a missing grant arrives while the openPermissionGuide IPC promise is in-flight,
+      // resolving openPermissionGuide immediately closes the guide.
+      fake.updateComputerUsePermissionsScene({
+        ...missingPerms,
+        accessibility: "missing",
+        screenRecording: "granted",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1550);
+      });
+      let resolveOpenGuide!: (opened: boolean) => void;
+      openPermissionGuide.mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => { resolveOpenGuide = resolve; }),
+      );
+      await act(async () => {
+        guideBtn!.click();
+      });
+      fake.updateComputerUsePermissionsScene({
+        ...missingPerms,
+        state: "ready",
+        accessibility: "granted",
+        screenRecording: "granted",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1550);
+      });
+      expect(closePermissionGuide).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        resolveOpenGuide(true);
+        await Promise.resolve();
+      });
+      expect(closePermissionGuide).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("toggles live computerUseEnabled ON -> OFF -> ON via updateSettings and reflects disabled state", async () => {

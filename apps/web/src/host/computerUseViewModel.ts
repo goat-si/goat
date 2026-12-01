@@ -7,6 +7,7 @@ import type {
   ComputerUseHelperSource as ContractComputerUseHelperSource,
   ComputerUsePermissions,
 } from "@goat2/contracts-rs";
+import type { DesktopPermissionGuideTarget } from "../env.d.ts";
 
 export type ComputerUsePlatformKind = "macos" | "linux" | "windows" | "unknown";
 
@@ -57,6 +58,27 @@ export function isSafeRevealPath(value: string | null | undefined): value is str
   if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("-")) return false;
   if (value.split("/").includes("..")) return false;
   return true;
+}
+
+/**
+ * Resolves the explicit `.app` bundle target for the macOS floating permission guide from host permissions.
+ * Prefers `helperPath` over `showInFinderPath`; returns `undefined` when no safe `.app` bundle path is reported
+ * so desktop falls back to its own smart helper default.
+ */
+export function resolvePermissionGuideTarget(
+  permissions: ComputerUsePermissions | null,
+): DesktopPermissionGuideTarget | undefined {
+  const helperPath = readTrimmedString(permissions?.helperPath);
+  if (isSafeRevealPath(helperPath) && helperPath.endsWith(".app")) {
+    const name = readTrimmedString(permissions?.grantee?.name);
+    return name ? { bundlePath: helperPath, name } : { bundlePath: helperPath };
+  }
+  const showInFinderPath = readTrimmedString(permissions?.showInFinderPath);
+  if (isSafeRevealPath(showInFinderPath) && showInFinderPath.endsWith(".app")) {
+    const name = readTrimmedString(permissions?.grantee?.name);
+    return name ? { bundlePath: showInFinderPath, name } : { bundlePath: showInFinderPath };
+  }
+  return undefined;
 }
 
 export function resolveComputerUsePlatform(

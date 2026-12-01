@@ -1,16 +1,24 @@
 // Adapted from GOAT 1 apps/desktop/src/permissions/MacPermissions.ts:24-50 @ 916b5ccc1b2.
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { BrowserWindow } from "electron";
 import type { MacPermissionTarget } from "./MacPermissionHelper.ts";
 
 const MANAGED_HELPER_APP_NAME = "GOAT Computer Use.app";
+const MAX_GUIDE_TARGET_PATH_LENGTH = 4096;
+const MAX_GUIDE_TARGET_NAME_LENGTH = 128;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
+const BUNDLED_HELPER_APP_PATTERN = /^GOAT 2 Computer Use.*\.app$/;
 
 export interface TrustedGuideTargetOptions {
   readonly homeDir?: string;
   readonly dataDir?: string;
 }
+
+export type LocalGuideTargetResolution =
+  | { readonly ok: true; readonly target?: MacPermissionTarget }
+  | { readonly ok: false; readonly reason: "invalid_target" | "not_authorized" };
 
 function trustedExternalHelperPaths(opts: TrustedGuideTargetOptions = {}): readonly string[] {
   const home = opts.homeDir ?? homedir();
@@ -38,6 +46,21 @@ type Result = { shown: true } | { already_granted: true } | { refused: true; rea
 type Helper = { close(): void; show(permission: Permission, preload: string, owner: BrowserWindow | null, icons: readonly string[], granted: () => boolean | Promise<boolean>, target?: MacPermissionTarget, expired?: () => boolean): Promise<boolean> };
 export const ownGuideBundle = (executable: string): string | undefined => /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(executable)?.[1];
 export const packagedGuideAvailable = (platform: string, packaged: boolean): boolean => platform === "darwin" && packaged;
+
+export function bundleDisplayName(bundlePath: string): string {
+  const name = basename(bundlePath, ".app").trim();
+  return name && name !== ".app" ? name : "GOAT";
+}
+
+export function sanitizeGuideTargetName(name: unknown): string | null {
+  if (typeof name !== "string") return null;
+  const trimmed = name.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_GUIDE_TARGET_NAME_LENGTH || CONTROL_CHARS.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
 // Resolve both paths before checking containment so symlinks cannot escape the app or trusted helper roots.
 export function resolveTrustedGuideTarget(
   bundlePath: string,
@@ -45,9 +68,18 @@ export function resolveTrustedGuideTarget(
   executable = process.execPath,
   opts: TrustedGuideTargetOptions = {},
 ): string | null {
+  if (
+    !bundlePath.startsWith("/") ||
+    bundlePath.length > MAX_GUIDE_TARGET_PATH_LENGTH ||
+    CONTROL_CHARS.test(bundlePath) ||
+    !bundlePath.endsWith(".app")
+  ) {
+    return null;
+  }
   const own = ownGuideBundle(executable);
-  if (!own || !bundlePath.endsWith(".app")) return null;
+  if (!own) return null;
   try {
+    if (source === "local" && lstatSync(bundlePath).isSymbolicLink()) return null;
     const realOwn = realpathSync(own);
     const realTarget = realpathSync(bundlePath);
     if (!realTarget.endsWith(".app") || !statSync(realTarget).isDirectory()) return null;
@@ -57,7 +89,7 @@ export function resolveTrustedGuideTarget(
     // Also allow the exact canonical managed GOAT 2 helper and adopted GOAT 1 helpers (never symlinks).
     for (const candidate of trustedExternalHelperPaths(opts)) {
       try {
-        if (!lstatSync(candidate).isDirectory()) continue;
+        if (!lstatSync(dirname(candidate)).isDirectory() || !lstatSync(candidate).isDirectory()) continue;
         if (realpathSync(candidate) === realTarget) return realTarget;
       } catch {
         // Candidate absent; try next.
@@ -74,11 +106,103 @@ export function isTrustedGuideTarget(
 ): boolean {
   return resolveTrustedGuideTarget(bundlePath, source, executable, opts) !== null;
 }
+
+export function resolveDefaultHelperGuideTarget(
+  executable = process.execPath,
+  opts: TrustedGuideTargetOptions = {},
+): MacPermissionTarget | null {
+  const home = opts.homeDir ?? homedir();
+  const activeDataDir = resolve(opts.dataDir ?? process.env.GOAT2_DATA_DIR ?? join(home, ".goat2-dev"));
+  const externalCandidates = [
+    join(activeDataDir, "computer-use-helper", MANAGED_HELPER_APP_NAME),
+    join(home, ".goat", "desktop-nightly", "userdata", "computer-use-helper", MANAGED_HELPER_APP_NAME),
+    join(home, ".goat", "desktop", "userdata", "computer-use-helper", MANAGED_HELPER_APP_NAME),
+  ];
+  for (const candidate of externalCandidates) {
+    const resolved = resolveTrustedGuideTarget(candidate, "local", executable, opts);
+    if (resolved) return { bundlePath: resolved, name: bundleDisplayName(resolved) };
+  }
+  const own = ownGuideBundle(executable);
+  if (own) {
+    const helpersDir = join(own, "Contents", "Helpers");
+    try {
+      if (lstatSync(helpersDir).isDirectory()) {
+        const entries = readdirSync(helpersDir).sort();
+        for (const entry of entries) {
+          if (!BUNDLED_HELPER_APP_PATTERN.test(entry)) continue;
+          const entryPath = join(helpersDir, entry);
+          try {
+            if (!lstatSync(entryPath).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          const resolved = resolveTrustedGuideTarget(entryPath, "local", executable, opts);
+          if (resolved) return { bundlePath: resolved, name: bundleDisplayName(resolved) };
+        }
+      }
+    } catch {
+      // Helpers directory absent or unreadable.
+    }
+  }
+  return null;
+}
+
+export function resolveLocalGuideTarget(
+  rawTarget: unknown,
+  executable = process.execPath,
+  opts: TrustedGuideTargetOptions = {},
+): LocalGuideTargetResolution {
+  if (rawTarget === undefined || rawTarget === null) {
+    const fallback = resolveDefaultHelperGuideTarget(executable, opts);
+    return fallback ? { ok: true, target: fallback } : { ok: true };
+  }
+  if (typeof rawTarget !== "object" || Array.isArray(rawTarget)) {
+    return { ok: false, reason: "invalid_target" };
+  }
+  const record = rawTarget as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "bundlePath" && key !== "name") {
+      return { ok: false, reason: "invalid_target" };
+    }
+  }
+  const rawBundlePath = Object.hasOwn(record, "bundlePath") ? record["bundlePath"] : undefined;
+  const rawName = Object.hasOwn(record, "name") ? record["name"] : undefined;
+  if (rawBundlePath !== undefined && typeof rawBundlePath !== "string") {
+    return { ok: false, reason: "invalid_target" };
+  }
+  if (rawName !== undefined && typeof rawName !== "string") {
+    return { ok: false, reason: "invalid_target" };
+  }
+  if (rawBundlePath !== undefined) {
+    const resolved = resolveTrustedGuideTarget(rawBundlePath, "local", executable, opts);
+    if (!resolved) return { ok: false, reason: "not_authorized" };
+    const name = sanitizeGuideTargetName(rawName) ?? bundleDisplayName(resolved);
+    return { ok: true, target: { bundlePath: resolved, name } };
+  }
+  const fallback = resolveDefaultHelperGuideTarget(executable, opts);
+  if (fallback) {
+    return {
+      ok: true,
+      target: {
+        bundlePath: fallback.bundlePath,
+        name: sanitizeGuideTargetName(rawName) ?? fallback.name,
+      },
+    };
+  }
+  return { ok: true };
+}
+
 export function createGuideController(deps: { helper: Helper; platform: string; packaged: boolean; executable: string; preload: string; icons: readonly string[]; granted(permission: Permission): boolean | Promise<boolean>; resolveTarget?(path: string, source: "host" | "local"): string | null; targetAvailable?(path: string): boolean }) {
-  let current: { id: string; generation: number } | undefined;
+  let current: { id: string; source: "host" | "local"; generation: number } | undefined;
   let generation = 0;
   function closePermissionGuide(id: string) {
     if (current?.id !== id) return;
+    current = undefined;
+    generation++;
+    deps.helper.close();
+  }
+  function closeLocalPermissionGuide() {
+    if (current?.source !== "local") return;
     current = undefined;
     generation++;
     deps.helper.close();
@@ -91,7 +215,7 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     if (!resolved) return { refused: true, reason: "not_authorized" };
     deps.helper.close();
     const mine = ++generation;
-    current = { id, generation: mine };
+    current = { id, source, generation: mine };
     const own = !opts.target || (source === "local" && resolved === resolve(bundle, "local"));
     // Host-target grants are polled by the host, which closes the guide (v1 cua.ts:42-68).
     const granted = own ? (opts.isGranted ?? (() => deps.granted(permission))) : () => false;
@@ -115,5 +239,5 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     if (!shown || current?.generation !== mine) return { refused: true, reason: "unavailable" };
     return { shown: true };
   }
-  return { showPermissionGuide, closePermissionGuide };
+  return { showPermissionGuide, closePermissionGuide, closeLocalPermissionGuide };
 }

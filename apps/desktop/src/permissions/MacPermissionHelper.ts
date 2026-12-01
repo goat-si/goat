@@ -2,6 +2,7 @@
 // @effect-diagnostics globalTimers:off -- Poll TCC only while the native permission helper is open.
 // GOAT 1 packages/contracts/src/cua.ts:551 @ 916b5ccc1b2.
 const CUA_UNANSWERED_AFTER = 2;
+import { basename } from "node:path";
 import type * as Electron from "electron";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 const MAC_PERMISSION_HELPER_CHANNEL = IPC_CHANNELS.MAC_PERMISSION_HELPER;
@@ -251,8 +252,10 @@ export class MacPermissionHelper {
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     try {
+      const fallbackName = basename(bundle, ".app").trim();
+      const displayName = target?.name.trim() || (fallbackName && fallbackName !== ".app" ? fallbackName : "GOAT");
       await window.loadURL(
-        `data:text/html;charset=utf-8,${encodeURIComponent(helperHtml(permission, icon.toDataURL(), target?.name ?? "GOAT"))}`,
+        `data:text/html;charset=utf-8,${encodeURIComponent(helperHtml(permission, icon.toDataURL(), displayName))}`,
       );
       if (expired?.()) { if (!window.isDestroyed()) window.destroy(); return false; }
       if (!window.isDestroyed()) {

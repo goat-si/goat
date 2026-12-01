@@ -1,14 +1,49 @@
 // GOAT 1 CuaSetupDialog.logic.ts:113-122 and CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2.
 // Notification permission handling: GOAT 1 NotificationSettings.tsx:49-76 @ 916b5ccc1b2.
 // C5-44 identifies the app whose grants are reported; v1 passes a target to MacPermissions.ts:31-43 @ 916b5ccc1b2.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
+import { resolvePermissionGuideTarget } from "../host/computerUseViewModel.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
 
 export const SETTINGS_PERMISSIONS_PATH = "/settings/permissions";
 type Pane = Parameters<NonNullable<Goat2DesktopBridge["openSystemSettings"]>>[0];
+export type GuidePane = "accessibility" | "screen-recording";
+const GUIDE_UNFOCUSED_POLL_MS = 5 * 60_000;
+
+export interface ActiveGuideState {
+  readonly pane: GuidePane;
+  readonly openedAt: number;
+}
+
+export function isPaneGranted(perms: ComputerUsePermissions | null, pane: GuidePane): boolean {
+  return pane === "accessibility" ? perms?.accessibility === "granted" : perms?.screenRecording === "granted";
+}
+
+export function isActiveGuideWatching(ref: { current: ActiveGuideState | null }): boolean {
+  const active = ref.current;
+  if (!active) return false;
+  if (Date.now() - active.openedAt > GUIDE_UNFOCUSED_POLL_MS) {
+    ref.current = null;
+    return false;
+  }
+  return true;
+}
+
+export function closeActiveGuideIfGranted(
+  ref: { current: ActiveGuideState | null },
+  next: ComputerUsePermissions | null,
+  onClosed?: (pane: GuidePane) => void,
+): void {
+  const active = ref.current;
+  if (!active || !isPaneGranted(next, active.pane)) return;
+  ref.current = null;
+  onClosed?.(active.pane);
+  void window.goat2Desktop?.closePermissionGuide?.().catch(() => {});
+}
+
 export const permissionsAvailable = () => typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin";
 export function grantLabel(value: ComputerUsePermissions["accessibility"] | undefined): string {
   return value === "granted" ? "Granted" : value === "missing" ? "Not granted" : "Not checked yet";
@@ -18,13 +53,24 @@ export function notificationLabel(value: NotificationPermission | undefined): st
 }
 
 /** Timer and event listeners live only while the page is mounted. */
-export function watchVisiblePermissions(refresh: () => void, win: Window, doc: Document): () => void {
-  const check = () => { if (doc.visibilityState !== "hidden" && doc.hasFocus()) refresh(); };
+export function watchVisiblePermissions(
+  refresh: () => void,
+  win: Window,
+  doc: Document,
+  pollWhileUnfocused?: () => boolean,
+): () => void {
+  const check = () => {
+    if (doc.visibilityState !== "hidden" && (doc.hasFocus() || pollWhileUnfocused?.() === true)) refresh();
+  };
   check();
   const timer = win.setInterval(check, 1500);
   win.addEventListener("focus", check);
   doc.addEventListener("visibilitychange", check);
-  return () => { win.clearInterval(timer); win.removeEventListener("focus", check); doc.removeEventListener("visibilitychange", check); };
+  return () => {
+    win.clearInterval(timer);
+    win.removeEventListener("focus", check);
+    doc.removeEventListener("visibilitychange", check);
+  };
 }
 
 const rows: ReadonlyArray<{ pane: Pane; title: string; description?: string }> = [
@@ -42,33 +88,103 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
   const [notification, setNotification] = useState<NotificationPermission | undefined>();
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => client.watchPermissionsCapability(setEnabled), [client]);
+  const grantsRef = useRef<ComputerUsePermissions | null>(null);
+  grantsRef.current = grants;
+  const activeGuideRef = useRef<ActiveGuideState | null>(null);
+  const pollEpochRef = useRef(0);
+  useEffect(() => {
+    const stop = client.watchPermissionsCapability(setEnabled);
+    return () => {
+      pollEpochRef.current += 1;
+      activeGuideRef.current = null;
+      stop();
+    };
+  }, [client]);
   useEffect(() => {
     let disposed = false;
     let checking = false;
-    if (!enabled) setGrants(null);
+    if (!enabled) {
+      grantsRef.current = null;
+      setGrants(null);
+      if (enabled === false) activeGuideRef.current = null;
+    }
     const refresh = () => {
       setNotification(typeof Notification === "undefined" ? undefined : Notification.permission);
       if (!enabled || checking) return;
       checking = true;
-      void readComputerUsePermissions(true, (body) => client.command(body)).then((result) => {
-        if (!disposed) { setGrants(result); setError(null); }
-      }).catch(() => { if (!disposed) { setGrants(null); setError("Could not check permissions. Try again."); } }).finally(() => { checking = false; });
+      void readComputerUsePermissions(true, (body) => client.command(body))
+        .then((result) => {
+          if (!disposed) {
+            grantsRef.current = result;
+            setGrants(result);
+            setError(null);
+            closeActiveGuideIfGranted(activeGuideRef, result);
+          }
+        })
+        .catch(() => {
+          if (!disposed) {
+            grantsRef.current = null;
+            setGrants(null);
+            setError("Could not check permissions. Try again.");
+          }
+        })
+        .finally(() => {
+          checking = false;
+        });
     };
-    const stop = watchVisiblePermissions(refresh, window, document);
-    return () => { disposed = true; stop(); };
+    const stop = watchVisiblePermissions(refresh, window, document, () => isActiveGuideWatching(activeGuideRef));
+    return () => {
+      disposed = true;
+      stop();
+    };
   }, [client, enabled]);
+  const guideTarget = resolvePermissionGuideTarget(grants);
   const open = (pane: Pane) => {
+    const openSettings = window.goat2Desktop?.openSystemSettings;
+    if (!openSettings) return;
     setError(null);
-    void window.goat2Desktop?.openSystemSettings?.(pane).then((opened) => {
-      if (!opened) setError("Could not open System Settings. Try again.");
-    }).catch(() => setError("Could not open System Settings. Try again."));
+    const cuaPane: GuidePane | null = pane === "accessibility" || pane === "screen-recording" ? pane : null;
+    const wasGranted = cuaPane !== null && isPaneGranted(grantsRef.current, cuaPane);
+    const epoch = pollEpochRef.current;
+    const promise = cuaPane !== null && guideTarget ? openSettings(pane, guideTarget) : openSettings(pane);
+    void promise
+      .then((opened) => {
+        if (pollEpochRef.current !== epoch) return;
+        if (!opened) {
+          setError("Could not open System Settings. Try again.");
+          return;
+        }
+        if (cuaPane !== null && !wasGranted) {
+          activeGuideRef.current = { pane: cuaPane, openedAt: Date.now() };
+          closeActiveGuideIfGranted(activeGuideRef, grantsRef.current);
+        }
+      })
+      .catch(() => {
+        if (pollEpochRef.current === epoch) setError("Could not open System Settings. Try again.");
+      });
   };
-  const openGuide = (pane: "accessibility" | "screen-recording") => {
+  const openGuide = (pane: GuidePane) => {
+    const openPermissionGuide = window.goat2Desktop?.openPermissionGuide;
+    if (!openPermissionGuide) return;
     setError(null);
-    void window.goat2Desktop?.openPermissionGuide?.(pane).then((opened) => {
-      if (!opened) setError("Could not open System Settings. Try again.");
-    }).catch(() => setError("Could not open System Settings. Try again."));
+    const wasGranted = isPaneGranted(grantsRef.current, pane);
+    const epoch = pollEpochRef.current;
+    const promise = guideTarget ? openPermissionGuide(pane, guideTarget) : openPermissionGuide(pane);
+    void promise
+      .then((opened) => {
+        if (pollEpochRef.current !== epoch) return;
+        if (!opened) {
+          setError("Could not open System Settings. Try again.");
+          return;
+        }
+        if (!wasGranted) {
+          activeGuideRef.current = { pane, openedAt: Date.now() };
+          closeActiveGuideIfGranted(activeGuideRef, grantsRef.current);
+        }
+      })
+      .catch(() => {
+        if (pollEpochRef.current === epoch) setError("Could not open System Settings. Try again.");
+      });
   };
   if (!permissionsAvailable()) return null;
   return <div data-settings-page="permissions" style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>

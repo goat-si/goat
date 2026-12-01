@@ -1,4 +1,6 @@
 // GOAT 1 apps/desktop/src/permissions/MacPermission.ts:1-10 @ 916b5ccc1b2.
+import type { MacPermissionTarget } from "./MacPermissionHelper.ts";
+
 export const SYSTEM_SETTINGS_URLS = Object.freeze({
   "screen-recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
   accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
@@ -12,17 +14,60 @@ export function systemSettingsUrl(pane: unknown): string | null {
   return typeof pane === "string" && Object.hasOwn(SYSTEM_SETTINGS_URLS, pane)
     ? SYSTEM_SETTINGS_URLS[pane as keyof typeof SYSTEM_SETTINGS_URLS] : null;
 }
-export async function openSystemSettings<E>(event: E, pane: unknown, deps: { trustedInvoke(event: E): boolean; platform: string; openExternal(url: string): Promise<void>; showGuide?(pane: "accessibility" | "screen-recording"): Promise<void> }): Promise<boolean> {
+
+export interface OpenSystemSettingsDeps<E> {
+  trustedInvoke(event: E): boolean;
+  platform: string;
+  openExternal(url: string): Promise<void>;
+  showGuide?(pane: "accessibility" | "screen-recording", target?: MacPermissionTarget): Promise<void>;
+  resolveTarget?(
+    target: unknown,
+  ): { readonly ok: true; readonly target?: MacPermissionTarget } | { readonly ok: false };
+}
+
+export async function openSystemSettings<E>(
+  event: E,
+  pane: unknown,
+  deps: OpenSystemSettingsDeps<E>,
+  rawTarget?: unknown,
+): Promise<boolean> {
   if (!deps.trustedInvoke(event)) return false;
   const url = systemSettingsUrl(pane);
   if (deps.platform !== "darwin" || url === null) return false;
+  const isGuidePane = pane === "accessibility" || pane === "screen-recording";
+  let resolvedTarget: MacPermissionTarget | undefined;
+  if (isGuidePane) {
+    if (deps.resolveTarget) {
+      const resolved = deps.resolveTarget(rawTarget);
+      if (!resolved.ok) return false;
+      resolvedTarget = resolved.target;
+    } else if (rawTarget !== undefined) {
+      return false;
+    }
+  } else if (rawTarget !== undefined) {
+    return false;
+  }
   await deps.openExternal(url);
-  if (pane === "accessibility" || pane === "screen-recording") await deps.showGuide?.(pane);
+  if (isGuidePane) await deps.showGuide?.(pane, resolvedTarget);
   return true;
 }
 
 // GOAT 1 apps/desktop/src/ipc/methods/cua.ts:42-64 @ 916b5ccc1b2.
-export function openPermissionGuide<E>(event: E, pane: unknown, deps: Parameters<typeof openSystemSettings<E>>[2]): Promise<boolean> {
+export function openPermissionGuide<E>(
+  event: E,
+  pane: unknown,
+  deps: OpenSystemSettingsDeps<E>,
+  rawTarget?: unknown,
+): Promise<boolean> {
   if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
-  return openSystemSettings(event, pane, deps);
+  return openSystemSettings(event, pane, deps, rawTarget);
+}
+
+export function closePermissionGuideIpc<E>(
+  event: E,
+  deps: { trustedInvoke(event: E): boolean; platform: string; closeGuide(): void },
+): boolean {
+  if (!deps.trustedInvoke(event) || deps.platform !== "darwin") return false;
+  deps.closeGuide();
+  return true;
 }

@@ -6,7 +6,7 @@ import { MacPermissionHelper } from "./MacPermissionHelper.ts";
 import { createGuideController } from "./guideController.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { SettingsWindow } from "./MacSettingsWindow.ts";
-function fixture(onIcon: () => void = () => {}) {
+function fixture(onIcon: () => void = () => {}, executable = "/Applications/GOAT.app/Contents/MacOS/GOAT") {
   const ipc = new EventEmitter(), windows: FakeWindow[] = [], drags: unknown[] = [], finder: string[] = [], messages: unknown[][] = [];
   let tick = () => {}, settings: (state: SettingsWindow) => void = () => {}, unavailable = () => {}, stopped = 0;
   const icon = { isEmpty: () => false, resize: () => icon, toDataURL: () => "data:image/png;base64,abc" };
@@ -18,7 +18,7 @@ function fixture(onIcon: () => void = () => {}) {
     async loadURL(url: string) { this.url = url; } hide() { this.visible = false; } showInactive() { this.visible = true; }
     isVisible() { return this.visible; } isFocused() { return false; } getBounds() { return this.bounds; } setBounds(v: typeof this.bounds) { this.bounds = v; }
   }
-  const electron = { app: { getPath: () => "/Applications/GOAT.app/Contents/MacOS/GOAT" }, BrowserWindow: FakeWindow, ipcMain: ipc,
+  const electron = { app: { getPath: () => executable }, BrowserWindow: FakeWindow, ipcMain: ipc,
     shell: { showItemInFolder: (path: string) => finder.push(path) }, screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }) },
     nativeImage: { createFromPath: () => icon, createThumbnailFromPath: async () => { onIcon(); return icon; } } } as unknown as typeof import("electron");
   const watch = (change: typeof settings, error: typeof unavailable) => { settings = change; unavailable = error; return () => { stopped++; }; };
@@ -68,4 +68,38 @@ it("refuses expired without creating a window when icon lookup crosses the deadl
   const result = await controller.showPermissionGuide("id", "accessibility", "host", { target, expired: () => now >= 100 });
   assert.deepEqual(result, { refused: true, reason: "expired" });
   assert.equal(f.windows.length, 0);
+});
+
+it("renders helper target name and drags/reveals the helper bundle", async () => {
+  const f = fixture(() => {}, "/Applications/GOAT 2 (Dev).app/Contents/MacOS/GOAT 2 (Dev)");
+  const helperTarget = {
+    bundlePath: "/Users/test/.goat2-dev/computer-use-helper/GOAT Computer Use.app",
+    name: "GOAT Computer Use",
+  };
+  await f.helper.show("accessibility", "/preload.cjs", null, ["/icon.png"], () => false, helperTarget);
+  const w = f.windows[0]!;
+  const html = decodeURIComponent(w.url);
+  assert.match(html, /Drag GOAT Computer Use into the list, then turn it on/);
+  assert.doesNotMatch(html, /Drag GOAT into the list/);
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  f.ipc.emit(IPC_CHANNELS.MAC_PERMISSION_HELPER, event, "drag");
+  assert.equal((f.drags[0] as { file: string }).file, helperTarget.bundlePath);
+  f.ipc.emit(IPC_CHANNELS.MAC_PERMISSION_HELPER, event, "finder");
+  assert.deepEqual(f.finder, [helperTarget.bundlePath]);
+  f.helper.close();
+});
+
+it("derives display name from bundle basename when target is omitted or target name is blank", async () => {
+  const f = fixture(() => {}, "/Applications/GOAT 2 (Dev).app/Contents/MacOS/GOAT 2 (Dev)");
+  await f.helper.show("screen-recording", "/preload.cjs", null, ["/icon.png"], () => false);
+  const ownHtml = decodeURIComponent(f.windows[0]!.url);
+  assert.match(ownHtml, /Drag GOAT 2 \(Dev\) into the list, then turn it on/);
+
+  await f.helper.show("screen-recording", "/preload.cjs", null, ["/icon.png"], () => false, {
+    bundlePath: "/Users/test/.goat2-dev/computer-use-helper/GOAT Computer Use.app",
+    name: "   ",
+  });
+  const blankTargetHtml = decodeURIComponent(f.windows[1]!.url);
+  assert.match(blankTargetHtml, /Drag GOAT Computer Use into the list, then turn it on/);
+  f.helper.close();
 });

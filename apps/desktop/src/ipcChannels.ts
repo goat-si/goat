@@ -1,4 +1,5 @@
 export const IPC_CHANNELS = Object.freeze({
+  CLOSE_PERMISSION_GUIDE: "goat2:close-permission-guide",
   DEEP_LINK: "goat2:deep-link",
   DEEP_LINK_READY: "goat2:deep-link-ready",
   GET_AVAILABLE_EDITORS: "goat2:get-available-editors",

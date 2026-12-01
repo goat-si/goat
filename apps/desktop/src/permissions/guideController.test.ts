@@ -3,7 +3,16 @@ import { mkdirSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { createGuideController, isTrustedGuideTarget, ownGuideBundle } from "./guideController.ts";
+import {
+  bundleDisplayName,
+  createGuideController,
+  isTrustedGuideTarget,
+  ownGuideBundle,
+  resolveDefaultHelperGuideTarget,
+  resolveLocalGuideTarget,
+  resolveTrustedGuideTarget,
+  sanitizeGuideTargetName,
+} from "./guideController.ts";
 
 it("authorizes only an existing helper within the app, or the app for local requests", () => {
   const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-test-${process.pid}`);
@@ -132,4 +141,225 @@ it("refuses when deadline passes during grant check", async () => {
     executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: async () => { expired = true; return false; }, resolveTarget: (path: string) => path });
   assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "local", { expired: () => expired } as never), { refused: true, reason: "expired" });
   assert.equal(shows, 0);
+});
+
+it("resolves default helper target in exact precedence order and skips symlinks", () => {
+  const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-precedence-${process.pid}`);
+  const app = join(root, "GOAT 2 (Dev).app");
+  const exe = join(app, "Contents/MacOS/GOAT 2 (Dev)");
+  const fakeHome = join(root, "home");
+  const fakeData = join(fakeHome, ".goat2-dev");
+  const managed = join(fakeData, "computer-use-helper", "GOAT Computer Use.app");
+  const goat1Nightly = join(fakeHome, ".goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app");
+  const goat1Stable = join(fakeHome, ".goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app");
+  const bundledHelper = join(app, "Contents/Helpers/GOAT 2 Computer Use (Dev).app");
+  const outside = join(root, "Outside.app");
+  const opts = { homeDir: fakeHome, dataDir: fakeData };
+  mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  try {
+    // 5. No helper on disk -> returns null (resolveLocalGuideTarget falls back to own app with undefined target).
+    assert.equal(resolveDefaultHelperGuideTarget(exe, opts), null);
+    assert.deepEqual(resolveLocalGuideTarget(undefined, exe, opts), { ok: true });
+    assert.deepEqual(resolveLocalGuideTarget({ bundlePath: app }, exe, opts), {
+      ok: true,
+      target: { bundlePath: app, name: "GOAT 2 (Dev)" },
+    });
+
+    // 4. Bundled helper inside Contents/Helpers/ matching GOAT 2 Computer Use*.app
+    mkdirSync(bundledHelper, { recursive: true });
+    assert.deepEqual(resolveDefaultHelperGuideTarget(exe, opts), {
+      bundlePath: bundledHelper,
+      name: "GOAT 2 Computer Use (Dev)",
+    });
+
+    // 3. Adopted GOAT 1 stable wins over bundled helper.
+    mkdirSync(goat1Stable, { recursive: true });
+    assert.deepEqual(resolveDefaultHelperGuideTarget(exe, opts), {
+      bundlePath: goat1Stable,
+      name: "GOAT Computer Use",
+    });
+
+    // 2. Adopted GOAT 1 nightly wins over GOAT 1 stable.
+    mkdirSync(goat1Nightly, { recursive: true });
+    assert.deepEqual(resolveDefaultHelperGuideTarget(exe, opts), {
+      bundlePath: goat1Nightly,
+      name: "GOAT Computer Use",
+    });
+
+    // 1. Active dataDir managed helper wins over everything.
+    mkdirSync(managed, { recursive: true });
+    assert.deepEqual(resolveDefaultHelperGuideTarget(exe, opts), {
+      bundlePath: managed,
+      name: "GOAT Computer Use",
+    });
+    assert.deepEqual(resolveLocalGuideTarget(undefined, exe, opts), {
+      ok: true,
+      target: { bundlePath: managed, name: "GOAT Computer Use" },
+    });
+    assert.deepEqual(resolveLocalGuideTarget(null, exe, opts), {
+      ok: true,
+      target: { bundlePath: managed, name: "GOAT Computer Use" },
+    });
+    assert.deepEqual(resolveLocalGuideTarget({ name: "  Custom Helper  " }, exe, opts), {
+      ok: true,
+      target: { bundlePath: managed, name: "Custom Helper" },
+    });
+
+    // Replacing managed helper with a symlink causes precedence to skip it and fall through to GOAT 1 nightly.
+    rmSync(managed, { recursive: true, force: true });
+    symlinkSync(outside, managed);
+    assert.deepEqual(resolveDefaultHelperGuideTarget(exe, opts), {
+      bundlePath: goat1Nightly,
+      name: "GOAT Computer Use",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("hardens local target validation against symlinks, symlinked helper dirs, invalid paths, and bad shapes", () => {
+  const root = join(homedir(), ".cache/goat2/scratch/desktop_permguide", `guide-harden-${process.pid}`);
+  const app = join(root, "GOAT.app");
+  const realHelper = join(app, "Contents/Helpers/Real.app");
+  const aliasHelper = join(app, "Contents/Helpers/Alias.app");
+  const fakeHome = join(root, "home");
+  const fakeData = join(fakeHome, ".goat2-dev");
+  const realHelperRoot = join(root, "real-helper-root");
+  const evilManaged = join(realHelperRoot, "GOAT Computer Use.app");
+  const opts = { homeDir: fakeHome, dataDir: fakeData };
+  const exe = join(app, "Contents/MacOS/GOAT");
+  mkdirSync(realHelper, { recursive: true });
+  mkdirSync(evilManaged, { recursive: true });
+  mkdirSync(fakeData, { recursive: true });
+  symlinkSync(realHelper, aliasHelper);
+  // Symlinked computer-use-helper directory pointing to a real directory with GOAT Computer Use.app inside.
+  symlinkSync(realHelperRoot, join(fakeData, "computer-use-helper"));
+  try {
+    // Host allows internal Contents/Helpers symlink (resolved to real path), local rejects all .app symlinks.
+    assert.equal(resolveTrustedGuideTarget(aliasHelper, "host", exe, opts), realHelper);
+    assert.equal(resolveTrustedGuideTarget(aliasHelper, "local", exe, opts), null);
+    assert.deepEqual(resolveLocalGuideTarget({ bundlePath: aliasHelper }, exe, opts), {
+      ok: false,
+      reason: "not_authorized",
+    });
+
+    // Symlinked computer-use-helper directory is rejected for both host and local.
+    const throughSymlinkDir = join(fakeData, "computer-use-helper", "GOAT Computer Use.app");
+    assert.equal(resolveTrustedGuideTarget(throughSymlinkDir, "host", exe, opts), null);
+    assert.equal(resolveTrustedGuideTarget(throughSymlinkDir, "local", exe, opts), null);
+    assert.deepEqual(resolveLocalGuideTarget({ bundlePath: throughSymlinkDir }, exe, opts), {
+      ok: false,
+      reason: "not_authorized",
+    });
+
+    // Path shape hardening: relative, too long, control chars, non-.app, untrusted external path.
+    for (const badPath of [
+      "GOAT.app",
+      `/${"a".repeat(4093)}.app`,
+      `${realHelper}\u0000`,
+      `/tmp/bad\nname.app`,
+      `/tmp/bad\u2028name.app`,
+      join(app, "Contents/Helpers/NotApp"),
+      evilManaged,
+    ]) {
+      assert.equal(resolveTrustedGuideTarget(badPath, "local", exe, opts), null, badPath);
+      assert.deepEqual(resolveLocalGuideTarget({ bundlePath: badPath }, exe, opts), {
+        ok: false,
+        reason: "not_authorized",
+      });
+    }
+
+    // Invalid payload shapes fail with invalid_target.
+    for (const badPayload of [
+      "string",
+      123,
+      [],
+      { bundlePath: realHelper, extra: true },
+      { bundlePath: 42 },
+      { name: 42 },
+    ]) {
+      assert.deepEqual(resolveLocalGuideTarget(badPayload, exe, opts), {
+        ok: false,
+        reason: "invalid_target",
+      });
+    }
+
+    // Name sanitization and basename derivation.
+    assert.equal(bundleDisplayName("/Applications/GOAT 2 (Dev).app"), "GOAT 2 (Dev)");
+    assert.equal(bundleDisplayName("/.app"), "GOAT");
+    assert.equal(sanitizeGuideTargetName("  GOAT Computer Use  "), "GOAT Computer Use");
+    assert.equal(sanitizeGuideTargetName(""), null);
+    assert.equal(sanitizeGuideTargetName("   "), null);
+    assert.equal(sanitizeGuideTargetName("a".repeat(129)), null);
+    assert.equal(sanitizeGuideTargetName("GOAT\nHelper"), null);
+    assert.equal(sanitizeGuideTargetName("GOAT\u0000Helper"), null);
+    assert.equal(sanitizeGuideTargetName("GOAT\u2028Helper"), null);
+    assert.equal(sanitizeGuideTargetName(123), null);
+
+    // Invalid name string falls back to bundleDisplayName when bundlePath is valid.
+    assert.deepEqual(resolveLocalGuideTarget({ bundlePath: realHelper, name: "Bad\nName" }, exe, opts), {
+      ok: true,
+      target: { bundlePath: realHelper, name: "Real" },
+    });
+    assert.deepEqual(resolveLocalGuideTarget({ bundlePath: realHelper, name: "  Helper  " }, exe, opts), {
+      ok: true,
+      target: { bundlePath: realHelper, name: "Helper" },
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("closeLocalPermissionGuide closes local guides and cancels in-flight local opens without closing host guides", async () => {
+  const app = "/Applications/GOAT.app";
+  const helperTarget = { bundlePath: "/Applications/GOAT.app/Contents/Helpers/Helper.app", name: "Helper" };
+  let closes = 0;
+  let shows = 0;
+  const c = createGuideController({
+    helper: {
+      close() { closes++; },
+      async show() { shows++; return true; },
+    },
+    platform: "darwin",
+    packaged: true,
+    executable: `${app}/Contents/MacOS/GOAT`,
+    preload: "preload",
+    icons: [],
+    granted: () => false,
+    targetAvailable: () => true,
+    resolveTarget: (path: string) => path,
+  });
+
+  // No-op when nothing is open.
+  c.closeLocalPermissionGuide();
+  assert.equal(closes, 0);
+
+  // Active local guide is closed by closeLocalPermissionGuide.
+  assert.deepEqual(await c.showPermissionGuide("local-1", "accessibility", "local", { target: helperTarget }), { shown: true });
+  const closesBeforeLocalClose = closes;
+  c.closeLocalPermissionGuide();
+  assert.equal(closes, closesBeforeLocalClose + 1);
+  // Second call is a no-op.
+  c.closeLocalPermissionGuide();
+  assert.equal(closes, closesBeforeLocalClose + 1);
+
+  // Active host guide is NOT closed by closeLocalPermissionGuide.
+  assert.deepEqual(await c.showPermissionGuide("host-1", "accessibility", "host", { target: helperTarget }), { shown: true });
+  const closesBeforeIgnoredLocalClose = closes;
+  c.closeLocalPermissionGuide();
+  assert.equal(closes, closesBeforeIgnoredLocalClose);
+  // Host's own closePermissionGuide still closes it.
+  c.closePermissionGuide("host-1");
+  assert.equal(closes, closesBeforeIgnoredLocalClose + 1);
+
+  // Cancels an in-flight local guide open before helper.show is invoked.
+  let release!: (granted: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => { release = resolve; });
+  const showsBefore = shows;
+  const inflight = c.showPermissionGuide("local-2", "accessibility", "local", { isGranted: () => pending });
+  c.closeLocalPermissionGuide();
+  release(false);
+  assert.deepEqual(await inflight, { refused: true, reason: "unavailable" });
+  assert.equal(shows, showsBefore);
 });

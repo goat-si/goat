@@ -1,6 +1,16 @@
-import { showPermissionGuide, closePermissionGuide } from "./permissions/showPermissionGuide.ts";
+import {
+  showPermissionGuide,
+  closePermissionGuide,
+  closeLocalPermissionGuide,
+  resolveLocalGuideTarget,
+} from "./permissions/showPermissionGuide.ts";
 import { packagedGuideAvailable } from "./permissions/guideController.ts";
-import { openPermissionGuide, openSystemSettings } from "./permissions/systemSettings.ts";
+import type { MacPermissionTarget } from "./permissions/MacPermissionHelper.ts";
+import {
+  closePermissionGuideIpc,
+  openPermissionGuide,
+  openSystemSettings,
+} from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 // GOAT 2 Electron shell (structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
@@ -1476,11 +1486,32 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
   });
 
 const settingsDeps = (event: Electron.IpcMainInvokeEvent) => ({
-  trustedInvoke, platform: process.platform, openExternal: (url: string) => shell.openExternal(url),
-  showGuide: async (permission: "accessibility" | "screen-recording") => {
-    try { await showPermissionGuide(randomUUID(), permission, "local", { owner: BrowserWindow.fromWebContents(event.sender) }); }
-    catch (error) { log(`Could not show permission helper: ${String(error)}`); }
+  trustedInvoke,
+  platform: process.platform,
+  openExternal: (url: string) => shell.openExternal(url),
+  resolveTarget: (rawTarget: unknown) =>
+    resolveLocalGuideTarget(rawTarget, process.execPath, { dataDir: DATA_DIR }),
+  showGuide: async (permission: "accessibility" | "screen-recording", target?: MacPermissionTarget) => {
+    try {
+      await showPermissionGuide(randomUUID(), permission, "local", {
+        owner: BrowserWindow.fromWebContents(event.sender),
+        ...(target ? { target } : {}),
+      });
+    } catch (error) {
+      log(`Could not show permission helper: ${String(error)}`);
+    }
   },
 });
-ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown) => openSystemSettings(event, pane, settingsDeps(event)));
-ipcMain.handle(IPC_CHANNELS.OPEN_PERMISSION_GUIDE, (event, pane: unknown) => openPermissionGuide(event, pane, settingsDeps(event)));
+ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown, target: unknown) =>
+  openSystemSettings(event, pane, settingsDeps(event), target),
+);
+ipcMain.handle(IPC_CHANNELS.OPEN_PERMISSION_GUIDE, (event, pane: unknown, target: unknown) =>
+  openPermissionGuide(event, pane, settingsDeps(event), target),
+);
+ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
+  closePermissionGuideIpc(event, {
+    trustedInvoke,
+    platform: process.platform,
+    closeGuide: closeLocalPermissionGuide,
+  }),
+);

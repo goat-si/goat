@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { openPermissionGuide, openSystemSettings, systemSettingsUrl, SYSTEM_SETTINGS_URLS } from "./systemSettings.ts";
+import type { MacPermissionTarget } from "./MacPermissionHelper.ts";
+import {
+  closePermissionGuideIpc,
+  openPermissionGuide,
+  openSystemSettings,
+  systemSettingsUrl,
+  SYSTEM_SETTINGS_URLS,
+} from "./systemSettings.ts";
 
 it("maps only named system panes", () => {
   for (const [pane, url] of Object.entries(SYSTEM_SETTINGS_URLS)) assert.equal(systemSettingsUrl(pane), url);
@@ -36,4 +43,69 @@ it("guide IPC allows only the two panes from a trusted macOS frame", async () =>
   assert.deepEqual(calls, []);
   assert.equal(await openPermissionGuide({ trusted: true }, "screen-recording", deps), true);
   assert.deepEqual(calls, [SYSTEM_SETTINGS_URLS["screen-recording"], "screen-recording"]);
+});
+
+it("passes validated helper targets, falls back when target is omitted, and fails closed on untrusted or invalid targets", async () => {
+  const helperTarget: MacPermissionTarget = {
+    bundlePath: "/Users/test/.goat2-dev/computer-use-helper/GOAT Computer Use.app",
+    name: "GOAT Computer Use",
+  };
+  const opened: string[] = [];
+  const guides: Array<{ pane: string; target: MacPermissionTarget | undefined }> = [];
+  const deps = {
+    trustedInvoke: () => true,
+    platform: "darwin",
+    openExternal: async (url: string) => { opened.push(url); },
+    showGuide: async (pane: "accessibility" | "screen-recording", target?: MacPermissionTarget) => {
+      guides.push({ pane, target });
+    },
+    resolveTarget: (raw: unknown) => {
+      if (raw === undefined) return { ok: true as const, target: helperTarget };
+      if (typeof raw === "object" && raw !== null && (raw as { bundlePath?: unknown }).bundlePath === helperTarget.bundlePath) {
+        return { ok: true as const, target: helperTarget };
+      }
+      return { ok: false as const };
+    },
+  };
+
+  // Explicit valid helper target reaches openExternal and showGuide.
+  assert.equal(await openPermissionGuide({}, "accessibility", deps, { bundlePath: helperTarget.bundlePath, name: helperTarget.name }), true);
+  assert.deepEqual(opened, [SYSTEM_SETTINGS_URLS.accessibility]);
+  assert.deepEqual(guides, [{ pane: "accessibility", target: helperTarget }]);
+
+  // Omitted target resolves through resolveTarget fallback.
+  assert.equal(await openSystemSettings({}, "screen-recording", deps), true);
+  assert.deepEqual(opened, [SYSTEM_SETTINGS_URLS.accessibility, SYSTEM_SETTINGS_URLS["screen-recording"]]);
+  assert.deepEqual(guides, [
+    { pane: "accessibility", target: helperTarget },
+    { pane: "screen-recording", target: helperTarget },
+  ]);
+
+  // Untrusted/invalid target fails closed before opening System Settings or showing guide.
+  assert.equal(await openPermissionGuide({}, "accessibility", deps, { bundlePath: "/tmp/Evil.app" }), false);
+  assert.equal(await openSystemSettings({}, "screen-recording", deps, "not-an-object"), false);
+  // Non-guide panes reject any target argument.
+  assert.equal(await openSystemSettings({}, "microphone", deps, { bundlePath: helperTarget.bundlePath }), false);
+  // Missing resolveTarget fails closed if a target argument is supplied.
+  assert.equal(
+    await openPermissionGuide(
+      {},
+      "accessibility",
+      { trustedInvoke: () => true, platform: "darwin", openExternal: deps.openExternal, showGuide: deps.showGuide },
+      { bundlePath: helperTarget.bundlePath },
+    ),
+    false,
+  );
+  assert.equal(opened.length, 2);
+  assert.equal(guides.length, 2);
+});
+
+it("closePermissionGuideIpc checks trusted invoke and darwin platform", () => {
+  let closed = 0;
+  const closeGuide = () => { closed++; };
+  assert.equal(closePermissionGuideIpc({ trusted: false }, { trustedInvoke: (e) => e.trusted, platform: "darwin", closeGuide }), false);
+  assert.equal(closePermissionGuideIpc({ trusted: true }, { trustedInvoke: (e) => e.trusted, platform: "linux", closeGuide }), false);
+  assert.equal(closed, 0);
+  assert.equal(closePermissionGuideIpc({ trusted: true }, { trustedInvoke: (e) => e.trusted, platform: "darwin", closeGuide }), true);
+  assert.equal(closed, 1);
 });

@@ -14,17 +14,26 @@ import {
   isSafeRevealPath,
   nonMacPlatformGuidance,
   resolveComputerUsePlatform,
+  resolvePermissionGuideTarget,
   type ComputerUseHealthTone,
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
-import { permissionsAvailable, watchVisiblePermissions } from "./PermissionsPage.tsx";
+import {
+  closeActiveGuideIfGranted,
+  isActiveGuideWatching,
+  isPaneGranted,
+  permissionsAvailable,
+  watchVisiblePermissions,
+  type ActiveGuideState,
+  type GuidePane,
+} from "./PermissionsPage.tsx";
 import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 
 export { SETTINGS_COMPUTER_USE_PATH };
 
-type PermissionPane = "accessibility" | "screen-recording";
+type PermissionPane = GuidePane;
 type SettingsFeedStatus = "loading" | "live" | "unavailable";
 
 const CARD_STYLE: CSSProperties = {
@@ -158,6 +167,10 @@ export function ComputerUseSettingsMain({
   const saveSeqRef = useRef(0);
   const permissionsCapabilityRef = useRef(permissionsCapability);
   permissionsCapabilityRef.current = permissionsCapability;
+  const permissionsRef = useRef<ComputerUsePermissions | null>(null);
+  permissionsRef.current = permissions;
+  const activeGuideRef = useRef<ActiveGuideState | null>(null);
+  const pollEpochRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient settings, connection, and permissions capability feeds.
@@ -221,6 +234,8 @@ export function ComputerUseSettingsMain({
     return () => {
       active = false;
       saveSeqRef.current += 1;
+      pollEpochRef.current += 1;
+      activeGuideRef.current = null;
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
@@ -231,11 +246,13 @@ export function ComputerUseSettingsMain({
     };
   }, [client]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Polls host computer-use permissions only while mounted, visible, and focused.
+  // oxlint-disable-next-line goat/react-effect-budget -- Polls host computer-use permissions only while mounted, visible, and focused or watching an active guide.
   useEffect(() => {
     let disposed = false;
     let inFlight = false;
     if (!permissionsCapability) {
+      permissionsRef.current = null;
+      activeGuideRef.current = null;
       setPermissions(null);
       setPermissionsError(null);
       setCheckingNow(false);
@@ -248,12 +265,17 @@ export function ComputerUseSettingsMain({
       void readComputerUsePermissions(true, (body) => client.command(body))
         .then((result) => {
           if (!disposed) {
+            permissionsRef.current = result;
             setPermissions(result);
             setPermissionsError(null);
+            closeActiveGuideIfGranted(activeGuideRef, result, (closedPane) =>
+              setOpenedGuidePane((current) => (current === closedPane ? null : current)),
+            );
           }
         })
         .catch(() => {
           if (!disposed) {
+            permissionsRef.current = null;
             setPermissions(null);
             setPermissionsError("Could not check computer-use permissions. Try again.");
           }
@@ -263,7 +285,7 @@ export function ComputerUseSettingsMain({
           if (!disposed) setCheckingNow(false);
         });
     };
-    const stop = watchVisiblePermissions(refresh, window, document);
+    const stop = watchVisiblePermissions(refresh, window, document, () => isActiveGuideWatching(activeGuideRef));
     return () => {
       disposed = true;
       stop();
@@ -359,32 +381,59 @@ export function ComputerUseSettingsMain({
       });
   };
 
+  const guideTarget = resolvePermissionGuideTarget(permissions);
+
   const handleOpenGuide = (pane: PermissionPane) => {
     const openGuide = desktopBridge?.openPermissionGuide;
     if (!openGuide) return;
     setActionError(null);
-    void openGuide(pane)
+    const wasGranted = isPaneGranted(permissionsRef.current, pane);
+    const epoch = pollEpochRef.current;
+    const promise = guideTarget ? openGuide(pane, guideTarget) : openGuide(pane);
+    void promise
       .then((opened) => {
+        if (pollEpochRef.current !== epoch) return;
         if (opened) {
           setOpenedGuidePane(pane);
+          if (!wasGranted) {
+            activeGuideRef.current = { pane, openedAt: Date.now() };
+            closeActiveGuideIfGranted(activeGuideRef, permissionsRef.current, (closedPane) =>
+              setOpenedGuidePane((current) => (current === closedPane ? null : current)),
+            );
+          }
         } else {
           setActionError("Could not open the System Settings guide. Try again.");
         }
       })
-      .catch(() => setActionError("Could not open the System Settings guide. Try again."));
+      .catch(() => {
+        if (pollEpochRef.current === epoch) setActionError("Could not open the System Settings guide. Try again.");
+      });
   };
 
   const handleOpenSystemSettings = (pane: PermissionPane) => {
     const openSettings = desktopBridge?.openSystemSettings;
     if (!openSettings) return;
     setActionError(null);
-    void openSettings(pane)
+    const wasGranted = isPaneGranted(permissionsRef.current, pane);
+    const epoch = pollEpochRef.current;
+    const promise = guideTarget ? openSettings(pane, guideTarget) : openSettings(pane);
+    void promise
       .then((opened) => {
-        if (!opened) {
+        if (pollEpochRef.current !== epoch) return;
+        if (opened) {
+          if (!wasGranted) {
+            activeGuideRef.current = { pane, openedAt: Date.now() };
+            closeActiveGuideIfGranted(activeGuideRef, permissionsRef.current, (closedPane) =>
+              setOpenedGuidePane((current) => (current === closedPane ? null : current)),
+            );
+          }
+        } else {
           setActionError("Could not open System Settings. Try again.");
         }
       })
-      .catch(() => setActionError("Could not open System Settings. Try again."));
+      .catch(() => {
+        if (pollEpochRef.current === epoch) setActionError("Could not open System Settings. Try again.");
+      });
   };
 
   const granteeLabel = helper.name ?? "GOAT Computer Use";

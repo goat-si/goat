@@ -23,10 +23,16 @@ export interface DesktopThreadDeepLink {
   readonly url: string;
 }
 
+export interface DesktopPermissionGuideTarget {
+  readonly bundlePath?: string;
+  readonly name?: string;
+}
+
 export interface Goat2DesktopBridge {
   readonly platform: string;
-  openPermissionGuide?(pane: "screen-recording" | "accessibility"): Promise<boolean>;
-  openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation"): Promise<boolean>;
+  openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
+  openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;
+  closePermissionGuide?(): Promise<boolean>;
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;
   setTrayMenu?(payload: { needsYou: number; running: number; recentThreads: { threadId: string; title: string; project: string | null }[] }): void;

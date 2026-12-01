@@ -4,7 +4,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MacPermissionHelper } from "./MacPermissionHelper.ts";
 import { createGuideController } from "./guideController.ts";
-export { isTrustedGuideTarget, ownGuideBundle } from "./guideController.ts";
+export {
+  isTrustedGuideTarget,
+  ownGuideBundle,
+  resolveDefaultHelperGuideTarget,
+  resolveLocalGuideTarget,
+  resolveTrustedGuideTarget,
+} from "./guideController.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const controller = createGuideController({
@@ -12,4 +18,4 @@ const controller = createGuideController({
   executable: process.execPath, preload: join(here, "..", "mac-permission-preload.cjs"),
   icons: [join(here, "..", "..", "icon.png")], granted: (permission) => permission === "accessibility" ? Electron.systemPreferences.isTrustedAccessibilityClient(false) : Electron.systemPreferences.getMediaAccessStatus("screen") === "granted",
 });
-export const { showPermissionGuide, closePermissionGuide } = controller;
+export const { showPermissionGuide, closePermissionGuide, closeLocalPermissionGuide } = controller;

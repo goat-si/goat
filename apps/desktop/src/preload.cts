@@ -220,14 +220,47 @@ const preview: DesktopPreviewBridge = Object.freeze({
   }),
 } satisfies DesktopPreviewBridge);
 
+type PermissionGuideTargetInput = {
+  readonly bundlePath?: string;
+  readonly name?: string;
+};
+
+function normalizePermissionGuideTarget(
+  target: unknown,
+): { readonly ok: true; readonly target?: PermissionGuideTargetInput } | { readonly ok: false } {
+  if (target === undefined) return { ok: true };
+  if (typeof target !== "object" || target === null || Array.isArray(target)) return { ok: false };
+  const record = target as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "bundlePath" && key !== "name") return { ok: false };
+  }
+  const bundlePath = Object.hasOwn(record, "bundlePath") ? record["bundlePath"] : undefined;
+  const name = Object.hasOwn(record, "name") ? record["name"] : undefined;
+  if (bundlePath !== undefined && typeof bundlePath !== "string") return { ok: false };
+  if (name !== undefined && typeof name !== "string") return { ok: false };
+  const normalized: { bundlePath?: string; name?: string } = {};
+  if (bundlePath !== undefined) normalized.bundlePath = bundlePath;
+  if (name !== undefined) normalized.name = name;
+  return { ok: true, target: normalized };
+}
+
 const trustedDesktopApi = Object.freeze({
-  openPermissionGuide: (pane: string): Promise<boolean> => {
+  openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (pane !== "accessibility" && pane !== "screen-recording") return Promise.resolve(false);
-    return ipcRenderer.invoke("goat2:open-permission-guide", pane);
+    const normalized = normalizePermissionGuideTarget(target);
+    if (!normalized.ok) return Promise.resolve(false);
+    return normalized.target === undefined
+      ? ipcRenderer.invoke("goat2:open-permission-guide", pane)
+      : ipcRenderer.invoke("goat2:open-permission-guide", pane, normalized.target);
   },
-  openSystemSettings: (pane: string): Promise<boolean> => {
+  closePermissionGuide: (): Promise<boolean> => ipcRenderer.invoke("goat2:close-permission-guide"),
+  openSystemSettings: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {
     if (!["screen-recording", "accessibility", "input-monitoring", "full-disk-access", "microphone", "notifications", "automation"].includes(pane)) return Promise.resolve(false);
-    return ipcRenderer.invoke("goat2:open-system-settings", pane);
+    const normalized = normalizePermissionGuideTarget(target);
+    if (!normalized.ok) return Promise.resolve(false);
+    return normalized.target === undefined
+      ? ipcRenderer.invoke("goat2:open-system-settings", pane)
+      : ipcRenderer.invoke("goat2:open-system-settings", pane, normalized.target);
   },
   setTrayMenu: (payload: import('./tray/trayMenuPayload.ts').TrayMenuPayload): void => ipcRenderer.send("goat2:tray-menu", payload),
   onTrayAction: (listener: (action: import('./tray/trayMenuPayload.ts').TrayAction) => void): (() => void) => {

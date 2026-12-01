@@ -217,4 +217,120 @@ describe("permissions", () => {
     await act(async () => root.unmount()); el.remove();
   });
 
+  it("polls while unfocused only when pollWhileUnfocused returns true", () => {
+    vi.useFakeTimers();
+    let focused = false;
+    let visible = true;
+    let watchingGuide = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => (visible ? "visible" : "hidden"));
+    const refresh = vi.fn();
+    const stop = watchVisiblePermissions(refresh, window, document, () => watchingGuide);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1500);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    watchingGuide = false;
+    vi.advanceTimersByTime(3000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    watchingGuide = true;
+    visible = false;
+    vi.advanceTimersByTime(1500);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    focused = true;
+    visible = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(refresh).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it("passes helperPath target for CUA panes only, omits target for non-CUA panes, and closes guide on grant while unfocused", async () => {
+    vi.useFakeTimers();
+    let focused = true;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const helperPath = "/Users/test/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app";
+    let currentPerms = {
+      ...validPermissions,
+      state: "permission_missing",
+      accessibility: "missing",
+      screenRecording: "missing",
+      helperSource: "shared_goat1_nightly",
+      helperPath,
+      grantee: { name: "GOAT Computer Use", bundleId: "si.goat.desktop.nightly.computer-use" },
+    };
+    command.mockReset();
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockImplementation(() => Promise.resolve({ ok: true, value: { computerUsePermissions: currentPerms } }));
+
+    const openPermissionGuide = vi.fn().mockResolvedValue(true);
+    const openSystemSettings = vi.fn().mockResolvedValue(true);
+    const closePermissionGuide = vi.fn().mockResolvedValue(true);
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "darwin", openPermissionGuide, openSystemSettings, closePermissionGuide },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => {
+      root.render(<PermissionsSettingsMain />);
+      await Promise.resolve();
+    });
+
+    const accGuideBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Open guide for Accessibility"]');
+    const screenSettingsBtn = el.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open System Settings for Screen & System Audio Recording"]',
+    );
+    const micSettingsBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Open System Settings for Microphone"]');
+    expect(accGuideBtn).not.toBeNull();
+    expect(screenSettingsBtn).not.toBeNull();
+    expect(micSettingsBtn).not.toBeNull();
+
+    await act(async () => {
+      micSettingsBtn!.click();
+      await Promise.resolve();
+    });
+    expect(openSystemSettings).toHaveBeenCalledWith("microphone");
+    expect(openSystemSettings.mock.calls[0]).toHaveLength(1);
+
+    await act(async () => {
+      accGuideBtn!.click();
+      await Promise.resolve();
+    });
+    expect(openPermissionGuide).toHaveBeenCalledWith("accessibility", {
+      bundlePath: helperPath,
+      name: "GOAT Computer Use",
+    });
+
+    // Window loses focus while user toggles Accessibility in System Settings -> poll closes guide.
+    focused = false;
+    currentPerms = { ...currentPerms, accessibility: "granted" };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1550);
+    });
+    expect(closePermissionGuide).toHaveBeenCalledTimes(1);
+
+    // Clicking Open System Settings for Screen Recording passes target and auto-closes when granted.
+    focused = true;
+    await act(async () => {
+      screenSettingsBtn!.click();
+      await Promise.resolve();
+    });
+    expect(openSystemSettings).toHaveBeenNthCalledWith(2, "screen-recording", {
+      bundlePath: helperPath,
+      name: "GOAT Computer Use",
+    });
+    focused = false;
+    currentPerms = { ...currentPerms, state: "ready", screenRecording: "granted" };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1550);
+    });
+    expect(closePermissionGuide).toHaveBeenCalledTimes(2);
+
+    await act(async () => root.unmount());
+    el.remove();
+  });
+
 });
