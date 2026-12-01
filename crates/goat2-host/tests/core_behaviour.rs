@@ -24,7 +24,9 @@ use goat2_contracts::{
     LogEvent, ModelSelection, RequestKind, RequestOutcome, RunOutcome, StartMode, ThreadId,
     ThreadKind,
 };
-use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadStartArgs, UserSendArgs, WsHost};
+use goat2_host::api::{
+    Caller, McpHost, SurfaceResult, ThreadStartMcpInput, UserSendArgs, WsHost, thread_start_input,
+};
 use goat2_host::core::{GateState, Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::engine::{ProgramStatus, SteerResult, TurnStartResult};
@@ -1098,9 +1100,9 @@ async fn child_cap_depth_and_child_wake_order() {
             .host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: format!("task {i}"),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await;
@@ -1110,9 +1112,9 @@ async fn child_cap_depth_and_child_wake_order() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "task 5".into(),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -1135,9 +1137,9 @@ async fn child_cap_depth_and_child_wake_order() {
         .host
         .thread_start(
             &worker,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "grandchild".into(),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await
@@ -1185,9 +1187,9 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
         &t.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "async".into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -1197,10 +1199,10 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     let wait_call = tokio::spawn(async move {
         host.thread_start(
             &me2,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "wait".into(),
                 mode: Some(StartMode::Wait),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await
@@ -1272,10 +1274,10 @@ async fn wait_mode_returns_the_result_without_an_extra_parent_input() {
     let call = tokio::spawn(async move {
         host.thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "quick".into(),
                 mode: Some(StartMode::Wait),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await
@@ -1580,9 +1582,9 @@ async fn restart_settles_runs_and_wakes_parents() {
                 &t.host
                     .thread_start(
                         &me,
-                        ThreadStartArgs {
+                        ThreadStartMcpInput {
                             task: "child".into(),
-                            ..Default::default()
+                            ..thread_start_input("")
                         },
                     )
                     .await,
@@ -1737,10 +1739,10 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
     let call = tokio::spawn(async move {
         host.thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "slow".into(),
                 mode: Some(StartMode::Wait),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await
@@ -1797,9 +1799,9 @@ async fn parallel_child_starts_cannot_pass_the_cap() {
             tokio::spawn(async move {
                 host.thread_start(
                     &me,
-                    ThreadStartArgs {
+                    ThreadStartMcpInput {
                         task: format!("t{i}"),
-                        ..Default::default()
+                        ..thread_start_input("")
                     },
                 )
                 .await
@@ -1836,10 +1838,10 @@ async fn four_parents_waiting_on_children_do_not_starve_them() {
         calls.push(tokio::spawn(async move {
             host.thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "child".into(),
                     mode: Some(StartMode::Wait),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await
@@ -1930,9 +1932,9 @@ async fn child_report_and_wake_input_are_written_together() {
         &t.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "c".into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -1985,10 +1987,10 @@ async fn a_wait_result_lost_in_a_crash_wakes_the_parent_after_restart() {
             let call = tokio::spawn(async move {
                 host.thread_start(
                     &me,
-                    ThreadStartArgs {
+                    ThreadStartMcpInput {
                         task: "c".into(),
                         mode: Some(StartMode::Wait),
-                        ..Default::default()
+                        ..thread_start_input("")
                     },
                 )
                 .await
@@ -2040,10 +2042,10 @@ async fn mcp_keys_survive_a_restart() {
                 &t.host
                     .thread_start(
                         &me,
-                        ThreadStartArgs {
+                        ThreadStartMcpInput {
                             task: "c".into(),
                             client_request_id: Some("start-key".into()),
-                            ..Default::default()
+                            ..thread_start_input("")
                         },
                     )
                     .await,
@@ -2074,10 +2076,10 @@ async fn mcp_keys_survive_a_restart() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "c".into(),
                 client_request_id: Some("start-key".into()),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -2154,10 +2156,10 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "the task".into(),
                 client_request_id: Some("half-key".into()),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -2190,10 +2192,10 @@ async fn recovery_cut_short_by_a_crash_is_finished_by_the_next_start() {
             let call = tokio::spawn(async move {
                 host.thread_start(
                     &me,
-                    ThreadStartArgs {
+                    ThreadStartMcpInput {
                         task: "c".into(),
                         mode: Some(StartMode::Wait),
-                        ..Default::default()
+                        ..thread_start_input("")
                     },
                 )
                 .await
@@ -2249,9 +2251,9 @@ async fn keyed_send_is_found_past_the_recent_lines() {
         &t.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "c".into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -2312,9 +2314,9 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                 &t.host
                     .thread_start(
                         &me,
-                        ThreadStartArgs {
+                        ThreadStartMcpInput {
                             task: "c".into(),
-                            ..Default::default()
+                            ..thread_start_input("")
                         },
                     )
                     .await,
@@ -2387,12 +2389,12 @@ async fn a_keyed_wait_mode_retry_still_waits() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "c".into(),
                 mode: Some(StartMode::Wait),
                 timeout_ms: Some(50),
                 client_request_id: Some("wait-key".into()),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -2404,11 +2406,11 @@ async fn a_keyed_wait_mode_retry_still_waits() {
     let retry = tokio::spawn(async move {
         host.thread_start(
             &me2,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "c".into(),
                 mode: Some(StartMode::Wait),
                 client_request_id: Some("wait-key".into()),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await
@@ -2441,9 +2443,9 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
         &t.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "c".into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -5858,9 +5860,9 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
         &t.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "child work".into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -7123,9 +7125,9 @@ async fn a_parent_hears_at_once_that_its_child_was_fenced() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "child work".into(),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -7533,9 +7535,9 @@ async fn mcp_child(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
         &t.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: key.into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -7937,9 +7939,9 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
         &t.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "early".into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -7984,10 +7986,10 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
     tokio::spawn(async move {
         host.thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "waited".into(),
                 mode: Some(StartMode::Wait),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await
@@ -9255,9 +9257,9 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "child work".into(),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -9352,9 +9354,9 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
                 &t.host
                     .thread_start(
                         &me,
-                        ThreadStartArgs {
+                        ThreadStartMcpInput {
                             task: "async".into(),
-                            ..Default::default()
+                            ..thread_start_input("")
                         },
                     )
                     .await,
@@ -9363,10 +9365,10 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
             let wait_call = tokio::spawn(async move {
                 host.thread_start(
                     &me,
-                    ThreadStartArgs {
+                    ThreadStartMcpInput {
                         task: "wait".into(),
                         mode: Some(StartMode::Wait),
-                        ..Default::default()
+                        ..thread_start_input("")
                     },
                 )
                 .await
@@ -9478,9 +9480,9 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
         &t.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "child".into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -9607,10 +9609,10 @@ async fn fail_before_send_wakes_waiting_parent_immediately_with_reason() {
         Duration::from_secs(5),
         t.host.thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "run child".into(),
                 mode: Some(StartMode::Wait),
-                ..Default::default()
+                ..thread_start_input("")
             },
         ),
     )
@@ -9647,9 +9649,9 @@ async fn after_run_preserves_run_finished_reason_in_child_report() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "do work".into(),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -9863,9 +9865,9 @@ async fn fail_before_send_on_second_run_does_not_reuse_previous_runs_report_or_a
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "run 1".into(),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;

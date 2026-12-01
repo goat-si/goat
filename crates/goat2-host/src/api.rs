@@ -487,69 +487,36 @@ pub struct Caller {
     pub kind: ThreadKind,
 }
 
-/// `thread.start` / `goat_thread_start`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ThreadStartArgs {
-    pub task: String,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    /// Where the child runs (v1 task.create `target`, orchestratorMcp.ts:153 @ 916b5ccc1b2):
-    /// provider instance, model and model options; omitted fields inherit from this thread.
-    #[serde(default)]
-    pub target: Option<ChildTarget>,
-    /// The child's runtime mode (v1 task.create `runtimeMode`); omit to inherit this thread's.
-    /// Never above this thread's.
-    #[serde(default)]
-    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
-    /// `async` (default) or `wait` (v1 task.create mode; owner 2026-11-28).
-    #[serde(default)]
-    pub mode: Option<goat2_contracts::StartMode>,
-    /// For `mode: wait`: how long the call may block, at most 60 s.
-    #[serde(default)]
-    pub timeout_ms: Option<u64>,
-    #[serde(default)]
-    pub client_request_id: Option<String>,
+/// `thread.start` / `goat_thread_start` input: lane C's [goat2_contracts::ThreadStartMcpInput]
+/// (C5-41, v1 task.create). [thread_start_input] and [thread_start_target] build one with every
+/// optional field absent, for struct-update syntax.
+pub use goat2_contracts::{ThreadStartMcpInput, ThreadStartMcpOptions, ThreadStartMcpTarget};
+
+/// A `thread.start` input with only the task set.
+pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
+    ThreadStartMcpInput {
+        task: task.into(),
+        title: None,
+        cwd: None,
+        model: None,
+        target: None,
+        runtime_mode: None,
+        role: None,
+        continue_from: None,
+        isolation: None,
+        mode: None,
+        timeout_ms: None,
+        client_request_id: None,
+        machine: None,
+    }
 }
 
-/// `thread.start` `target` (v1 `OrchestratorMcpTarget`, orchestratorMcp.ts:153-172 @ 916b5ccc1b2,
-/// without `driverKind` and `host`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChildTarget {
-    #[serde(default)]
-    pub provider_instance_id: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub options: Option<TargetOptions>,
-}
-
-/// v1 `OrchestratorMcpTargetOptions` (orchestratorMcp.ts:96-116): a list of `{id, value}` or an
-/// object of id to value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum TargetOptions {
-    List(Vec<goat2_contracts::ProviderOptionSelection>),
-    Map(std::collections::BTreeMap<String, goat2_contracts::ProviderOptionSelectionValue>),
-}
-
-impl TargetOptions {
-    pub fn selections(&self) -> Vec<goat2_contracts::ProviderOptionSelection> {
-        match self {
-            TargetOptions::List(list) => list.clone(),
-            TargetOptions::Map(map) => map
-                .iter()
-                .map(|(id, value)| goat2_contracts::ProviderOptionSelection {
-                    id: id.clone(),
-                    value: value.clone(),
-                })
-                .collect(),
-        }
+/// A `thread.start` target with every field absent.
+pub fn thread_start_target() -> ThreadStartMcpTarget {
+    ThreadStartMcpTarget {
+        provider_instance_id: None,
+        model: None,
+        options: None,
     }
 }
 
@@ -919,7 +886,7 @@ pub trait McpHost: Send + Sync + 'static {
         args: goat2_contracts::ScreenRunRequest,
         screen_capable: bool,
     ) -> SurfaceResult;
-    async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult;
+    async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult;
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult;
     async fn workspace_list(&self, caller: &Caller, args: WorkspaceListArgs) -> SurfaceResult;
     async fn workspace_read(&self, caller: &Caller, args: WorkspaceReadArgs) -> SurfaceResult;

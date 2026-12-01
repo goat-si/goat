@@ -157,9 +157,9 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
         .host
         .thread_start(
             me,
-            goat2_host::api::ThreadStartArgs {
+            goat2_host::api::ThreadStartMcpInput {
                 task: task.into(),
-                ..Default::default()
+                ..goat2_host::api::thread_start_input("")
             },
         )
         .await;

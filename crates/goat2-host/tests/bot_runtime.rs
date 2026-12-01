@@ -775,9 +775,9 @@ async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
         .host
         .thread_start(
             &me,
-            goat2_host::api::ThreadStartArgs {
+            goat2_host::api::ThreadStartMcpInput {
                 task: "Fix the failing tests in /tmp/repo".into(),
-                ..Default::default()
+                ..goat2_host::api::thread_start_input("")
             },
         )
         .await;
@@ -1042,9 +1042,9 @@ async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
         .host
         .thread_start(
             &me,
-            goat2_host::api::ThreadStartArgs {
+            goat2_host::api::ThreadStartMcpInput {
                 task: "Fix the failing tests in /tmp/repo".into(),
-                ..Default::default()
+                ..goat2_host::api::thread_start_input("")
             },
         )
         .await;
@@ -1139,9 +1139,9 @@ async fn a_worker_brief_declined_before_a_restart_is_sent_with_the_resend() {
         .host
         .thread_start(
             &me,
-            goat2_host::api::ThreadStartArgs {
+            goat2_host::api::ThreadStartMcpInput {
                 task: "Fix the failing tests in /tmp/repo".into(),
-                ..Default::default()
+                ..goat2_host::api::thread_start_input("")
             },
         )
         .await;
@@ -1203,9 +1203,9 @@ async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work()
         .host
         .thread_start(
             &me,
-            goat2_host::api::ThreadStartArgs {
+            goat2_host::api::ThreadStartMcpInput {
                 task: "Watch the deploy".into(),
-                ..Default::default()
+                ..goat2_host::api::thread_start_input("")
             },
         )
         .await;
@@ -1758,9 +1758,9 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
         .host
         .thread_start(
             me,
-            goat2_host::api::ThreadStartArgs {
+            goat2_host::api::ThreadStartMcpInput {
                 task: task.into(),
-                ..Default::default()
+                ..goat2_host::api::thread_start_input("")
             },
         )
         .await;
@@ -1911,9 +1911,9 @@ async fn a_bot_lists_and_answers_its_workers_decision() {
         .host
         .thread_start(
             &me,
-            goat2_host::api::ThreadStartArgs {
+            goat2_host::api::ThreadStartMcpInput {
                 task: "Build the store".into(),
-                ..Default::default()
+                ..goat2_host::api::thread_start_input("")
             },
         )
         .await;

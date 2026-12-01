@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
-use goat2_host::api::{McpHost, SurfaceResult, ThreadStartArgs, WsHost};
+use goat2_host::api::{McpHost, SurfaceResult, ThreadStartMcpInput, WsHost, thread_start_input};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
@@ -399,7 +399,9 @@ async fn an_unknown_own_model_list_refuses_nothing() {
 }
 
 /// G9c: MCP thread.start puts its model on the caller's instance, so a model only another
-/// driver lists is refused before any child is created; a listed one starts the child.
+/// driver lists is refused before any child is created. A model only another instance of the
+/// same driver lists is model_unavailable on the inherited instance (v1 resolveTarget,
+/// OrchestratorMcpService.ts:888-897 @ 916b5ccc1b2); one the instance lists starts the child.
 #[tokio::test]
 async fn mcp_thread_start_refuses_a_model_of_another_driver() {
     let (host, fake, _dir) = two_drivers(
@@ -448,10 +450,10 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
     let refused = host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "review".into(),
                 model: Some("claude-sonnet-5-5".into()),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -466,13 +468,34 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
         other => panic!("{other:?}"),
     }
     assert_eq!(host.store().cards().len(), before, "no child was created");
+    let refused = host
+        .thread_start(
+            &me,
+            ThreadStartMcpInput {
+                task: "review".into(),
+                model: Some("acct2-model".into()),
+                ..thread_start_input("")
+            },
+        )
+        .await;
+    match refused {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.reason, "model_unavailable");
+            assert_eq!(
+                error.message,
+                "Model acct2-model is not advertised by provider codex."
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(host.store().cards().len(), before, "no child was created");
     let started = host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "review".into(),
-                model: Some("acct2-model".into()),
-                ..Default::default()
+                model: Some("gpt-6.1-terra".into()),
+                ..thread_start_input("")
             },
         )
         .await;

@@ -24,9 +24,9 @@ use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, ErrorCode, Handoff, HandoffObservation, HandoffWithdrawArgs, HtmlRenderArgs,
     McpGrant, McpHost, NextCall, QueuedRunStartArgs, ReportResultArgs, RequestAskArgs,
-    SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs,
-    ThreadStopArgs, ThreadWaitArgs, UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs,
-    WorkspaceSearchArgs, WorkspaceWriteArgs,
+    SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs,
+    ThreadStartMcpInput, ThreadStopArgs, ThreadWaitArgs, UserSendArgs, WorkspaceListArgs,
+    WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
 };
 use crate::util::new_id;
 
@@ -2015,7 +2015,7 @@ impl McpHost for Host {
         }
     }
 
-    async fn thread_start(&self, caller: &Caller, args: ThreadStartArgs) -> SurfaceResult {
+    async fn thread_start(&self, caller: &Caller, args: ThreadStartMcpInput) -> SurfaceResult {
         if caller.kind == ThreadKind::Worker {
             return err(
                 ErrorCode::PermissionDenied,
@@ -2031,6 +2031,26 @@ impl McpHost for Host {
                 ErrorCode::InvalidRequest,
                 "payload_too_large",
                 "task is larger than 64 KB",
+            );
+        }
+        // C5-41 carries the review, continuation, isolation and remote fields of v1 task.create;
+        // this host serves them in later slices, so it refuses them rather than ignore them.
+        let unsupported = if args.role.is_some() {
+            Some("role")
+        } else if args.continue_from.is_some() {
+            Some("continueFrom")
+        } else if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
+            Some("isolation 'worktree'")
+        } else if args.machine.is_some() {
+            Some("machine")
+        } else {
+            None
+        };
+        if let Some(field) = unsupported {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                format!("{field} is not available on this host yet."),
             );
         }
         let fenced = match self.fence(caller).await {
@@ -2105,11 +2125,8 @@ impl McpHost for Host {
                 }
                 completed.push("first input");
             }
-            let started = json!({
-                "childThreadId": existing.id,
-                "title": existing.title,
-                "link": format!("[{}](goat-thread://v1/{})", existing.title, existing.id),
-            });
+            // The child's own engine, as a new start reports it (C5-41 started metadata).
+            let started = started_json(&existing, None);
             if args.mode != Some(StartMode::Wait) {
                 return SurfaceResult::ok(json!({
                     "started": started,
@@ -2121,7 +2138,14 @@ impl McpHost for Host {
             // cascades to it) and the call waits for its result like the first attempt.
             self.record_wait_mode(&caller.run_id, &existing.id);
             drop(fenced);
-            let waited = self.wait_child(caller, &existing.id, args.timeout_ms).await;
+            // Clamped like a new start's wait (C5-41).
+            let waited = self
+                .wait_child(
+                    caller,
+                    &existing.id,
+                    args.timeout_ms.map(|ms| ms.min(60_000)),
+                )
+                .await;
             return match waited {
                 SurfaceResult::Ok { value, meta, .. } => SurfaceResult::Ok {
                     value: json!({
@@ -2145,15 +2169,15 @@ impl McpHost for Host {
             Err(e) => return *e,
         };
         // v1 task.create runtimeMode: a child never runs above this thread (an unknown mode on
-        // either side counts as above).
+        // either side counts as above). v1 resolveRuntimeMode, OrchestratorMcpService.ts:409-440.
         if let Some(mode) = &args.runtime_mode
             && crate::bot::routing::exceeds(&parent_card.engine.runtime_mode, mode)
         {
             return err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
                 format!(
-                    "runtimeMode {} is above this thread's {}; a child never runs above its parent.",
+                    "Child runtime mode {} is broader than parent mode {}.",
                     mode.as_str(),
                     parent_card.engine.runtime_mode.as_str()
                 ),
@@ -2248,16 +2272,14 @@ impl McpHost for Host {
         }
         drop(reservation);
         drop(fenced);
-        let started = json!({
-            "childThreadId": child.id,
-            "title": child.title,
-            "providerInstanceId": child.engine.provider_instance_id,
-            "model": child.engine.model_selection.model,
-            "options": child.engine.model_selection.options,
-            "runtimeMode": child.engine.runtime_mode,
-            "mode": if wait { "wait" } else { "async" },
-            "link": format!("[{}](goat-thread://v1/{})", child.title, child.id),
-        });
+        let started = started_json(
+            &child,
+            Some(if wait {
+                StartMode::Wait
+            } else {
+                StartMode::Async
+            }),
+        );
         let Some(rx) = rx else {
             return SurfaceResult::ok(json!({
                 "started": started,
@@ -2265,9 +2287,10 @@ impl McpHost for Host {
             }));
         };
         let max = self.inner.opts.max_wait;
+        // C5-41: a wait above 60000 ms is clamped, never refused.
         let timeout = args
             .timeout_ms
-            .map_or(max, |ms| Duration::from_millis(ms).min(max));
+            .map_or(max, |ms| Duration::from_millis(ms.min(60_000)).min(max));
         let parked = self.park_caller(caller);
         let waited = tokio::time::timeout(timeout, rx).await;
         if let Some(parked) = parked {
@@ -4628,8 +4651,9 @@ mod fork_workspace_tests {
 /// antigravityDelegatedModel.ts and modelOptionOverrides.ts @ 916b5ccc1b2).
 /// Without `target.providerInstanceId` the child inherits this thread's instance, and a model
 /// another provider lists is refused (G9c: it would run under the wrong driver). With one, the
-/// child runs there: an unknown instance, or one that cannot run (turned off, not installed, in
-/// error, signed out), is refused as `provider_unavailable`. The model defaults to this thread's
+/// child runs there, and an unknown one is `provider_unavailable`. Named or inherited, an
+/// instance that cannot run (turned off, not installed, in error, signed out) is refused as
+/// `provider_unavailable`. The model defaults to this thread's
 /// on the same instance, else the instance's first listed model; one the instance's list does not
 /// hold (slug or alias) is `model_unavailable` (an instance with no list yet takes any id). An
 /// Antigravity `<family>-<thinking>` id becomes the family model with that thinking option.
@@ -4640,7 +4664,7 @@ mod fork_workspace_tests {
 fn child_selection(
     host: &Host,
     parent: &goat2_contracts::ThreadCard,
-    args: &ThreadStartArgs,
+    args: &ThreadStartMcpInput,
 ) -> Result<goat2_contracts::ModelSelection, Box<SurfaceResult>> {
     use goat2_contracts::{
         ProviderOptionDescriptor, ProviderOptionSelection, ProviderOptionSelectionValue,
@@ -4655,14 +4679,33 @@ fn child_selection(
             false,
         ))
     };
-    let target = args.target.clone().unwrap_or_default();
+    let target = args
+        .target
+        .clone()
+        .unwrap_or_else(crate::api::thread_start_target);
     if args.model.is_some() && target.model.is_some() {
         return Err(invalid(
             "Name the model once: target.model (model is its older spelling).".into(),
         ));
     }
     let requested_model = target.model.clone().or_else(|| args.model.clone());
-    let requested_options = target.options.as_ref().map(|o| o.selections());
+    // v1 TrimmedNonEmptyString (orchestratorMcp.ts:153).
+    if requested_model
+        .as_deref()
+        .is_some_and(|m| m.trim().is_empty())
+    {
+        return Err(invalid("target.model is empty.".into()));
+    }
+    let requested_options = target.options.as_ref().map(|o| match o {
+        goat2_contracts::ThreadStartMcpOptions::List(list) => list.clone(),
+        goat2_contracts::ThreadStartMcpOptions::Map(map) => map
+            .iter()
+            .map(|(id, value)| ProviderOptionSelection {
+                id: id.clone(),
+                value: value.clone(),
+            })
+            .collect(),
+    });
     let inherited = &parent.engine.model_selection;
     let own = parent.engine.provider_instance_id.to_string();
     let explicit = target.provider_instance_id.is_some();
@@ -4687,15 +4730,20 @@ fn child_selection(
         list.into_iter()
             .find(|e| e.instance_id.to_string() == wanted)
     });
-    if explicit {
-        let Some(instance) = host.inner.providers.instance(&wanted) else {
-            return Err(unavailable(
-                "provider_unavailable",
-                format!("Provider instance {wanted} is not registered."),
-            ));
-        };
+    // v1 checks the instance's constraints whether named or inherited (:842-869). An inherited
+    // instance without a saved record is a built-in one, so only a named one must exist.
+    let instance = host.inner.providers.instance(&wanted);
+    if explicit && instance.is_none() {
+        return Err(unavailable(
+            "provider_unavailable",
+            format!("Provider instance {wanted} is not registered."),
+        ));
+    }
+    {
         let mut constraints = Vec::new();
-        if !instance.enabled || entry.as_ref().is_some_and(|e| !e.enabled) {
+        if instance.as_ref().is_some_and(|i| !i.enabled)
+            || entry.as_ref().is_some_and(|e| !e.enabled)
+        {
             constraints.push("Provider instance is disabled.".to_owned());
         } else if let Some(entry) = &entry {
             if !entry.probe.installed {
@@ -4777,7 +4825,8 @@ fn child_selection(
     let same = wanted == own;
     let model = match model {
         Some(model) => {
-            if explicit && !models.is_empty() && advertised(&model).is_none() {
+            // v1 refuses a model the instance's list lacks, named or inherited (:888-897).
+            if !models.is_empty() && advertised(&model).is_none() {
                 return Err(unavailable(
                     "model_unavailable",
                     format!(
@@ -4884,6 +4933,27 @@ fn child_selection(
         model,
         options,
     })
+}
+
+/// thread.start's started value (C5-41 ThreadStartMcpStarted) for a child card; options are
+/// left out when the child has none.
+fn started_json(child: &goat2_contracts::ThreadCard, mode: Option<StartMode>) -> serde_json::Value {
+    let started = goat2_contracts::ThreadStartMcpStarted {
+        child_thread_id: child.id.to_string(),
+        title: child.title.clone(),
+        link: format!("[{}](goat-thread://v1/{})", child.title, child.id),
+        provider_instance_id: Some(child.engine.provider_instance_id.to_string()),
+        model: Some(child.engine.model_selection.model.clone()),
+        options: child
+            .engine
+            .model_selection
+            .options
+            .clone()
+            .filter(|o| !o.is_empty()),
+        runtime_mode: Some(child.engine.runtime_mode.clone()),
+        mode,
+    };
+    serde_json::to_value(started).unwrap_or(serde_json::Value::Null)
 }
 
 fn descriptor_id(d: &goat2_contracts::ProviderOptionDescriptor) -> String {

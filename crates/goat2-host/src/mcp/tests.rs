@@ -306,7 +306,7 @@ impl McpHost for Fake {
         error.details = Some(json!({"nextStep":"Wait for the screen runtime"}));
         error.into()
     }
-    async fn thread_start(&self, c: &api::Caller, a: api::ThreadStartArgs) -> SurfaceResult {
+    async fn thread_start(&self, c: &api::Caller, a: api::ThreadStartMcpInput) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.start");
         if self.settles_own {
             if a.task == "parallel" {
@@ -620,7 +620,7 @@ async fn worktree_remove_refusal_releases_and_unknown_retains_key() {
 impl Fake {
     /// thread.start as a domain that settles its own key: the first call is refused and
     /// released; later ones admit their accepted answer in the store (as P5-M's producers).
-    fn domain_thread_start(&self, c: &api::Caller, a: api::ThreadStartArgs) -> SurfaceResult {
+    fn domain_thread_start(&self, c: &api::Caller, a: api::ThreadStartMcpInput) -> SurfaceResult {
         let count = self.calls.fetch_add(1, Ordering::SeqCst);
         if a.task == "early" {
             // Refused before the domain touched the key (as a check that fails first).
@@ -891,6 +891,16 @@ async fn http_surface_auth_and_dispatch() {
     .await;
     assert_eq!(refused["error"]["reason"], "no_active_run");
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    // C5-41: a thread.start wait above 60000 ms reaches the host, which clamps it.
+    let long = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"thread.start","args":{"task":"long","mode":"wait","timeoutMs":90000,"clientRequestId":"y"}}),
+    )
+    .await;
+    assert!(long.get("error").is_none(), "{long}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -1168,7 +1178,7 @@ fn registry_examples_decode() {
                 "thread.organize" => {
                     serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(a).map(|_| ())
                 }
-                "thread.start" => serde_json::from_value::<api::ThreadStartArgs>(a).map(|_| ()),
+                "thread.start" => serde_json::from_value::<api::ThreadStartMcpInput>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
                 "worktree.inventory" => {
                     serde_json::from_value::<api::WorktreeInventoryArgs>(a).map(|_| ())
@@ -1353,7 +1363,12 @@ fn registry_schema_fields_match_structs() {
             "thread.fork" => fields::<api::ThreadForkArgs>(e),
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
             "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
-            "thread.start" => fields::<api::ThreadStartArgs>(e),
+            "thread.start" => {
+                // runtimeMode is left out of the wire when absent (C5-41).
+                let mut full = e.clone();
+                full["examples"][0]["args"]["runtimeMode"] = json!("auto");
+                fields::<api::ThreadStartMcpInput>(&full);
+            }
             "thread.send" => fields::<api::ThreadSendArgs>(e),
             "worktree.inventory" => fields::<api::WorktreeInventoryArgs>(e),
             "worktree.cleanup" => fields::<api::WorktreeCleanupArgs>(e),

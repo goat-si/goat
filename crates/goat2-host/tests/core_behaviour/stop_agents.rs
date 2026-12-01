@@ -48,9 +48,9 @@ async fn async_child(t: &T, me: &Caller, task: &str) -> ThreadId {
         &t.host
             .thread_start(
                 me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: task.into(),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -283,10 +283,10 @@ async fn an_interrupt_never_stops_wait_mode_children() {
     let wait_call = tokio::spawn(async move {
         host.thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "wait".into(),
                 mode: Some(StartMode::Wait),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await

@@ -489,11 +489,9 @@ async fn dispatch(
                 .await
         }
         "thread.start" => {
-            let a = decode!(args, e, api::ThreadStartArgs);
-            if a.timeout_ms.is_some_and(|n| n > 60000) {
-                return invalid(e, "timeoutMs exceeds 60000".into());
-            }
-            host.thread_start(caller, a).await
+            // C5-41: the host clamps a wait above 60000 ms, never refuses it.
+            host.thread_start(caller, decode!(args, e, api::ThreadStartMcpInput))
+                .await
         }
         "thread.fork" => {
             host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
@@ -760,7 +758,7 @@ impl Service {
                     .map(|_| ())
             }
             "thread.start" => {
-                serde_json::from_value::<api::ThreadStartArgs>(args.clone()).map(|_| ())
+                serde_json::from_value::<api::ThreadStartMcpInput>(args.clone()).map(|_| ())
             }
             "thread.fork" => {
                 serde_json::from_value::<api::ThreadForkArgs>(args.clone()).map(|_| ())
@@ -1212,7 +1210,8 @@ impl Service {
             ))
             .await;
         }
-        if (path == "thread.start" || path == "thread.wait")
+        // thread.start clamps its wait in the host (C5-41); thread.wait refuses above 60 s.
+        if path == "thread.wait"
             && args
                 .get("timeoutMs")
                 .and_then(Value::as_u64)

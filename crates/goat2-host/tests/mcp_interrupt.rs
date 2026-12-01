@@ -1,6 +1,7 @@
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
 use goat2_host::api::{
-    McpHost, SurfaceResult, ThreadInterruptArgs, ThreadSendArgs, ThreadStartArgs, WsHost,
+    McpHost, SurfaceResult, ThreadInterruptArgs, ThreadSendArgs, ThreadStartMcpInput, WsHost,
+    thread_start_input,
 };
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -80,9 +81,9 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
     let result = host
         .thread_start(
             &caller,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "child".into(),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;

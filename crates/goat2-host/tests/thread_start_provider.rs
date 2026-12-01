@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
 use goat2_host::api::{
-    Caller, ChildTarget, McpHost, SurfaceResult, TargetOptions, ThreadStartArgs, WsHost,
+    Caller, McpHost, SurfaceResult, ThreadStartMcpInput, ThreadStartMcpOptions,
+    ThreadStartMcpTarget, WsHost, thread_start_input, thread_start_target,
 };
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -43,8 +44,8 @@ fn probe_listing(models: &[&str]) -> goat2_contracts::ProviderProbeResult {
     .unwrap()
 }
 
-fn target(provider: Option<&str>, model: Option<&str>) -> Option<ChildTarget> {
-    Some(ChildTarget {
+fn target(provider: Option<&str>, model: Option<&str>) -> Option<ThreadStartMcpTarget> {
+    Some(ThreadStartMcpTarget {
         provider_instance_id: provider.map(str::to_owned),
         model: model.map(str::to_owned),
         options: None,
@@ -239,10 +240,10 @@ async fn a_codex_parent_starts_an_antigravity_child_with_a_live_transcript() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "summarize the log".into(),
                 target: target(Some("antigravity"), None),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -286,10 +287,10 @@ async fn a_codex_parent_starts_an_antigravity_child_with_a_live_transcript() {
         .host
         .thread_start(
             &me,
-            ThreadStartArgs {
+            ThreadStartMcpInput {
                 task: "second".into(),
                 target: target(Some("antigravity"), Some("gemini-3-flash")),
-                ..Default::default()
+                ..thread_start_input("")
             },
         )
         .await;
@@ -302,10 +303,10 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
     let w = world().await;
     let (_parent, me) = codex_parent(&w, None).await;
     let before = w.host.store().cards().len();
-    let start = |provider: &str, model: Option<&str>| ThreadStartArgs {
+    let start = |provider: &str, model: Option<&str>| ThreadStartMcpInput {
         task: "x".into(),
         target: target(Some(provider), model),
-        ..Default::default()
+        ..thread_start_input("")
     };
     assert_eq!(
         refusal(w.host.thread_start(&me, start("nope", None)).await),
@@ -338,10 +339,10 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
         w.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "x".into(),
                     model: Some("claude-sonnet-5-5".into()),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -354,6 +355,79 @@ async fn unknown_turned_off_and_unlisted_targets_are_refused_before_any_child() 
         .await;
     let card = w.host.store().card(&child_of(&claude)).unwrap();
     assert_eq!(card.engine.provider_instance_id.to_string(), "claudeAgent");
+}
+
+/// Review of 00f00e6f8 and C5-41: a model the inherited instance does not list and a blank model
+/// are refused (v1 OrchestratorMcpService.ts:888-897, TrimmedNonEmptyString); fields this host
+/// does not serve yet are refused, not ignored; a keyed retry names the child's provider, model,
+/// options and runtimeMode like the first answer, and options are left out when the child has
+/// none.
+#[tokio::test]
+async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
+    let w = world().await;
+    let (_parent, me) = codex_parent(&w, None).await;
+    let before = w.host.store().cards().len();
+    let with_model = |model: &str| ThreadStartMcpInput {
+        model: Some(model.into()),
+        ..thread_start_input("x")
+    };
+    assert_eq!(
+        refusal(w.host.thread_start(&me, with_model("gpt-unlisted")).await),
+        (
+            "model_unavailable".to_owned(),
+            "Model gpt-unlisted is not advertised by provider codex.".to_owned()
+        )
+    );
+    assert_eq!(
+        refusal(w.host.thread_start(&me, with_model("  ")).await).0,
+        "invalid_params"
+    );
+    let unserved: [(serde_json::Value, &str); 4] = [
+        (serde_json::json!({"task": "x", "role": "review"}), "role"),
+        (
+            serde_json::json!({"task": "x", "continueFrom": "thr_x"}),
+            "continueFrom",
+        ),
+        (
+            serde_json::json!({"task": "x", "isolation": "worktree"}),
+            "isolation 'worktree'",
+        ),
+        (
+            serde_json::json!({"task": "x", "machine": {"nodeId": "remote", "name": "Remote"}}),
+            "machine",
+        ),
+    ];
+    for (args, field) in unserved {
+        let input: ThreadStartMcpInput = serde_json::from_value(args).unwrap();
+        assert_eq!(
+            refusal(w.host.thread_start(&me, input).await),
+            (
+                "invalid_params".to_owned(),
+                format!("{field} is not available on this host yet.")
+            )
+        );
+    }
+    assert_eq!(w.host.store().cards().len(), before, "no child was created");
+    // A Claude child has no options: the answer leaves them out (absent-only, C5-41).
+    let keyed = ThreadStartMcpInput {
+        target: target(Some("claudeAgent"), None),
+        client_request_id: Some("retry-1".into()),
+        ..thread_start_input("x")
+    };
+    let first = w.host.thread_start(&me, keyed.clone()).await;
+    let again = w.host.thread_start(&me, keyed).await;
+    for (result, retry) in [(first, false), (again, true)] {
+        let SurfaceResult::Ok { value, .. } = result else {
+            panic!("{result:?}");
+        };
+        let started = &value["started"];
+        assert_eq!(started["providerInstanceId"], "claudeAgent");
+        assert_eq!(started["model"], "claude-sonnet-5-5");
+        assert!(started.get("options").is_none(), "{started}");
+        assert!(started["runtimeMode"].is_string(), "{started}");
+        assert_eq!(value.get("deduplicated").is_some(), retry, "{value}");
+        serde_json::from_value::<goat2_contracts::ThreadStartMcpStarted>(started.clone()).unwrap();
+    }
 }
 
 fn options_of(card: &goat2_contracts::ThreadCard) -> Vec<(String, String)> {
@@ -381,10 +455,10 @@ fn options_of(card: &goat2_contracts::ThreadCard) -> Vec<(String, String)> {
 async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
     let w = world().await;
     let (_parent, me) = codex_parent(&w, None).await;
-    let start = |t: Option<ChildTarget>| ThreadStartArgs {
+    let start = |t: Option<ThreadStartMcpTarget>| ThreadStartMcpInput {
         task: "x".into(),
         target: t,
-        ..Default::default()
+        ..thread_start_input("")
     };
     let card = |r: &SurfaceResult| w.host.store().card(&child_of(r)).unwrap();
     let high = vec![("reasoningEffort".to_owned(), "high".to_owned())];
@@ -396,14 +470,14 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
         .host
         .thread_start(
             &me,
-            start(Some(ChildTarget {
+            start(Some(ThreadStartMcpTarget {
                 options: Some(
-                    serde_json::from_value::<TargetOptions>(
+                    serde_json::from_value::<ThreadStartMcpOptions>(
                         serde_json::json!({"reasoningEffort": "max"}),
                     )
                     .unwrap(),
                 ),
-                ..Default::default()
+                ..thread_start_target()
             })),
         )
         .await;
@@ -416,9 +490,9 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
         .host
         .thread_start(
             &me,
-            start(Some(ChildTarget {
-                options: Some(TargetOptions::List(Vec::new())),
-                ..Default::default()
+            start(Some(ThreadStartMcpTarget {
+                options: Some(ThreadStartMcpOptions::List(Vec::new())),
+                ..thread_start_target()
             })),
         )
         .await;
@@ -435,14 +509,14 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
         w.host
             .thread_start(
                 &me,
-                start(Some(ChildTarget {
+                start(Some(ThreadStartMcpTarget {
                     options: Some(
-                        serde_json::from_value::<TargetOptions>(
+                        serde_json::from_value::<ThreadStartMcpOptions>(
                             serde_json::json!({"bogus": true, "reasoningEffort": "ultra"}),
                         )
                         .unwrap(),
                     ),
-                    ..Default::default()
+                    ..thread_start_target()
                 })),
             )
             .await,
@@ -472,11 +546,11 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
         w.host
             .thread_start(
                 &me,
-                ThreadStartArgs {
+                ThreadStartMcpInput {
                     task: "x".into(),
                     model: Some("gpt-6.1-terra".into()),
                     target: target(None, Some("gpt-6.1-terra")),
-                    ..Default::default()
+                    ..thread_start_input("")
                 },
             )
             .await,
@@ -490,10 +564,10 @@ async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
 async fn a_child_runtime_mode_is_inherited_or_lower_never_above() {
     let w = world().await;
     let (_parent, me) = codex_parent(&w, Some(goat2_contracts::RuntimeMode::Auto)).await;
-    let start = |mode: Option<goat2_contracts::RuntimeMode>| ThreadStartArgs {
+    let start = |mode: Option<goat2_contracts::RuntimeMode>| ThreadStartMcpInput {
         task: "x".into(),
         runtime_mode: mode,
-        ..Default::default()
+        ..thread_start_input("")
     };
     let r = w.host.thread_start(&me, start(None)).await;
     let card = w.host.store().card(&child_of(&r)).unwrap();
@@ -515,9 +589,9 @@ async fn a_child_runtime_mode_is_inherited_or_lower_never_above() {
             .thread_start(&me, start(Some(goat2_contracts::RuntimeMode::FullAccess)))
             .await,
     );
-    assert_eq!(reason, "invalid_params");
+    assert_eq!(reason, "runtime_mode_escalation_denied");
     assert_eq!(
         message,
-        "runtimeMode full-access is above this thread's auto; a child never runs above its parent."
+        "Child runtime mode full-access is broader than parent mode auto."
     );
 }

@@ -174,8 +174,7 @@
           ]
         },
         "timeoutMs": {
-          "type": "integer",
-          "maximum": 60000
+          "type": "integer"
         },
         "clientRequestId": {
           "type": "string"
@@ -226,7 +225,8 @@
       "target": "Where the child runs: {providerInstanceId, model, options}; instance ids as in Settings > Providers. Omitted fields inherit from this thread.",
       "target.model": "A model id that instance lists.",
       "model": "Older spelling of target.model; name the model once.",
-      "runtimeMode": "The child's runtime mode; omit to inherit. Never above this thread's."
+      "runtimeMode": "The child's runtime mode; omit to inherit. Never above this thread's.",
+      "timeoutMs": "For mode wait: how long this call blocks; waits above 60000 ms are clamped to 60000."
     }
   },
   {
