@@ -32,9 +32,9 @@
    the #181818 canvas) without !important overrides. */
 [data-v1][data-thread-sidebar-header]:is(.dark, .dark *),
 [data-v1][data-thread-sidebar-list]:is(.dark, .dark *) {
-  --background: #141414;
-  --card: #141414;
-  --accent: #242424;
+  --background: var(--goat2-sidebar, #141414);
+  --card: var(--goat2-sidebar, #141414);
+  --accent: var(--goat2-surface-muted, #242424);
   --accent-opaque: var(--accent);
   --muted: #1c1c1c;
   --sidebar: var(--card);

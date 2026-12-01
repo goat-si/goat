@@ -56,7 +56,9 @@ describe("dark mode surface tokens", () => {
     const entryCss = readSrc("v1/seam/v1-entry.css");
     expect(entryCss).toContain("[data-v1][data-thread-sidebar-header]:is(.dark, .dark *)");
     expect(entryCss).toContain("[data-v1][data-thread-sidebar-list]:is(.dark, .dark *)");
-    expect(entryCss).toContain("--background: #141414;");
+    expect(entryCss).toContain("--background: var(--goat2-sidebar, #141414);");
+    expect(entryCss).toContain("--card: var(--goat2-sidebar, #141414);");
+    expect(entryCss).toContain("--accent: var(--goat2-surface-muted, #242424);");
     expect(entryCss).not.toMatch(/background-color:\s*#FFFFFF/i);
     expect(entryCss).not.toMatch(/color:\s*#111113/i);
   });
