@@ -45,10 +45,28 @@ pub fn claude_factory(data_dir: &Path, claude_bin: Option<&Path>) -> ClaudeEngin
         home.to_string_lossy().into_owned(),
     ));
     // Claude reads attachments itself: the driver only needs the saved file's path.
+    let blobs_root = threads.clone();
     options.attachments = Some(Arc::new(move |thread_id, attachment| {
         super::codex::attachment_path(&threads, thread_id, attachment)
     }));
+    // v1 passes the thread's attachments folder as `--add-dir` so Claude can read attached files
+    // (ClaudeAdapterV2.ts:737-743); only an existing, plain folder of a valid thread id.
+    options.attachments_dir = Some(Arc::new(move |thread_id| {
+        attachments_dir(&blobs_root, thread_id)
+    }));
     ClaudeEngineFactory::new(options)
+}
+
+/// `<threads>/<id>/blobs` when the id is one path component and both folders are plain folders.
+fn attachments_dir(threads: &Path, thread_id: &goat2_contracts::ThreadId) -> Option<PathBuf> {
+    let id = thread_id.as_str();
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    let thread_dir = threads.join(id);
+    let blobs = thread_dir.join("blobs");
+    let plain_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    (plain_dir(&thread_dir) && plain_dir(&blobs)).then_some(blobs)
 }
 
 #[cfg(test)]
@@ -118,5 +136,41 @@ mod tests {
             resolve(&ThreadId::new("../t1"), &attachment("blobs/a.png")),
             None
         );
+    }
+
+    #[test]
+    fn the_attachments_folder_is_only_a_plain_blobs_folder_of_a_valid_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = dir.path().join("threads");
+        let blobs = threads.join("t1").join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        assert_eq!(
+            super::attachments_dir(&threads, &ThreadId::from("t1")),
+            Some(blobs)
+        );
+        std::fs::create_dir_all(threads.join("t2")).unwrap();
+        assert_eq!(
+            super::attachments_dir(&threads, &ThreadId::from("t2")),
+            None,
+            "no blobs yet"
+        );
+        for bad in ["", ".", "..", "a/b"] {
+            assert_eq!(
+                super::attachments_dir(&threads, &ThreadId::from(bad)),
+                None,
+                "{bad:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let elsewhere = dir.path().join("elsewhere");
+            std::fs::create_dir_all(elsewhere.join("blobs")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, threads.join("t3")).unwrap();
+            assert_eq!(
+                super::attachments_dir(&threads, &ThreadId::from("t3")),
+                None,
+                "symlinked thread"
+            );
+        }
     }
 }

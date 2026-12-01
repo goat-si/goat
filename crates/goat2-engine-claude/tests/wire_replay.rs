@@ -2492,3 +2492,38 @@ async fn the_subagent_limit_caps_or_removes_agent_at_launch() {
     assert!(!disallowed(&default));
     assert!(default["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"].is_null());
 }
+
+/// v1 passes the thread's attachments folder after the cwd (ClaudeAdapterV2.ts:737-743), so
+/// Claude can read attached files outside the workspace.
+#[tokio::test]
+async fn the_attachments_folder_is_an_added_directory_after_the_cwd() {
+    let run = Run::new("wire/result_before_start_ack.ndjson");
+    let blobs = run.dir.join("thread-blobs");
+    std::fs::create_dir_all(&blobs).unwrap();
+    let mut factory = run.factory();
+    let dir = blobs.clone();
+    factory.options.attachments_dir = Some(std::sync::Arc::new(move |_| Some(dir.clone())));
+    let spec = run.spec(MODEL, RuntimeMode::FullAccess, None);
+    let cwd = spec.engine.cwd.clone();
+    let handle = goat2_engine_api::EngineFactory::start(&factory, spec)
+        .await
+        .expect("start");
+    handle.session.shutdown().await;
+    let start = run.starts().into_iter().next().expect("one launch");
+    let args: Vec<&str> = start["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let dirs: Vec<&str> = args
+        .windows(2)
+        .filter(|w| w[0] == "--add-dir")
+        .map(|w| w[1])
+        .collect();
+    assert_eq!(
+        dirs,
+        vec![cwd.as_str(), blobs.to_str().unwrap()],
+        "{args:?}"
+    );
+}

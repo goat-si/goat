@@ -78,6 +78,9 @@ const WAKE_TEXT: &str = "Claude continued after background work finished.";
 pub type AttachmentResolver =
     Arc<dyn Fn(&ThreadId, &ChatAttachment) -> Option<PathBuf> + Send + Sync>;
 
+/// Finds a thread's attachments folder (the host knows the thread folder).
+pub type AttachmentsDir = Arc<dyn Fn(&ThreadId) -> Option<PathBuf> + Send + Sync>;
+
 /// Driver options. Defaults carry v1's values.
 #[derive(Clone)]
 pub struct ClaudeEngineOptions {
@@ -97,6 +100,9 @@ pub struct ClaudeEngineOptions {
     /// v1 `CLAUDE_GOAT_MCP_TOOL_TIMEOUT_MS` (65 minutes): GOAT's wait tools block up to an hour.
     pub mcp_tool_timeout_ms: u64,
     pub attachments: Option<AttachmentResolver>,
+    /// The thread's attachments folder, readable by Claude through `--add-dir` (v1 passes
+    /// `attachmentsDir` after the cwd, ClaudeAdapterV2.ts:737-743).
+    pub attachments_dir: Option<AttachmentsDir>,
     /// Test seam: called with the process generation and the raw line after a stdout line is
     /// received and before it is applied, so tests can hold a frame across a generation change.
     #[doc(hidden)]
@@ -124,6 +130,7 @@ impl Default for ClaudeEngineOptions {
             steer_ack_timeout: Duration::from_secs(10),
             mcp_tool_timeout_ms: 65 * 60 * 1000,
             attachments: None,
+            attachments_dir: None,
             frame_hook: None,
             write_hook: None,
         }
@@ -723,7 +730,18 @@ async fn start_session(
     usage_cache: ClaudeUsageCache,
     model_routes: ClaudeModelRoutes,
 ) -> Result<EngineHandle, EngineError> {
-    let (launch, home_from_instance) = instance_launch(&options.launch, spec.instance.as_ref());
+    let (mut launch, home_from_instance) = instance_launch(&options.launch, spec.instance.as_ref());
+    // v1 order: the cwd, the attachments folder, then the launch arguments' own folders.
+    if let Some(dir) = options
+        .attachments_dir
+        .as_ref()
+        .and_then(|find| find(&spec.thread_id))
+    {
+        launch.launch_args.splice(
+            0..0,
+            ["--add-dir".to_string(), dir.to_string_lossy().into_owned()],
+        );
+    }
     let identity = match &spec.resume {
         Some(reference) if reference.driver == EngineDriver::ClaudeAgent => {
             SessionIdentity::Resume(reference.id.clone())

@@ -542,3 +542,104 @@ fn an_old_or_unreadable_cli_ignores_the_subagent_cap() {
     assert!(!ignores_subagent_cap(Some("2.1.332")));
     assert!(!ignores_subagent_cap(Some("3.0.0")));
 }
+
+/// v1 claudeToolSearchOverride with Claude Code's auto:N parse (ClaudeAdapterV2.ts:560-574,
+/// ClaudeQueryFlags.ts:21-33).
+#[test]
+fn tool_search_auto_becomes_true_like_v1() {
+    use goat2_engine_claude::launch::{parse_claude_integer, tool_search_override};
+    assert!(!tool_search_override(None));
+    assert!(tool_search_override(Some("auto")));
+    assert!(tool_search_override(Some("auto:50")));
+    assert!(
+        tool_search_override(Some("auto:abc")),
+        "unparsable N counts as auto"
+    );
+    assert!(
+        !tool_search_override(Some("auto:0")),
+        "auto:0 already means on"
+    );
+    assert!(
+        !tool_search_override(Some("auto:100")),
+        "auto:100 means off"
+    );
+    assert!(!tool_search_override(Some("auto:250")), "clamped to 100");
+    assert!(!tool_search_override(Some("true")));
+    assert!(!tool_search_override(Some("false")));
+    assert_eq!(parse_claude_integer("1e1"), Some(10));
+    assert_eq!(parse_claude_integer("1.5e0"), None);
+    assert_eq!(parse_claude_integer("1_000"), Some(1000));
+    assert_eq!(parse_claude_integer("1,000"), Some(1000));
+    assert_eq!(parse_claude_integer("12abc"), Some(12));
+    assert_eq!(parse_claude_integer(" -7 "), Some(-7));
+    assert_eq!(parse_claude_integer("abc"), None);
+}
+
+/// The effective value comes from the launch arguments' settings env first, then the Claude
+/// home's settings, then the launch environment (v1 resolveToolSearchOverride, :2352-2362); an
+/// `auto` one adds `ENABLE_TOOL_SEARCH: "true"` to the --settings env.
+#[test]
+fn tool_search_override_reads_launch_settings_then_files_then_env() {
+    let home = std::env::temp_dir().join(format!("goat2-claude-toolsearch-{}", std::process::id()));
+    let cwd = home.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let model = model(None);
+    let identity = SessionIdentity::New("s-toolsearch".into());
+    let settings_env = |options: &LaunchOptions| {
+        let (launch, _, _) = build_launch(
+            options,
+            &LaunchRequest {
+                cwd: cwd.to_str().unwrap(),
+                model: &model,
+                permission_mode: PermissionMode::Default,
+                identity: &identity,
+                mcp_url: None,
+                subagents: SubagentPolicy::Default,
+            },
+        )
+        .unwrap();
+        let argv = args(&launch);
+        argv.iter()
+            .position(|a| a == "--settings")
+            .and_then(|at| serde_json::from_str::<serde_json::Value>(&argv[at + 1]).ok())
+            .and_then(|s| s.pointer("/env/ENABLE_TOOL_SEARCH").cloned())
+    };
+    let options_with = |env: Vec<(&str, &str)>, launch_args: Vec<&str>| LaunchOptions {
+        env: env
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        launch_args: launch_args.into_iter().map(String::from).collect(),
+        ..LaunchOptions::default()
+    };
+    let home_str = home.to_str().unwrap();
+    // Nothing set anywhere (an empty Claude home): no override.
+    let plain = options_with(
+        vec![("CLAUDE_CONFIG_DIR", home_str), ("ENABLE_TOOL_SEARCH", "")],
+        vec![],
+    );
+    assert_eq!(settings_env(&plain), None);
+    // The launch environment says auto.
+    let env_auto = options_with(
+        vec![
+            ("CLAUDE_CONFIG_DIR", home_str),
+            ("ENABLE_TOOL_SEARCH", "auto"),
+        ],
+        vec![],
+    );
+    assert_eq!(settings_env(&env_auto), Some(serde_json::json!("true")));
+    // The Claude home's settings beat the environment.
+    std::fs::write(
+        home.join("settings.json"),
+        r#"{"env":{"ENABLE_TOOL_SEARCH":"auto:100"}}"#,
+    )
+    .unwrap();
+    assert_eq!(settings_env(&env_auto), None, "user settings say auto:100");
+    // The launch arguments' settings beat the files.
+    let launch_auto = options_with(
+        vec![("CLAUDE_CONFIG_DIR", home_str)],
+        vec!["--settings", r#"{"env":{"ENABLE_TOOL_SEARCH":"auto:10"}}"#],
+    );
+    assert_eq!(settings_env(&launch_auto), Some(serde_json::json!("true")));
+    let _ = std::fs::remove_dir_all(&home);
+}
