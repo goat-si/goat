@@ -45,6 +45,7 @@ pub mod screen_run;
 pub mod secret;
 pub mod secret_tool;
 pub mod serde_util;
+pub use serde_util::is_ecmascript_whitespace;
 pub mod settings;
 pub mod skills_mcp;
 pub mod snooze;

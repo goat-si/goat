@@ -69,3 +69,21 @@ fn host_status_omits_the_capability_when_false() {
     assert!(computer_use_permissions);
     let _ = json!(null);
 }
+
+#[test]
+fn next_step_is_required_and_nullable() {
+    let mut value = ok();
+    value["nextStep"] = json!(null);
+    assert!(serde_json::from_value::<ComputerUsePermissions>(value.clone()).is_ok());
+    let schema = jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<
+        ComputerUsePermissions,
+    >())
+    .unwrap();
+    assert!(schema.is_valid(&value));
+    let value: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/invalid/computer_use_permissions/missing_next_step.json"
+    ))
+    .unwrap();
+    assert!(!schema.is_valid(&value));
+    assert!(serde_json::from_value::<ComputerUsePermissions>(value).is_err());
+}

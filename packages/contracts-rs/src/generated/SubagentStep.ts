@@ -17,4 +17,4 @@ tools?: Array<string>,
 /**
  * Only true is written; absence means false.
  */
-error?: boolean, };
+error?: true, };

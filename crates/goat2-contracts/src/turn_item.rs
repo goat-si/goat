@@ -989,6 +989,8 @@ pub enum TurnItemBody {
         retry: Option<ProviderRetry>,
     },
     /// An engine-native subagent (Codex collab agent). GOAT worker threads use `child.*` events.
+    /// Prompt and progress are unbounded; a `get_turn_item` answer exceeding
+    /// [crate::limits::HOST_FRAME_MAX_BYTES] is refused whole by the host backstop (C5-28).
     Subagent {
         subagent_id: String,
         origin: SubagentOrigin,

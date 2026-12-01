@@ -9214,6 +9214,65 @@ mod tests {
         );
     }
 
+    #[test]
+    fn subagent_detail_frame_at_and_over_the_backstop() {
+        let fixture = include_str!(
+            "../../../goat2-contracts/tests/fixtures/host_frame/command_result_subagent_activity.json"
+        );
+        let mut frame: HostFrame = serde_json::from_str(fixture).unwrap();
+        let HostFrame::CommandResult {
+            value: Some(ref mut value),
+            ..
+        } = frame
+        else {
+            panic!()
+        };
+        let item = value.turn_item.as_mut().unwrap();
+        let goat2_contracts::TurnItemBody::Subagent {
+            prompt, progress, ..
+        } = &mut item.body
+        else {
+            panic!()
+        };
+        *prompt = String::new();
+        *progress = Some(String::new());
+        let base = serde_json::to_string(&frame).unwrap().len();
+        let HostFrame::CommandResult {
+            value: Some(ref mut value),
+            ..
+        } = frame
+        else {
+            panic!()
+        };
+        let goat2_contracts::TurnItemBody::Subagent { prompt, .. } =
+            &mut value.turn_item.as_mut().unwrap().body
+        else {
+            panic!()
+        };
+        *prompt = "x".repeat(limits::HOST_FRAME_MAX_BYTES - base);
+        let text = serde_json::to_string(&frame).unwrap();
+        assert_eq!(text.len(), limits::HOST_FRAME_MAX_BYTES);
+        assert_eq!(within_frame_cap(text.clone()), text);
+        let HostFrame::CommandResult {
+            value: Some(ref mut value),
+            ..
+        } = frame
+        else {
+            panic!()
+        };
+        let goat2_contracts::TurnItemBody::Subagent { progress, .. } =
+            &mut value.turn_item.as_mut().unwrap().body
+        else {
+            panic!()
+        };
+        progress.as_mut().unwrap().push('x');
+        let text = serde_json::to_string(&frame).unwrap();
+        assert_eq!(text.len(), limits::HOST_FRAME_MAX_BYTES + 1);
+        let refused: Value = serde_json::from_str(&within_frame_cap(text)).unwrap();
+        assert_eq!(refused["error"]["reason"], "payload_too_large");
+        assert!(refused.get("value").is_none());
+    }
+
     /// The fixed refusal of a subscription's frame over the host frame cap (C5-28).
     fn over_cap_error(sub: &str) -> Value {
         json!({"type":"error","subId":sub,"code":"payload_too_large","message":FRAME_TOO_LARGE})

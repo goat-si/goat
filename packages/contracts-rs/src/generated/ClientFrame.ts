@@ -183,8 +183,8 @@ runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId:
  * The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,
  * attachmentUploadQueue.ts:287): the upload is then bound to the thread of the first
  * `send_input` or `start_thread` that names its id, atomically with accepting that input; any other thread
- * naming it later is refused (`invalid_request`, fixed text), as is a thread naming an
- * upload minted for a different thread. An unbound upload's token covers only the
+ * naming it later, or an upload minted for a different thread, gets `not_found` /
+ * `attachment_not_uploaded`; the host reveals nothing about other threads. An unbound upload's token covers only the
  * attachment's own id, type, name, MIME type and size. Absent-only; null is invalid.
  */
 threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, refreshModels?: boolean, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
@@ -252,8 +252,7 @@ allowMissing?: boolean, range?: WorkspaceFileRange, } | { "type": "workspace_wri
 /**
  * Attachments to send with the text. One uploaded through `create_attachment_upload_url`
  * (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be
- * left out (the upload's answer carries it, and it must match if sent). From lane E's upload
- * slice on (not yet in goat2-host) the host resolves the bytes and metadata from its own
+ * left out (the upload's answer carries it, and it must match if sent). The host resolves the bytes and metadata from its own
  * record of that thread's upload by `id`, and refuses with `invalid_request` (fixed text): an
  * attachment whose `type`, `name`, `mimeType`, `sizeBytes` or `blob` differ from what the
  * upload answered; the same id twice in one input; more than

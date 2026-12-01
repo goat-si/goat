@@ -88,3 +88,23 @@ fn grantee_name_uses_utf16_and_is_absent_only() {
     .unwrap();
     assert!(schema.is_valid(&value)); // JSON Schema counts code points rather than UTF-16 units.
 }
+
+#[test]
+fn unknown_outcome_counts_unicode_code_points() {
+    let value = serde_json::json!({"kind": "é".repeat(33)});
+    let schema = jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<
+        goat2_contracts::screen_relay::PermissionGuideOutcome,
+    >())
+    .unwrap();
+    assert!(schema.is_valid(&value));
+    assert!(
+        serde_json::from_value::<goat2_contracts::screen_relay::PermissionGuideOutcome>(value)
+            .is_ok()
+    );
+    let value = serde_json::json!({"kind": "é".repeat(65)});
+    assert!(!schema.is_valid(&value));
+    assert!(
+        serde_json::from_value::<goat2_contracts::screen_relay::PermissionGuideOutcome>(value)
+            .is_err()
+    );
+}

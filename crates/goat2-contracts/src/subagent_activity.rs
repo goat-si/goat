@@ -144,7 +144,7 @@ pub struct SubagentStep {
     pub tools: Option<Vec<String>>,
     /// Only true is written; absence means false.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "error_flag")]
-    #[ts(optional, as = "Option<bool>")]
+    #[ts(type = "true", optional)]
     #[schemars(schema_with = "true_schema")]
     pub error: Option<bool>,
 }

@@ -21,6 +21,11 @@
 # Env: GOAT2_MERGE_DRY=1 -> everything except the goat2 push and lock (uses refs/locks/goat2-merge-dry, push --dry-run).
 #      GOAT2_MERGE_SKIP_TESTS="<test names>" -> owner-waived tests only (named in the commit message).
 #      GOAT2_MERGE_SKIP_GATES=1, GOAT2_MERGE_TEST_BASE=<rev> -> testing this script only; never for a real merge.
+# The whole script is one brace group that ends in exit (lane C, P5-M report 2026-12-01): bash then parses all of
+# it before running anything and never reads this file again. Lanes run the script from the worktree it checks out
+# (detached origin/goat2, then the replanted branch); when goat2 changed this file meanwhile, bash went on reading the
+# new file at its old byte offset, and two good merges exited 1. Keep every line inside the braces.
+{
 set -uo pipefail
 G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
 BR=${1:?lane branch}; WHAT=${2:?one-line description}
@@ -244,3 +249,5 @@ if [ "$ORIG_REF" = "$BR" ]; then
   fi
   git push -q --force-with-lease="$BR:$HEAD_SHA" origin "$BR" && echo "lane branch $BR now on goat2 ${PUSHED:0:11}"
 fi
+exit
+}

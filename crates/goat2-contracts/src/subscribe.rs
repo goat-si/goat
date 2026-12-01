@@ -450,10 +450,14 @@ pub enum ClientFrame {
         repo: Option<crate::ProjectText>,
     },
     /// Refusals: busy and in_use (conflict); main_checkout, project_folder and unsaved_work
-    /// (failed_precondition); not_a_worktree and thread_not_found (not_found). Force overrides
+    /// and default_branch (failed_precondition); not_a_worktree and thread_not_found (not_found). Force overrides
     /// unsaved_work. Changed contents kept in trash are returned in recoverablePath. Path is capped
     /// at 4096 UTF-16 units; overlong paths are refused with a fixed invalid_request error.
-    #[serde(deserialize_with = "closed_remove_worktree")]
+    /// Exactly one of path and threadId is required (also on write); TypeScript cannot express this constraint here.
+    #[serde(
+        deserialize_with = "closed_remove_worktree",
+        serialize_with = "write_remove_worktree"
+    )]
     #[schemars(extend("additionalProperties" = false, "oneOf" = [{"required":["path"],"not":{"required":["threadId"]}}, {"required":["threadId"],"not":{"required":["path"]}}]))]
     RemoveWorktree {
         #[serde(deserialize_with = "client_frame_id")]
@@ -464,42 +468,24 @@ pub enum ClientFrame {
         client_request_id: String,
         #[serde(
             default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::worktree_inventory::path::optional",
-            serialize_with = "crate::worktree_inventory::path::serialize_optional"
+            deserialize_with = "crate::worktree_inventory::path::optional"
         )]
         #[ts(optional)]
         #[schemars(with = "crate::ProjectText", extend("maxLength" = 4096))]
         path: Option<crate::ProjectText>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
-        )]
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
-        )]
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         #[ts(optional)]
         #[schemars(with = "bool")]
         force: Option<bool>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
-        )]
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         #[ts(optional)]
         #[schemars(with = "bool")]
         delete_branch: Option<bool>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
-        )]
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         #[ts(optional)]
         #[schemars(with = "bool")]
         delete_unsaved_branch: Option<bool>,
@@ -1120,8 +1106,8 @@ pub enum ClientFrame {
         /// The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,
         /// attachmentUploadQueue.ts:287): the upload is then bound to the thread of the first
         /// `send_input` or `start_thread` that names its id, atomically with accepting that input; any other thread
-        /// naming it later is refused (`invalid_request`, fixed text), as is a thread naming an
-        /// upload minted for a different thread. An unbound upload's token covers only the
+        /// naming it later, or an upload minted for a different thread, gets `not_found` /
+        /// `attachment_not_uploaded`; the host reveals nothing about other threads. An unbound upload's token covers only the
         /// attachment's own id, type, name, MIME type and size. Absent-only; null is invalid.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -1879,8 +1865,7 @@ pub enum ClientFrame {
         )]
         /// Attachments to send with the text. One uploaded through `create_attachment_upload_url`
         /// (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be
-        /// left out (the upload's answer carries it, and it must match if sent). From lane E's upload
-        /// slice on (not yet in goat2-host) the host resolves the bytes and metadata from its own
+        /// left out (the upload's answer carries it, and it must match if sent). The host resolves the bytes and metadata from its own
         /// record of that thread's upload by `id`, and refuses with `invalid_request` (fixed text): an
         /// attachment whose `type`, `name`, `mimeType`, `sizeBytes` or `blob` differ from what the
         /// upload answered; the same id twice in one input; more than
@@ -2721,8 +2706,9 @@ pub enum ClientFrame {
     /// any number is read so the host can say so; a client writes exactly 2). The frame is
     /// never echoed and never kept in the idempotency cache. One attachment per host: a newer
     /// one replaces the older, whose in-flight requests end unknown lost_channel.
-    /// Only when host_status advertises computerUsePermissionGuide, the desktop may send the
-    /// open capabilities set including "permission_guide". Null is invalid.
+    /// The desktop lists `permission_guide` when it can show the guide (packaged macOS);
+    /// host_status.computerUsePermissionGuide turns true while such a desktop is attached.
+    /// Capabilities are printable ASCII without spaces. Null is invalid.
     #[serde(deserialize_with = "closed_desktop_screen_attach")]
     #[schemars(extend("additionalProperties" = false))]
     DesktopScreenAttach {
@@ -4466,6 +4452,51 @@ closed_frame!(closed_list_worktrees, (String, String, Option<crate::ProjectText>
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::worktree_inventory::path::optional")] repo: Option<crate::ProjectText>
 }, |r: Raw| (r.req_id, r.client_request_id, r.repo));
+
+#[allow(clippy::too_many_arguments)]
+fn write_remove_worktree<S: serde::Serializer>(
+    req_id: &String,
+    client_request_id: &String,
+    path: &Option<crate::ProjectText>,
+    thread_id: &Option<ThreadId>,
+    force: &Option<bool>,
+    delete_branch: &Option<bool>,
+    delete_unsaved_branch: &Option<bool>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if path.is_some() == thread_id.is_some() {
+        return Err(serde::ser::Error::custom("invalid client frame"));
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw<'a> {
+        req_id: &'a String,
+        client_request_id: &'a String,
+        #[serde(
+            skip_serializing_if = "Option::is_none",
+            serialize_with = "crate::worktree_inventory::path::serialize_optional"
+        )]
+        path: &'a Option<crate::ProjectText>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread_id: &'a Option<ThreadId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        force: &'a Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delete_branch: &'a Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delete_unsaved_branch: &'a Option<bool>,
+    }
+    Raw {
+        req_id,
+        client_request_id,
+        path,
+        thread_id,
+        force,
+        delete_branch,
+        delete_unsaved_branch,
+    }
+    .serialize(serializer)
+}
 
 #[allow(clippy::type_complexity)]
 fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(

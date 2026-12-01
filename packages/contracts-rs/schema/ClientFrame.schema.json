@@ -1281,7 +1281,7 @@
       "type": "string"
     },
     "ScreenRelayCapabilities": {
-      "description": "Open set of relay capabilities, with unique printable ASCII tokens.",
+      "description": "Open set of relay capabilities, with unique printable ASCII tokens without spaces.",
       "items": {
         "maxLength": 64,
         "minLength": 1,
@@ -2465,7 +2465,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Refusals: busy and in_use (conflict); main_checkout, project_folder and unsaved_work\n(failed_precondition); not_a_worktree and thread_not_found (not_found). Force overrides\nunsaved_work. Changed contents kept in trash are returned in recoverablePath. Path is capped\nat 4096 UTF-16 units; overlong paths are refused with a fixed invalid_request error.",
+      "description": "Refusals: busy and in_use (conflict); main_checkout, project_folder and unsaved_work\nand default_branch (failed_precondition); not_a_worktree and thread_not_found (not_found). Force overrides\nunsaved_work. Changed contents kept in trash are returned in recoverablePath. Path is capped\nat 4096 UTF-16 units; overlong paths are refused with a fixed invalid_request error.\nExactly one of path and threadId is required (also on write); TypeScript cannot express this constraint here.",
       "oneOf": [
         {
           "not": {
@@ -2495,15 +2495,19 @@
           "type": "string"
         },
         "deleteBranch": {
+          "default": null,
           "type": "boolean"
         },
         "deleteUnsavedBranch": {
+          "default": null,
           "type": "boolean"
         },
         "force": {
+          "default": null,
           "type": "boolean"
         },
         "path": {
+          "default": null,
           "maxLength": 4096,
           "minLength": 1,
           "pattern": "\\S",
@@ -2515,7 +2519,8 @@
           "type": "string"
         },
         "threadId": {
-          "$ref": "#/$defs/ThreadId"
+          "$ref": "#/$defs/ThreadId",
+          "default": null
         },
         "type": {
           "const": "remove_worktree",
@@ -3459,7 +3464,7 @@
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId",
-          "description": "The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,\nattachmentUploadQueue.ts:287): the upload is then bound to the thread of the first\n`send_input` or `start_thread` that names its id, atomically with accepting that input; any other thread\nnaming it later is refused (`invalid_request`, fixed text), as is a thread naming an\nupload minted for a different thread. An unbound upload's token covers only the\nattachment's own id, type, name, MIME type and size. Absent-only; null is invalid."
+          "description": "The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,\nattachmentUploadQueue.ts:287): the upload is then bound to the thread of the first\n`send_input` or `start_thread` that names its id, atomically with accepting that input; any other thread\nnaming it later, or an upload minted for a different thread, gets `not_found` /\n`attachment_not_uploaded`; the host reveals nothing about other threads. An unbound upload's token covers only the\nattachment's own id, type, name, MIME type and size. Absent-only; null is invalid."
         },
         "type": {
           "const": "create_attachment_upload_url",
@@ -4979,7 +4984,7 @@
       "description": "Put an input in a thread's mailbox. `mode` is the sender's request; `interrupt` only from\nthe explicit \"stop and send\" button.",
       "properties": {
         "attachments": {
-          "description": "Attachments to send with the text. One uploaded through `create_attachment_upload_url`\n(C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be\nleft out (the upload's answer carries it, and it must match if sent). From lane E's upload\nslice on (not yet in goat2-host) the host resolves the bytes and metadata from its own\nrecord of that thread's upload by `id`, and refuses with `invalid_request` (fixed text): an\nattachment whose `type`, `name`, `mimeType`, `sizeBytes` or `blob` differ from what the\nupload answered; the same id twice in one input; more than\n[crate::limits::ATTACHMENTS_PER_INPUT_MAX] attachments; more than\n[crate::limits::ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX] image bytes (images and files whose MIME\ntype is a supported image type, from the stored sizes). An id with no finished upload for that thread is\n`not_found` / `attachment_not_uploaded`. A client never picks a blob path, and checks the same\nlimits before it sends.",
+          "description": "Attachments to send with the text. One uploaded through `create_attachment_upload_url`\n(C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be\nleft out (the upload's answer carries it, and it must match if sent). The host resolves the bytes and metadata from its own\nrecord of that thread's upload by `id`, and refuses with `invalid_request` (fixed text): an\nattachment whose `type`, `name`, `mimeType`, `sizeBytes` or `blob` differ from what the\nupload answered; the same id twice in one input; more than\n[crate::limits::ATTACHMENTS_PER_INPUT_MAX] attachments; more than\n[crate::limits::ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX] image bytes (images and files whose MIME\ntype is a supported image type, from the stored sizes). An id with no finished upload for that thread is\n`not_found` / `attachment_not_uploaded`. A client never picks a blob path, and checks the same\nlimits before it sends.",
           "items": {
             "$ref": "#/$defs/ChatAttachmentInput"
           },
@@ -6417,7 +6422,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Contains secrets: never log or persist this frame, including goat.jsonl and tracing.\nElectron main attaches as this host's desktop screen relay (P3-S; see\n[crate::screen_relay]). Live only. relayCredential is the separate credential the host\nminted and wrote only to host.json. The host answers with a command_result for reqId:\nok, or an error whose reason is not_authorized (no or wrong credential, including a\nconnection that only holds the UI token) or version_unsupported (version other than 2;\nany number is read so the host can say so; a client writes exactly 2). The frame is\nnever echoed and never kept in the idempotency cache. One attachment per host: a newer\none replaces the older, whose in-flight requests end unknown lost_channel.\nOnly when host_status advertises computerUsePermissionGuide, the desktop may send the\nopen capabilities set including \"permission_guide\". Null is invalid.",
+      "description": "Contains secrets: never log or persist this frame, including goat.jsonl and tracing.\nElectron main attaches as this host's desktop screen relay (P3-S; see\n[crate::screen_relay]). Live only. relayCredential is the separate credential the host\nminted and wrote only to host.json. The host answers with a command_result for reqId:\nok, or an error whose reason is not_authorized (no or wrong credential, including a\nconnection that only holds the UI token) or version_unsupported (version other than 2;\nany number is read so the host can say so; a client writes exactly 2). The frame is\nnever echoed and never kept in the idempotency cache. One attachment per host: a newer\none replaces the older, whose in-flight requests end unknown lost_channel.\nThe desktop lists `permission_guide` when it can show the guide (packaged macOS);\nhost_status.computerUsePermissionGuide turns true while such a desktop is attached.\nCapabilities are printable ASCII without spaces. Null is invalid.",
       "properties": {
         "capabilities": {
           "$ref": "#/$defs/ScreenRelayCapabilities"

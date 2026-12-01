@@ -53,7 +53,7 @@ impl<T: schemars::JsonSchema> schemars::JsonSchema for Nullable<T> {
 
 /// ECMAScript `\s` (WhiteSpace and LineTerminator, ECMA-262), so serde and JSON Schema `\S` agree.
 /// It differs from `char::is_whitespace`: it includes U+FEFF and excludes U+0085.
-pub(crate) fn is_ecmascript_whitespace(c: char) -> bool {
+pub fn is_ecmascript_whitespace(c: char) -> bool {
     matches!(
         c,
         '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'

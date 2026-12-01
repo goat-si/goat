@@ -276,7 +276,9 @@ impl<'de> Deserialize<'de> for PermissionGuideOutcomeOther {
         let kind = value
             .remove("kind")
             .and_then(|v| v.as_str().map(str::to_owned))
-            .filter(|k| (1..=64).contains(&k.len()) && !GUIDE_OUTCOMES.contains(&k.as_str()))
+            .filter(|k| {
+                (1..=64).contains(&k.chars().count()) && !GUIDE_OUTCOMES.contains(&k.as_str())
+            })
             .ok_or_else(|| serde::de::Error::custom(FAIL))?;
         Ok(Self {
             kind,
@@ -285,7 +287,7 @@ impl<'de> Deserialize<'de> for PermissionGuideOutcomeOther {
     }
 }
 
-/// Open set of relay capabilities, with unique printable ASCII tokens.
+/// Open set of relay capabilities, with unique printable ASCII tokens without spaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(transparent)]
 #[ts(type = "Array<string>")]
@@ -703,7 +705,9 @@ impl<'de> Deserialize<'de> for ScreenTabOutcomeOther {
         let kind = value
             .remove("kind")
             .and_then(|v| v.as_str().map(str::to_owned))
-            .filter(|k| (1..=64).contains(&k.len()) && !KNOWN_OUTCOMES.contains(&k.as_str()))
+            .filter(|k| {
+                (1..=64).contains(&k.chars().count()) && !KNOWN_OUTCOMES.contains(&k.as_str())
+            })
             .ok_or_else(|| serde::de::Error::custom(FAIL))?;
         Ok(Self {
             kind,

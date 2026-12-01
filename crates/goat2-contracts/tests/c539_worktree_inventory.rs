@@ -218,3 +218,26 @@ fn inventory_branch_uses_project_text_normalization() {
     let parsed: goat2_contracts::WorktreeInventoryRow = serde_json::from_value(row).unwrap();
     assert_eq!(parsed.branch.unwrap().as_str(), "topic");
 }
+
+#[test]
+fn remove_worktree_rejects_invalid_selectors_on_write() {
+    let mut frame: ClientFrame = serde_json::from_value(
+        json!({"type":"remove_worktree","reqId":"r","clientRequestId":"k","path":"/repo/worktree"}),
+    )
+    .unwrap();
+    assert!(serde_json::to_value(&frame).is_ok());
+    if let ClientFrame::RemoveWorktree { thread_id, .. } = &mut frame {
+        *thread_id = Some("thread".into());
+        assert!(serde_json::to_value(&frame).is_err());
+        if let ClientFrame::RemoveWorktree {
+            path, thread_id, ..
+        } = &mut frame
+        {
+            *path = None;
+            *thread_id = None;
+        }
+    } else {
+        panic!("wrong variant");
+    }
+    assert!(serde_json::to_value(&frame).is_err());
+}
