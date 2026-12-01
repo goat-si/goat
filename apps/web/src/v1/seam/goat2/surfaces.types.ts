@@ -8,6 +8,13 @@ export type ComposerUploads = { available: boolean; add: (files: File[]) => void
 export declare function useComposerAttachmentUploads(input: { threadId: string | null }): ComposerUploads;
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
+export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
+/** Copies active thread reference markdown via threadLinkMarkdown + copyThreadReference with v1 toast feedback (W8-4). */
+export declare function copyThreadReferenceMarkdown(card: import("@goat2/contracts-rs").ThreadCard): Promise<void>;
+/** True when window.goat2Desktop.openInEditor is available (W8-4 editor.openFavorite shortcut). */
+export declare function hasFavoriteEditorBridge(): boolean;
+/** Opens a workspace folder in the user's preferred editor via shell.openInEditor (W8-4 editor.openFavorite). */
+export declare function openPathInFavoriteEditor(cwd: string, projectRoot?: string): Promise<boolean>;
 
 export interface V1ProviderSubagentRowProps {
   readonly provider: import("@goat2/contracts-rs").ServerProviderEntry | null;
@@ -363,6 +370,7 @@ export declare function resolveKeybindingCommand(
     readonly platform: string;
     readonly terminalFocus: boolean;
     readonly editableFocus?: boolean | undefined;
+    readonly modelPickerOpen?: boolean | undefined;
   },
 ): string | null;
 /** True when a command's resolved bindings match its built-in defaults (used for Cmd+\ rightPanel.toggle fallback). */
@@ -490,6 +498,7 @@ export declare const sideChat: {
   /** mod+/ (toggle), mod+W (close, v1 rightPanel.close), mod+alt+S (new), shift+Esc (focus the main composer). */
   readonly sideChatKey: (event: KeyboardEvent) => "toggle" | "close" | "new" | "focus-main" | null;
   readonly sideChatShortcutLabel: string | null;
+  readonly useSideChatShortcutLabel: () => string | null;
   readonly newSideChatShortcutLabel: string;
   /** True once for a side chat whose composer should take focus (mod+alt+S). */
   readonly takeComposerFocus: (threadId: string) => boolean;

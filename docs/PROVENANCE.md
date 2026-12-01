@@ -3183,6 +3183,14 @@ files had been adapted from another project's transport document; no source code
   helpers, a type guard, test-server promises, Noise function names).
 - Also removed: the attribution lines in `pen/scripts/build.sh` (the generated NOTICE) and the entry in `NOTICE`.
 
+## W8-4: GOAT 1 Daily Keyboard Shortcuts Parity + Custom Keybindings Dispatch (2026-12-01), from goat-si/goat `916b5ccc1b2`
+
+| GOAT 2 path | v1 source (`goat-si/goat` @ `916b5ccc1b2`) | How |
+|---|---|---|
+| `apps/web/src/ui-state/shortcuts.ts` | `packages/shared/src/keybindings.ts:177,268,277-282`, `apps/web/src/keybindings.ts:374-392,435,495`, `apps/web/src/components/Sidebar.logic.ts:1222-1244`, `apps/web/src/components/chat/useThreadLifecycle.tsx:727-753` | Adapted daily shortcut resolver and `resolveAdjacentThreadId` for `modelPicker.toggle`, `thread.previous`, `thread.next`, `thread.pin`, `thread.settle`, `thread.copyReference`, and `editor.openFavorite`, preserving IME/overlay/terminal/combobox guards and live custom rebindings. |
+| `apps/web/src/ui-state/v1ShortcutsDispatch.ts` | `apps/web/src/components/ChatView.tsx:2431-2440,2788-2795`, `apps/web/src/components/Sidebar.tsx:2704-2735`, `apps/web/src/components/chat/composerShortcuts.ts:18-20`, `apps/web/src/components/chat/useThreadLifecycle.tsx:727-753`, `apps/web/src/components/chat/OpenInPicker.tsx:283-319` | Adapted app-level dispatch helper and `ModelChip` toggle bus (`openRequestNonce`), isolating shortcut execution from `App.tsx` and routing pin/settle to GOAT 2 host commands, reference copy to `threadLinkMarkdown` + `copyThreadReference`, and favorite editor open to `shell.openInEditor`. |
+| `apps/web/src/v1/seam/goat2/keybindingsStore.ts`, `V1ThreadTerminal.tsx`, `rightPanel/V1ThreadRightPanel.tsx`, `details/V1ThreadDetailsPopover.tsx`, `NewThreadCanvas.tsx`, `files/V1FilesSurface.tsx`, `sideChat/sideChatPort.ts`, `terminal/{projectScriptRun.ts,projectScripts.tsx}`, `apps/web/src/v1/seam/editorPreferences.ts` | `apps/web/src/keybindings.ts`, `apps/web/src/components/ThreadTerminalDrawer.tsx`, `apps/web/src/components/chat/OpenInPicker.tsx:283-319`, `apps/web/src/editorPreferences.ts` | Seam updates: replaced hardcoded `DEFAULT_RESOLVED_KEYBINDINGS` call sites with reactive `useResolvedKeybindings()` / `getResolvedKeybindings()`, added IME/capture/confirm-dialog guards on `terminal.toggle`, and exposed imperative `openPathInFavoriteEditor`. |
+| `apps/web/src/ui-state/shortcuts.test.ts`, `apps/web/src/v1/seam/goat2/V1ThreadTerminal.test.ts` | — | New unit tests covering default chords, live custom rebinds/unassigns from `keybindingsStore`, IME/modal/terminal/combobox/capture suppression, and end-to-end dispatch. |
 ## R-L2 S5b: launcher ownership (@916b5ccc1b2)
 
 | GOAT 2 | GOAT 1 | Treatment |

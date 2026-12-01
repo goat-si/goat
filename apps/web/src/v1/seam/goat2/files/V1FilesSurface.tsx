@@ -18,7 +18,6 @@ import { PanelRightIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 
 import {
   hasDesktopFileDrag,
@@ -31,6 +30,7 @@ import { useRightPanelStore } from "../../../rightPanelStore";
 import { ThreadComposerHandleProvider } from "../../composerHandleContext";
 import { useDesktopAvailableEditors } from "../../state/shell";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { useResolvedKeybindings } from "../keybindingsStore";
 import { registerFilesThread, setGoat2FilesClient } from "./hostFiles";
 
 registerOpenFileInThreadHandler(({ threadId, relativePath }) => {
@@ -142,6 +142,7 @@ export function V1FilesSurface({
   readonly initialRevealId?: number | undefined;
 }) {
   const client = useClient();
+  const keybindings = useResolvedKeybindings();
   const { editors: availableEditors } = useDesktopAvailableEditors();
   const canDragFile = hasDesktopFileDrag();
   // The host client and this thread's folder for the viewer's reads, saves and asset URLs (seam/state/projects.ts,
@@ -326,7 +327,7 @@ export function V1FilesSurface({
                 relativePath={selected.path}
                 threadRef={threadRef}
                 composerDraftTarget={threadRef}
-                keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+                keybindings={keybindings}
                 availableEditors={availableEditors}
                 openInShortcutEnabled={availableEditors.length > 0}
                 revealLine={selected.line}

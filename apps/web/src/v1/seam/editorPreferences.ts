@@ -16,10 +16,15 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "../hooks/useLocalStorage";
+import { editorLabelForPlatform } from "../editorLabels";
+import { announce } from "../lib/announce";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useAtomCommand } from "../state/use-atom-command";
+import { GOAT2_ENVIRONMENT_ID } from "./goat2/environment";
 import { readEnvironmentScope } from "./state/session";
 import {
   loadDesktopAvailableEditors,
+  readDesktopAvailableEditorsSnapshot,
   shellEnvironment,
   useDesktopAvailableEditors,
 } from "./state/shell";
@@ -152,4 +157,37 @@ export function useOpenInPreferredEditor(
     });
     return mapAtomCommandResult(result, () => editor);
   };
+}
+
+/** True when the desktop Electron bridge exposes openInEditor for editor.openFavorite shortcuts. */
+export function hasFavoriteEditorBridge(): boolean {
+  return typeof window !== "undefined" && typeof window.goat2Desktop?.openInEditor === "function";
+}
+
+/** Imperative counterpart to OpenInPicker's editor.openFavorite handler (W8-4) for active threads without an open popover. */
+export async function openPathInFavoriteEditor(
+  targetPath: string,
+  options?: { readonly projectRoot?: string | undefined; readonly environmentId?: EnvironmentId | undefined },
+): Promise<boolean> {
+  if (!targetPath || !hasFavoriteEditorBridge()) return false;
+  const environmentId = options?.environmentId ?? GOAT2_ENVIRONMENT_ID;
+  if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
+  let effectiveEditors = readDesktopAvailableEditorsSnapshot().editors;
+  if (effectiveEditors.length === 0) {
+    effectiveEditors = (await loadDesktopAvailableEditors()).editors;
+  }
+  const editor = resolveAndPersistPreferredEditor(effectiveEditors);
+  if (!editor) return false;
+  const result = await shellEnvironment.openInEditor.run(appAtomRegistry, {
+    environmentId,
+    input: {
+      cwd: targetPath,
+      editor,
+      ...(options?.projectRoot ? { projectRoot: options.projectRoot } : {}),
+    },
+  });
+  if (result._tag !== "Success") return false;
+  const platform = typeof navigator !== "undefined" ? navigator.platform : "";
+  announce(`Opened in ${editorLabelForPlatform(editor, platform)}`);
+  return true;
 }

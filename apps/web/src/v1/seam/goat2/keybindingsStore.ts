@@ -23,7 +23,10 @@ import {
   parseKeybindingWhenExpression,
 } from "@goat/shared/keybindings";
 import * as Schema from "effect/Schema";
+import { useSyncExternalStore } from "react";
+import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybindings";
+import { isConfirmDialogActive } from "./confirmDialog";
 
 export const KEYBINDINGS_STORAGE_KEY = "goat2:keybindings.v1";
 
@@ -192,6 +195,15 @@ export function subscribeResolvedKeybindings(
   };
 }
 
+/** React hook returning the live merged keybindings (defaults + local custom overrides). */
+export function useResolvedKeybindings(): ResolvedKeybindingsConfig {
+  return useSyncExternalStore(
+    subscribeResolvedKeybindings,
+    getResolvedKeybindings,
+    getResolvedKeybindings,
+  );
+}
+
 export function upsertLocalKeybindingRule(
   input: ServerUpsertKeybindingInput,
 ): KeybindingMutationResult {
@@ -293,28 +305,30 @@ export function resolveCommandForKeyboardEvent(
     readonly platform: string;
     readonly terminalFocus: boolean;
     readonly editableFocus?: boolean | undefined;
+    readonly modelPickerOpen?: boolean | undefined;
   },
 ): KeybindingCommand | null {
   const keybindings = getResolvedKeybindings();
+  const modelPickerOpen = context.modelPickerOpen ?? false;
   const match = resolveShortcutCommand(event, keybindings, {
     platform: context.platform,
     context: {
       terminalFocus: context.terminalFocus,
       ...(context.editableFocus !== undefined ? { editableFocus: context.editableFocus } : {}),
-      modelPickerOpen: false,
+      modelPickerOpen,
     },
   });
   if (match !== null) return match;
 
   // Built-in thread.jump.1..9 rules carry `when: "!modelPickerOpen && isDesktop"`.
   // In GOAT 2 web mode, keep Cmd+1..9 (and any rebind of thread.jump.*) working while still honoring
-  // explicit `when: "false"` unassigns.
+  // explicit `when: "false"` unassigns and `!modelPickerOpen`.
   const desktopJumpMatch = resolveShortcutCommand(event, keybindings, {
     platform: context.platform,
     context: {
       terminalFocus: context.terminalFocus,
       ...(context.editableFocus !== undefined ? { editableFocus: context.editableFocus } : {}),
-      modelPickerOpen: false,
+      modelPickerOpen,
       isDesktop: true,
     },
   });
@@ -322,6 +336,59 @@ export function resolveCommandForKeyboardEvent(
     return desktopJumpMatch;
   }
   return null;
+}
+
+const BLOCKING_SHORTCUT_OVERLAY_SELECTOR = [
+  "[data-command-palette]",
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[data-slot="dialog-popup"]',
+  '[data-slot="alert-dialog-popup"]',
+  "[data-model-panel]",
+].join(",");
+
+const NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR = [
+  "[hidden]",
+  '[data-slot="sheet-popup"]',
+  '[data-slot="toast-popup"]',
+  '[data-slot="toast-viewport"]',
+  '[data-slot="toast-viewport-anchored"]',
+].join(",");
+
+function isNonBlockingOverlayElement(el: Element): boolean {
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) return true;
+  if (
+    typeof el.matches === "function" &&
+    el.matches('[data-slot="sheet-popup"], [data-slot="toast-popup"]')
+  ) {
+    return true;
+  }
+  if (
+    typeof el.closest === "function" &&
+    el.closest(NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR) !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** True while ConfirmDialog, Command Palette, Model Picker, or any visible modal/dialog overlay owns keyboard input.
+ * Excludes hidden/keepMounted nodes, RightPanelSheet ([data-slot="sheet-popup"]), and Base UI toast notifications. */
+export function hasBlockingShortcutOverlay(
+  doc?: (Pick<Document, "querySelector"> & Partial<Pick<Document, "querySelectorAll">>) | null,
+): boolean {
+  if (isConfirmDialogActive() || isCommandPaletteOpen()) return true;
+  const root = doc ?? (typeof document !== "undefined" ? document : null);
+  if (!root) return false;
+  if (typeof root.querySelectorAll === "function") {
+    const candidates = root.querySelectorAll(BLOCKING_SHORTCUT_OVERLAY_SELECTOR);
+    for (const el of candidates) {
+      if (!isNonBlockingOverlayElement(el)) return true;
+    }
+    return false;
+  }
+  const match = root.querySelector?.(BLOCKING_SHORTCUT_OVERLAY_SELECTOR);
+  return match ? !isNonBlockingOverlayElement(match) : false;
 }
 
 export function __resetKeybindingsForTests(): void {

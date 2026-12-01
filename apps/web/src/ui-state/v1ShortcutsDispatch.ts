@@ -1,0 +1,331 @@
+// Daily GOAT 1 keyboard shortcut dispatch for GOAT 2 (W8-4).
+// Keeps all shortcut execution logic and the ModelChip toggle bus out of App.tsx so App.tsx stays minimal.
+// References GOAT 1 @916b5ccc1b2: apps/web/src/components/ChatView.tsx, Sidebar.tsx,
+// components/chat/composerShortcuts.ts, components/chat/useThreadLifecycle.tsx, components/chat/OpenInPicker.tsx.
+import type { Project, ThreadCard } from "@goat2/contracts-rs";
+import {
+  closeThreadRightPanelTab,
+  copyThreadReferenceMarkdown,
+  hasFavoriteEditorBridge,
+  isConfirmDialogActive,
+  isDefaultKeybindingCommand,
+  openPathInFavoriteEditor,
+  resolveKeybindingCommand,
+  shortcutActionToast,
+  toggleThreadDiffPanel,
+  toggleThreadRightPanel,
+} from "@v1/surfaces";
+import type { HostClient } from "../host/client.ts";
+import type { BotRowData } from "../host/store.ts";
+import {
+  readDomShortcutContext,
+  resolveAdjacentThreadId,
+  resolveDailyShortcut,
+  visibleSidebarThreadIds,
+  type DailyShortcutLookup,
+  type ShortcutKeyEventLike,
+} from "./shortcuts.ts";
+import type { UiState } from "./uiState.ts";
+
+export interface ModelPickerToggleRequest {
+  readonly inSideChat: boolean;
+}
+
+type ModelPickerToggleListener = (detail: ModelPickerToggleRequest) => boolean | void;
+const modelPickerListeners = new Set<ModelPickerToggleListener>();
+
+/** Registers an active ThreadColumn or BotChat to open its ModelChip via openRequestNonce on modelPicker.toggle. */
+export function subscribeModelPickerToggle(listener: ModelPickerToggleListener): () => void {
+  modelPickerListeners.add(listener);
+  return () => {
+    modelPickerListeners.delete(listener);
+  };
+}
+
+/**
+ * Toggles the active ModelChip: if a ModelPicker panel is already open, clicks its expanded trigger button to close it;
+ * otherwise notifies active ThreadColumn / BotChat subscribers so they increment ModelChip's openRequestNonce.
+ * Returns true if a live model picker target handled the toggle.
+ */
+export function requestToggleModelPicker(options?: {
+  readonly inSideChat?: boolean;
+  readonly doc?: Document | null;
+}): boolean {
+  const doc = options?.doc ?? (typeof document !== "undefined" ? document : null);
+  if (doc?.querySelector?.("[data-model-panel]")) {
+    const trigger = doc.querySelector<HTMLElement>('[data-model-chip] button[aria-expanded="true"]');
+    if (trigger) {
+      trigger.click();
+      return true;
+    }
+  }
+  if (modelPickerListeners.size === 0) return false;
+  const detail: ModelPickerToggleRequest = { inSideChat: options?.inSideChat ?? false };
+  let handled = false;
+  for (const listener of modelPickerListeners) {
+    if (listener(detail) !== false) handled = true;
+  }
+  return handled;
+}
+
+/** Live resolved keybinding lookup backed by keybindingsStore (W6-W4 / W8-4). */
+export const liveDailyShortcutLookup: DailyShortcutLookup = {
+  resolveCommand: resolveKeybindingCommand,
+  isDefaultCommandBinding: isDefaultKeybindingCommand,
+};
+
+export interface DailyShortcutStateSnapshot {
+  readonly ui: UiState;
+  readonly rows: ReadonlyArray<BotRowData>;
+  readonly main: BotRowData | null;
+  readonly bot: BotRowData | null;
+  readonly cards: Readonly<Record<string, ThreadCard>>;
+  readonly projects: ReadonlyArray<Project>;
+  readonly rightPanelOpen?: boolean | undefined;
+  readonly rightPanelOverlayOpen?: boolean | undefined;
+}
+
+export interface DailyShortcutDispatchDeps {
+  readonly state: DailyShortcutStateSnapshot;
+  readonly client: Pick<HostClient, "command">;
+  readonly setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => void;
+  readonly toggleSidebar: () => void;
+  readonly toggleBotRightPanel?: (() => void) | undefined;
+  readonly closeRightPanelOverlay?: (() => void) | undefined;
+  readonly lookup?: DailyShortcutLookup | undefined;
+  readonly doc?: Document | null | undefined;
+  readonly platform?: string | undefined;
+  readonly confirmDialogActive?: boolean | undefined;
+  readonly toggleModelPicker?: ((detail: ModelPickerToggleRequest) => boolean) | undefined;
+  readonly toggleRightPanel?: ((threadId: string | null) => void) | undefined;
+  readonly toggleDiffPanel?: ((threadId: string | null) => void) | undefined;
+  readonly closeRightPanelTab?: ((threadId: string | null) => boolean) | undefined;
+  readonly copyThreadReference?: ((card: ThreadCard) => Promise<void> | void) | undefined;
+  readonly hasFavoriteEditor?: (() => boolean) | undefined;
+  readonly openFavoriteEditor?: ((cwd: string, projectRoot?: string) => Promise<boolean> | boolean) | undefined;
+  readonly notifyError?: ((title: string, description?: string) => void) | undefined;
+}
+
+export interface DispatchableKeyboardEvent extends ShortcutKeyEventLike {
+  preventDefault(): void;
+}
+
+function resolveFavoriteEditorTarget(
+  card: ThreadCard | null,
+  projects: ReadonlyArray<Project>,
+): { readonly cwd: string; readonly projectRoot?: string } | null {
+  if (!card) return null;
+  const project = card.projectId ? projects.find((entry) => entry.id === card.projectId && !entry.deletedAt) : null;
+  const projectRoot = project?.workspaceRoot || undefined;
+  const cwd = card.engine.cwd || projectRoot || "";
+  if (!cwd) return null;
+  return projectRoot ? { cwd, projectRoot } : { cwd };
+}
+
+/**
+ * Resolves and executes a daily GOAT 2 keyboard shortcut event against live state and custom keybindings.
+ * Returns true if the shortcut was dispatched and claimed.
+ */
+export function dispatchDailyShortcut(
+  event: DispatchableKeyboardEvent,
+  deps: DailyShortcutDispatchDeps,
+): boolean {
+  const cur = deps.state;
+  const activeThreadId =
+    cur.ui.mode === "threads"
+      ? cur.ui.threadId
+      : cur.ui.mode === "bots"
+        ? (cur.bot?.threadId ?? null)
+        : null;
+  const activeCard = activeThreadId ? (cur.cards[activeThreadId] ?? null) : null;
+  const canStopTurn = activeCard !== null && activeCard.status === "running" && activeCard.fenced == null;
+  const doc = deps.doc ?? (typeof document !== "undefined" ? document : null);
+  const ctx = readDomShortcutContext(event, {
+    confirmDialogActive: deps.confirmDialogActive ?? isConfirmDialogActive(),
+    canStopTurn,
+    ...(deps.platform !== undefined ? { platform: deps.platform } : {}),
+    doc,
+  });
+  const action = resolveDailyShortcut(event, ctx, deps.lookup ?? liveDailyShortcutLookup);
+  if (!action) return false;
+
+  const notifyError =
+    deps.notifyError ??
+    ((title: string, description?: string) => {
+      shortcutActionToast("error", title, description);
+    });
+
+  switch (action.type) {
+    case "open_command_palette":
+      // Lifted GOAT 1 CommandPalette owns Cmd+K/Ctrl+K directly; V1CommandPalette's capture-phase guard blocks it over ConfirmDialog.
+      return false;
+
+    case "toggle_sidebar":
+      event.preventDefault();
+      deps.toggleSidebar();
+      return true;
+
+    case "new_thread":
+      event.preventDefault();
+      deps.setUi({ mode: "threads", threadId: null });
+      return true;
+
+    case "toggle_right_panel":
+      event.preventDefault();
+      if (cur.ui.mode === "threads") (deps.toggleRightPanel ?? toggleThreadRightPanel)(cur.ui.threadId);
+      else if (deps.toggleBotRightPanel) deps.toggleBotRightPanel();
+      else deps.setUi((s) => ({ panelOpen: !s.panelOpen }));
+      return true;
+
+    case "toggle_diff":
+      if (cur.ui.mode !== "threads") return false;
+      event.preventDefault();
+      (deps.toggleDiffPanel ?? toggleThreadDiffPanel)(cur.ui.threadId);
+      return true;
+
+    case "close_active": {
+      if (cur.ui.mode === "threads") {
+        if ((deps.closeRightPanelTab ?? closeThreadRightPanelTab)(cur.ui.threadId)) {
+          event.preventDefault();
+          return true;
+        }
+        return false;
+      }
+      const botPanelOpen = cur.rightPanelOpen ?? cur.ui.panelOpen;
+      if (cur.ui.mode === "bots" && botPanelOpen) {
+        event.preventDefault();
+        if (cur.ui.panelThreadId) deps.setUi({ panelThreadId: null });
+        else if (cur.rightPanelOverlayOpen && deps.closeRightPanelOverlay) deps.closeRightPanelOverlay();
+        else deps.setUi({ panelOpen: false });
+        return true;
+      }
+      return false;
+    }
+
+    case "stop_turn":
+      if (!activeThreadId || !canStopTurn) return false;
+      event.preventDefault();
+      void deps.client.command({ type: "stop_thread", threadId: activeThreadId });
+      return true;
+
+    case "toggle_model_picker": {
+      if (cur.ui.mode !== "threads" && cur.ui.mode !== "bots") return false;
+      const handled = deps.toggleModelPicker
+        ? deps.toggleModelPicker({ inSideChat: ctx.inSideChat })
+        : requestToggleModelPicker({ inSideChat: ctx.inSideChat, doc });
+      if (!handled) return false;
+      event.preventDefault();
+      return true;
+    }
+
+    case "previous_thread":
+    case "next_thread": {
+      if (cur.ui.mode !== "threads") return false;
+      const visibleIds = visibleSidebarThreadIds(doc).filter((id) => Object.hasOwn(cur.cards, id));
+      const targetId = resolveAdjacentThreadId({
+        threadIds: visibleIds,
+        currentThreadId: cur.ui.threadId,
+        direction: action.type === "previous_thread" ? "previous" : "next",
+      });
+      if (!targetId) return false;
+      event.preventDefault();
+      deps.setUi({ mode: "threads", threadId: targetId, nativeAgent: null });
+      return true;
+    }
+
+    case "toggle_pin_thread": {
+      if (cur.ui.mode !== "threads" || !activeCard || activeCard.kind === "bot" || activeCard.archivedAt != null) {
+        return false;
+      }
+      event.preventDefault();
+      const unpinning = activeCard.pinnedAt != null;
+      const cmd = unpinning
+        ? ({ type: "unpin_thread", threadId: activeCard.id } as const)
+        : ({ type: "pin_thread", threadId: activeCard.id } as const);
+      void deps.client.command(cmd).then((result) => {
+        if (!result.ok) {
+          notifyError(
+            unpinning ? "Failed to unpin thread" : "Failed to pin thread",
+            result.error?.message,
+          );
+        }
+      });
+      return true;
+    }
+
+    case "toggle_settle_thread": {
+      if (cur.ui.mode !== "threads" || !activeCard || activeCard.kind === "bot" || activeCard.archivedAt != null) {
+        return false;
+      }
+      event.preventDefault();
+      const settled = activeCard.settledOverride === "settled";
+      const cmd = settled
+        ? ({ type: "unsettle_thread", threadId: activeCard.id } as const)
+        : ({ type: "settle_thread", threadId: activeCard.id } as const);
+      void deps.client.command(cmd).then((result) => {
+        if (!result.ok) {
+          notifyError(
+            settled ? "Failed to un-settle thread" : "Failed to settle thread",
+            result.error?.message,
+          );
+        }
+      });
+      return true;
+    }
+
+    case "copy_thread_reference": {
+      if ((cur.ui.mode !== "threads" && cur.ui.mode !== "bots") || !activeCard) {
+        return false;
+      }
+      event.preventDefault();
+      void (deps.copyThreadReference ?? copyThreadReferenceMarkdown)(activeCard);
+      return true;
+    }
+
+    case "open_favorite_editor": {
+      if (cur.ui.mode !== "threads" && cur.ui.mode !== "bots") return false;
+      const target = resolveFavoriteEditorTarget(activeCard, cur.projects);
+      if (!target) return false;
+      const hasBridge = deps.hasFavoriteEditor ?? hasFavoriteEditorBridge;
+      if (!hasBridge()) return false;
+      event.preventDefault();
+      void (deps.openFavoriteEditor ?? openPathInFavoriteEditor)(target.cwd, target.projectRoot);
+      return true;
+    }
+
+    case "jump_slot": {
+      // In Threads mode with visible thread rows, Cmd+1..9 jumps to the Nth thread (v1 THREAD_JUMP_KEYBINDING_COMMANDS).
+      if (cur.ui.mode === "threads") {
+        const visibleIds = visibleSidebarThreadIds(doc).filter((id) => Object.hasOwn(cur.cards, id));
+        const targetId = visibleIds[action.index];
+        if (targetId) {
+          event.preventDefault();
+          deps.setUi({ mode: "threads", threadId: targetId, nativeAgent: null });
+          return true;
+        }
+      }
+      // Otherwise switch visible rail slots: main bot, extra rail bots, Threads, Inbox, Fleet.
+      const slots: Array<() => void> = [];
+      if (cur.main) {
+        const mainId = cur.main.botId;
+        slots.push(() => deps.setUi({ mode: "bots", botId: mainId, panelThreadId: null }));
+      }
+      for (const id of cur.ui.railBots) {
+        const entry = cur.rows.find((r) => r.botId === id);
+        if (entry && entry.role !== "main") {
+          slots.push(() => deps.setUi({ mode: "bots", botId: entry.botId, panelThreadId: null }));
+        }
+      }
+      slots.push(() => deps.setUi({ mode: "threads" }));
+      slots.push(() => deps.setUi({ mode: "inbox" }));
+      slots.push(() => deps.setUi({ mode: "fleet" }));
+      const pick = slots[action.index];
+      if (pick) {
+        event.preventDefault();
+        pick();
+        return true;
+      }
+      return false;
+    }
+  }
+}

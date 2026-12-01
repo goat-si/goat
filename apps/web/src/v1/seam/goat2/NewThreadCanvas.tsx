@@ -18,10 +18,10 @@ import { NEW_THREAD_DETAILS_HANDLE, newThreadDetailsAnchor, setNewThreadDetailsP
 import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import { ThreadDetailsPanel } from "../../components/chat/ThreadDetailsPanel";
 import type { EnvironmentOption } from "../../components/BranchToolbar.logic";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
+import { useResolvedKeybindings } from "./keybindingsStore";
 import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, setNewWorktreesStartFromOrigin, useNewThreadDraft } from "./newThreadDraft";
 
 /** Fallback for the disconnected started-thread details surface. */
@@ -30,6 +30,7 @@ const NO_MACHINES: readonly never[] = [];
 
 export function NewThreadCanvas({ children }: { readonly children: ReactNode }) {
   const { editors: availableEditors } = useDesktopAvailableEditors();
+  const keybindings = useResolvedKeybindings();
   const composerHandleRef = useThreadComposerHandleRef(NEW_THREAD_COMPOSER);
   // The toolbar's ref reads (list_refs) go through this window's host client. Set during render on purpose: the
   // picker's first read is a child effect, which runs before any effect of this component; the assignment is idempotent.
@@ -69,7 +70,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
           activeProjectName={project.title}
           activeProjectScripts={isProject ? project.scripts : undefined}
           preferredScriptId={null}
-          keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+          keybindings={keybindings}
           availableEditors={availableEditors}
           showOpenInPicker={isProject}
           openInShortcutEnabled={isProject && availableEditors.length > 0}

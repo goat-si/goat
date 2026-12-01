@@ -35,6 +35,7 @@ import { projectScriptIdFromCommand } from "../../../projectScripts";
 import { useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { threadTerminals, type ThreadTerminals } from "../../state/threadTerminals";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { getResolvedKeybindings } from "../keybindingsStore";
 import { environmentProjectsOf } from "../sidebar/sidebarProjects";
 
 /** v1 useChatTerminalActions.ts:45-46. */
@@ -169,7 +170,7 @@ export function projectScriptForShortcut(
   context: { terminalFocus: boolean; terminalOpen: boolean },
   platform?: string,
 ): ProjectScript | null {
-  const command: KeybindingCommand | null = resolveChatShortcutCommand(event, DEFAULT_RESOLVED_KEYBINDINGS, keybindings, {
+  const command: KeybindingCommand | null = resolveChatShortcutCommand(event, getResolvedKeybindings(), keybindings, {
     context: { ...context, isDesktop: isElectron, isWeb: !isElectron, editableFocus: false },
     ...(platform === undefined ? {} : { platform }),
   });

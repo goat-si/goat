@@ -30,7 +30,6 @@
 //   Closing terminal tabs closes their host terminals, a single terminal tab after v1's confirmation
 //   (terminal/terminalSurfaceClose.ts, v1 useRightPanelSurfaceClose.ts).
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
@@ -70,6 +69,7 @@ import { PersistentThreadTerminalPanel } from "../../components/PersistentThread
 import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminals";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
+import { useResolvedKeybindings } from "../keybindingsStore";
 import { useTerminalContextInserter } from "../terminal/terminalContextInsert";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
 import { V1FilesSurface } from "../files/V1FilesSurface";
@@ -111,15 +111,6 @@ function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kin
     </div>
   );
 }
-
-const label = (command: Parameters<typeof shortcutLabelForCommand>[1]) =>
-  shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, command) ?? undefined;
-const TERMINAL_LABELS = {
-  split: label("terminal.split"),
-  splitVertical: label("terminal.splitVertical"),
-  create: label("terminal.new"),
-  close: label("terminal.close"),
-};
 
 export interface V1ThreadRightPanelProps {
   readonly threadId: string | null;
@@ -276,6 +267,13 @@ function PresentRightPanel(
   const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
   const terminalLabels = useMemo(() => terminalLabelsOf(terminalState.summaries), [terminalState.summaries]);
   const terminalDrawer = useThreadTerminalDrawer(props.threadId, props.cwd);
+  const keybindings = useResolvedKeybindings();
+  const terminalShortcutLabels = useMemo(() => ({
+    split: shortcutLabelForCommand(keybindings, "terminal.split") ?? undefined,
+    splitVertical: shortcutLabelForCommand(keybindings, "terminal.splitVertical") ?? undefined,
+    create: shortcutLabelForCommand(keybindings, "terminal.new") ?? undefined,
+    close: shortcutLabelForCommand(keybindings, "terminal.close") ?? undefined,
+  }), [keybindings]);
   const handleAddTerminalContext = useTerminalContextInserter(props.threadId);
   const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
   // v1 ChatView feeds the tab frame its preview sessions and desktop overlays; GOAT 2's come from the local registry.
@@ -352,11 +350,11 @@ function PresentRightPanel(
       surface={activeSurface}
       cwd={props.cwd!}
       visible={open}
-      keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
-      splitShortcutLabel={TERMINAL_LABELS.split}
-      splitVerticalShortcutLabel={TERMINAL_LABELS.splitVertical}
-      newShortcutLabel={TERMINAL_LABELS.create}
-      closeShortcutLabel={TERMINAL_LABELS.close}
+      keybindings={keybindings}
+      splitShortcutLabel={terminalShortcutLabels.split}
+      splitVerticalShortcutLabel={terminalShortcutLabels.splitVertical}
+      newShortcutLabel={terminalShortcutLabels.create}
+      closeShortcutLabel={terminalShortcutLabels.close}
       onAddTerminalContext={handleAddTerminalContext}
     /></AppAtomRegistryProvider>
   ) : activeSurface.kind === "preview" ? (
@@ -426,7 +424,7 @@ function PresentRightPanel(
       maximized={mode === "inline" ? maximized : false}
       inlineSize={inlineSize}
       layoutControls={layoutControls}
-      keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+      keybindings={keybindings}
       getShortcutContext={getShortcutContext}
       surfaces={state.surfaces}
       environmentId={ref.environmentId}

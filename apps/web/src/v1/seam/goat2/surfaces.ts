@@ -4,8 +4,25 @@ import type * as Api from "./surfaces.types.ts";
 export { useComposerAttachmentUploads } from "./useComposerAttachmentUploads.ts";
 import { toastManager } from "../../components/ui/toast";
 import { projectGroupTitleNeedsUpdate } from "../../components/settings/ProjectSettingsPanel.logic";
+import { copyThreadReference } from "../lib/copyThreadReference";
+import { hasFavoriteEditorBridge as hasFavoriteEditorBridgeFn, openPathInFavoriteEditor as openPathInFavoriteEditorFn } from "../editorPreferences";
+import { threadLinkMarkdown } from "./sidebar/threadMenu.ts";
 export const projectTitleNeedsUpdate: typeof Api.projectTitleNeedsUpdate = (title, custom, next, edited) => projectGroupTitleNeedsUpdate([{ title, hasCustomTitle: custom }], next, edited);
 export const projectSettingsToast: typeof Api.projectSettingsToast = (type, title, description) => { toastManager.add({ type, title, ...(description ? { description } : {}) }); };
+export const shortcutActionToast: typeof Api.shortcutActionToast = (type, title, description) => { toastManager.add({ type, title, ...(description ? { description } : {}) }); };
+export const copyThreadReferenceMarkdown: typeof Api.copyThreadReferenceMarkdown = (card) => {
+  const safeCard = card.title.trim().length > 0 ? card : { ...card, title: "Thread" };
+  return copyThreadReference({
+    kind: "thread",
+    value: threadLinkMarkdown(safeCard),
+    clipboardTarget: "thread",
+    successTitle: "Thread copied",
+    failureTitle: "Failed to copy thread",
+  });
+};
+export const hasFavoriteEditorBridge: typeof Api.hasFavoriteEditorBridge = hasFavoriteEditorBridgeFn;
+export const openPathInFavoriteEditor: typeof Api.openPathInFavoriteEditor = (cwd, projectRoot) =>
+  openPathInFavoriteEditorFn(cwd, projectRoot ? { projectRoot } : undefined);
 import { V1Boundary as Boundary } from "../V1Boundary.tsx";
 import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";
@@ -148,7 +165,12 @@ export const installGoat2InboxPort: typeof Api.installGoat2InboxPort = installIn
 export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
 export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
 export const V1SideChatCloseConfirm: typeof Api.V1SideChatCloseConfirm = SideChatCloseConfirm;
-export const sideChat: typeof Api.sideChat = SideChat;
+export const sideChat: typeof Api.sideChat = {
+  ...SideChat,
+  get sideChatShortcutLabel() {
+    return SideChat.getSideChatShortcutLabel();
+  },
+};
 // The comments GOAT 2 code hands back are the ones useThreadComments gave it.
 export const reviewComments: typeof Api.reviewComments = {
   useThreadComments: useThreadReviewComments,

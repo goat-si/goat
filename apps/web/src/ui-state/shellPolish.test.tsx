@@ -611,7 +611,9 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(appSrc).toContain("flexShrink: 1");
     // R3 P2: V1CommandPalette.onToggleRightPanel routes via toggleBotRightPanel & narrow overlay closes on mode switch / Cmd+W.
     expect(appSrc).toContain('if (ui.mode !== "bots") closeRightPanelOverlay();');
-    expect(appSrc).toContain("else if (cur.rightPanelOverlayOpen) closeRightPanelOverlay();");
+    expect(appSrc).toMatch(/dispatchDailyShortcut\([\s\S]*?toggleBotRightPanel[\s\S]*?closeRightPanelOverlay/);
+    const dispatchSrc = fs.readFileSync(path.join(srcRoot, "ui-state/v1ShortcutsDispatch.ts"), "utf8");
+    expect(dispatchSrc).toContain("else if (cur.rightPanelOverlayOpen && deps.closeRightPanelOverlay) deps.closeRightPanelOverlay();");
     expect(appSrc).toMatch(/onToggleRightPanel=\{[\s\S]*?toggleBotRightPanel\(\)/);
 
     const appCss = fs.readFileSync(path.join(srcRoot, "app.css"), "utf8");

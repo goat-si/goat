@@ -20,6 +20,7 @@ import { plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip } from "../planned/registry.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
+import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
 import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
 import { duration } from "../lib/format.ts";
@@ -287,6 +288,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const sideChatAvailable = selected !== null && !selected.sideChatOf;
   const sideChats = sideChat.useSideChats(sideChatAvailable ? selected.id : null, snap.cards);
   const sideChatShown = sideChat.useSideChatOpen(selected?.id ?? null) && sideChatAvailable;
+  const sideChatShortcutLabel = sideChat.useSideChatShortcutLabel();
   const sideChatsRef = useRef(sideChats);
   sideChatsRef.current = sideChats;
   const sideChatAvailableRef = useRef(sideChatAvailable);
@@ -552,7 +554,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         title: terminalDrawer.available ? `Toggle terminal drawer${terminalDrawer.shortcutLabel ? ` (${terminalDrawer.shortcutLabel})` : ""}` : "Terminal drawer is unavailable",
       })}
       panel={btn("Toggle right panel", rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", title: "Toggle right panel" })}
-      sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChat.sideChatShortcutLabel} /> : null}
+      sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
       threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards}
         agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: selected.id, title: selected.title } : selected.parent ? { threadId: selected.parent.threadId, title: snap.cards[selected.parent.threadId]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
@@ -569,7 +571,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             </div>
           : selected === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} onStarted={open} /></NewThreadCanvas>
-          : <ThreadColumn key={selected.id} card={selected} onStarted={open}
+          : <ThreadColumn key={selected.id} card={selected} onStarted={open} hidden={nativePlace !== null}
           {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
             // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
             if (prompt === "") { sideChats.showSideChat(); return true; }
@@ -619,9 +621,10 @@ const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notice }: {
+export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notice, hidden }: {
   card: ThreadCard | null; onStarted: (id: string) => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onSideCommand?: (prompt: string) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
+  hidden?: boolean;
 }) {
   const providerEntries = useProviderEntries();
   const providersRefused = useProvidersRefused();
@@ -871,6 +874,14 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
   const canFork = card !== null && !card.sideChatOf && !editing;
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
+  useEffect(() => {
+    if (hidden) return;
+    return subscribeModelPickerToggle(({ inSideChat }) => {
+      if (Boolean(sideChatOf) !== inSideChat) return false;
+      setModelPickerNonce((n) => n + 1);
+      return true;
+    });
+  }, [sideChatOf, hidden]);
   const triggers = useV1ComposerTriggers({
     cwd: card?.engine.cwd ?? newTarget.cwd ?? null,
     threadId: card?.id ?? null,

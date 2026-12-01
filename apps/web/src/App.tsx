@@ -15,7 +15,7 @@ import { plannedTooltip } from "./planned/registry.ts";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
-import { readDomShortcutContext, resolveDailyShortcut, visibleSidebarThreadIds } from "./ui-state/shortcuts.ts";
+import { dispatchDailyShortcut, subscribeModelPickerToggle } from "./ui-state/v1ShortcutsDispatch.ts";
 import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
@@ -38,7 +38,7 @@ import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settin
 import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, isDefaultKeybindingCommand, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, resolveKeybindingCommand, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, useFollowUpBehavior, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle } from "@v1/surfaces";
+import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useFollowUpBehavior, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -57,12 +57,6 @@ import { useProviderLock } from "./providers/lock.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
-
-/** Live resolved keybinding lookup for daily shell shortcuts (W6-W4). */
-const liveShortcutLookup = {
-  resolveCommand: resolveKeybindingCommand,
-  isDefaultCommandBinding: isDefaultKeybindingCommand,
-} as const;
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -211,95 +205,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const cur = shortcutStateRef.current;
-      const activeThreadId =
-        cur.ui.mode === "threads"
-          ? cur.ui.threadId
-          : cur.ui.mode === "bots"
-            ? (cur.bot?.threadId ?? null)
-            : null;
-      const activeCard = activeThreadId ? cur.cards[activeThreadId] ?? null : null;
-      const canStopTurn = activeCard !== null && activeCard.status === "running" && activeCard.fenced == null;
-      const ctx = readDomShortcutContext(e, {
-        confirmDialogActive: isConfirmDialogActive(),
-        canStopTurn,
+      dispatchDailyShortcut(e, {
+        state: shortcutStateRef.current,
+        client,
+        setUi,
+        toggleSidebar,
+        toggleBotRightPanel,
+        closeRightPanelOverlay,
       });
-      const action = resolveDailyShortcut(e, ctx, liveShortcutLookup);
-      if (!action) return;
-      switch (action.type) {
-        case "open_command_palette":
-          // Lifted GOAT 1 CommandPalette owns Cmd+K/Ctrl+K directly; V1CommandPalette's capture-phase guard blocks it over ConfirmDialog.
-          return;
-        case "toggle_sidebar":
-          e.preventDefault();
-          toggleSidebar();
-          return;
-        case "new_thread":
-          e.preventDefault();
-          setUi({ mode: "threads", threadId: null });
-          return;
-        case "toggle_right_panel":
-          e.preventDefault();
-          if (cur.ui.mode === "threads") toggleThreadRightPanel(cur.ui.threadId);
-          else toggleBotRightPanel();
-          return;
-        case "toggle_diff":
-          if (cur.ui.mode !== "threads") return;
-          e.preventDefault();
-          toggleThreadDiffPanel(cur.ui.threadId);
-          return;
-        case "close_active": {
-          if (cur.ui.mode === "threads") {
-            if (closeThreadRightPanelTab(cur.ui.threadId)) e.preventDefault();
-            return;
-          }
-          if (cur.ui.mode === "bots" && cur.rightPanelOpen) {
-            e.preventDefault();
-            if (cur.ui.panelThreadId) setUi({ panelThreadId: null });
-            else if (cur.rightPanelOverlayOpen) closeRightPanelOverlay();
-            else setUi({ panelOpen: false });
-          }
-          return;
-        }
-        case "stop_turn":
-          if (!activeThreadId || !canStopTurn) return;
-          e.preventDefault();
-          void client.command({ type: "stop_thread", threadId: activeThreadId });
-          return;
-        case "jump_slot": {
-          // In Threads mode with visible thread rows, Cmd+1..9 jumps to the Nth thread (v1 THREAD_JUMP_KEYBINDING_COMMANDS).
-          if (cur.ui.mode === "threads") {
-            const visibleIds = visibleSidebarThreadIds(document);
-            const targetId = visibleIds[action.index];
-            if (targetId) {
-              e.preventDefault();
-              setUi({ mode: "threads", threadId: targetId });
-              return;
-            }
-          }
-          // Otherwise switch visible rail slots: main bot, extra rail bots, Threads, Inbox, Fleet.
-          const slots: Array<() => void> = [];
-          if (cur.main) {
-            const mainId = cur.main.botId;
-            slots.push(() => setUi({ mode: "bots", botId: mainId, panelThreadId: null }));
-          }
-          for (const id of cur.ui.railBots) {
-            const entry = cur.rows.find((r) => r.botId === id);
-            if (entry && entry.role !== "main") {
-              slots.push(() => setUi({ mode: "bots", botId: entry.botId, panelThreadId: null }));
-            }
-          }
-          slots.push(() => setUi({ mode: "threads" }));
-          slots.push(() => setUi({ mode: "inbox" }));
-          slots.push(() => setUi({ mode: "fleet" }));
-          const pick = slots[action.index];
-          if (pick) {
-            e.preventDefault();
-            pick();
-          }
-          return;
-        }
-      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -931,6 +844,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
   const [queueOpen, setQueueOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
+  useEffect(() => subscribeModelPickerToggle(() => { setModelPickerNonce((n) => n + 1); return true; }), []);
   const timelinePrompts = useMemo(() => {
     if (!view) return [];
     const out: string[] = [];

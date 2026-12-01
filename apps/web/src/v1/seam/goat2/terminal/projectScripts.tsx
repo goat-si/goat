@@ -13,9 +13,10 @@ import { useLocalStorage } from "../../../hooks/useLocalStorage";
 import { isTerminalFocused } from "../../../lib/terminalFocus";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { getResolvedKeybindings, hasBlockingShortcutOverlay } from "../keybindingsStore";
 import { projectScriptActions } from "../projectScriptActions";
 import {
-  projectScriptForShortcut, projectScriptRunErrors, runProjectScriptInDrawer, scriptKeybindings,
+  projectScriptForShortcut, projectScriptRunErrors, runProjectScriptInDrawer,
   scriptRunCwd, setProjectScriptRunError, threadProjectScriptsOf, threadRefOf, type ThreadProjectScripts,
 } from "./projectScriptRun";
 
@@ -74,9 +75,10 @@ export function useProjectScriptShortcuts(threadId: string | null, cwd: string |
   const terminalOpen = useTerminalUiStateStore((state) =>
     threadId === null ? false : selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRefOf(threadId)).terminalOpen);
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!run || !project || event.defaultPrevented || event.isComposing) return;
+    if (!run || !project || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]")) return;
-    const script = projectScriptForShortcut(event, scripts, scriptKeybindings, { terminalFocus: isTerminalFocused(), terminalOpen });
+    if (hasBlockingShortcutOverlay()) return;
+    const script = projectScriptForShortcut(event, scripts, getResolvedKeybindings(), { terminalFocus: isTerminalFocused(), terminalOpen });
     if (!script) return;
     event.preventDefault();
     event.stopPropagation();

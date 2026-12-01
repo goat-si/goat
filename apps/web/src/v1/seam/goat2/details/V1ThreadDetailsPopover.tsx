@@ -3,7 +3,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ProjectId, ThreadId } from "@goat/contracts";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
@@ -25,6 +24,7 @@ import { useThreadComposerHandleRef } from "../../composerHandleContext";
 import { useDesktopAvailableEditors } from "../../state/shell";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
+import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { useThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
@@ -56,6 +56,7 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
   const composerHandleRef = useThreadComposerHandleRef(threadId);
+  const keybindings = useResolvedKeybindings();
   const { editors: availableEditors } = useDesktopAvailableEditors();
   const projects = useProjects();
   const byFolder = card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
@@ -74,7 +75,7 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title="Workspace" separated={false} showHeading={false}>
       {project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
         <div aria-label="Loading workspace" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />}
-      <OpenInPicker keybindings={DEFAULT_RESOLVED_KEYBINDINGS} environmentId={GOAT2_ENVIRONMENT_ID}
+      <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={card.engine.cwd} enableShortcut={availableEditors.length > 0} displayMode="panel" />
       {project && offersGit && (client ? (
         <AppAtomRegistryProvider>

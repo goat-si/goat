@@ -9,7 +9,14 @@ export type DailyShortcutAction =
   | { readonly type: "toggle_diff" }
   | { readonly type: "toggle_right_panel" }
   | { readonly type: "close_active" }
-  | { readonly type: "stop_turn" };
+  | { readonly type: "stop_turn" }
+  | { readonly type: "toggle_model_picker" }
+  | { readonly type: "previous_thread" }
+  | { readonly type: "next_thread" }
+  | { readonly type: "toggle_pin_thread" }
+  | { readonly type: "toggle_settle_thread" }
+  | { readonly type: "copy_thread_reference" }
+  | { readonly type: "open_favorite_editor" };
 
 export interface ShortcutKeyEventLike {
   readonly key: string;
@@ -34,6 +41,9 @@ export interface DailyShortcutContext {
   readonly inSideChat: boolean;
   readonly inKeybindingCapture: boolean;
   readonly hasOverlay: boolean;
+  readonly modelPickerOpen?: boolean | undefined;
+  readonly hasOtherOverlay?: boolean | undefined;
+  readonly inExpandedCombobox?: boolean | undefined;
   readonly canStopTurn: boolean;
 }
 
@@ -44,6 +54,7 @@ export interface DailyShortcutLookup {
       readonly platform: string;
       readonly terminalFocus: boolean;
       readonly editableFocus?: boolean | undefined;
+      readonly modelPickerOpen?: boolean | undefined;
     },
   ) => string | null;
   readonly isDefaultCommandBinding?: ((command: string) => boolean) | undefined;
@@ -80,11 +91,17 @@ export function resolveDailyShortcut(
     return { type: "stop_turn" };
   }
 
+  const canToggleModelPicker =
+    !ctx.inTerminal &&
+    !ctx.hasOtherOverlay &&
+    (!ctx.hasOverlay || ctx.modelPickerOpen === true);
+
   if (lookup) {
     const command = lookup.resolveCommand(event, {
       platform: ctx.platform,
       terminalFocus: ctx.inTerminal,
       editableFocus: ctx.inEditable,
+      ...(ctx.modelPickerOpen !== undefined ? { modelPickerOpen: ctx.modelPickerOpen } : {}),
     });
     if (command !== null) {
       switch (command) {
@@ -106,6 +123,27 @@ export function resolveDailyShortcut(
         case "rightPanel.close":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "close_active" };
+        case "modelPicker.toggle":
+          if (!canToggleModelPicker) return null;
+          return { type: "toggle_model_picker" };
+        case "thread.previous":
+          if (ctx.hasOverlay) return null;
+          return { type: "previous_thread" };
+        case "thread.next":
+          if (ctx.hasOverlay) return null;
+          return { type: "next_thread" };
+        case "thread.pin":
+          if (ctx.hasOverlay || ctx.inTerminal || ctx.inExpandedCombobox) return null;
+          return { type: "toggle_pin_thread" };
+        case "thread.settle":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "toggle_settle_thread" };
+        case "thread.copyReference":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "copy_thread_reference" };
+        case "editor.openFavorite":
+          if (ctx.hasOverlay) return null;
+          return { type: "open_favorite_editor" };
         default: {
           const jumpMatch = /^thread\.jump\.([1-9])$/.exec(command);
           if (jumpMatch) {
@@ -129,11 +167,40 @@ export function resolveDailyShortcut(
     return null;
   }
 
-  if (!mod || event.shiftKey) return null;
+  if (!mod) return null;
 
   // Cmd+Alt+B -> toggle right panel (v1 rightPanel.toggle).
   if (event.altKey) {
-    if (key === "b" || event.code === "KeyB") return { type: "toggle_right_panel" };
+    if (!event.shiftKey && (key === "b" || event.code === "KeyB")) return { type: "toggle_right_panel" };
+    return null;
+  }
+
+  // Shift+Mod daily shortcuts (v1 DEFAULT_KEYBINDINGS).
+  if (event.shiftKey) {
+    if (key === "[" || key === "{" || event.code === "BracketLeft") {
+      if (ctx.hasOverlay) return null;
+      return { type: "previous_thread" };
+    }
+    if (key === "]" || key === "}" || event.code === "BracketRight") {
+      if (ctx.hasOverlay) return null;
+      return { type: "next_thread" };
+    }
+    if (key === "m" || event.code === "KeyM") {
+      if (!canToggleModelPicker) return null;
+      return { type: "toggle_model_picker" };
+    }
+    if (key === "p" || event.code === "KeyP") {
+      if (ctx.hasOverlay || ctx.inTerminal || ctx.inExpandedCombobox) return null;
+      return { type: "toggle_pin_thread" };
+    }
+    if (key === "s" || event.code === "KeyS") {
+      if (ctx.hasOverlay || ctx.inTerminal) return null;
+      return { type: "toggle_settle_thread" };
+    }
+    if (key === "c" || event.code === "KeyC") {
+      if (ctx.hasOverlay || ctx.inTerminal) return null;
+      return { type: "copy_thread_reference" };
+    }
     return null;
   }
 
@@ -151,6 +218,12 @@ export function resolveDailyShortcut(
   // Cmd+\ -> toggle right panel.
   if (key === "\\" || event.code === "Backslash") {
     return { type: "toggle_right_panel" };
+  }
+
+  // Cmd+O -> open active thread/project workspace in favorite editor (v1 editor.openFavorite).
+  if (key === "o" || event.code === "KeyO") {
+    if (ctx.hasOverlay) return null;
+    return { type: "open_favorite_editor" };
   }
 
   // Cmd+1..9 -> jump to visible thread slot (in Threads mode) or rail slot (guarded when modal/overlay is open).
@@ -198,6 +271,31 @@ const MODAL_OR_POPOVER_SELECTOR = [
   "[data-thread-details-panel]",
 ].join(",");
 
+const NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR = [
+  "[hidden]",
+  '[data-slot="sheet-popup"]',
+  '[data-slot="toast-popup"]',
+  '[data-slot="toast-viewport"]',
+  '[data-slot="toast-viewport-anchored"]',
+].join(",");
+
+function isNonBlockingOverlayElement(el: Element): boolean {
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) return true;
+  if (
+    typeof el.matches === "function" &&
+    el.matches('[data-slot="sheet-popup"], [data-slot="toast-popup"]')
+  ) {
+    return true;
+  }
+  if (
+    typeof el.closest === "function" &&
+    el.closest(NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR) !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const TERMINAL_SELECTOR = "[data-terminal-surface], .xterm, [data-ghostty-terminal], [data-terminal-focus]";
 
 export function readDomShortcutContext(
@@ -227,7 +325,30 @@ export function readDomShortcutContext(
   const inSideChat = Boolean(target?.closest?.("[data-side-chat-surface]"));
   const inTerminal = Boolean(target?.closest?.(TERMINAL_SELECTOR));
   const inKeybindingCapture = Boolean(target?.closest?.("[data-keybinding-capture]"));
-  const hasOverlay = opts.confirmDialogActive || Boolean(doc?.querySelector?.(MODAL_OR_POPOVER_SELECTOR));
+  const inExpandedCombobox = Boolean(target?.closest?.('[role="combobox"][aria-expanded="true"]'));
+  let modelPickerOpen = false;
+  let hasOtherOverlay = opts.confirmDialogActive;
+  if (doc && typeof doc.querySelectorAll === "function") {
+    const overlays = doc.querySelectorAll(MODAL_OR_POPOVER_SELECTOR);
+    for (const el of overlays) {
+      if (isNonBlockingOverlayElement(el)) continue;
+      if (typeof el.hasAttribute === "function" && el.hasAttribute("data-model-panel")) {
+        modelPickerOpen = true;
+      } else {
+        hasOtherOverlay = true;
+      }
+    }
+  } else if (doc && typeof doc.querySelector === "function") {
+    const found = doc.querySelector(MODAL_OR_POPOVER_SELECTOR);
+    if (found && !isNonBlockingOverlayElement(found)) {
+      if (typeof found.hasAttribute === "function" && found.hasAttribute("data-model-panel")) {
+        modelPickerOpen = true;
+      } else {
+        hasOtherOverlay = true;
+      }
+    }
+  }
+  const hasOverlay = hasOtherOverlay || modelPickerOpen;
   const platform = opts.platform ?? (typeof navigator !== "undefined" ? navigator.platform : "");
   return {
     platform,
@@ -238,8 +359,33 @@ export function readDomShortcutContext(
     inSideChat,
     inKeybindingCapture,
     hasOverlay,
+    modelPickerOpen,
+    hasOtherOverlay,
+    inExpandedCombobox,
     canStopTurn: opts.canStopTurn,
   };
+}
+
+/**
+ * Resolves the previous or next visible thread ID without wrapping (adapted from GOAT 1
+ * apps/web/src/components/Sidebar.logic.ts:1222-1244 @916b5ccc1b2).
+ */
+export function resolveAdjacentThreadId(input: {
+  readonly threadIds: ReadonlyArray<string>;
+  readonly currentThreadId: string | null;
+  readonly direction: "previous" | "next";
+}): string | null {
+  const { currentThreadId, direction, threadIds } = input;
+  if (threadIds.length === 0) return null;
+  if (currentThreadId === null) {
+    return direction === "previous" ? (threadIds.at(-1) ?? null) : (threadIds[0] ?? null);
+  }
+  const currentIndex = threadIds.indexOf(currentThreadId);
+  if (currentIndex === -1) return null;
+  if (direction === "previous") {
+    return currentIndex > 0 ? (threadIds[currentIndex - 1] ?? null) : null;
+  }
+  return currentIndex < threadIds.length - 1 ? (threadIds[currentIndex + 1] ?? null) : null;
 }
 
 /** Reads visible sidebar thread IDs in display order for Cmd+1..9 thread jumping (v1 THREAD_JUMP_KEYBINDING_COMMANDS). */
@@ -249,7 +395,7 @@ export function visibleSidebarThreadIds(doc: Pick<Document, "querySelectorAll"> 
   const ids: string[] = [];
   for (const row of rows) {
     const raw = row.getAttribute("data-sidebar-row");
-    if (!raw || raw.endsWith(":more")) continue;
+    if (!raw || raw.endsWith(":more") || raw.startsWith("shelf:")) continue;
     const sep = raw.indexOf("::");
     const threadId = sep >= 0 ? raw.slice(sep + 2) : raw;
     if (threadId) ids.push(threadId);

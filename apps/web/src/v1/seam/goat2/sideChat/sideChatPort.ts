@@ -12,7 +12,6 @@ import type { ScopedThreadRef } from "@goat/contracts";
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
-  DEFAULT_RESOLVED_KEYBINDINGS,
   matchesKeybindingShortcut,
   parseKeybindingShortcut,
 } from "@goat/shared/keybindings";
@@ -38,6 +37,7 @@ import {
   useRightPanelStore,
 } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
+import { getResolvedKeybindings, hasBlockingShortcutOverlay, useResolvedKeybindings } from "../keybindingsStore";
 import { cardShell } from "../sidebar/cardShell";
 import {
   listSideChatThreads,
@@ -325,12 +325,23 @@ const NEW_SIDE_CHAT = parseKeybindingShortcut("mod+alt+s")!;
  * (shift+Esc).
  */
 export function sideChatKey(event: KeyboardEvent): "toggle" | "close" | "new" | "focus-main" | null {
+  if (event.isComposing || event.keyCode === 229) return null;
+  if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]") !== null) return null;
+  if (hasBlockingShortcutOverlay()) return null;
   if (event.key === "Escape" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) return "focus-main";
   const terminalFocus = isTerminalFocused();
   if (!terminalFocus && matchesKeybindingShortcut(event, NEW_SIDE_CHAT, navigator.platform, getKeyboardLayoutMap())) return "new";
-  const command = resolveShortcutCommand(event, DEFAULT_RESOLVED_KEYBINDINGS, { context: { terminalFocus } });
+  const command = resolveShortcutCommand(event, getResolvedKeybindings(), { context: { terminalFocus } });
   return command === "sideChat.toggle" ? "toggle" : command === "rightPanel.close" ? "close" : null;
 }
 
-export const sideChatShortcutLabel: string | null = shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "sideChat.toggle");
+export function getSideChatShortcutLabel(): string | null {
+  return shortcutLabelForCommand(getResolvedKeybindings(), "sideChat.toggle");
+}
+
+export function useSideChatShortcutLabel(): string | null {
+  return shortcutLabelForCommand(useResolvedKeybindings(), "sideChat.toggle");
+}
+
+export const sideChatShortcutLabel: string | null = getSideChatShortcutLabel();
 export const newSideChatShortcutLabel: string = formatShortcutLabel(NEW_SIDE_CHAT);
