@@ -3622,7 +3622,7 @@ mod tests {
     #[test]
     fn review1_unit_mode_is_0644_even_with_zero_umask() {
         if std::env::var_os("GOAT2_TEST_UMASK_CHILD").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = std::process::Command::new(crate::test_self_exe())
                 .args([
                     "--exact",
                     "service::systemd::tests::review1_unit_mode_is_0644_even_with_zero_umask",

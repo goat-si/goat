@@ -83,13 +83,29 @@ pub fn report(data_dir: &Path, json: bool) -> (String, bool) {
 mod tests {
     use std::io::{Read, Write};
 
-    /// Writes host.json for `dir` and serves one /health answer with `health` (a JSON body).
+    /// A fake host for `dir`: host.json written, and one thread answering one /health request with
+    /// `health`. It is blocked in accept() before this returns (AGENTS.md: a fake proves it is up
+    /// before the deadline under test runs; the host's /health deadline is 2 s).
+    struct FakeHost {
+        handle: std::thread::JoinHandle<()>,
+        port: u16,
+    }
+
+    impl FakeHost {
+        /// Releases an accept() that no request reached (a report that refused before asking),
+        /// then waits for the thread.
+        fn finish(self) {
+            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+            self.handle.join().unwrap();
+        }
+    }
+
     fn fake_host(
         dir: &std::path::Path,
         instance: &str,
         record_dir: &str,
         health: impl FnOnce(u16) -> String + Send + 'static,
-    ) -> std::thread::JoinHandle<()> {
+    ) -> FakeHost {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let record = crate::server::HostJson {
@@ -102,23 +118,17 @@ mod tests {
             ..Default::default()
         };
         std::fs::write(dir.join("host.json"), serde_json::to_vec(&record).unwrap()).unwrap();
-        listener.set_nonblocking(false).unwrap();
-        std::thread::spawn(move || {
-            // At most one request; a report that refuses before asking leaves the listener unused.
-            listener.set_nonblocking(true).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            let mut conn = loop {
-                match listener.accept() {
-                    Ok((conn, _)) => break conn,
-                    Err(_) if std::time::Instant::now() < deadline => {
-                        std::thread::sleep(std::time::Duration::from_millis(10))
-                    }
-                    Err(_) => return,
-                }
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let Ok((mut conn, _)) = listener.accept() else {
+                return;
             };
-            conn.set_nonblocking(false).unwrap();
             let mut request = [0; 1024];
-            let _ = conn.read(&mut request);
+            // The release connection from finish() sends nothing: no answer for it.
+            if !matches!(conn.read(&mut request), Ok(n) if n > 0) {
+                return;
+            }
             let body = health(port);
             let _ = write!(
                 conn,
@@ -126,7 +136,11 @@ mod tests {
                 body.len(),
                 body
             );
-        })
+        });
+        ready_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("fake host thread started");
+        FakeHost { handle, port }
     }
 
     fn dir_str(dir: &std::path::Path) -> String {
@@ -151,7 +165,7 @@ mod tests {
             serde_json::json!({"pid":123,"instance":"test-instance","dataDir":d2}).to_string()
         });
         let (output, running) = super::report(dir.path(), true);
-        server.join().unwrap();
+        server.finish();
         assert!(running, "{output}");
         assert!(output.contains("ws://127.0.0.1:"));
         assert!(!output.contains("secret-test-token"));
@@ -172,7 +186,7 @@ mod tests {
                 }
             });
             let (output, running) = super::report(dir.path(), true);
-            server.join().unwrap();
+            server.finish();
             assert!(!running, "{output}");
             assert!(!output.contains("ws://"), "{output}");
         }
@@ -188,7 +202,7 @@ mod tests {
             serde_json::json!({"pid":123,"instance":"test-instance","dataDir":o2}).to_string()
         });
         let (output, running) = super::report(dir.path(), true);
-        server.join().unwrap();
+        server.finish();
         assert!(!running, "{output}");
         assert!(output.contains("another data dir"), "{output}");
     }
@@ -202,7 +216,7 @@ mod tests {
             serde_json::json!({"pid":123,"instance":"","dataDir":d2}).to_string()
         });
         let (output, running) = super::report(dir.path(), true);
-        server.join().unwrap();
+        server.finish();
         assert!(!running, "{output}");
         assert!(output.contains("older goat2-host"), "{output}");
     }

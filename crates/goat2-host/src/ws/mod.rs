@@ -10237,11 +10237,20 @@ mod tests {
         .await;
         let attached = read_until(&mut ws, |f| f["type"] == "command_result").await;
         assert_eq!(attached["ok"], true, "{attached}");
-        // From here the desktop reads nothing: ~16 MB of requests fill every buffer on the way.
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+        // From here the desktop reads nothing. Requests go out in waves until one write is stuck
+        // past its deadline and the host drops the connection: a loaded machine may admit only a
+        // few frames per wave, and those can all fit in the socket buffers (E2 flake, load 40),
+        // so the test keeps adding bytes rather than assume the first burst fills every buffer.
         let long = format!("http://x.test/{}", "a".repeat(7_900));
-        let sends: Vec<_> = (0..2_000)
-            .map(|_| {
+        let gone_by = tokio::time::Instant::now() + Duration::from_secs(30);
+        let mut sends = Vec::new();
+        while host.screen_relay.is_attached() {
+            assert!(
+                tokio::time::Instant::now() < gone_by,
+                "the host drops a connection whose relay write outlived its deadline"
+            );
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+            sends.extend((0..200).map(|_| {
                 let relay = host.screen_relay.clone();
                 let url = ScreenRelayUrl::new(long.clone()).unwrap();
                 tokio::spawn(async move {
@@ -10253,22 +10262,20 @@ mod tests {
                         )
                         .await
                 })
-            })
-            .collect();
+            }));
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        // None is answered: unwritten (NotSent), written but unanswered (NoAnswer), or sent after
+        // the drop to a host with no desktop attached (Unavailable, nothing sent).
         for send in sends {
             let ended = send.await.unwrap();
             assert!(
-                matches!(ended, TabSend::NoAnswer | TabSend::NotSent),
+                matches!(
+                    ended,
+                    TabSend::NoAnswer | TabSend::NotSent | TabSend::Unavailable
+                ),
                 "{ended:?}"
             );
-        }
-        let gone_by = tokio::time::Instant::now() + Duration::from_secs(5);
-        while host.screen_relay.is_attached() {
-            assert!(
-                tokio::time::Instant::now() < gone_by,
-                "the host drops a connection whose relay write outlived its deadline"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         drop(ws);
     }

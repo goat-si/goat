@@ -6,6 +6,19 @@
 //! `docs/lanes/PART1.md` and `structure/`.
 
 pub mod api;
+
+/// The running test binary, for tests that re-run one test of it in a child process. On Linux it
+/// is /proc/self/exe, which still executes the binary after the file was deleted mid-run (kache's
+/// auto_clean_superseded_executables, or another build in the same target/, deletes superseded test
+/// executables; std::env::current_exe then names a missing path and the spawn fails NotFound).
+#[cfg(test)]
+pub(crate) fn test_self_exe() -> std::path::PathBuf {
+    if cfg!(target_os = "linux") {
+        std::path::PathBuf::from("/proc/self/exe")
+    } else {
+        std::env::current_exe().unwrap()
+    }
+}
 pub mod assets;
 pub mod bot;
 pub mod checkpoint;

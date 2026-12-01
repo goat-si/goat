@@ -1392,7 +1392,7 @@ test("while the host refuses projects, the project filter shows v1's disabled st
   await page.getByRole("option", { name: "Add project" }).click();
   const refusedPalette = page.getByTestId("command-palette");
   await refusedPalette.getByRole("option", { name: /Local folder/ }).click();
-  await refusedPalette.locator("input").fill("/Users/you/project");
+  await refusedPalette.getByRole("combobox").fill("/Users/you/project");
   await refusedPalette.getByRole("button", { name: /^(Create & )?Add/ }).click();
   await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet").first()).toBeVisible();
   await page.keyboard.press("Escape");

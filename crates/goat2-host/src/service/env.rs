@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn service_env_goat2_settings_are_read_before_config() {
         if std::env::var_os("GOAT2_TEST_SERVICE_ENV_CONFIG_CHILD").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = std::process::Command::new(crate::test_self_exe())
                 .args([
                     "--exact",
                     "service::env::tests::service_env_goat2_settings_are_read_before_config",
