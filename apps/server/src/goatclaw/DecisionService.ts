@@ -24,7 +24,11 @@ import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
 import { assertLiveCaller, readCaller, reauthorizationFailure } from "../mcp/threadAccess.ts";
 import { canResolveHumanStep, mcpResolver } from "../handoffs/HumanStepAuthority.ts";
-import { withHostFanOutDeadline } from "../mcp/hostFanOutDeadline.ts";
+import {
+  hostFanOutFlightKey,
+  makeHostFanOutFlights,
+  withHostFanOutDeadline,
+} from "../mcp/hostFanOutDeadline.ts";
 
 const HOST_LIMIT = 16;
 const CONCURRENCY = 4;
@@ -88,6 +92,7 @@ const make = Effect.gen(function* () {
   const profiles = yield* Profiles.PermissionProfiles;
   const settings = yield* Settings.ServerSettingsService;
   const threads = yield* Threads.ThreadManagementService;
+  const flights = makeHostFanOutFlights();
   const requireProfile = (
     caller: Inbox.DecisionCaller,
     required: string,
@@ -292,12 +297,19 @@ const make = Effect.gen(function* () {
     ].toSorted();
     const pages = yield* Effect.forEach(
       aliases.slice(0, HOST_LIMIT),
-      (host) =>
-        remoteList(caller, host, { ...input, limit: Math.min(limit + 1, 200) }, true).pipe(
-          withHostFanOutDeadline(host),
+      (host) => {
+        const hostInput = { ...input, limit: Math.min(limit + 1, 200) };
+        const callerKey =
+          caller.kind === "agent" ? caller.scope.requestNamespace : `client:${caller.sessionId}`;
+        return remoteList(caller, host, hostInput, true).pipe(
+          withHostFanOutDeadline(host, {
+            flights,
+            key: hostFanOutFlightKey(callerKey, "decision.list", host, hostInput),
+          }),
           Effect.result,
           Effect.map((result) => ({ host, result })),
-        ),
+        );
+      },
       { concurrency: CONCURRENCY },
     );
     const items: DecisionItem[] = [...here.items];
