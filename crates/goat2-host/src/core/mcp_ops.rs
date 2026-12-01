@@ -728,6 +728,35 @@ impl Host {
                 "effectStarted":frame["error"]["effectStarted"].as_bool().unwrap_or(false) || !possibly_landed.is_empty(),
                 "nextStep":frame["error"]["nextStep"].as_str().unwrap_or("Inspect the cell and retry if appropriate."), "cellId":cell_id});
         }
+        // G36 (owner order; envelope agreed with P3-U): an app call refused because computer-use
+        // permission waits for the person answers needs_human with the engine's needs-you request,
+        // so the agent ends its turn instead of retrying. Only for a cell that did not complete and
+        // where no call may have landed: needs_human carries no cell result, so a cell with a
+        // possible effect, or one that caught the refusal and finished, keeps its result and names
+        // the request there.
+        if cell_actions.lock().unwrap().permission_pending {
+            let request =
+                crate::cua::desk::permission_request_id(&caller.thread_id, &caller.run_id);
+            if possibly_landed.is_empty() && status != goat2_contracts::ScreenRunStatus::Completed {
+                return SurfaceResult::NeedsHuman {
+                    handoff: crate::api::Handoff {
+                        handoff_id: request.to_string(),
+                        kind: "approval".to_owned(),
+                        title: PERMISSION_PENDING_TITLE.to_owned(),
+                        state: "pending".to_owned(),
+                        expires_at: None,
+                        target_path: "screen.run".to_owned(),
+                    },
+                    // v1's request tool: call again after the approval (ComputerUseRequests.ts:453-458).
+                    next: Some(crate::api::NextCall {
+                        after: "approval".to_owned(),
+                        path: "screen.run".to_owned(),
+                        args: None,
+                    }),
+                };
+            }
+            value["permissionRequestId"] = json!(request.to_string());
+        }
         SurfaceResult::Ok {
             value,
             meta: waited.then(|| json!({"waitedReason":"Waiting for screen cell capacity."})),
@@ -735,6 +764,10 @@ impl Host {
         }
     }
 }
+
+/// The needs_human title for G36: the engine's static message and next step, kept for engines
+/// that ignore the status.
+const PERMISSION_PENDING_TITLE: &str = "Computer use is waiting for the person to allow it in System Settings. GOAT asked the person to allow computer use; end your turn and call again after they do.";
 
 /// Keeps up to [goat2_contracts::SCREEN_CELL_MAX_IMAGES] of the screenshots a completed cell
 /// returned as the row's thumbnails (decision 2026-11-30: the ScreenCell row holds image refs only;
@@ -3748,6 +3781,107 @@ mod handoff_tests {
             assert_eq!((bytes, mime.as_str()), (png(32, 24, n as u8), "image/png"));
         }
         assert!(rows[1].is_empty(), "a failed cell keeps no thumbnails");
+    }
+
+    /// G36: an app call refused while computer-use permission waits for the person answers
+    /// needs_human with the engine's request id; after a possible effect the failed result stays
+    /// and names the request; a decline stays an ordinary error.
+    #[tokio::test]
+    async fn a_pending_computer_use_permission_answers_needs_human() {
+        use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(FakeApp::new());
+        app.fail(
+            AppMethod::ListApps,
+            "computer_use_permission_pending",
+            Effect::NotSent,
+        );
+        app.fail(
+            AppMethod::ListApps,
+            "computer_use_permission_pending",
+            Effect::NotSent,
+        );
+        app.reply(
+            AppMethod::BindApp,
+            serde_json::json!({"pid":42,"windowId":7}),
+            Effect::NotSent,
+        );
+        app.reply(
+            AppMethod::Click,
+            serde_json::json!({"clicked":true}),
+            Effect::Started,
+        );
+        app.fail(
+            AppMethod::ListApps,
+            "computer_use_permission_pending",
+            Effect::NotSent,
+        );
+        app.fail(
+            AppMethod::ListApps,
+            "computer_use_permission_declined",
+            Effect::NotSent,
+        );
+        let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+        let run = |code: &'static str| {
+            let host = host.clone();
+            let caller = caller.clone();
+            async move {
+                host.screen_run(
+                    &caller,
+                    serde_json::from_value(serde_json::json!({ "code": code })).unwrap(),
+                    true,
+                )
+                .await
+            }
+        };
+        let request = crate::cua::desk::permission_request_id(&thread, &caller.run_id);
+        let pending = run("return await screen.list_apps()").await;
+        let SurfaceResult::NeedsHuman { handoff, next } = &pending else {
+            panic!("{pending:?}")
+        };
+        assert_eq!(handoff.handoff_id, request.to_string());
+        assert_eq!(
+            (handoff.kind.as_str(), handoff.state.as_str()),
+            ("approval", "pending")
+        );
+        assert!(handoff.title.contains("end your turn"), "{}", handoff.title);
+        assert_eq!(
+            next.as_ref().map(|n| (n.after.as_str(), n.path.as_str())),
+            Some(("approval", "screen.run"))
+        );
+
+        // A cell that catches the refusal and finishes keeps its value, naming the request.
+        let caught = run(
+            "try { await screen.list_apps(); return 'no' } catch (e) { return 'caught ' + e.code }",
+        )
+        .await;
+        let SurfaceResult::Ok { value, .. } = &caught else {
+            panic!("{caught:?}")
+        };
+        assert_eq!(
+            value["value"], "caught computer_use_permission_pending",
+            "{value}"
+        );
+        assert_eq!(value["permissionRequestId"], request.to_string(), "{value}");
+
+        let after_click = run("const a = await screen.app({window_id:7}); await a.click({window:[3,4]}); return await screen.list_apps()").await;
+        let SurfaceResult::Ok { value, .. } = &after_click else {
+            panic!("{after_click:?}")
+        };
+        assert_eq!(value["status"], "failed", "{value}");
+        assert_eq!(
+            value["possiblyLandedCallIds"].as_array().map(Vec::len),
+            Some(1),
+            "{value}"
+        );
+        assert_eq!(value["permissionRequestId"], request.to_string(), "{value}");
+
+        let declined = run("return await screen.list_apps()").await;
+        let SurfaceResult::Ok { value, .. } = &declined else {
+            panic!("{declined:?}")
+        };
+        assert_eq!(value["status"], "failed", "{value}");
+        assert!(value.get("permissionRequestId").is_none(), "{value}");
     }
 
     #[tokio::test]

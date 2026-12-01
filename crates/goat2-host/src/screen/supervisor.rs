@@ -701,6 +701,9 @@ pub struct CellActions {
     pub open: bool,
     pub launch: bool,
     pub input: bool,
+    /// An app call was refused because computer-use permission is still waiting for the person
+    /// (P3-U G36: the engine opened the needs-you request and refused NotSent).
+    pub permission_pending: bool,
 }
 
 impl CellActions {

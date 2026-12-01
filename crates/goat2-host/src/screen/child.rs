@@ -143,6 +143,9 @@ pub(super) async fn spawn_retry<T>(mut spawn: impl FnMut() -> io::Result<T>) -> 
     }
 }
 
+/// The app engine's refusal while computer-use permission waits for the person (P3-U G36).
+pub(crate) const PERMISSION_PENDING: &str = "computer_use_permission_pending";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ChildError {
     #[error("screen child I/O failed: {0}")]
@@ -620,6 +623,9 @@ impl ScreenChild {
                                             }
                                         }
                                         Err(error) => {
+                                            if error.code() == PERMISSION_PENDING {
+                                                actions.lock().unwrap().permission_pending = true;
+                                            }
                                             json!({"error":{"code":error.code(),"message":error.message(),"nextStep":error.next_step(),"effectStarted":error.effect().may_have_landed(),"safety":{"possibleCommit":error.effect().may_have_landed()}}})
                                         }
                                     }
