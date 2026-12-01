@@ -284,15 +284,27 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         // G16 (C5-24): the engine follows the move, the old native session never resumes (the
         // next run.started records the new engine ref), and the move waits in pendingHandoff
-        // until the handoff item with its id settles. A failed handoff does not undo the move.
+        // until the handoff item with its id settles. Consecutive moves before a turn runs
+        // (A -> B -> C or A -> B -> A) supersede the pending handoff id while preserving the
+        // original source provider/model from A. A failed handoff does not undo the move.
         LogEvent::ProviderSwitched(e) => {
             card.engine.provider_instance_id = e.provider_instance_id.clone();
             card.engine.model_selection = e.model_selection.clone();
             card.engine_ref = None;
+            let (from_provider_instance_id, from_model_selection) = match &fold.pending_handoff {
+                Some(prev) => (
+                    prev.from_provider_instance_id.clone(),
+                    prev.from_model_selection.clone(),
+                ),
+                None => (
+                    e.from_provider_instance_id.clone(),
+                    e.from_model_selection.clone(),
+                ),
+            };
             fold.pending_handoff = Some(PendingHandoff {
                 context_handoff_id: e.context_handoff_id.clone(),
-                from_provider_instance_id: e.from_provider_instance_id.clone(),
-                from_model_selection: e.from_model_selection.clone(),
+                from_provider_instance_id,
+                from_model_selection,
                 to_provider_instance_id: e.provider_instance_id.clone(),
                 strategy: e.strategy.clone(),
                 at: line.at.clone(),

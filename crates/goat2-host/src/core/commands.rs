@@ -3311,27 +3311,20 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => {
             // G16: on a started thread, another instance's model is a provider move through a
-            // context handoff, when both drivers support it; the thread's actor writes it while
-            // the thread is idle. The other settings are written only after it succeeds.
+            // context handoff, when both drivers support it; the thread's actor handles idle,
+            // consecutive, and active-run switches and applies any accompanying runtime/follow-up
+            // mode atomically before starting queued work.
             if let Some(selection) = &model_selection
                 && provider_switch(host, &thread_id, selection)?
             {
                 let selection = selection.clone();
-                ask(host, &thread_id, |reply| {
-                    Msg::SwitchProvider(selection.clone(), reply)
+                ask(host, &thread_id, |reply| Msg::SwitchProvider {
+                    selection: selection.clone(),
+                    runtime_mode,
+                    follow_up_mode,
+                    reply,
                 })
                 .await?;
-                if runtime_mode.is_some() || follow_up_mode.is_some() {
-                    change(
-                        host,
-                        &thread_id,
-                        ThreadChanged {
-                            runtime_mode,
-                            follow_up_mode,
-                            ..Default::default()
-                        },
-                    )?;
-                }
                 if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
                     crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
                         b.default_model_selection = selection

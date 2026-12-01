@@ -2,7 +2,9 @@
 // lib/chatThreadActions.ts:124-128 threadHasStarted: a run, items or a session), its driver is locked and the model
 // picker offers only that provider's models (components/ChatView.logic.ts:909-935 deriveLockedProvider); every other
 // provider shows disabled with v1's reason (components/chat/ModelPickerContent.tsx:439-446 matchesLockedProvider,
-// :804-805). Switching provider means starting a new thread (owner decision on gap G9).
+// :804-805). When the host advertises `providers.providerHandoff: true` (G16) AND both the current provider and a
+// target provider report `capabilities.sessions.supportsProviderSwitchingViaHandoff: true`, the lock lifts for those
+// eligible providers so the person can switch mid-thread with context handoff.
 //
 // GOAT 2 reads it from the thread card: the session is card.engineRef (its driver is v1's runtime.providerName); a run,
 // an answer or a finished run stands for v1's latestRun / itemCount.
@@ -13,7 +15,7 @@
 // stay open as in v1; two Claude config dirs or two instances of one registry agent stay open here where v1 disables them.
 import type { EngineDriver } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
-import { useProviderEntries } from "./context.tsx";
+import { useProviderEntries, useProviderHandoff } from "./context.tsx";
 import { title } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
@@ -21,6 +23,31 @@ export interface ProviderLock {
   readonly driver: string;
   /** A registry agent's id: the lock holds to that agent (v1 continuationGroupKey). */
   readonly acpAgentId: string | null;
+  /**
+   * True when the host advertises `providerHandoff: true` and the thread's current provider supports
+   * switching via context handoff; other providers that also support handoff are unlocked.
+   */
+  readonly handoff?: boolean;
+}
+
+export interface DeriveProviderLockOptions {
+  /** True when the connected host advertises `providers.providerHandoff: true` (G16). */
+  readonly providerHandoff?: boolean;
+}
+
+type HandoffCapableEntry = {
+  readonly capabilities?: {
+    readonly sessions?: {
+      readonly supportsProviderSwitchingViaHandoff?: boolean;
+    };
+  } | null | undefined;
+};
+
+type LockEntry = Pick<ServerProviderEntry, "instanceId" | "driver" | "acpAgentId"> & HandoffCapableEntry;
+
+/** True when a provider entry reports `capabilities.sessions.supportsProviderSwitchingViaHandoff === true`. */
+export function supportsProviderHandoff(entry: HandoffCapableEntry | null | undefined): boolean {
+  return entry?.capabilities?.sessions?.supportsProviderSwitchingViaHandoff === true;
 }
 
 /** v1 ProviderDriverKind values a card can name (crates/goat2-contracts card.rs EngineDriver); typed against the union. */
@@ -36,30 +63,53 @@ export function threadHasStarted(card: LockCard | null | undefined): boolean {
 }
 
 /** v1 deriveLockedProvider: null until the thread starts; then its session's driver, else its instance's driver. */
-export function deriveProviderLock(card: LockCard | null | undefined, entries: ReadonlyArray<Pick<ServerProviderEntry, "instanceId" | "driver" | "acpAgentId">>): ProviderLock | null {
+export function deriveProviderLock(
+  card: LockCard | null | undefined,
+  entries: ReadonlyArray<LockEntry>,
+  options?: DeriveProviderLockOptions,
+): ProviderLock | null {
   if (!card || !threadHasStarted(card)) return null;
   const session = card.engineRef?.driver;
-  if (session) return typeof session === "string" ? { driver: session, acpAgentId: null } : { driver: "acpRegistry", acpAgentId: session.acpRegistry.agentId };
   const instanceId = card.engine.providerInstanceId;
-  const entry = entries.find((e) => e.instanceId === instanceId);
-  // A missing catalog entry must not unlock a started thread: v1 falls back to the instance id when it names a driver.
-  if (entry) return { driver: entry.driver, acpAgentId: entry.driver === "acpRegistry" ? entry.acpAgentId ?? null : null };
-  return DRIVER_KINDS.has(instanceId) ? { driver: instanceId, acpAgentId: null } : null;
+  const currentEntry = entries.find((e) => e.instanceId === instanceId);
+  const base: ProviderLock | null = session
+    ? typeof session === "string"
+      ? { driver: session, acpAgentId: null }
+      : { driver: "acpRegistry", acpAgentId: session.acpRegistry.agentId }
+    : currentEntry
+      ? { driver: currentEntry.driver, acpAgentId: currentEntry.driver === "acpRegistry" ? currentEntry.acpAgentId ?? null : null }
+      // A missing catalog entry must not unlock a started thread: v1 falls back to the instance id when it names a driver.
+      : DRIVER_KINDS.has(instanceId)
+        ? { driver: instanceId, acpAgentId: null }
+        : null;
+  if (!base) return null;
+  if (options?.providerHandoff === true && supportsProviderHandoff(currentEntry)) {
+    return { ...base, handoff: true };
+  }
+  return base;
 }
 
-/** v1 matchesLockedProvider. */
-export function matchesProviderLock(entry: Pick<ServerProviderEntry, "driver" | "acpAgentId">, lock: ProviderLock | null): boolean {
+/** v1 matchesLockedProvider, lifted for eligible handoff targets when `lock.handoff === true`. */
+export function matchesProviderLock(
+  entry: Pick<ServerProviderEntry, "driver" | "acpAgentId"> & HandoffCapableEntry,
+  lock: ProviderLock | null,
+): boolean {
   if (lock === null) return true;
-  if (entry.driver !== lock.driver) return false;
-  return lock.acpAgentId === null || entry.acpAgentId === lock.acpAgentId;
+  if (entry.driver === lock.driver && (lock.acpAgentId === null || entry.acpAgentId === lock.acpAgentId)) {
+    return true;
+  }
+  return lock.handoff === true && supportsProviderHandoff(entry);
 }
 
-/** v1's tooltip for a provider the lock rules out (ModelPickerContent.tsx:804-805). */
-export const lockedProviderReason = (entry: ServerProviderEntry) =>
-  `${title(entry)} is unavailable in this thread. Start a new thread to switch providers.`;
+/** Tooltip for a provider the lock rules out (v1 ModelPickerContent.tsx:804-805). */
+export const lockedProviderReason = (entry: ServerProviderEntry, lock?: ProviderLock | null) =>
+  lock?.handoff === true
+    ? `${title(entry)} does not support switching mid-thread. Start a new thread to use it.`
+    : `${title(entry)} is unavailable in this thread. Start a new thread to switch providers.`;
 
-/** The lock for a thread card with the live provider list. */
+/** The lock for a thread card with the live provider list and host handoff capability. */
 export function useProviderLock(card: LockCard | null | undefined): ProviderLock | null {
   const entries = useProviderEntries() ?? [];
-  return deriveProviderLock(card, entries);
+  const providerHandoff = useProviderHandoff();
+  return deriveProviderLock(card, entries, { providerHandoff });
 }

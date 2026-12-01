@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { FakeHost } from "./fakeHost.ts";
 import { demoWorld } from "./demoWorld.ts";
+import { HostClient, type ProviderFeedState } from "./client.ts";
+import { memoryStorage } from "./outbox.ts";
+import type { ConnectionState, Transport } from "./transport.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import { isKnownHandoffTarget, type HandoffTarget } from "@goat2/contracts-rs";
 
@@ -53,4 +56,44 @@ it("narrows hand-off targets with isKnownHandoffTarget", () => {
   const unknown = JSON.parse('{"kind":"phone","deviceId":"phone-1"}') as HandoffTarget;
   expect([isKnownHandoffTarget(known), isKnownHandoffTarget(desktop), isKnownHandoffTarget(unknown)]).toEqual([true, true, false]);
   expect(JSON.parse(JSON.stringify(unknown))).toEqual({ kind: "phone", deviceId: "phone-1" });
+});
+
+it("exposes providers.providerHandoff on HostClient.watchProviderState and defaults safely to false", () => {
+  class Scripted implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+  }
+
+  const transport = new Scripted();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  transport.open();
+
+  const states: ProviderFeedState[] = [];
+  const stop = client.watchProviderState((s) => states.push(s));
+  const sub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers");
+  expect(sub).toBeDefined();
+  expect(states.at(-1)?.providerHandoff).toBe(false);
+
+  // Older host frame omits providerHandoff -> stays false.
+  transport.emit({ type: "providers", subId: sub!.subId, providers: [] });
+  expect(states.at(-1)).toMatchObject({ status: "live", providerHandoff: false });
+
+  // Host advertising providerHandoff: true -> propagates true.
+  transport.emit({ type: "providers", subId: sub!.subId, providers: [], providerHandoff: true });
+  expect(states.at(-1)).toMatchObject({ status: "live", providerHandoff: true });
+
+  // Refusal clears providerHandoff back to false.
+  transport.emit({ type: "error", subId: sub!.subId, code: "not_available", message: "no providers module" });
+  expect(states.at(-1)).toMatchObject({ status: "refused", providerHandoff: false });
+
+  stop();
+  client.close();
 });

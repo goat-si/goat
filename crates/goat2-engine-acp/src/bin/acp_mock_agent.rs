@@ -379,6 +379,18 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
     ) {
         *MCP_SERVERS.lock().unwrap() = params.get("mcpServers").cloned();
     }
+    if let Some(once_path) = env("GOAT_ACP_TRANSIENT_INIT_FAIL_ONCE_PATH")
+        && method == "initialize"
+        && !std::path::Path::new(&once_path).exists()
+    {
+        let _ = std::fs::write(&once_path, "failed-once");
+        agent.error(
+            &id,
+            -32603,
+            "transient stale process lock during initialize",
+        );
+        return;
+    }
     if env("GOAT_ACP_FAIL_ECHOING").as_deref() == Some(method.as_str()) {
         let name = env("GOAT_ACP_FAIL_ECHO_VAR").unwrap_or_else(|| "OPENAI_BASE_URL".into());
         let mut base_url = env(&name).unwrap_or_default();
@@ -584,7 +596,10 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
                 .to_owned();
             if method == "session/load" && flag("GOAT_ACP_EMIT_LOAD_REPLAY") {
                 agent.update(&session, json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "earlier question"}}));
+                agent.update(&session, json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "replay thought"}}));
                 agent.update(&session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "replay"}}));
+                agent.update(&session, json!({"sessionUpdate": "tool_call", "toolCallId": "replay-tool-1", "title": "Replay tool", "kind": "read", "status": "in_progress"}));
+                agent.update(&session, json!({"sessionUpdate": "tool_call_update", "toolCallId": "replay-tool-1", "status": "completed"}));
             }
             agent.respond(
                 &id,
@@ -1113,6 +1128,19 @@ fn prompt(agent: Arc<Agent>, id: Value, params: Value) {
         agent.update(&session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("url elicitation: {answer}\n")}}));
     }
     agent.update(&session, json!({"sessionUpdate": "plan", "entries": [{"content": "Answer the user", "priority": "high", "status": "completed"}]}));
+    if flag("GOAT_ACP_EMIT_PROMPT_REPLAY_TAG") {
+        agent.notify(
+            "session/update",
+            json!({
+                "sessionId": session,
+                "_meta": {"isReplay": true},
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "LATE_TAGGED_REPLAY_SHOULD_DROP"}
+                }
+            }),
+        );
+    }
     let text = env("GOAT_ACP_PROMPT_RESPONSE_TEXT").unwrap_or_else(|| "hello from mock".into());
     agent.update(
         &session,

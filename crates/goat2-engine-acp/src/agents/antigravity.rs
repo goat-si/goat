@@ -644,6 +644,26 @@ impl AcpFlavor for Antigravity {
     fn steers_with_prompt(&self, init: &InitializeInfo) -> bool {
         parse_version(init.agent_version.as_deref()).is_some_and(|v| v >= PROMPT_STEERING_RELEASE)
     }
+    /// Tight cancel grace for Antigravity: allow responsive `agy` soft-cancel within 1.5 s,
+    /// then abort the local prompt and hard-teardown the wedged process group immediately.
+    fn cancel_grace(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_millis(1_500))
+    }
+    /// Bounded 1-retry budget against transient startup/stale-process lockouts when opening `agy`.
+    fn transient_open_retries(&self) -> usize {
+        1
+    }
+    /// Retire poisoned Antigravity processes after internal `-32603` prompt errors so the next
+    /// turn respawns a clean session instead of staying trapped. Sign-in errors keep the session
+    /// alive long enough for the raised `AuthRequired` notice to stay open instead of being
+    /// immediately closed by `drop_session`.
+    fn restart_after_prompt_error(&self, error: &crate::flavor::PromptError) -> bool {
+        error.code == -32603 && !antigravity_auth::is_sign_in_required(error.code, &error.message)
+    }
+    fn is_prompt_auth_error(&self, error: &crate::flavor::PromptError) -> Option<String> {
+        antigravity_auth::is_sign_in_required(error.code, &error.message)
+            .then(|| ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE.to_owned())
+    }
     /// v1 `transformSessionUpdate` then the adapter's read repair and `update_steps` plans
     /// (AntigravityAdapterV2.ts:199-205), then the native command fields.
     fn normalize_update(&self, params: Value) -> Value {

@@ -55,7 +55,11 @@ export function useThreadModelChange(threadId: string | null, current?: Selectio
   useEffect(() => {
     if (pending && current && modelSelectionsEqual(pending, current) && !(threadId && inflight.has(threadId))) setPending(null);
   }, [pending, current, threadId, queueDone]);
-  useEffect(() => { setPending(null); setError(null); }, [threadId]);
+  useEffect(() => {
+    latest.current += 1;
+    setPending(null);
+    setError(null);
+  }, [threadId]);
   const change = threadId === null ? null : (selection: Selection) => {
     setError(null);
     setPending(selection);
@@ -65,8 +69,12 @@ export function useThreadModelChange(threadId: string | null, current?: Selectio
         instanceId: selection.instanceId, model: selection.model, ...(selection.options?.length ? { options: selection.options } : {}),
       } });
       if (!r.ok) {
-        setError(r.error?.message ?? "Could not change the model.");
-        if (mine === latest.current) setPending(null);
+        if (mine === latest.current) {
+          setError(r.error?.message ?? "Could not change the model.");
+          setPending(null);
+        }
+      } else if (mine === latest.current) {
+        setError(null);
       }
       return tookSoFar && r.ok;
     });
@@ -150,10 +158,14 @@ function Bolt({ ultra = false, size = 10, color = "currentColor" }: { ultra?: bo
   );
 }
 
-export function ModelChip({ selection, onChange, label, disabled, error, applying, locked = null, variant = "composer", popupAlign, openRequestNonce }: {
+export function ModelChip({ selection, onChange, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, locked = null, variant = "composer", popupAlign, openRequestNonce }: {
   selection: Selection;
   /** A model change is waiting for the host: sending waits too, so the chip says why (review 17). */
   applying?: boolean;
+  /** True when a cross-provider switch is staged on an idle thread and context will carry over on the next message. */
+  handoffReady?: boolean;
+  /** True while a turn is running so cross-provider picker hints warn that switching stops the current turn. */
+  switchingStopsTurn?: boolean;
   onChange: ((selection: Selection) => void) | null;
   /** Whose model it is, for the trigger's accessible name ("Reviewer", "Thread"). */
   label: string;
@@ -245,11 +257,20 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
         </span>
       </button>
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
+      {!applying && !error && handoffReady ? (
+        <span
+          role="status"
+          data-handoff-ready=""
+          style={{ ...text(12, FAINT), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        >
+          Context carries on next message
+        </span>
+      ) : null}
       {error ? <span role="alert" title={error} style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
       {open && onChange ? (
         // Gap G33: the shared popup root, so a narrow chat column's overflow clip never cuts the panel off.
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
-          <ModelPicker entries={entries} selection={selection} width={406} onPick={onChange} onClose={() => setOpen(false)} locked={locked} />
+          <ModelPicker entries={entries} selection={selection} width={406} onPick={onChange} onClose={() => setOpen(false)} locked={locked} switchingStopsTurn={switchingStopsTurn} />
         </AnchoredPopup>
       ) : null}
     </div>
@@ -391,9 +412,12 @@ function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onCh
  * currently selected model's provider tab without auto-focusing Search; picking a model keeps the panel open so effort
  * and speed follow it.
  */
-export function ModelPicker({ entries, selection, width, onPick, onClose, locked = null }: {
-  entries: ServerProviderEntry[]; selection: Selection; width: number; onPick: (s: Selection) => void; onClose: () => void; locked?: ProviderLock | null;
+export function ModelPicker({ entries, selection, width, onPick, onClose, locked = null, switchingStopsTurn = false }: {
+  entries: ServerProviderEntry[]; selection: Selection; width: number; onPick: (s: Selection) => void; onClose: () => void; locked?: ProviderLock | null; switchingStopsTurn?: boolean;
 }) {
+  const handoffHintText = switchingStopsTurn
+    ? "Switching stops the current turn · Context carries on next message"
+    : "Context carries on next message";
   const favorites = useFavorites();
   const favoriteSet = new Set(favorites);
   // A started thread's lock (v1 ModelPickerContent.tsx:542-568): providers it rules out go last, disabled, with v1's reason.
@@ -422,12 +446,14 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
   };
 
   type Row = { entry: ServerProviderEntry; model: ServerProviderModel };
-  type Section = { key: string; title: string; entry: ServerProviderEntry | null; need: ReturnType<typeof needsYou>; rows: Row[] };
+  type Section = { key: string; title: string; entry: ServerProviderEntry | null; need: ReturnType<typeof needsYou>; handoffHint: boolean; rows: Row[] };
   // GOAT 1 ModelPickerContent.tsx:603-607: group starred models first within a provider tab while keeping catalog order.
   const sortStarredFirst = (entry: ServerProviderEntry, models: ReadonlyArray<ServerProviderModel>): Row[] => [
     ...models.filter((m) => favoriteSet.has(favoriteKey(entry.instanceId, m.slug))),
     ...models.filter((m) => !favoriteSet.has(favoriteKey(entry.instanceId, m.slug))),
   ].map((model) => ({ entry, model }));
+  const switchesProviderWithHandoff = (entry: ServerProviderEntry): boolean =>
+    locked?.handoff === true && needsYou(entry) === null && matchesProviderLock(entry, locked) && entry.instanceId !== selection.instanceId;
 
   const sections: Section[] = [];
   if (q) {
@@ -436,7 +462,7 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
       if (!matchesProviderLock(p, locked)) continue;
       const matched = p.probe.models.filter((m) => `${m.name} ${m.slug} ${title(p)}`.toLowerCase().includes(q));
       if (matched.length === 0) continue;
-      sections.push({ key: p.instanceId, title: title(p), entry: p, need: null, rows: sortStarredFirst(p, matched) });
+      sections.push({ key: p.instanceId, title: title(p), entry: p, need: null, handoffHint: switchesProviderWithHandoff(p), rows: sortStarredFirst(p, matched) });
     }
   } else if (active === "favorites") {
     // Dedicated Favorites tab: always reachable even when empty; lists only starred models from unlocked providers.
@@ -447,12 +473,12 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
         if (favoriteSet.has(favoriteKey(p.instanceId, m.slug))) favRows.push({ entry: p, model: m });
       }
     }
-    sections.push({ key: "favorites", title: "Favorites", entry: null, need: null, rows: favRows });
+    sections.push({ key: "favorites", title: "Favorites", entry: null, need: null, handoffHint: false, rows: favRows });
   } else {
     // Per-provider single-tab view: render ONLY the selected provider (never concatenate other providers below it).
     const p = providers.find((x) => x.instanceId === active);
     if (p) {
-      sections.push({ key: p.instanceId, title: title(p), entry: p, need: needsYou(p), rows: sortStarredFirst(p, p.probe.models) });
+      sections.push({ key: p.instanceId, title: title(p), entry: p, need: needsYou(p), handoffHint: switchesProviderWithHandoff(p), rows: sortStarredFirst(p, p.probe.models) });
     }
   }
 
@@ -489,10 +515,10 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
         <div style={{ backgroundColor: "var(--goat2-border, #ECECEC)", flexShrink: 0, height: 1, marginBlock: 0.5, width: 16 }} />
         {providers.map((p) => (
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
-          <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p)}
+          <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p, locked)}
             active={!q && active === p.instanceId} onClick={() => selectTab(p.instanceId)}
             needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}
-            description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p) : undefined}>
+            description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p, locked) : undefined}>
             <Logo icon={iconOf(p)} size={14} />
           </RailButton>
         ))}
@@ -513,7 +539,14 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
               style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "auto", paddingBottom: 6, position: "relative" }}>
               {sections.map((s) => (
                 <div key={s.key} role="group" aria-label={s.title} data-model-section={s.key}>
-                  <div style={{ paddingBottom: 1, paddingInline: 9, paddingTop: 9 }}><div style={headerStyle}>{s.title}</div></div>
+                  <div style={{ paddingBottom: 1, paddingInline: 9, paddingTop: 9 }}>
+                    <div style={headerStyle}>{s.title}</div>
+                    {s.handoffHint ? (
+                      <div data-handoff-hint="" style={{ ...text(11, FAINT), marginTop: 1 }}>
+                        {handoffHintText}
+                      </div>
+                    ) : null}
+                  </div>
                   {s.need && s.entry ? <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
                   <div role="list" aria-label={`${s.title} models`} style={{ display: "flex", flexDirection: "column" }}>
                     {s.rows.map(({ entry, model }) => {
@@ -521,10 +554,11 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
                       const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
                       const lockedOut = !matchesProviderLock(entry, locked);
                       const blocked = lockedOut || needsYou(entry) !== null;
+                      const rowHandoffHint = !blocked && locked?.handoff === true && entry.instanceId !== selection.instanceId;
                       return (
                         <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
                           style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 6, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "var(--goat2-popover-selected, #F3F3F3)" } : {}), opacity: blocked ? 0.5 : 1 }}>
-                          <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry) : blocked ? `${title(entry)} needs you first.` : undefined}
+                          <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)} title={lockedOut ? lockedProviderReason(entry, locked) : blocked ? `${title(entry)} needs you first.` : rowHandoffHint ? handoffHintText : undefined}
                             style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK) }}>
                             {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={12} /> : null}
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

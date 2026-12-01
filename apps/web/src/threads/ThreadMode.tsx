@@ -738,7 +738,8 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
     void run({ type: "retry_thread", threadId: card.id }).finally(() => retryingPreparation.current.delete(runId));
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection);
-  // Gap G9: once the thread has started, its provider is locked (v1 deriveLockedProvider); a new thread picks freely.
+  // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
+  // and both providers support context handoff; a new thread picks freely.
   const providerLock = useProviderLock(card);
   // Until the person picks (or a project applies its model), a new thread runs the catalog's default (defaultSelection).
   const [pickedNewSelection, setNewSelection] = useState<Selection | null>(null);
@@ -1112,7 +1113,7 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
-          picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
+          picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
           dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}

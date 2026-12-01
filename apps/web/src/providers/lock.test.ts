@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { deriveProviderLock, matchesProviderLock, threadHasStarted } from "./lock.ts";
+import { deriveProviderLock, lockedProviderReason, matchesProviderLock, supportsProviderHandoff, threadHasStarted } from "./lock.ts";
+import type { ServerProviderEntry } from "./wire.ts";
 
 type Card = Parameters<typeof deriveProviderLock>[0] & object;
 const card = (patch: Partial<Card> = {}): Card => ({
@@ -7,12 +8,21 @@ const card = (patch: Partial<Card> = {}): Card => ({
   engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, runtimeMode: "full-access", cwd: "~" },
   ...patch,
 }) as Card;
+const handoffCaps = (supported: boolean) => ({ sessions: { supportsProviderSwitchingViaHandoff: supported } });
 const entries = [
   { instanceId: "codex", driver: "codex" },
   { instanceId: "codex-2", driver: "codex" },
   { instanceId: "claudeAgent", driver: "claudeAgent" },
   { instanceId: "acp-kimi", driver: "acpRegistry", acpAgentId: "kimi" },
   { instanceId: "acp-other", driver: "acpRegistry", acpAgentId: "other" },
+];
+const handoffEntries = [
+  { instanceId: "codex", driver: "codex", capabilities: handoffCaps(true) },
+  { instanceId: "codex-2", driver: "codex", capabilities: handoffCaps(true) },
+  { instanceId: "claudeAgent", driver: "claudeAgent", capabilities: handoffCaps(true) },
+  { instanceId: "cursor", driver: "cursor", capabilities: handoffCaps(true) },
+  { instanceId: "acp-kimi", driver: "acpRegistry", acpAgentId: "kimi", capabilities: handoffCaps(true) },
+  { instanceId: "legacy", driver: "grok", capabilities: handoffCaps(false) },
 ];
 
 describe("provider lock (v1 deriveLockedProvider, gap G9)", () => {
@@ -43,5 +53,61 @@ describe("provider lock (v1 deriveLockedProvider, gap G9)", () => {
   it("without a session uses the thread's instance; a missing catalog entry never unlocks a driver it names", () => {
     expect(deriveProviderLock(card({ status: "queued", engine: { ...card().engine, providerInstanceId: "codex-2" } }), entries)).toEqual({ driver: "codex", acpAgentId: null });
     expect(deriveProviderLock(card({ status: "queued", engine: { ...card().engine, providerInstanceId: "grok" } }), [])).toEqual({ driver: "grok", acpAgentId: null });
+  });
+});
+
+describe("cross-provider handoff unlock (gap G16)", () => {
+  it("preserves the hard provider lock when host providerHandoff is false or omitted even if entries support handoff", () => {
+    const started = card({ engineRef: { driver: "codex", id: "s1" }, latestRunCompletedAt: "2026-12-01T00:00:00Z" });
+    const lockFalse = deriveProviderLock(started, handoffEntries, { providerHandoff: false });
+    const lockOmitted = deriveProviderLock(started, handoffEntries);
+    expect(lockFalse).toEqual({ driver: "codex", acpAgentId: null });
+    expect(lockOmitted).toEqual({ driver: "codex", acpAgentId: null });
+    expect(matchesProviderLock(handoffEntries[0]!, lockFalse)).toBe(true);
+    expect(matchesProviderLock(handoffEntries[2]!, lockFalse)).toBe(false);
+    expect(lockedProviderReason({ instanceId: "claudeAgent", driver: "claudeAgent" } as ServerProviderEntry, lockFalse)).toContain("Start a new thread to switch providers.");
+  });
+
+  it("lifts the lock for eligible enabled providers when host providerHandoff is true and both providers support handoff", () => {
+    const started = card({ engineRef: { driver: "codex", id: "s1" }, latestRunCompletedAt: "2026-12-01T00:00:00Z" });
+    const lock = deriveProviderLock(started, handoffEntries, { providerHandoff: true });
+    expect(lock).toEqual({ driver: "codex", acpAgentId: null, handoff: true });
+    expect(supportsProviderHandoff(handoffEntries[0])).toBe(true);
+    expect(supportsProviderHandoff(handoffEntries[5])).toBe(false);
+    expect(matchesProviderLock(handoffEntries[0]!, lock)).toBe(true);
+    expect(matchesProviderLock(handoffEntries[2]!, lock)).toBe(true);
+    expect(matchesProviderLock(handoffEntries[3]!, lock)).toBe(true);
+    expect(matchesProviderLock(handoffEntries[4]!, lock)).toBe(true);
+    // A provider whose driver does not support handoff remains locked out with a specific reason.
+    expect(matchesProviderLock(handoffEntries[5]!, lock)).toBe(false);
+    expect(lockedProviderReason({ instanceId: "legacy", driver: "grok" } as ServerProviderEntry, lock)).toContain("does not support switching mid-thread");
+  });
+
+  it("keeps the lock active when the current provider does not support handoff even if host providerHandoff is true", () => {
+    const startedOnLegacy = card({
+      engineRef: { driver: "grok", id: "s1" },
+      engine: { ...card().engine, providerInstanceId: "legacy", modelSelection: { instanceId: "legacy", model: "grok-code" } },
+      latestRunCompletedAt: "2026-12-01T00:00:00Z",
+    });
+    const lock = deriveProviderLock(startedOnLegacy, handoffEntries, { providerHandoff: true });
+    expect(lock).toEqual({ driver: "grok", acpAgentId: null });
+    expect(matchesProviderLock(handoffEntries[5]!, lock)).toBe(true);
+    expect(matchesProviderLock(handoffEntries[0]!, lock)).toBe(false);
+    expect(matchesProviderLock(handoffEntries[2]!, lock)).toBe(false);
+  });
+
+  it("keeps multi-provider handoff unlocked across consecutive provider switches (codex -> claudeAgent -> cursor)", () => {
+    // After provider.switched, engineRef is cleared while latestRunCompletedAt keeps the thread started.
+    const afterSwitchB = card({
+      engineRef: null,
+      latestRunCompletedAt: "2026-12-01T00:00:00Z",
+      engine: { ...card().engine, providerInstanceId: "claudeAgent", modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" } },
+    });
+    const lockB = deriveProviderLock(afterSwitchB, handoffEntries, { providerHandoff: true });
+    expect(lockB).toEqual({ driver: "claudeAgent", acpAgentId: null, handoff: true });
+    expect(matchesProviderLock(handoffEntries[3]!, lockB)).toBe(true); // cursor
+    expect(matchesProviderLock(handoffEntries[0]!, lockB)).toBe(true); // back to codex
+    expect(matchesProviderLock(handoffEntries[4]!, lockB)).toBe(true); // acp-kimi
+    expect(matchesProviderLock(handoffEntries[5]!, lockB)).toBe(false); // legacy
   });
 });

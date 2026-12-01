@@ -290,7 +290,11 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                     "loadSession": true,
                     "promptCapabilities": {"image": true, "audio": true, "embeddedContext": true},
                     "mcpCapabilities": {"http": true, "sse": true},
-                    "sessionCapabilities": {"resume": {}}
+                    "sessionCapabilities": if env("GOAT_ACP_RESUME_SESSION").as_deref() == Some("0") {
+                        json!({})
+                    } else {
+                        json!({"resume": {}})
+                    }
                 });
                 if flag("GOAT_ACP_ANTIGRAVITY_APPEND") {
                     caps["_meta"] = json!({"antigravity": {"systemPrompt": {"append": true}}});
@@ -356,6 +360,23 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                 agent.respond(id, json!({"sessionId": "mock-session-1", "configOptions": antigravity_config_options()}));
             }
             "session/resume" | "session/load" => {
+                if flag("GOAT_ACP_ANTIGRAVITY_STALE_RESUME") {
+                    agent.error(id, -32602, "Session not found");
+                    return true;
+                }
+                let session = params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("mock-session-1")
+                    .to_owned();
+                if method == "session/load" && flag("GOAT_ACP_EMIT_LOAD_REPLAY") {
+                    agent.update(&session, json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "REPLAY_USER_TURN_1"}}));
+                    agent.update(&session, json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "REPLAY_THOUGHT_TURN_1"}}));
+                    agent.update(&session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "REPLAY_ASSISTANT_111411_CHARS"}}));
+                    agent.update(&session, json!({"sessionUpdate": "tool_call", "toolCallId": "replay-tool-1", "title": "Replay old tool", "kind": "read", "status": "in_progress"}));
+                    agent.update(&session, json!({"sessionUpdate": "tool_call_update", "toolCallId": "replay-tool-1", "status": "completed"}));
+                    agent.update(&session, json!({"sessionUpdate": "config_option_update", "configOptions": antigravity_config_options()}));
+                }
                 let modes = with_state(|s| {
                     json!({"currentModeId": s.mode, "availableModes": [
                     {"id": "default", "name": "Default"}, {"id": "auto_edit", "name": "Auto edit"}, {"id": "yolo", "name": "YOLO"}]})
