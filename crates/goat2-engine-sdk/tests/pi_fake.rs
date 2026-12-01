@@ -61,6 +61,7 @@ fn spec(id: &str) -> SessionSpec {
             server_password: None,
         }),
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     }
 }
 /// The launch settings of a spec built by [spec] (always present there).

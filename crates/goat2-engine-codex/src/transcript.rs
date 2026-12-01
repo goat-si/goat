@@ -136,6 +136,12 @@ impl MatchRules {
             "/params/clientInfo/version".to_string(),
             "/params/cwd".to_string(),
             "/params/clientUserMessageId".to_string(),
+            // GOAT server settings newer than the recordings (v1 CodexThreadRuntimeParams.ts:85-101:
+            // delegation tools on `goat-direct`, the hour-long tool timeout); unit tests in
+            // src/protocol/client.rs and tests/schema_types.rs pin their exact values.
+            "/params/config/mcp_servers.goat/disabled_tools".to_string(),
+            "/params/config/mcp_servers.goat/tool_timeout_sec".to_string(),
+            "/params/config/mcp_servers.goat-direct".to_string(),
         ];
         wildcards.extend(transcript.wildcards());
         Self {

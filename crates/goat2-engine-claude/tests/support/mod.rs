@@ -109,6 +109,7 @@ impl Run {
                 server_password: None,
             }),
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
         }
     }
 

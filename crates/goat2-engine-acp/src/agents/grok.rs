@@ -609,6 +609,7 @@ mod tests {
             instructions: None,
             instance: None,
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
         };
         let g = Grok {
             binary_path: Some("/opt/grok".into()),

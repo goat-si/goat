@@ -38,6 +38,7 @@ fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
             server_password: None,
         }),
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     }
 }
 

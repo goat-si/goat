@@ -1889,6 +1889,7 @@ mod auth_tests {
             instructions: None,
             instance: None,
             external_mcp_servers: servers,
+            native_subagent_limit: None,
         };
 
         // Empty list omits externalMcpServers cleanly.
@@ -1992,6 +1993,7 @@ mod auth_tests {
             instructions: None,
             instance: Some(target.clone()),
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
         };
 
         let init = opencode.initialize_params(&spec);

@@ -1527,7 +1527,7 @@ fn configured_cyber_access(
     })
 }
 
-fn version_from_user_agent(user_agent: &str) -> Option<String> {
+pub(crate) fn version_from_user_agent(user_agent: &str) -> Option<String> {
     let after = &user_agent[user_agent.find('/')? + 1..];
     let version: String = after.chars().take_while(|c| !c.is_whitespace()).collect();
     (!version.is_empty()).then_some(version)

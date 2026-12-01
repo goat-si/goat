@@ -4245,6 +4245,7 @@ for line in sys.stdin:
                     },
                 },
             ],
+            native_subagent_limit: None,
         };
 
         let handle = factory.start(spec).await.expect("start fake claude");
@@ -4384,6 +4385,7 @@ for line in sys.stdin:
             instructions: None,
             instance: Some(target),
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
         };
 
         let mut handle = factory.start(spec).await.expect("start fake claude");
@@ -4512,6 +4514,7 @@ for line in sys.stdin:
             instructions: None,
             instance: Some(target.clone()),
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
         };
 
         // Start session BEFORE probe_instance_full runs.
@@ -4685,6 +4688,7 @@ for line in sys.stdin:
             instructions: None,
             instance: Some(target),
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
         };
 
         let handle = factory.start(spec).await.expect("start bedrock claude");
@@ -4974,6 +4978,7 @@ for line in sys.stdin:
             instructions: None,
             instance: Some(target.clone()),
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
         };
 
         let mut handle = factory.start(spec).await.expect("start fake claude");

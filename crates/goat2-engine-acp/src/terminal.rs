@@ -41,6 +41,7 @@ pub(crate) fn launch(
         instructions: None,
         instance: Some(target.clone()),
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     };
     let launch = crate::engine::launch_for(flavor, &spec)?;
     let removed = |key: &OsString| {

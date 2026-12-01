@@ -320,19 +320,49 @@ impl TurnError {
 /// `server`).
 pub const GOAT_MCP_SERVER: &str = "goat";
 
+/// The second name GOAT's MCP server goes by in Codex: the delegation tools only, kept out of
+/// Codex code mode and deferred tool loading so the model can call them directly (GOAT v1
+/// `CodexThreadRuntimeParams.ts:90-101` @ 916b5ccc1b2, `goat-direct`).
+pub const GOAT_DIRECT_MCP_SERVER: &str = "goat-direct";
+
+/// GOAT's delegation tools, served under [GOAT_DIRECT_MCP_SERVER] and disabled under
+/// [GOAT_MCP_SERVER] (v1 `goat_thread_wait` and `goat_task_create`; GOAT 2 starts a child with
+/// `goat_thread_start`).
+pub const GOAT_DIRECT_TOOLS: [&str; 2] = ["goat_thread_wait", "goat_thread_start"];
+
+/// Codex waits this long for a GOAT MCP call: longer than GOAT's hour-long wait tools (v1
+/// `CODEX_GOAT_MCP_TOOL_TIMEOUT_SEC`, CodexThreadRuntimeParams.ts:28).
+pub const GOAT_MCP_TOOL_TIMEOUT_SEC: u64 = 65 * 60;
+
 /// Codex waits this long for optional MCP servers before the first model request when external
 /// MCP servers are injected (GOAT v1 `CodexThreadRuntimeParams.ts:19` @ `916b5ccc1b2`).
 pub const MCP_OPTIONAL_STARTUP_GRACE_MS: u64 = 10_000;
 
-/// Build the dotted config override that gives Codex the GOAT MCP server
-/// (GOAT v1 `goatCodexServers`: `mcp_servers.<name> = {url, http_headers}`).
+/// Build the dotted config overrides that give Codex the GOAT MCP server, twice: `goat` with the
+/// delegation tools disabled, and `goat-direct` with only those, outside code mode and deferred
+/// loading (GOAT v1 `CodexThreadRuntimeParams.ts:85-101` @ 916b5ccc1b2).
 pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
     let mut headers = BTreeMap::new();
     headers.insert("Authorization".to_string(), format!("Bearer {token}"));
     let mut config = Map::new();
     config.insert(
         format!("mcp_servers.{GOAT_MCP_SERVER}"),
-        serde_json::json!({ "url": url, "http_headers": headers }),
+        serde_json::json!({
+            "url": url,
+            "http_headers": headers,
+            "disabled_tools": GOAT_DIRECT_TOOLS,
+            "tool_timeout_sec": GOAT_MCP_TOOL_TIMEOUT_SEC,
+        }),
+    );
+    config.insert(
+        format!("mcp_servers.{GOAT_DIRECT_MCP_SERVER}"),
+        serde_json::json!({
+            "url": url,
+            "http_headers": headers,
+            "enabled_tools": GOAT_DIRECT_TOOLS,
+            "omit_tools_from": ["code_mode", "deferred"],
+            "tool_timeout_sec": GOAT_MCP_TOOL_TIMEOUT_SEC,
+        }),
     );
     config
 }
@@ -353,6 +383,11 @@ pub struct ThreadOptions {
     pub thread_id: Option<String>,
     /// External MCP servers already filtered against user `config/read`.
     pub external_mcp: Vec<goat2_engine_api::ResolvedExternalMcpServer>,
+    /// SessionSpec `native_subagent_limit` (crate::subagent_config).
+    pub native_subagent_limit: Option<u32>,
+    /// The Codex version from `initialize`'s user agent; None leaves out the subagent keys older
+    /// Codex rejects.
+    pub codex_version: Option<String>,
 }
 
 impl ThreadOptions {
@@ -364,6 +399,9 @@ impl ThreadOptions {
             if server.provider_name.is_empty()
                 || server.provider_name.contains('.')
                 || server.provider_name.eq_ignore_ascii_case(GOAT_MCP_SERVER)
+                || server
+                    .provider_name
+                    .eq_ignore_ascii_case(GOAT_DIRECT_MCP_SERVER)
             {
                 continue;
             }
@@ -396,7 +434,15 @@ impl ThreadOptions {
                 serde_json::json!(MCP_OPTIONAL_STARTUP_GRACE_MS),
             );
         }
-        // Insert built-in "goat" LAST so it always wins.
+        // v1 codexThreadRuntimeParams applies the subagent limit before GOAT's servers.
+        config.extend(
+            crate::subagent_config::native_subagent_config(
+                self.native_subagent_limit,
+                self.codex_version.as_deref(),
+            )
+            .config,
+        );
+        // Insert built-in "goat" and "goat-direct" LAST so they always win.
         if let Some((url, token)) = &self.goat_mcp {
             for (k, v) in goat_mcp_config(url, token) {
                 config.insert(k, v);

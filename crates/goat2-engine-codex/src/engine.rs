@@ -814,6 +814,9 @@ fn filter_external_mcp_servers(
             || server
                 .provider_name
                 .eq_ignore_ascii_case(crate::protocol::client::GOAT_MCP_SERVER)
+            || server
+                .provider_name
+                .eq_ignore_ascii_case(crate::protocol::client::GOAT_DIRECT_MCP_SERVER)
         {
             skipped.push(server.provider_name.clone());
             continue;
@@ -839,13 +842,18 @@ async fn open_thread(
     options: &CodexEngineOptions,
     spec: &SessionSpec,
 ) -> Result<(String, bool), (&'static str, String)> {
-    let _: Value = conn
+    let initialized: Value = conn
         .request(
             methods::INITIALIZE,
             &InitializeParams::goat(&options.client_version),
         )
         .await
         .map_err(|e| ("initialize", e.to_string()))?;
+    // The Codex version decides which subagent keys it accepts (v1 CodexAdapterV2.ts:951).
+    let codex_version = initialized
+        .get("userAgent")
+        .and_then(Value::as_str)
+        .and_then(crate::probe::version_from_user_agent);
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| ("initialized", e.to_string()))?;
     let external_mcp = if spec.external_mcp_servers.is_empty() {
@@ -888,6 +896,8 @@ async fn open_thread(
         goat_mcp: Some((spec.mcp.url.clone(), spec.mcp.bearer_token.clone())),
         thread_id: Some(spec.thread_id.to_string()),
         external_mcp,
+        native_subagent_limit: spec.native_subagent_limit,
+        codex_version,
     };
     let opened: ThreadOpenResponse = match &spec.resume {
         Some(engine_ref) => conn
@@ -3367,6 +3377,7 @@ mod external_mcp_tests {
             instructions: None,
             instance: None,
             external_mcp_servers: servers,
+            native_subagent_limit: None,
         }
     }
 
@@ -3546,7 +3557,9 @@ mod external_mcp_tests {
                 "url": "http://127.0.0.1:4242/mcp",
                 "http_headers": {
                     "Authorization": "Bearer goat-session-token-0123456789"
-                }
+                },
+                "disabled_tools": ["goat_thread_wait", "goat_thread_start"],
+                "tool_timeout_sec": 3900
             }))
         );
     }

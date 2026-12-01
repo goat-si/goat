@@ -2904,6 +2904,10 @@ impl Actor {
             instructions: None,
             instance: None,
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: Some(native_subagent_limit(
+                &card.kind,
+                self.host.inner.opts.max_children,
+            )),
         };
         self.phase = Phase::Starting(permit);
         // The process start waits for a start slot when every one is in use: then the input
@@ -5686,6 +5690,25 @@ fn cut_off_item(
     })
 }
 
+/// v1's worker profile `maxLanes` (packages/contracts/src/permissionProfiles.ts:43 @ 916b5ccc1b2):
+/// a worker's native subagents may research and review (RoleTemplates.ts:64), although it cannot
+/// start GOAT children.
+const WORKER_NATIVE_SUBAGENTS: u32 = 3;
+
+/// The most engine-native subagents a thread's engine may run (GOAT v1 goatclaw `maxLanes` as
+/// `nativeSubagentLimit`, apps/server/src/orchestration-v2/goatSessionConfig.ts:10-26 @
+/// 916b5ccc1b2), as v1 with goatclaw on (lane E): a person's thread gets its child budget (4,
+/// between v1's worker 3 and manager 6); a worker gets v1's worker profile
+/// ([WORKER_NATIVE_SUBAGENTS]); a bot thread none, as v1's bot session (`sessionNativeSubagentLimit`
+/// 0), and delegates through workers; a kind this build does not know none (fail closed).
+fn native_subagent_limit(kind: &goat2_contracts::ThreadKind, max_children: usize) -> u32 {
+    match kind {
+        goat2_contracts::ThreadKind::User => u32::try_from(max_children).unwrap_or(u32::MAX),
+        goat2_contracts::ThreadKind::Worker => WORKER_NATIVE_SUBAGENTS,
+        _ => 0,
+    }
+}
+
 /// Queued inputs no run carries yet.
 fn pending_in(fold: &goat2_contracts::Fold) -> Vec<QueuedInput> {
     fold.queued_inputs
@@ -5723,6 +5746,26 @@ fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
         .take_while(|q| same(head, q))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod native_subagent_limit_tests {
+    use super::native_subagent_limit;
+    use goat2_contracts::ThreadKind;
+
+    /// v1 goatclaw maxLanes as nativeSubagentLimit (goatSessionConfig.ts:10-26 @ 916b5ccc1b2), as
+    /// v1 with goatclaw on: a person's thread its child budget, a worker v1's worker profile (3,
+    /// permissionProfiles.ts:43), a bot thread (v1 bot session 0) and an unknown kind none.
+    #[test]
+    fn the_limit_follows_v1s_profiles() {
+        assert_eq!(native_subagent_limit(&ThreadKind::User, 4), 4);
+        assert_eq!(native_subagent_limit(&ThreadKind::Worker, 4), 3);
+        assert_eq!(native_subagent_limit(&ThreadKind::Bot, 4), 0);
+        assert_eq!(
+            native_subagent_limit(&ThreadKind::Unknown("team".into()), 4),
+            0
+        );
+    }
 }
 
 #[cfg(test)]

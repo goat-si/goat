@@ -276,6 +276,7 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
             server_password: None,
         }),
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     };
     let handle = factory.start(spec).await.expect("grok session starts");
     handle.session.shutdown().await;
