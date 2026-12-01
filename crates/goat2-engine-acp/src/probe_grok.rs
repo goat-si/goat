@@ -347,7 +347,12 @@ pub async fn acp_initialize_only(
         if let Some(error) = message.get("error") {
             return Err(format!("initialize: {error}"));
         }
-        return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+        let result = message.get("result").cloned().unwrap_or(Value::Null);
+        let init = crate::wire::InitializeInfo::from_value(&result);
+        if let Some(message) = crate::engine::unsupported_protocol_version(&init) {
+            return Err(message);
+        }
+        return Ok(result);
     }
     Err("the agent closed stdout before answering initialize".into())
 }
@@ -730,5 +735,29 @@ mod tests {
         .await;
         let error = result.expect_err("a frame past the cap fails the probe");
         assert!(error.contains("maximum size"), "{error}");
+    }
+
+    /// ACP spec (`InitializeResponse.protocolVersion`): the Grok probe also refuses an agent
+    /// answering a protocol version higher than GOAT's offer (2).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn initialize_probe_rejects_protocol_version_above_two() {
+        let script = r#"read request
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":3}}'"#;
+        let env: BTreeMap<String, String> =
+            [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
+        let result = acp_initialize_only(
+            Path::new("/bin/sh"),
+            &["-c".to_owned(), script.to_owned()],
+            &env,
+            None,
+            grok_initialize_params(),
+        )
+        .await;
+        let error = result.expect_err("protocol version 3 must be refused");
+        assert!(
+            error.contains("unsupported ACP protocol version 3"),
+            "{error}"
+        );
     }
 }

@@ -117,6 +117,21 @@ pub const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);
 /// The ACP version `initialize` offers (v1 AcpSessionRuntime.ts:1427).
 pub const OFFERED_PROTOCOL_VERSION: u16 = 2;
 
+/// ACP spec (`InitializeResponse.protocolVersion`): if the agent answers a protocol version
+/// higher than GOAT's offer (`OFFERED_PROTOCOL_VERSION`), GOAT does not support it and must
+/// disconnect rather than continue the handshake.
+pub(crate) fn unsupported_protocol_version(init: &InitializeInfo) -> Option<String> {
+    let max = u64::from(OFFERED_PROTOCOL_VERSION);
+    if init.protocol_version > max {
+        Some(format!(
+            "initialize: unsupported ACP protocol version {} (GOAT supports up to version {max})",
+            init.protocol_version
+        ))
+    } else {
+        None
+    }
+}
+
 /// How many of a session's attachments its client file reader keeps serving (the newest).
 const MAX_READABLE_ATTACHMENTS: usize = 1024;
 
@@ -347,6 +362,74 @@ struct ActiveTurn {
     finalize_generation: u64,
     /// An interrupt of a settled prompt keeps the agent running (v1 settled soft interrupt).
     preserve_runtime: bool,
+    /// Prompt blocks sent on negotiated ACP v2, so an echoed `user_message` / `user_message_chunk`
+    /// is correlated and dropped (v1 adapter.ts:3911-3929, 7202-7204).
+    outgoing_prompt: Option<Vec<Value>>,
+    /// `messageId` of the echoed prompt already matched on this turn (v1 `consumedPromptMessageId`).
+    consumed_prompt_message_id: Option<String>,
+    /// True once an echoed prompt without a `messageId` was dropped for the current prompt.
+    consumed_prompt_without_id: bool,
+}
+
+impl ActiveTurn {
+    /// Reset prompt-echo tracking for a newly sent prompt (initial turn or steer).
+    fn set_outgoing_prompt(&mut self, outgoing_prompt: Option<Vec<Value>>) {
+        self.outgoing_prompt = outgoing_prompt;
+        self.consumed_prompt_message_id = None;
+        self.consumed_prompt_without_id = false;
+    }
+
+    /// v1 adapter.ts:3911-3929: on negotiated ACP v2, correlate one echoed user prompt by content
+    /// and drop its `user_message` / `user_message_chunk` updates so they never feed
+    /// injected-user-text handlers.
+    fn consumes_echoed_prompt(&mut self, kind: &str, update: &Value) -> bool {
+        let Some(outgoing) = self.outgoing_prompt.as_deref() else {
+            return false;
+        };
+        if !matches!(kind, "user_message" | "user_message_chunk") {
+            return false;
+        }
+        let message_id = str_field(update, "messageId").filter(|id| !id.is_empty());
+        if let Some(consumed) = self.consumed_prompt_message_id.as_deref() {
+            return message_id == Some(consumed);
+        }
+        if self.consumed_prompt_without_id {
+            return false;
+        }
+        let matches_prompt = match kind {
+            "user_message" => update
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|content| content.as_slice() == outgoing),
+            "user_message_chunk" => {
+                outgoing.len() == 1 && update.get("content") == Some(&outgoing[0])
+            }
+            _ => false,
+        };
+        if matches_prompt {
+            if let Some(id) = message_id {
+                self.consumed_prompt_message_id = Some(id.to_owned());
+            } else {
+                self.consumed_prompt_without_id = true;
+            }
+            return true;
+        }
+        false
+    }
+}
+
+fn outgoing_v2_prompt(
+    init: Option<&InitializeInfo>,
+    blocks: &[ContentBlock],
+) -> Option<Vec<Value>> {
+    if init.is_none_or(|i| i.protocol_version != 2) {
+        return None;
+    }
+    blocks
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
 }
 
 #[derive(Default)]
@@ -816,20 +899,32 @@ impl Shared {
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let subagent_event = native_children
+            .then(|| flavor.extract_subagent_session_event(params))
+            .flatten();
         let mut out = Vec::new();
         {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
+            // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
+            // handlers see it.
+            if subagent_event.is_none()
+                && child.is_none()
+                && matches!(kind, "user_message" | "user_message_chunk")
+                && state
+                    .turn
+                    .as_mut()
+                    .is_some_and(|turn| turn.consumes_echoed_prompt(kind, update))
+            {
+                return;
+            }
             // ACP: after session/cancel the agent may still report what it was doing until it
             // answers the prompt; those updates belong to the turn.
             let mut turn = state.turn.as_mut().map(|t| TurnRef {
                 turn_id: &t.turn_id,
                 projector: &mut t.projector,
             });
-            if let Some(event) = native_children
-                .then(|| flavor.extract_subagent_session_event(params))
-                .flatten()
-            {
+            if let Some(event) = subagent_event {
                 state
                     .subagents
                     .session_event(flavor, event, &mut turn, &mut out);
@@ -2661,6 +2756,7 @@ impl EngineSession for AcpSession {
             )
             .with_flavor(Arc::clone(&shared.flavor), shared.agent_env.set.clone());
             let projector = projector.with_redaction(Arc::clone(&shared.tool_redaction));
+            let outgoing_prompt = outgoing_v2_prompt(shared.init.get(), &blocks);
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),
                 projector,
@@ -2671,6 +2767,9 @@ impl EngineSession for AcpSession {
                 prompt_settled: None,
                 finalize_generation: 0,
                 preserve_runtime: false,
+                outgoing_prompt,
+                consumed_prompt_message_id: None,
+                consumed_prompt_without_id: false,
             });
             if sent_preamble {
                 state.preamble = None;
@@ -2714,6 +2813,7 @@ impl EngineSession for AcpSession {
                 }
                 Some(turn) if turn.turn_id == turn_id && !turn.interrupted => {
                     turn.prompt_seq = next;
+                    turn.set_outgoing_prompt(outgoing_v2_prompt(shared.init.get(), &blocks));
                     next
                 }
                 Some(_) => {
@@ -3932,6 +4032,9 @@ impl AcpEngineFactory {
         };
         let init = InitializeInfo::from_value(&init_value);
         let _ = shared.init.set(init.clone());
+        if let Some(message) = unsupported_protocol_version(&init) {
+            return Err(EngineError::StartFailed(message));
+        }
         if let Some(message) = flavor.initialize_refusal(&init) {
             return Err(EngineError::StartFailed(message));
         }
@@ -4374,5 +4477,121 @@ mod external_mcp_redaction_tests {
         assert!(!msg.contains("opaque-acp-rpc-secret-999"), "{msg}");
         assert!(msg.contains("step 1 in production"), "{msg}");
         assert!(msg.contains("[redacted]"), "{msg}");
+    }
+}
+
+#[cfg(test)]
+mod protocol_v2_tests {
+    use super::*;
+
+    fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
+        let init = InitializeInfo {
+            protocol_version,
+            ..Default::default()
+        };
+        let blocks = vec![ContentBlock::Text(TextContent::new(prompt))];
+        let (settled_tx, _) = watch::channel(false);
+        ActiveTurn {
+            turn_id: "turn-1".into(),
+            projector: TurnProjector::new("thread-1".into(), "grok", "sess-1", "turn-1", 0),
+            prompt_seq: 1,
+            interrupted: false,
+            settled_tx,
+            work_accepted: false,
+            prompt_settled: None,
+            finalize_generation: 0,
+            preserve_runtime: false,
+            outgoing_prompt: outgoing_v2_prompt(Some(&init), &blocks),
+            consumed_prompt_message_id: None,
+            consumed_prompt_without_id: false,
+        }
+    }
+
+    #[test]
+    fn protocol_version_above_offered_is_rejected() {
+        for ok in [1, 2] {
+            let init = InitializeInfo {
+                protocol_version: ok,
+                ..Default::default()
+            };
+            assert!(
+                unsupported_protocol_version(&init).is_none(),
+                "version {ok}"
+            );
+        }
+        for bad in [3, 99] {
+            let init = InitializeInfo {
+                protocol_version: bad,
+                ..Default::default()
+            };
+            let msg = unsupported_protocol_version(&init).expect("must reject");
+            assert!(
+                msg.contains(&format!("unsupported ACP protocol version {bad}")),
+                "{msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn v2_echoed_prompt_is_consumed_and_v1_is_untouched() {
+        // v1 never tracks or drops echoed prompts.
+        let mut v1 = active_turn(1, "hello");
+        assert!(!v1.consumes_echoed_prompt(
+            "user_message",
+            &json!({"sessionUpdate": "user_message", "messageId": "m1", "content": [{"type": "text", "text": "hello"}]}),
+        ));
+        assert!(!v1.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "hello"}}),
+        ));
+
+        // v2 correlates full `user_message` echo by content and drops matching `messageId` chunks,
+        // while keeping chunks with other messageIds or no messageId.
+        let mut v2 = active_turn(2, "hello");
+        assert!(v2.consumes_echoed_prompt(
+            "user_message",
+            &json!({"sessionUpdate": "user_message", "messageId": "m1", "content": [{"type": "text", "text": "hello"}]}),
+        ));
+        assert!(v2.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "hello"}}),
+        ));
+        assert!(!v2.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "messageId": "m2", "content": {"type": "text", "text": "hello"}}),
+        ));
+        assert!(!v2.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "injected"}}),
+        ));
+
+        // Single-block echo without messageId is dropped once, never swallowing later updates.
+        let mut no_id = active_turn(2, "ping");
+        assert!(no_id.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "ping"}}),
+        ));
+        assert!(!no_id.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "ping"}}),
+        ));
+
+        // Steering resets tracking for the new prompt.
+        let init = InitializeInfo {
+            protocol_version: 2,
+            ..Default::default()
+        };
+        v2.set_outgoing_prompt(outgoing_v2_prompt(
+            Some(&init),
+            &[ContentBlock::Text(TextContent::new("steer text"))],
+        ));
+        assert!(!v2.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "hello"}}),
+        ));
+        assert!(v2.consumes_echoed_prompt(
+            "user_message",
+            &json!({"sessionUpdate": "user_message", "messageId": "m3", "content": [{"type": "text", "text": "steer text"}]}),
+        ));
     }
 }
