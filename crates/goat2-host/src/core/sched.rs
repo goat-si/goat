@@ -294,11 +294,12 @@ impl Drop for Reacquiring {
             return;
         };
         slot.st.lock().expect("slot").reacquiring = false;
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(slot.reacquire());
-            }
-            Err(_) => slot.reacquired.notify_waiters(),
+        // Wake every resumption waiting on this acquisition now: each one either takes it over
+        // or sees the run finished and returns. The background task below may first run only
+        // after the run has finished, and then it returns without waking anyone.
+        slot.reacquired.notify_waiters();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(slot.reacquire());
         }
     }
 }
@@ -1079,6 +1080,40 @@ mod tests {
             .unwrap();
         assert_eq!(sched.running(), 1);
         drop(permit);
+        assert_eq!(sched.running(), 0);
+    }
+
+    /// Poll a future once with the calling task's waker.
+    async fn poll_once<F: std::future::Future + Unpin>(f: &mut F) -> std::task::Poll<F::Output> {
+        std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut *f).poll(cx)))
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_reacquisition_wakes_a_waiting_resumption_when_the_run_ends_first() {
+        // The run is parked by two waits; a child holds the only slot. Resumption a starts
+        // acquiring, b waits on a's acquisition, then a's call is dropped. The run and the child
+        // end before the background task a's cancellation spawned is first polled (this test
+        // never yields until then), so that task sees the run finished and returns: b must
+        // already have been woken by the cancellation itself.
+        let sched = Scheduler::new(Some(1), 1);
+        let permit = sched.acquire(Priority::Human).await.unwrap();
+        let (a, b) = (permit.slot().park(), permit.slot().park());
+        let child = sched.acquire(Priority::Child).await.unwrap();
+        let mut resume_a = Box::pin(a.resume());
+        assert!(poll_once(&mut resume_a).await.is_pending(), "a queues");
+        assert_eq!(sched.waiting(), 1);
+        let mut resume_b = Box::pin(b.resume());
+        assert!(poll_once(&mut resume_b).await.is_pending(), "b waits on a");
+        assert_eq!(sched.waiting(), 1, "b shares a's acquisition");
+        drop(resume_a);
+        drop(permit);
+        drop(child);
+        assert_eq!(sched.running(), 0);
+        // Hang guard only: b returns at its next poll.
+        tokio::time::timeout(Duration::from_secs(2), resume_b)
+            .await
+            .expect("the waiting resumption returns once the run has ended");
         assert_eq!(sched.running(), 0);
     }
 
