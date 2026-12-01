@@ -59,6 +59,7 @@ describe("dark mode surface tokens", () => {
     expect(entryCss).toContain("--background: var(--goat2-sidebar, #141414);");
     expect(entryCss).toContain("--card: var(--goat2-sidebar, #141414);");
     expect(entryCss).toContain("--accent: var(--goat2-surface-muted, #242424);");
+    expect(entryCss).toContain("--muted: var(--goat2-sidebar-muted, #1C1C1C);");
     expect(entryCss).not.toMatch(/background-color:\s*#FFFFFF/i);
     expect(entryCss).not.toMatch(/color:\s*#111113/i);
   });

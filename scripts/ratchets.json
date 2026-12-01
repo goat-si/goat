@@ -10,7 +10,7 @@
       "description": "Non-null assertions (x!) outside tests (goat/code-budget)"
     },
     "casts-to-any": {
-      "max": 37,
+      "max": 30,
       "description": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)"
     },
     "react-effect-hooks": {
@@ -30,7 +30,7 @@
       "description": "Native HTML title attributes in apps/web JSX (goat/no-native-title-tooltip)"
     },
     "raw-resize-observer": {
-      "max": 2,
+      "max": 0,
       "description": "Raw new ResizeObserver(...) calls in apps/web (goat/no-raw-resize-observer)"
     },
     "unscoped-css-has": {
@@ -38,7 +38,7 @@
       "description": "Unanchored Tailwind :has(...) variants in apps/web (goat/no-unscoped-has)"
     },
     "suppression-without-reason": {
-      "max": 14,
+      "max": 0,
       "description": "Lint/TS suppression directives without a reason (goat/require-suppression-reason)"
     }
   }

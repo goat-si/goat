@@ -83,7 +83,7 @@ export function Navigate(props: NavigateOptions): null {
   useEffect(() => {
     navigator(withParams(props));
     scrollToHash(props);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Navigate redirects once on mount like TanStack Router
   }, []);
   return null;
 }

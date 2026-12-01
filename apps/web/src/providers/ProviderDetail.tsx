@@ -40,7 +40,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const t = titleParts(e);
   const [menu, setMenu] = useState(false);
   const [details, setDetails] = useState(false);
-  useEffect(() => { setMenu(false); setDetails(false); act.setError(null); }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setMenu(false); setDetails(false); act.setError(null); }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps -- reset per-instance menu, details, and error only when switching instanceId
 
   const isDeletable = e.driver === "acpRegistry" || e.instanceId !== e.driver;
   const deleting = act.busy === "delete";
@@ -240,7 +240,7 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
   });
   useEffect(() => {
     if (flow?.flowId && started.current.has(flow.flowId) && flow.phase === "waiting" && !needsConsent(flow)) openOnce(flow.flowId, flow.authorizationUrl);
-  }, [flow?.flowId, flow?.phase, flow?.authorizationUrl, flow?.interaction]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [flow?.flowId, flow?.phase, flow?.authorizationUrl, flow?.interaction]); // eslint-disable-line react-hooks/exhaustive-deps -- open authorization URL once on flow state transitions without depending on openOnce identity
   const acceptUrl = () => act.run("accept", async () => {
     const action = a.action!;
     const r = await call<{ accepted: boolean }>("server.acceptAcpRegistryUrlAuth", { instanceId: e.instanceId, elicitationId: action.elicitationId });
@@ -596,7 +596,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
     setAgyApiKey(""); setAgyGcpProject(""); setAgyGcpLocation("");
     setAcpCommandPath(""); setAcpCommandArgs(""); setAcpAuthMethodId(""); setAcpDistribution("auto");
     setVarName(""); setVarValue("");
-  }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps -- reset form draft state only when switching provider instanceId
   const config = e.config ?? [];
   const variables = e.environment ?? [];
   const homeKey = HOME_KEYS[e.driver];

@@ -25,7 +25,7 @@ import { currentPalettePort, recordCreatedProjectAlias } from "../goat2/palette/
 
 type Target<I> = { readonly environmentId: EnvironmentId; readonly input: I };
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- polymorphic failing Atom family stub matched by generic v1 search callers
 const searchEntries = Atom.family((_target: any) => Atom.make(AsyncResult.failure<any, Error>(Cause.fail(new Error("GOAT 2 has no workspace search yet.")))));
 
 const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));

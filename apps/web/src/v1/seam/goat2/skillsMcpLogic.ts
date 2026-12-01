@@ -28,7 +28,7 @@ const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
 const LOOPBACK_IPV4_RE = /^127(?:\.\d{1,3}){3}$/;
 const RAW_USERINFO_AT_RE = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i;
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- intentionally rejects ASCII/C1 control characters in MCP names and headers
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 
 export function hasControlOrOuterWhitespace(value: string): boolean {

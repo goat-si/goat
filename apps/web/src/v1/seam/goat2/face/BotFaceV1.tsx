@@ -28,8 +28,8 @@ import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 
 /** The face spans 20 grid units, so one unit is 5% of the eyes layer's width (GoatBotFace.tsx:16-18). */
 const PERCENT_PER_UNIT = 5;
-const MEMBER_EYES_INK = "#FFFFFF";
-const NEEDS_YOU = "#0169CC";
+const MEMBER_EYES_INK = "var(--goat2-bot-face-eyes, #FFFFFF)";
+const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
 
 // The lifted GoatBotFace starts its eye animation from a ref callback made in render; memo keeps a re-render with the
 // same state and motion from restarting it (the motion objects are faceMotion.ts constants).
@@ -115,7 +115,7 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
         : <MemberFace shape={props.shape} color={hex} state={state} motion={motion} />}
       {state === "waiting" ? (
         <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} className="absolute inset-0 size-full!" overflow="visible" data-needs-you-dot="">
-          <circle cx="20.2" cy="5.2" r="1.7" fill={NEEDS_YOU} stroke="#FFFFFF" strokeWidth="0.8" />
+          <circle cx="20.2" cy="5.2" r="1.7" fill={NEEDS_YOU} stroke="var(--goat2-surface, #FFFFFF)" strokeWidth="0.8" />
         </svg>
       ) : null}
     </span>

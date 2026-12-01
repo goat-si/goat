@@ -261,7 +261,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
   useEffect(() => {
     if (connection !== "open") return;
     for (const path of errors.keys()) void loadRef.current(path);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- retry failed directory reads only when connection reopens
   }, [connection]);
 
   const entries: ProjectEntry[] = [];

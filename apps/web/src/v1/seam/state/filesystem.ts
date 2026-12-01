@@ -12,7 +12,7 @@ import { currentPalettePort, palettePortGeneration, subscribePalettePort } from 
 
 const unavailable = new Error("GOAT 2 cannot read workspace files from the UI yet.");
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- polymorphic failing Atom family stub matched by generic v1 callers
 const failing = Atom.family((_target: any) => Atom.make(AsyncResult.failure<any, Error>(Cause.fail(unavailable))));
 
 interface BrowseTarget {

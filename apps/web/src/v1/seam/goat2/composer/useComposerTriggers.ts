@@ -107,7 +107,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   useEffect(() => {
     triggerState.resetTrigger(null);
     setHighlightedIndex(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset active trigger only on thread switch or suspend toggle
   }, [threadId, suspended]);
 
   // Reset highlight to 0 when trigger kind or query changes, and clamp when item count shrinks.

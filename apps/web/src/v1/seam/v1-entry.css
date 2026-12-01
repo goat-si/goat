@@ -39,7 +39,7 @@
   --card: var(--goat2-sidebar, #141414);
   --accent: var(--goat2-surface-muted, #242424);
   --accent-opaque: var(--accent);
-  --muted: #1c1c1c;
+  --muted: var(--goat2-sidebar-muted, #1C1C1C);
   --sidebar: var(--card);
   --sidebar-control-surface: var(--muted);
   --sidebar-row-hover: color-mix(in srgb, var(--contrast-foreground) 8%, transparent);

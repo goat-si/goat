@@ -13,6 +13,7 @@
   --goat2-queue-border: #00000014;
   --goat2-rail: #FFFFFF;
   --goat2-sidebar: #F7F7F7;
+  --goat2-sidebar-muted: #F9F9F9;
   --goat2-surface-muted: #F3F3F3;
   --goat2-message-bot: #F0F0F0;
   --goat2-message-user: #0D0D0D;
@@ -75,6 +76,7 @@
   --goat2-fleet-warm: #D97706;
   --goat2-fleet-hot: #EA580C;
   --goat2-danger-strong: #DC2626;
+  --goat2-bot-face-eyes: #FFFFFF;
 }
 
 /* Harmonized with GOAT v1 dark palette (apps/web/src/v1/index.css :root / [data-app-sidebar] @variant dark). */
@@ -90,6 +92,7 @@ html.dark {
   --goat2-queue-border: rgb(255 255 255 / 12%);
   --goat2-rail: #141414;
   --goat2-sidebar: #141414;
+  --goat2-sidebar-muted: #1C1C1C;
   --goat2-surface-muted: #242424;
   --goat2-message-bot: #242424;
   --goat2-message-user: #3A3A3A;

@@ -422,7 +422,8 @@ export function RightPanelTab(
         {props.unread ? (
           <span
             data-unread-dot=""
-            className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-[#0169CC]"
+            className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full"
+            style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
             aria-hidden
           />
         ) : null}

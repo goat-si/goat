@@ -6,7 +6,7 @@ import { Atom } from "effect/reactivity";
 import type { PendingThreadRequests } from "./threadRequests.ts";
 import type { EnvironmentThreadStatus } from "./threads.ts";
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- keep Atom namespace import referenced for declaration parity
 type _AtomNs = typeof Atom;
 export declare function createEnvironmentThreadDetailAtoms(): {
   readonly pendingRequestsAtom: (ref: ScopedThreadRef) => Atom.Atom<PendingThreadRequests | null>;

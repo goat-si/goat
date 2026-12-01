@@ -38,7 +38,7 @@ function respond<T>(label: string, toResolve: (input: RespondInput<T>["input"]) 
 }
 
 export const threadEnvironment: {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- v1 threadEnvironment.loadEarlierHistory seam accepts opaque pagination input
   readonly loadEarlierHistory: AtomCommand<any, { readonly _tag: "error" }, Error>;
   readonly respondToApproval: AtomCommand<RespondInput<{ readonly decision: string }>, void, Error>;
   readonly respondToUserInput: AtomCommand<RespondInput<{ readonly answers: Readonly<Record<string, unknown>> }>, void, Error>;
@@ -76,7 +76,7 @@ export const threadEnvironment: {
 
 interface Goat2LiveSubagent {
   readonly id: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- v1 live subagent status union varies across provider adapters
   readonly status: any;
   readonly startedAt: DateTime.Utc | null;
   readonly completedAt: DateTime.Utc | null;

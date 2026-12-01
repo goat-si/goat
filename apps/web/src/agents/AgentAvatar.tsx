@@ -7,7 +7,7 @@ export function NeedsYouDot() {
     <span
       aria-hidden="true"
       data-needs-you-dot
-      style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', backgroundColor: '#0169CC', flexShrink: 0 }}
+      style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--goat2-accent-blue, #0169CC)', flexShrink: 0 }}
     />
   )
 }

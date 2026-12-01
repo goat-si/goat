@@ -19,6 +19,7 @@ import { Button } from "../../components/ui/button.tsx";
 import { BellIcon, PanelLeftCloseIcon, PanelLeftIcon } from "../../components/solar/index.tsx";
 import { HistoryNavigationButtons } from "../../components/sidebar/HistoryNavigationButtons.tsx";
 import { GoatWordmark } from "../../components/GoatWordmark.tsx";
+import { observeResize } from "../../lib/observeResize.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   clampThreadSidebarWidth,
@@ -278,17 +279,16 @@ export function useThreadSidebarWidth(input: {
       [ref.current, setRowWidth],
       [collapsedRef.current, setCollapsedRowWidth],
     ] as const;
-    const observers = pairs.flatMap(([el, set]) => {
+    const unsubscribes = pairs.flatMap(([el, set]) => {
       if (!el) return [];
       set(el.getBoundingClientRect().width);
-      if (typeof ResizeObserver === "undefined") return [];
-      const observer = new ResizeObserver(([entry]) => {
-        if (entry) set(entry.borderBoxSize[0]?.inlineSize ?? el.offsetWidth);
-      });
-      observer.observe(el);
-      return [observer];
+      return [
+        observeResize(el, ([entry]) => {
+          if (entry) set(entry.borderBoxSize[0]?.inlineSize ?? el.offsetWidth);
+        }),
+      ];
     });
-    return () => observers.forEach((observer) => observer.disconnect());
+    return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
   }, []);
   const minFloor = input.minWidth ?? SIDEBAR_MIN_FLOOR_PX;
   const minWidth = Math.max(

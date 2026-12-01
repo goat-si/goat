@@ -26,7 +26,15 @@ async function scroll(page: Page) {
   }
   const result = await scroller.evaluate((el) => ({ top: el.scrollTop, client: el.clientHeight, height: el.scrollHeight }));
   const end = await page.evaluate(() => performance.now());
-  const tasks = await page.evaluate(({ start, end }) => (window as any).__sidebarMetrics.tasks.filter((t: { start: number }) => t.start >= start && t.start <= end), { start, end });
+  const tasks = await page.evaluate(
+    ({ start, end }) => {
+      const win = window as unknown as {
+        __sidebarMetrics: { tasks: { start: number; duration: number }[] };
+      };
+      return win.__sidebarMetrics.tasks.filter((t) => t.start >= start && t.start <= end);
+    },
+    { start, end },
+  );
   expect(result.top + result.client).toBeGreaterThanOrEqual(result.height - 2);
   return { ...result, longestTaskMs: Math.max(0, ...tasks.map((t: { duration: number }) => t.duration)), totalTaskMs: tasks.reduce((n: number, t: { duration: number }) => n + t.duration, 0) };
 }
@@ -40,7 +48,7 @@ test("measure a large thread sidebar", async ({ browser }) => {
     const page = await context.newPage();
     await page.addInitScript(() => {
       const state = { tasks: [] as { start: number; duration: number }[], first: 0, changed: 0, count: 0 };
-      (window as any).__sidebarMetrics = state;
+      (window as unknown as { __sidebarMetrics?: typeof state }).__sidebarMetrics = state;
       new PerformanceObserver((list) => { for (const e of list.getEntries()) state.tasks.push({ start: e.startTime, duration: e.duration }); }).observe({ type: "longtask", buffered: true });
       new MutationObserver(() => {
         const count = document.querySelectorAll('[data-testid="sidebar-row-card"]').length;
@@ -53,8 +61,23 @@ test("measure a large thread sidebar", async ({ browser }) => {
     const rows = page.locator('[data-testid="sidebar-row-card"]');
     await expect(rows.first()).toBeVisible();
     const openEnd = await page.evaluate(() => performance.now());
-    await expect.poll(() => page.evaluate(() => performance.now() - (window as any).__sidebarMetrics.changed)).toBeGreaterThan(500);
-    const ready = await page.evaluate(() => ({ ...(window as any).__sidebarMetrics }));
+    await expect.poll(() =>
+      page.evaluate(() => {
+        const win = window as unknown as { __sidebarMetrics: { changed: number } };
+        return performance.now() - win.__sidebarMetrics.changed;
+      }),
+    ).toBeGreaterThan(500);
+    const ready = await page.evaluate(() => {
+      const win = window as unknown as {
+        __sidebarMetrics: {
+          tasks: { start: number; duration: number }[];
+          first: number;
+          changed: number;
+          count: number;
+        };
+      };
+      return { ...win.__sidebarMetrics };
+    });
     const firstRows = await rows.count();
     await page.getByTestId("sidebar-settled-header").getByRole("button").click();
     const foldRows = await rows.count();

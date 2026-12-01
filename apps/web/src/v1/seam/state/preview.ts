@@ -6,7 +6,7 @@ import type { AtomCommand } from "@goat/client-runtime/state/runtime";
 
 const unavailable = new Error("GOAT 2 has no preview browser.");
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- v1 previewEnvironment.open seam accepts arbitrary target payload
 export const previewEnvironment: { readonly open: AtomCommand<any, void, Error> } = {
   open: {
     label: "previewEnvironment:open",

@@ -26,6 +26,7 @@ import {
 } from "../../../../desktop/useDesktopBridges.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
+import { observeResize } from "../../../lib/observeResize";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { ThreadComposerHandleProvider } from "../../composerHandleContext";
 import { useDesktopAvailableEditors } from "../../state/shell";
@@ -180,13 +181,11 @@ export function V1FilesSurface({
   }, [initialPath, initialLine, initialRevealId]);
   useEffect(() => {
     const element = rootRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
+    if (!element) return;
     // Only crossing the fold width re-renders; dragging the panel edge otherwise costs nothing here.
-    const observer = new ResizeObserver(([entry]) => {
+    return observeResize(element, ([entry]) => {
       if (entry) setNarrow(entry.contentRect.width < FILES_TREE_FOLD_BELOW);
     });
-    observer.observe(element);
-    return () => observer.disconnect();
   }, []);
   const treeOpen = choice === null ? !narrow : choice === "open";
   const toggleTree = () => {
