@@ -256,6 +256,9 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
         }
+        // A screen cell's row (GOAT 2 only, no v1 member) shows as thumbnails on its goat_screen_run call
+        // (screenCellThumbnails.tsx), never as a row of its own.
+        if (isKnownTurnItem(item) && item.type === "screen_cell") break;
         if (isKnownTurnItem(item) && item.type === "workspace_preparation") {
           replacePreparation();
           const enc = keyed(fromTurnItem(item, line.runId), owners, line.runId, owners.claim(item.id, line.runId));

@@ -7,7 +7,7 @@ export type TurnItemKnown = Extract<TurnItem, { type: TurnItemBodyKnown["type"] 
 const knownTypes: ReadonlySet<string> = new Set([
   "user_message", "assistant_message", "reasoning", "proposed_plan", "todo_list",
   "user_input_request", "approval_request", "file_change", "command_execution", "web_search",
-  "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "system_notice", "error", "subagent", "workspace_preparation",
+  "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "system_notice", "error", "subagent", "screen_cell", "workspace_preparation",
 ]);
 
 /** Call only for decoded items: known tags must already have had their payload validated. */

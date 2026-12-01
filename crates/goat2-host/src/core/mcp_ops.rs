@@ -609,6 +609,15 @@ impl Host {
             _ => goat2_contracts::ScreenRunStatus::Failed,
         };
         let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
+        // Screenshots reach the model only when the cell returned their imageRef (v1 attached
+        // reply.image to the result the same way); the rest are dropped here and never stored.
+        let images = attached_images(
+            status.clone(),
+            frame.get("value"),
+            std::mem::take(&mut *held_images.lock().unwrap()),
+        );
+        let thumbnails =
+            keep_screen_thumbnails(&self.inner.assets, &caller.thread_id, &cell_id, &images);
         let completed_at = crate::util::now_rfc3339();
         let item = goat2_contracts::TurnItem {
             id: ItemId::from(cell_id.as_str()),
@@ -633,7 +642,7 @@ impl Host {
                 },
                 engine: None,
                 duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-                images: vec![],
+                images: thumbnails,
             },
         };
         // Run end cannot pass this fence until the cell's row is persisted.
@@ -690,19 +699,115 @@ impl Host {
                 "effectStarted":frame["error"]["effectStarted"].as_bool().unwrap_or(false) || !possibly_landed.is_empty(),
                 "nextStep":frame["error"]["nextStep"].as_str().unwrap_or("Inspect the cell and retry if appropriate."), "cellId":cell_id});
         }
-        // Screenshots reach the model only when the cell returned their imageRef (v1 attached
-        // reply.image to the result the same way); the rest are dropped here and never stored.
-        let images = attached_images(
-            status,
-            frame.get("value"),
-            std::mem::take(&mut *held_images.lock().unwrap()),
-        );
         SurfaceResult::Ok {
             value,
             meta: waited.then(|| json!({"waitedReason":"Waiting for screen cell capacity."})),
             images,
         }
     }
+}
+
+/// Keeps up to [goat2_contracts::SCREEN_CELL_MAX_IMAGES] of the screenshots a completed cell
+/// returned as the row's thumbnails (decision 2026-11-30: the ScreenCell row holds image refs only;
+/// the bytes go to the thread's asset store, never the log). Only images the engine already
+/// redacted at capture reach here (AppImage obligations: P3-V masking, none while secure input is
+/// focused), and only those the cell returned, so nothing is kept that the model did not see. An
+/// image whose size cannot be read, or that the store refuses, is left out; the cell's result is
+/// unaffected.
+fn keep_screen_thumbnails(
+    assets: &crate::assets::AssetService,
+    thread_id: &ThreadId,
+    cell_id: &str,
+    images: &[crate::screen::app_port::AppImage],
+) -> Vec<goat2_contracts::ScreenCellImageRef> {
+    let mut kept = Vec::new();
+    for (index, image) in images.iter().enumerate() {
+        if kept.len() == goat2_contracts::SCREEN_CELL_MAX_IMAGES {
+            break;
+        }
+        let mime_type = match image.mime_type {
+            "image/png" => goat2_contracts::ScreenCellImageMime::Png,
+            "image/jpeg" => goat2_contracts::ScreenCellImageMime::Jpeg,
+            _ => continue,
+        };
+        let Some((width, height)) = image_size(image.mime_type, &image.bytes) else {
+            continue;
+        };
+        let attachment_id = format!("{cell_id}.{index}");
+        if !goat2_contracts::is_valid_screen_cell_attachment_id(&attachment_id) {
+            continue;
+        }
+        if assets
+            .put_thread_blob(thread_id, &attachment_id, image.mime_type, &image.bytes)
+            .is_err()
+        {
+            continue;
+        }
+        kept.push(goat2_contracts::ScreenCellImageRef {
+            attachment_id,
+            mime_type,
+            width,
+            height,
+            byte_len: image.bytes.len() as u64,
+        });
+    }
+    kept
+}
+
+/// Pixel size from a PNG IHDR or a JPEG start-of-frame header; None when neither reads.
+fn image_size(mime: &str, bytes: &[u8]) -> Option<(std::num::NonZeroU32, std::num::NonZeroU32)> {
+    let be16 = |at: usize| -> Option<u32> {
+        Some(u32::from(u16::from_be_bytes(
+            bytes.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    let (width, height) = match mime {
+        "image/png" => {
+            if bytes.get(..8)? != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+                || bytes.get(12..16)? != b"IHDR"
+            {
+                return None;
+            }
+            let be32 = |at: usize| -> Option<u32> {
+                Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+            };
+            (be32(16)?, be32(20)?)
+        }
+        "image/jpeg" => {
+            if bytes.get(..2)? != [0xFF, 0xD8] {
+                return None;
+            }
+            let mut at = 2;
+            loop {
+                if *bytes.get(at)? != 0xFF {
+                    return None;
+                }
+                let marker = *bytes.get(at + 1)?;
+                if marker == 0xFF {
+                    at += 1;
+                    continue;
+                }
+                if matches!(marker, 0xD8 | 0x01 | 0xD0..=0xD7) {
+                    at += 2;
+                    continue;
+                }
+                let length = be16(at + 2)? as usize;
+                // Start of frame: every SOFn except DHT (C4), JPG (C8) and DAC (CC).
+                if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                    break (be16(at + 7)?, be16(at + 5)?);
+                }
+                if marker == 0xDA || length < 2 {
+                    return None;
+                }
+                at += 2 + length;
+            }
+        }
+        _ => return None,
+    };
+    Some((
+        std::num::NonZeroU32::new(width)?,
+        std::num::NonZeroU32::new(height)?,
+    ))
 }
 
 /// The screenshots a finished cell's live result carries: only for a completed cell, and only
@@ -3365,6 +3470,118 @@ mod handoff_tests {
             images.is_empty(),
             "an image the cell did not return is dropped"
         );
+    }
+
+    fn png(width: u32, height: u32, tag: u8) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0, tag]);
+        bytes
+    }
+
+    #[test]
+    fn image_size_reads_png_and_jpeg_headers_only() {
+        let size = |mime: &str, bytes: &[u8]| {
+            super::image_size(mime, bytes).map(|(w, h)| (w.get(), h.get()))
+        };
+        assert_eq!(size("image/png", &png(640, 480, 0)), Some((640, 480)));
+        assert_eq!(size("image/png", &png(0, 480, 0)), None, "zero width");
+        assert_eq!(
+            size("image/png", &png(640, 480, 0)[..20]),
+            None,
+            "truncated"
+        );
+        assert_eq!(size("image/jpeg", &png(640, 480, 0)), None, "type mismatch");
+        // SOI, an APP0 segment, then SOF0 with height 300 and width 400.
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 11, 8, 0x01, 0x2C, 0x01, 0x90, 3,
+        ];
+        assert_eq!(size("image/jpeg", &jpeg), Some((400, 300)));
+        assert_eq!(size("image/jpeg", &jpeg[..10]), None, "truncated");
+        assert_eq!(size("image/gif", &jpeg), None);
+    }
+
+    /// Thumbnails (decision 2026-11-30): a completed cell's row keeps refs to at most four of the
+    /// redacted screenshots it returned, stored in the thread's asset store; the log holds no
+    /// bytes, and a failed cell keeps none.
+    #[tokio::test]
+    async fn a_completed_cell_row_keeps_up_to_four_returned_thumbnails() {
+        use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
+        crate::screen::test_support::ensure_helper();
+        let app = Arc::new(FakeApp::new());
+        for n in 0..6u8 {
+            app.reply_with_image(
+                AppMethod::ListApps,
+                serde_json::json!({"imageRef": format!("shot-{n}")}),
+                AppImage {
+                    image_ref: format!("shot-{n}"),
+                    mime_type: "image/png",
+                    bytes: png(32, 24, n),
+                },
+                Effect::NotSent,
+            );
+        }
+        let (_dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
+        let returned = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({"code":
+                    "const out = []; for (let i = 0; i < 5; i++) out.push(await screen.list_apps()); return out"}))
+                .unwrap(),
+                true,
+            )
+            .await;
+        let SurfaceResult::Ok { value, images, .. } = &returned else {
+            panic!("{returned:?}")
+        };
+        assert_eq!(value["status"], "completed", "{value}");
+        assert_eq!(
+            images.len(),
+            5,
+            "the live result carries every returned image"
+        );
+        let failed = host
+            .screen_run(
+                &caller,
+                serde_json::from_value(serde_json::json!({"code":
+                    "const r = await screen.list_apps(); throw new Error(r.imageRef)"}))
+                .unwrap(),
+                true,
+            )
+            .await;
+        assert!(matches!(failed, SurfaceResult::Ok { .. }), "{failed:?}");
+        let rows: Vec<_> = host
+            .inner
+            .store
+            .read_after(&thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::ItemCompleted(done) => match done.item.body {
+                    goat2_contracts::TurnItemBody::ScreenCell { images, .. } => Some(images),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "one row per cell");
+        let kept = &rows[0];
+        assert_eq!(kept.len(), 4, "at most four thumbnails");
+        for (n, image) in kept.iter().enumerate() {
+            assert_eq!(
+                (image.width.get(), image.height.get(), image.byte_len),
+                (32, 24, png(32, 24, n as u8).len() as u64)
+            );
+            let (bytes, mime) = host
+                .inner
+                .assets
+                .read_thread_blob(&thread, &image.attachment_id)
+                .unwrap();
+            assert_eq!((bytes, mime.as_str()), (png(32, 24, n as u8), "image/png"));
+        }
+        assert!(rows[1].is_empty(), "a failed cell keeps no thumbnails");
     }
 
     #[tokio::test]

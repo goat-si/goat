@@ -3,7 +3,7 @@ apps/web/src/components/chat/WorkLog.tsx
 apps/web/src/components/chat/TurnFoldLabel.tsx
 apps/web/src/components/chat/TimelineWorkGroupRows.tsx
 apps/web/src/components/chat/TimelineWorkGroupRows.logic.ts
-apps/web/src/components/chat/TimelineWorkEntryRow.tsx
+adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx d9de88d85cda0d066be5de3b760347cd531909633cac3c0db6fc8bce63787621
 apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts
 apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx

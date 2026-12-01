@@ -313,6 +313,13 @@ exception, recorded here, pinned as adapted in a lift list, and tested against v
   "Couldn't load output: <reason>" line as is; output an older run never kept (the host answers not_available: no blob,
   no engine copy) is a calm muted line, "This run's output wasn't kept.". Pinned as adapted in timeline_render.txt;
   seam/goat2/timeline/outputPanels.test.ts strips the hunks and checks v1's hashes.
+- \`components/chat/TimelineWorkEntryRow.tsx\` (owner Jun 2026-12-01, relayed by lane G; P3-S screen-cell thumbnails): one import
+  and one render line, \`<ScreenCellThumbnails itemId=... />\` at the end of the work row, drawing seam
+  \`seam/goat2/timeline/screenCellThumbnails.tsx\` (a completed cell's redacted thumbnails under its goat_screen_run
+  call; nothing for any other row). Why it can't live in the seam: the row has no seam render point for a
+  goat_screen_run call (ComputerUseRunCard matches cua-driver tools only; the viewed-images strip resolves workspace files
+  only). Pinned as adapted in timeline.txt; seam/goat2/timeline/timelineWorkEntryRowAdaptation.test.ts strips both lines
+  and checks v1's hash. v1's click-to-expand viewer for these images is a follow-up.
 - \`components/chat/MessagesTimeline.tsx\` (owner 2026-11-30, P3-A duplicate agent rows): ONE optional \`rowsFilter\`
   prop, default identity, applied once after \`deriveMessagesTimelineRows\`. P3-R lands it as an adapted pin in
   timeline_render.txt, with a test that no prop gives exactly v1's rows and that the created-threads summary stays.
@@ -3384,3 +3391,9 @@ Sources read from GOAT v1 (`goat-si/goat` `@916b5ccc1b2`, MIT).
 | `src/bin/acp_mock_agent.rs` (`GOAT_ACP_PROTOCOL_VERSION`) | - | test seam: the mock answers the lower of the offer and the version it speaks (default 1) |
 
 Tests: `tests/grok.rs` `on_acp_v2_effort_is_the_thought_level_option` and `tests/registry_agents.rs` `claude_acp_v2_follows_child_sessions` (both failed before: GOAT offered 1, so the agent answered 1); `claude_acp_v1_keeps_agent_calls_as_tools` and the Grok v1 effort tests keep the agent-answers-1 path.
+## P3-S screen-cell thumbnails (host half)
+
+| GOAT 2 | GOAT 1 | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/core/mcp_ops.rs` `keep_screen_thumbnails`, `image_size` | `apps/server/src/screenCode/ScreenCellRowRecord.ts:58-76`, `ScreenHostBridge.ts:680-745` @ `916b5ccc1b2` (v1 kept no screenshots: its cell row held status, receipts and title, and images lived only in the live result) | Adapted per decision 2026-11-30 (ScreenCell row holds image refs only): a completed cell's row keeps refs to the first four screenshots the cell returned, stored as thread blobs in the asset store (2 MiB each, attachment id `<cellId>.<n>`). Only engine-redacted images reach it (AppImage obligations: P3-V masking, none while secure input is focused) and only those the model saw; a failed, stopped or timed-out cell keeps none. Size is read from the PNG IHDR or JPEG SOF header; an unreadable image is left out. Stored as returned (no downscale); new behaviour under the 2026-11-30 decision. **Open item (review P2):** the decision asks for a size cap and retention period; each cell is capped (4 images, 2 MiB in total), but a thread has no total cap or age sweep yet, so a long screen loop keeps its thumbnails until the thread is deleted. |
+| `apps/web/src/v1/seam/goat2/timeline/screenCellThumbnails.tsx` (+ test), `projectThread.ts` (screen_cell not a row), `V1ThreadTimeline.tsx` (context), `apps/web/src/v1/components/chat/TimelineWorkEntryRow.tsx` (one line), `packages/contracts-rs/src/turnItem.ts` (screen_cell known) | `apps/server/src/cua/ComputerUseCallApps.ts` `present`/`screenRow`, `SCREEN_RUN_TOOL` @ `916b5ccc1b2` | Adapted (web half): v1 tied a finished cell's row to its goat_screen_run call by the cell id in the call's output; GOAT 2 keeps tool output out of the log, so each completed screen_cell item goes to the screen-run call (same run, v1's tool-name pattern) whose start..end contains it. Up to 4 images load via create_asset_url by attachmentId under that row; failed, stopped and timed-out cells show none. The v1 row gains one line rendering the seam strip. `isKnownTurnItem` now knows `screen_cell` (it was missing, so these items showed as "Item: screen_cell" notices). |

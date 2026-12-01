@@ -1,4 +1,5 @@
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
+import { ScreenCellThumbnails } from "./ScreenCellThumbnails";
 import {
   getQuestionAnswerPreview,
   getQuestionAnswerText,
@@ -778,6 +779,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           )}
         </WorkLogDetails>
       ) : null}
+      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} />
     </WorkLogRow>
   );
 }

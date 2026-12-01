@@ -23,6 +23,7 @@ import { useRenderedAppearance } from "../../hooks/useTheme.ts";
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { installTimelineHost } from "./hostItems.ts";
@@ -194,6 +195,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines), [threadId, lines]);
+  const screenCellImages = screenCellImagesByToolItem(lines);
   const projected = useMemo(
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
     [projectedLines, threadId, streaming, streamKinds, running],
@@ -275,6 +277,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     <TimelineThreadContext.Provider value={threadId}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
+        <ScreenCellImagesContext value={screenCellImages}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
         <div
           ref={rootRef}
@@ -346,6 +349,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           ) : null}
         </div>
         </ComposerHandleContext.Provider>
+        </ScreenCellImagesContext>
         </TimelineConversationLinkContext.Provider>
       </TimelineWorkspaceContext.Provider>
     </TimelineThreadContext.Provider>
