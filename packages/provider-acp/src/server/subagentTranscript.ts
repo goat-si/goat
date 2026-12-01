@@ -33,6 +33,7 @@ import {
   type ProjectedToolStatus,
 } from "./subagentToolProjection.ts";
 import {
+  acpFileChangeGitPatch,
   acpToolCallDiffPatch,
   acpToolCallDiffUnpreviewable,
   acpToolCallSnippetEdit,
@@ -150,6 +151,7 @@ export function buildAcpStandardToolTurnItem(input: {
   readonly changes: ReturnType<typeof structuredFileChanges>;
   readonly path: string | undefined;
   readonly diffText: string | undefined;
+  readonly workspaceRoot?: string | null | undefined;
   readonly monitorCommand: string | undefined;
   readonly projectAsCommandExecution: boolean;
   readonly inputVariant: string;
@@ -165,10 +167,13 @@ export function buildAcpStandardToolTurnItem(input: {
     changes,
     path,
     diffText,
+    workspaceRoot,
     monitorCommand,
     projectAsCommandExecution,
     inputVariant,
   } = input;
+  const patch =
+    status === "failed" ? undefined : acpFileChangeGitPatch(toolCall.data.content, workspaceRoot);
   const firstChange = changes[0];
   if (firstChange !== undefined) {
     return {
@@ -177,6 +182,7 @@ export function buildAcpStandardToolTurnItem(input: {
       fileName: firstChange.path,
       changes,
       ...(diffText === undefined ? {} : { diffStr: diffText }),
+      ...(patch === undefined ? {} : { patch }),
     };
   }
   switch (toolCall.kind) {
@@ -260,6 +266,7 @@ export function buildAcpStandardToolTurnItem(input: {
         type: "file_change",
         fileName: path ?? toolCall.title ?? "File change",
         ...(snippet ?? (unpreviewable || diffText === undefined ? {} : { diffStr: diffText })),
+        ...(unpreviewable || patch === undefined ? {} : { patch }),
       };
     }
     case "fetch": {

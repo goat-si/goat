@@ -2888,6 +2888,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               changes,
               path,
               diffText,
+              workspaceRoot: context.input.runtimePolicy.cwd,
               monitorCommand,
               projectAsCommandExecution,
               inputVariant,
