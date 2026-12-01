@@ -1,9 +1,10 @@
-import type {
-  EventId,
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Run,
-  OrchestrationV2ThreadProjection,
-  TurnItemId,
+import {
+  isProviderNativeSubagentThread,
+  type EventId,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
+  type TurnItemId,
 } from "@goat/contracts";
 import type * as DateTime from "effect/DateTime";
 
@@ -77,4 +78,40 @@ export function recoveryNotice(input: {
       message: detail,
     },
   };
+}
+
+export function classifyPendingRuntimeRequests(projection: OrchestrationV2ThreadProjection) {
+  const pendingRequests = projection.runtimeRequests.filter(
+    (request) => request.status === "pending",
+  );
+  const questionItems = new Map(
+    (projection.turnItems ?? []).flatMap((item) =>
+      item.type === "user_input_request" ? [[item.requestId, item] as const] : [],
+    ),
+  );
+  // A lost callback can be replaced by a new user message for persisted questions.
+  const questions = pendingRequests.filter((request) => {
+    const item = questionItems.get(request.id);
+    return (
+      request.kind === "user_input" &&
+      request.responseCapability.type === "live" &&
+      item?.nodeId === request.nodeId &&
+      item.questions.length > 0 &&
+      item.questions.every((question) => question.question.trim().length > 0) &&
+      !isProviderNativeSubagentThread(projection.thread)
+    );
+  });
+  const recoveredRequestIds = new Set(questions.map((request) => request.id));
+  // An orphaned message-mode question has no card to answer or dismiss.
+  const messageRequests = pendingRequests.filter(
+    (request) =>
+      recoveredRequestIds.has(request.id) ||
+      (request.responseCapability.type === "message" &&
+        (request.kind !== "user_input" ||
+          questionItems.get(request.id)?.nodeId === request.nodeId)),
+  );
+  const messageRequestIds = new Set(messageRequests.map((request) => request.id));
+  const messageRequestNodeIds = new Set(messageRequests.map((request) => request.nodeId));
+  const requests = pendingRequests.filter((request) => !messageRequestIds.has(request.id));
+  return { questions, messageRequestNodeIds, requests };
 }

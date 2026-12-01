@@ -122,6 +122,13 @@ export interface AcpResumablePromptFailure {
   readonly resumeWith: string;
 }
 
+export type AcpPromptOutcomeCheck = (
+  result: EffectAcpSchema.PromptResponse,
+  options?: { readonly retired?: boolean },
+) => Effect.Effect<
+  OrchestrationV2ProviderFailure | AcpResumablePromptFailure | "completed" | undefined
+>;
+
 export interface AcpAdapterV2Flavor {
   readonly preferHttpMcp?: boolean;
   readonly buildPrompt?: (input: {
@@ -135,9 +142,10 @@ export interface AcpAdapterV2Flavor {
   }) => Effect.Effect<ReadonlyArray<EffectAcpSchema.ContentBlock>, EffectAcpErrors.AcpError>;
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure;
   /**
-   * Runs before `session/prompt`. The returned check sees a prompt the agent ended
-   * without an error or cancel, and reports a failure its stop reason hid. A reported
-   * failure restarts the runtime before the next turn, unless it names a prompt to resume with.
+   * Runs before `session/prompt`; the check reports a failure hidden by a clean stop or a
+   * retired (silent) prompt, or `completed` if the agent had finished. A failure restarts the
+   * runtime; a `broken` thread starts a fresh session. A prompt-steer passes its turn's first
+   * check as `turnStart`, so evidence from earlier in the turn still counts.
    */
   readonly watchPromptOutcome?: (
     sessionId: string,
@@ -146,14 +154,8 @@ export interface AcpAdapterV2Flavor {
       readonly runtimeEnvironment: NodeJS.ProcessEnv | undefined;
       readonly sessionLaunch: unknown;
     },
-  ) => Effect.Effect<
-    (
-      result: EffectAcpSchema.PromptResponse,
-      options?: { readonly retired?: boolean },
-    ) => Effect.Effect<
-      OrchestrationV2ProviderFailure | AcpResumablePromptFailure | "completed" | undefined
-    >
-  >;
+    turnStart?: AcpPromptOutcomeCheck,
+  ) => Effect.Effect<AcpPromptOutcomeCheck>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;

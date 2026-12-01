@@ -1,6 +1,5 @@
 import type { ProviderDriverKind } from "@goat/contracts";
 import * as ProviderAdapter from "@goat/provider-core/server/ProviderAdapter";
-import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -52,10 +51,14 @@ export interface AcpPromptSteerDeps {
     },
     ProviderAdapter.ProviderAdapterProtocolError
   >;
-  readonly watchOutcome: (sessionId: string) => Effect.Effect<PromptOutcomeCheck | undefined>;
+  readonly watchOutcome: (
+    sessionId: string,
+    turnStart?: PromptOutcomeCheck,
+  ) => Effect.Effect<PromptOutcomeCheck | undefined>;
   readonly startInactivityWatchdog: (
     context: ActiveAcpTurn,
     settle: AcpPromptSettle,
+    options?: { readonly forceRestart?: boolean },
   ) => Effect.Effect<void>;
   readonly prompt: (
     prompt: ReadonlyArray<EffectAcpSchema.ContentBlock>,
@@ -74,20 +77,18 @@ export interface AcpPromptSteerDeps {
 }
 
 /** Reopens the turn for a steer prompt and returns the earlier prompt's runtime release. */
-const reopenTurnForSteer = Effect.fnUntraced(function* (context: ActiveAcpTurn, now: number) {
+const reopenTurnForSteer = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
   const released = context.foregroundIdle;
   context.foregroundIdle = yield* Deferred.make<void>();
-  if (yield* Deferred.isDone(context.promptWireSettled)) {
+  const previousPromptSettled = yield* Deferred.isDone(context.promptWireSettled);
+  if (previousPromptSettled) {
     context.promptWireSettled = yield* Deferred.make<void, never>();
+    context.promptDispatched = yield* Deferred.make<void, never>();
   }
   context.promptSettled = false;
   context.promptSettledStatus = null;
   context.backgroundFinalizeGeneration += 1;
-  context.lastProgressAt = now;
-  const watchdog = context.inactivityWatchdog;
-  context.inactivityWatchdog = undefined;
-  if (watchdog !== undefined) yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach);
-  return released;
+  return { released, previousPromptSettled };
 });
 
 /**
@@ -105,7 +106,7 @@ export function makeAcpPromptSteer(deps: AcpPromptSteerDeps) {
     turnInput: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) {
     const blocks = yield* deps.promptContent(turnInput.message);
-    const { context, dispatched } = yield* deps.transitionPermit.withPermit(
+    const dispatch = yield* deps.transitionPermit.withPermit(
       Effect.gen(function* () {
         const context = yield* Ref.get(deps.activeTurn);
         if (
@@ -122,23 +123,27 @@ export function makeAcpPromptSteer(deps: AcpPromptSteerDeps) {
         const app = yield* deps.appContext(context.nativeThreadId, turnInput);
         const prompt = [...app.blocks, ...blocks];
         const generation = yield* deps.currentGeneration;
-        const settle = {
-          generation,
-          checkPromptOutcome: yield* deps.watchOutcome(context.nativeThreadId),
-        };
+        const checkPromptOutcome = yield* deps.watchOutcome(
+          context.nativeThreadId,
+          context.turnOutcomeCheck,
+        );
+        const settle = { generation, checkPromptOutcome };
         const dispatched = yield* Deferred.make<void>();
-        const now = yield* Clock.currentTimeMillis;
         const steered = yield* deps.atGeneration(
           generation,
           Effect.gen(function* () {
             if (context.finalized || context.interrupted) return false;
-            const released = yield* reopenTurnForSteer(context, now);
+            context.turnOutcomeCheck ??= checkPromptOutcome;
+            const { released, previousPromptSettled } = yield* reopenTurnForSteer(context);
             const earlierCommit = context.appContextCommit;
             context.appContextCommit = () => {
               const earlier = earlierCommit?.() ?? false;
               return app.commit() || earlier;
             };
-            yield* deps.startInactivityWatchdog(context, settle);
+            // Replacing an unsettled prompt does not record provider progress.
+            yield* deps.startInactivityWatchdog(context, settle, {
+              forceRestart: previousPromptSettled,
+            });
             const steerReleased = context.foregroundIdle;
             yield* deps
               .followPrompt(
@@ -156,20 +161,22 @@ export function makeAcpPromptSteer(deps: AcpPromptSteerDeps) {
             return true;
           }),
         );
-        if (!Option.contains(steered, true)) {
-          return yield* notSteerable(turnInput.providerTurnId, "ended before it could be steered");
-        }
-        return { context, dispatched };
+        if (!Option.contains(steered, true)) return undefined;
+        const promptDispatched = context.promptDispatched;
+        // The provider prompt lives on if its caller stops waiting for dispatch.
+        return yield* Effect.raceFirst(
+          Deferred.await(dispatched).pipe(Effect.as(true)),
+          Deferred.await(context.completed).pipe(Effect.andThen(Deferred.isDone(dispatched))),
+        ).pipe(
+          Effect.tap((accepted) =>
+            accepted ? Deferred.succeed(promptDispatched, undefined) : Effect.void,
+          ),
+          Effect.forkIn(deps.sessionScope),
+        );
       }),
     );
-    const sent = yield* Effect.raceFirst(
-      Deferred.await(dispatched).pipe(Effect.as(true)),
-      Deferred.await(context.completed).pipe(Effect.as(false)),
-    );
-    if (!sent && !(yield* Deferred.isDone(dispatched))) {
+    if (dispatch === undefined || !(yield* Fiber.join(dispatch))) {
       return yield* notSteerable(turnInput.providerTurnId, "ended before it could be steered");
     }
-    // A wake run sent no prompt, so its inactivity watchdog waits for this one.
-    yield* Deferred.succeed(context.promptDispatched, undefined);
   });
 }
