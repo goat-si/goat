@@ -37,7 +37,8 @@ pub async fn grants(
     prompt: bool,
     deadline: tokio::time::Instant,
 ) -> Option<HelperGrants> {
-    let mut child = tokio::process::Command::new(&app.executable)
+    let mut command = tokio::process::Command::new(&app.executable);
+    command
         .env_clear()
         .envs(std::env::vars().filter(|(k, _)| {
             ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"].contains(&k.as_str())
@@ -45,10 +46,16 @@ pub async fn grants(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    // Its own group, ended with this read (v1 kills -pid; H2+H3 review P2-3). Unix only.
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
         .spawn()
         .map_err(|e| tracing::warn!(target: "goat2_host::cua::helper", "helper start: {e}"))
         .ok()?;
+    // The whole group goes with this read while its leader is still ours (v1 kills -pid; review P2-3).
+    let _group = child.id().map(super::driver::ProcessGroup);
     let mut stdin = child.stdin.take()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
     let answer = tokio::time::timeout_at(deadline, async {

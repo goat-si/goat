@@ -401,6 +401,60 @@ pub struct CuaDriver {
     pid: Option<u32>,
     version: String,
     helper: Option<HelperHello>,
+    /// The helper's process group, ended with the driver (v1 ComputerUseHelper.ts:161-179 starts
+    /// the helper detached and kills -pid; H2+H3 review P2-3).
+    _group: Option<ProcessGroup>,
+}
+
+/// A child started as the leader of its own process group: dropping this sends SIGKILL to the
+/// whole group, so a helper's service and driver never outlive the host's handle on them.
+pub struct ProcessGroup(pub u32);
+
+impl ProcessGroup {
+    /// Whether the group's leader is still this process's unreaped child (running or a zombie):
+    /// only then can the group id not have been handed to another group. waitid with WNOWAIT
+    /// reaps nothing; a leader already reaped answers ECHILD.
+    pub fn leader_unreaped(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let pid = libc::id_t::from(self.0);
+            if pid <= 1 {
+                return false;
+            }
+            // SAFETY: siginfo_t is plain data, zeroed is a valid value; waitid only writes it.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: a read of this process's own child state; nothing is reaped (WNOWAIT).
+            let r = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            r == 0
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        // Only while the leader is still ours (lane G P2): once it has been reaped and its group
+        // is gone, the id may belong to an unrelated group, which must never be signalled.
+        #[cfg(unix)]
+        if self.leader_unreaped()
+            && let Ok(pgid) = libc::pid_t::try_from(self.0)
+        {
+            // SAFETY: signals only the group whose leader is this host's unreaped child.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 impl CuaDriver {
@@ -425,11 +479,18 @@ impl CuaDriver {
             .envs(launch.environment(std::env::vars()))
             .current_dir(&launch.state_dir)
             .kill_on_drop(true);
+        #[cfg(unix)]
+        if launch.helper.is_some() {
+            // Its own group (v1 spawnHelperProcess detached): the helper's launcher then ends the
+            // whole group when this host goes, and so does [ProcessGroup].
+            command.process_group(0);
+        }
         let (transport, stderr) = TokioChildProcess::builder(command)
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
         let pid = transport.id();
+        let group = launch.helper.as_ref().and(pid).map(ProcessGroup);
         let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
         if let Some(stderr) = stderr {
             let hello = hello.clone();
@@ -485,6 +546,7 @@ impl CuaDriver {
             pid,
             version,
             helper,
+            _group: group,
         };
         if driver.version != pin::DRIVER_VERSION {
             let got = driver.version.clone();
@@ -940,6 +1002,29 @@ mod tests {
         .expect("the driver beside an unpackaged host");
         assert_eq!(launch.executable, plain.join(BUNDLED_DRIVER));
         assert!(launch.helper.is_none());
+    }
+
+    /// Lane G P2: the group is killed only while its leader is still this host's unreaped
+    /// child; after it was reaped, dropping the handle signals nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_group_is_killed_only_while_its_leader_is_ours() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = ProcessGroup(child.id());
+        assert!(group.leader_unreaped());
+        drop(group);
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        // Reaped now: the id is no longer ours to signal.
+        let after = ProcessGroup(child.id());
+        assert!(!after.leader_unreaped());
+        drop(after);
+        assert!(!ProcessGroup(1).leader_unreaped());
     }
 
     #[test]

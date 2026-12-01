@@ -5,7 +5,7 @@ Host logic: `crates/goat2-host/src/cua/approvals.rs`, `leases.rs`, `input_log.rs
 **Approval card** (PRD browser.md: "Allow once / Always allow / Deny, Requested by"). v1 had no per-app card: a thread was admitted to apps through the `computer_use.request` / `computer_use.grant` handoff (`apps/server/src/cua/ComputerUseLeases.ts` @ `25cd07b7ba5`), and the composer's approval actions were Approve / Always allow this session / Decline. GOAT 2's scopes (owner decision 2026-11-30, matching v1's per-session scope for Always allow):
 
 - Allow once: the app for this thread until the current run ends.
-- Always allow: the app for this thread across runs and host restarts, until revoked or the thread is deleted. Not shared with other threads.
+- Always allow: the app for this thread across runs and host restarts, until revoked or the thread is deleted. Not shared with other threads. Kept in the thread's log: a later run (or a restarted host) finds the person's AcceptForSession on any earlier run's approval request for that app (cua::desk always_allowed) and admits it without a new card. Revoking from the UI is not built yet.
 - Deny: refused (`app_denied`, nothing sent) for this thread until the current run ends; the next run may ask again. This run's answer outranks Always allow.
 - Apps the capability manifest never lets the driver touch (GOAT itself, credential stores, System Settings) are never offered and cannot be approved, also not through a hand-edited store.
 

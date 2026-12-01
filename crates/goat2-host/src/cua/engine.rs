@@ -58,6 +58,11 @@ pub trait ApprovalDesk: Send + Sync {
     async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()>;
     /// The person's answer to that request, once they gave one.
     async fn answer(&self, thread: &ThreadId, run: &RunId, app: &str) -> Option<AppAnswer>;
+    /// Whether the person chose Always allow for `app` in an earlier run of `thread` (GOAT 2's
+    /// Always allow lasts across runs and host restarts: docs/parity/computer-use-approvals.md).
+    async fn always_allowed(&self, _thread: &ThreadId, _app: &str) -> bool {
+        false
+    }
     /// Open the person-only "Paused, you used the screen" request for the pause that began at
     /// `paused_at` (wall ms) in `thread`'s `run`, once.
     async fn ask_resume(
@@ -136,6 +141,9 @@ pub struct CuaAppEngine {
     restart_driver: std::sync::atomic::AtomicBool,
     /// Runs whose helper already raised macOS's prompts (once per thread and run).
     prompted: std::sync::Mutex<HashSet<(ThreadId, RunId)>>,
+    /// Runs whose person declined computer use: refused for the rest of the run, even if the
+    /// grants arrive through another run (H2+H3 review P2-2).
+    declined: std::sync::Mutex<HashSet<(ThreadId, RunId)>>,
 }
 
 fn now_ms() -> i64 {
@@ -231,6 +239,15 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
 
 fn not_sent(code: &'static str, message: &'static str, next_step: &'static str) -> AppError {
     AppError::new(code, message, Effect::NotSent).with_next_step(next_step)
+}
+
+/// G36: the person declined computer use for this run.
+fn permission_declined() -> AppError {
+    not_sent(
+        "computer_use_permission_declined",
+        "The person declined computer use for this run.",
+        "Do not use apps in this run; tell the person what you needed them for.",
+    )
 }
 
 /// v1 DesktopTargetHost.ts:835-837: a focus landed when either the driver's focused or its
@@ -467,6 +484,7 @@ impl CuaAppEngine {
             grants_missing: Default::default(),
             restart_driver: Default::default(),
             prompted: Default::default(),
+            declined: Default::default(),
         }
     }
 
@@ -558,6 +576,16 @@ impl CuaAppEngine {
                 ));
             }
             AppVerdict::Ask => {}
+        }
+        // An earlier run's Always allow (persisted in the thread's log) holds for this run too,
+        // unless this run denied it (the verdict above).
+        if self.desk.always_allowed(&ctx.thread, app).await
+            && inner
+                .approvals
+                .answer(&ctx.thread, &ctx.run_id, app, AppAnswer::AlwaysAllow)
+                .is_ok()
+        {
+            return Box::pin(self.approved(inner, ctx, app)).await;
         }
         if let Some(answer) = self.desk.answer(&ctx.thread, &ctx.run_id, app).await
             && inner
@@ -1175,11 +1203,11 @@ impl CuaAppEngine {
             )
         };
         let declined = || {
-            not_sent(
-                "computer_use_permission_declined",
-                "The person declined computer use for this run.",
-                "Do not use apps in this run; tell the person what you needed them for.",
-            )
+            self.declined
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((ctx.thread.clone(), ctx.run_id.clone()));
+            permission_declined()
         };
         let granted = || async {
             self.grants_missing.store(false, Ordering::SeqCst);
@@ -1617,11 +1645,36 @@ impl AppEngine for CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        let run = (ctx.thread.clone(), ctx.run_id.clone());
+        if self
+            .declined
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&run)
+        {
+            return Err(permission_declined());
+        }
         if self
             .grants_missing
             .load(std::sync::atomic::Ordering::SeqCst)
         {
             self.wait_for_grants(&ctx).await?;
+        } else if self
+            .prompted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&run)
+            && self
+                .desk
+                .permissions_declined(&ctx.thread, &ctx.run_id)
+                .await
+        {
+            // This run saw the request and the person declined it after the grants arrived.
+            self.declined
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(run);
+            return Err(permission_declined());
         }
         // One app call at a time on this host: the driver serves one input at a time, and the
         // gates read and update shared state.
@@ -1774,6 +1827,8 @@ mod tests {
         asked_permissions: std::sync::Mutex<Vec<Vec<&'static str>>>,
         declined: std::sync::atomic::AtomicBool,
         closed_permissions: std::sync::atomic::AtomicUsize,
+        /// An earlier run's Always allow, as the log would show it.
+        always: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
@@ -1795,6 +1850,9 @@ mod tests {
         }
         async fn run_active(&self, thread: &ThreadId) -> bool {
             !self.stopped.lock().unwrap().contains(thread.as_str())
+        }
+        async fn always_allowed(&self, _: &ThreadId, _: &str) -> bool {
+            self.always.load(std::sync::atomic::Ordering::SeqCst)
         }
         async fn ask_permissions(
             &self,
@@ -1821,6 +1879,7 @@ mod tests {
 
     /// A fake helper speaking the helper's stdio protocol (hello, then one permissions answer):
     /// its grants are on once `flag` exists. Each read is a fresh process, as with the real one.
+    #[cfg(unix)]
     fn fake_helper(
         dir: &std::path::Path,
         flag: &std::path::Path,
@@ -1844,6 +1903,7 @@ read line
         }
     }
 
+    #[cfg(unix)]
     fn helper_engine(
         desk: Arc<Desk>,
         helper: super::super::driver::HelperApp,
@@ -1862,6 +1922,7 @@ read line
 
     /// G36: a call waits for the helper's grants: it opens the request once, and goes on as soon
     /// as the grants are there (the request closed, the driver marked for restart).
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_call_waits_for_the_helpers_grants_and_goes_on() {
         let dir = tempfile::tempdir().unwrap();
@@ -1906,8 +1967,49 @@ read line
         );
     }
 
+    /// G36 (review P2-2): a run whose person declined stays refused even after the grants
+    /// arrive (through another run), nothing sent; another run goes on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_declined_run_stays_refused_after_the_grants_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = dir.path().join("granted");
+        let desk = Arc::new(Desk::default());
+        desk.declined
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let engine = helper_engine(desk.clone(), fake_helper(dir.path(), &flag), dir.path());
+        let mut c = ctx(None, None);
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let error = engine.wait_for_grants(&c).await.unwrap_err();
+        assert_eq!(error.code(), "computer_use_permission_declined");
+        // The grants arrive through another run.
+        std::fs::write(&flag, "").unwrap();
+        desk.declined
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut other = ctx(None, None);
+        other.run_id = RunId::new("run-2");
+        other.deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        engine
+            .wait_for_grants(&other)
+            .await
+            .expect("another run goes on");
+        assert!(
+            !engine
+                .grants_missing
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let error = engine
+            .call(c, AppMethod::ListApps, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "computer_use_permission_declined");
+        assert!(error.nothing_sent());
+    }
+
     /// G36: without the grants by the cell's deadline the call is refused pending, nothing sent;
     /// a decline refuses declined.
+    #[cfg(unix)]
     #[tokio::test]
     async fn without_the_grants_a_call_is_refused_pending_or_declined() {
         let dir = tempfile::tempdir().unwrap();
@@ -2224,6 +2326,46 @@ read line
             .unwrap_err();
         assert_eq!(next.code(), "computer_use_driver_missing");
         assert!(desk.asked.lock().unwrap().is_empty());
+    }
+
+    /// Always allow lasts across runs (and host restarts, through the log): a later run is
+    /// admitted without a new request; this run's Deny still outranks it.
+    #[tokio::test]
+    async fn an_earlier_runs_always_allow_admits_the_app_without_asking() {
+        let desk = Arc::new(Desk::default());
+        desk.always.store(true, std::sync::atomic::Ordering::SeqCst);
+        let engine = engine_with_binding(desk.clone()).await;
+        let next = engine
+            .call(bound_ctx(), AppMethod::Click, json!({"x": 1, "y": 1}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            next.code(),
+            "computer_use_driver_missing",
+            "admitted, then no driver"
+        );
+        assert!(desk.asked.lock().unwrap().is_empty());
+
+        let desk = Arc::new(Desk::default());
+        desk.always.store(true, std::sync::atomic::Ordering::SeqCst);
+        let engine = engine_with_binding(desk.clone()).await;
+        engine
+            .inner
+            .lock()
+            .await
+            .approvals
+            .answer(
+                &bound_ctx().thread,
+                &bound_ctx().run_id,
+                "com.apple.TextEdit",
+                AppAnswer::Deny,
+            )
+            .unwrap();
+        let denied = engine
+            .call(bound_ctx(), AppMethod::Click, json!({"x": 1, "y": 1}))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code(), "app_denied");
     }
 
     #[tokio::test]
