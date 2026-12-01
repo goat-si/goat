@@ -163,6 +163,22 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     expect(onOpenThread).toHaveBeenCalledWith("t-probe-a");
   });
 
+  // Card frames publish on a CARD_PUBLISH_MS timer; on a loaded machine that timer can fire long after a fixed sleep,
+  // so a step that expects a re-render waits for the client's own publish notification (bounded) instead.
+  function nextPublish(client: HostClient, timeoutMs = 2_000): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        off();
+        reject(new Error(`host client did not publish within ${timeoutMs} ms`));
+      }, timeoutMs);
+      const off = client.subscribe(() => {
+        clearTimeout(timer);
+        off();
+        resolve();
+      });
+    });
+  }
+
   it("does NOT re-render useQuietThreadShell on noisy card/streaming updates, and DOES re-render on quiet field changes", async () => {
     const initial = makeCard("t-quiet", "Initial title", {
       status: "running",
@@ -246,6 +262,7 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
 
     // 2. Quiet field change: title changes -> re-renders.
     await act(async () => {
+      const published = nextPublish(client);
       emit({
         type: "card_changed",
         subId: cardsSubId,
@@ -257,13 +274,14 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
           cardSeq: 13,
         },
       });
-      await new Promise((r) => setTimeout(r, 35));
+      await published;
     });
     expect(renderCount).toBe(2);
     expect(latestTitle).toBe("Updated title");
 
     // 3. Quiet field change: status + latestAnswerExcerpt changes -> re-renders.
     await act(async () => {
+      const published = nextPublish(client);
       emit({
         type: "card_changed",
         subId: cardsSubId,
@@ -277,7 +295,7 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
           cardSeq: 14,
         },
       });
-      await new Promise((r) => setTimeout(r, 35));
+      await published;
     });
     expect(renderCount).toBe(3);
     expect(latestStatus).toBe("completed");

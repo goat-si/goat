@@ -209,7 +209,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       "t-parent": parentCard,
       "t-current": currentCard,
     };
-    // 8 launched threads (mix of explicit launchedBy and non-bot worker child) to exercise pagination (initial 6 + Show 2 more).
+    // 8 launched threads (top-level cards whose launchedBy names t-current) to exercise pagination (initial 6 + Show 2 more).
     for (let i = 0; i < 8; i++) {
       const id = `t-launched-${i}`;
       const ts = new Date(Date.parse(AT) + i * 1000).toISOString();
@@ -226,14 +226,20 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
             }
           : {
               title: `Worker lane ${i}`,
-              kind: "worker",
-              botId: null,
-              parent: { threadId: "t-current", byItemId: `w-${i}` },
+              launchedBy: { threadId: "t-current", kind: "launch", via: "thread_launch" },
               latestRunOutcome: "completed",
               updatedAt: ts,
             },
       );
     }
+    // A worker child with card.parent is a task.create subagent (GOAT 1 1:1): it never joins the Launched group.
+    cards["t-subagent"] = makeCard("t-subagent", {
+      title: "Subagent worker",
+      kind: "worker",
+      botId: null,
+      parent: { threadId: "t-current", byItemId: "w-sub" },
+      latestRunOutcome: "completed",
+    });
 
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -286,6 +292,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       showMoreBtn?.click();
     });
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(8);
+    expect(launchedGroup?.querySelector('[aria-label="Open launched thread: Subagent worker"]')).toBeNull();
 
     // Status labels match Running / Failed / Done.
     const runningLaunched = launchedGroup?.querySelector<HTMLButtonElement>(

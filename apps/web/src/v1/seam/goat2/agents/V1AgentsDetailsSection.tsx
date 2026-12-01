@@ -7,7 +7,6 @@ import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
-import { isSidebarLaunchedWorker } from "../sidebar/cardShell";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { useProviderEntries } from "../../../../providers/context";
 import { useAgents } from "../../../../agents/useAgents";
@@ -65,20 +64,16 @@ function readLaunchedBy(card: ThreadCard): CardLaunchedBy | null {
   return raw;
 }
 
-function isLaunchedThreadOf(
-  candidate: ThreadCard,
-  parentThreadId: string,
-  cards: Readonly<Record<string, ThreadCard>>,
-): boolean {
+// GOAT 1 1:1 (launchFold.ts:74-95, threadLaunchState.ts:55-85): only a top-level thread whose launchedBy names this
+// thread is "Launched"; a child with card.parent is a task.create subagent and counts under the agents rows instead.
+function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string): boolean {
   if (candidate.id === parentThreadId || candidate.archivedAt !== null) return false;
   const launchedBy = readLaunchedBy(candidate);
-  if (launchedBy !== null) {
-    return (
-      launchedBy.threadId === parentThreadId &&
-      (launchedBy.kind === undefined || launchedBy.kind === null || launchedBy.kind === "launch")
-    );
-  }
-  return candidate.parent?.threadId === parentThreadId && isSidebarLaunchedWorker(candidate, cards);
+  if (launchedBy === null) return false;
+  return (
+    launchedBy.threadId === parentThreadId &&
+    (launchedBy.kind === undefined || launchedBy.kind === null || launchedBy.kind === "launch")
+  );
 }
 
 function cardLineageStatus(card: ThreadCard): string {
@@ -312,7 +307,7 @@ export function V1AgentsDetailsSection({
   const [activeVisibleCount, setActiveVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
 
   const launchedRows: LaunchedRow[] = Object.values(cards)
-    .filter((candidate) => isLaunchedThreadOf(candidate, threadId, cards))
+    .filter((candidate) => isLaunchedThreadOf(candidate, threadId))
     .map((candidate) => ({
       threadId: candidate.id,
       title: candidate.title || candidate.id,
