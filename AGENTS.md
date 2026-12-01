@@ -189,3 +189,18 @@ keyed MCP, process/sandbox/permissions, contracts); UI-only, test-only, docs-onl
 none. At most two rounds; round 2 only after a P0/P1; only P0/P1 block, P2/P3 always fix forward. Every review asks what GOAT 1
 does here that the slice doesn't (v1 `file:line`). Host changes get a post-merge run on the other OS. Features split across
 lanes ship behind a switch until the last piece lands. Details: `docs/lanes/PART1.md` "Fast merge" items 4-7.
+
+### Never print process command lines or environments (owner 2026-12-01)
+
+On 2026-12-01 a lane subagent's process listing on pen-cc-03 printed the Cursor Cloud VM exec-daemon's
+`--auth-token`, `--pty-auth-token` and `--trace-auth-token` values into a thread's tool output. Any process's argv
+and environment can hold secrets, and tool output is stored and relayed. Rule for every lane, reviewer and subagent:
+
+- Never print full process command lines: no `ps aux`, `ps -ef`, `ps -o args`/`command`, `pgrep -a`/`-f` output,
+  `/proc/*/cmdline`. Use `ps -o pid,etime,comm` or `pgrep -l <name>`.
+- To learn whether a process runs with a flag, grep its argv for the flag NAME only and print the match with the value
+  masked (e.g. `--trace-auth-token=***`), never the raw line.
+- Never print environments: no `env`, `printenv`, `set`, `/proc/*/environ`. Print a named variable only when it is
+  not a secret.
+- If a secret is printed anyway, say so in your report (where, never the value) so the owner can rotate it.
+- Lane briefs carry this rule to subagents.
