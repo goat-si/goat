@@ -133,6 +133,18 @@ const KEYBINDINGS_ROWS = {
   keybindings: { id: "keybindings", title: msg("Keybindings") },
 } as const;
 
+// W8: Settings › Storage (StorageSettingsScreen) row anchor ids & titles (v1 settingsSearch.ts:210-250).
+const STORAGE_ROWS = {
+  "storage-worktrees": { id: "storage-worktrees", title: msg("Worktree cleanup") },
+  "storage-worktrees-location": { id: "storage-worktrees-location", title: msg("Worktree location") },
+  "storage-worktree-keep-when": {
+    id: "storage-worktree-keep-when",
+    title: msg("Keep worktrees with local changes"),
+  },
+  "storage-artifacts": { id: "storage-artifacts", title: msg("Artifacts and logs") },
+  "storage-delete-now": { id: "storage-delete-now", title: msg("Delete now") },
+} as const;
+
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
   return `keybinding-${command}` as const;
 }
@@ -143,6 +155,7 @@ export type SettingsSearchItemId =
   | keyof typeof TIMELINE_ROWS
   | keyof typeof TYPOGRAPHY_ROWS
   | keyof typeof KEYBINDINGS_ROWS
+  | keyof typeof STORAGE_ROWS
   | (string & {});
 
 export function searchableSetting(id: SettingsSearchItemId): { readonly id: string; readonly title: string } {
@@ -152,6 +165,7 @@ export function searchableSetting(id: SettingsSearchItemId): { readonly id: stri
     ...TIMELINE_ROWS,
     ...TYPOGRAPHY_ROWS,
     ...KEYBINDINGS_ROWS,
+    ...STORAGE_ROWS,
   } as Record<string, { id: string; title: string }>)[id];
   return row ?? { id, title: id };
 }
@@ -195,6 +209,50 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
     title: "Projects",
     to: "/settings/projects",
     searchTerms: ["projects", "workspace", "scripts", "default model"],
+  },
+  {
+    id: "storage",
+    title: "Storage",
+    to: "/settings/storage",
+    searchTerms: [
+      "storage",
+      "open storage settings",
+      "disk",
+      "disk usage",
+      "worktrees",
+      "worktree cleanup",
+      "snapshots",
+      "cleanup",
+      "retention",
+      "delete now",
+    ],
+  },
+  {
+    ...STORAGE_ROWS["storage-worktrees"],
+    to: "/settings/storage",
+    targetId: "storage-worktrees",
+    searchTerms: [
+      "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days snapshots preview",
+    ],
+  },
+  {
+    ...STORAGE_ROWS["storage-worktrees-location"],
+    to: "/settings/storage",
+    targetId: "storage-worktrees-location",
+    searchTerms: ["worktree location folder directory path drive external disk"],
+  },
+  {
+    ...STORAGE_ROWS["storage-artifacts"],
+    to: "/settings/storage",
+    targetId: "storage-artifacts",
+    searchTerms: [
+      "disk storage delete old browser artifacts screenshots captures rotated logs cleanup retention",
+    ],
+  },
+  {
+    ...STORAGE_ROWS["storage-delete-now"],
+    to: "/settings/storage",
+    searchTerms: ["storage cleanup run now results report removed kept failed"],
   },
   {
     id: "integrations",

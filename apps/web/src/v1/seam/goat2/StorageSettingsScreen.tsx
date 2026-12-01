@@ -1,0 +1,342 @@
+// GOAT 2 seam (Neon W8): Settings › Storage, adapted from GOAT 1 components/settings/StorageSettings.tsx,
+// DiskUsageSettings.tsx, and DatabaseStorageNotice.tsx @ 916b5ccc1b2.
+// Mounts P5-U2's DiskUsageSection (when host_status.disk is reported), WorktreeSettingsSection (single owner
+// of Worktrees rules + updateStorageCleanupSettings), and WorktreeCleanupPreviewPanel inside id="storage-cleanup".
+// Sections whose host endpoints are not wired yet render GOAT 1's verbatim titles with calm unavailable states
+// and zero fake numbers or lying controls.
+import type { ReactNode } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import { useGT, useLocale } from "gt-react";
+import type { StorageCleanupReport } from "@goat2/contracts-rs";
+import { FoldedSettingsSection } from "../../components/settings/FoldedSettingsSection";
+import { SettingsGroup } from "../../components/settings/SettingsGroup";
+import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
+import { storageRelativeTime } from "../../components/settings/DiskUsageSettings.logic";
+import { useTranslatedSearchableSetting } from "../../components/settings/useTranslatedSearchableSetting";
+import { Button } from "../../components/ui/button";
+import { toastManager } from "../../components/ui/toast";
+import { useNowMinute } from "../../hooks/useNowMinute";
+import { formatBytes } from "../../lib/formatBytes";
+import { diskPressureAtom } from "./diskUsage";
+import { V1DiskUsageSection } from "./DiskUsageSection";
+import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
+import { useHostStorageSettings } from "./storageSettingsHost";
+import { FallbackToastProviders } from "./V1AppRootOverlay";
+import { Goat2WorktreeCleanupPreviewPanel } from "./worktreeCleanup";
+import { V1WorktreeSettingsSection } from "./WorktreeSettingsSection";
+
+function CleanupResults({
+  report,
+  environmentLabel,
+}: {
+  readonly report: StorageCleanupReport;
+  readonly environmentLabel: string;
+}) {
+  const gt = useGT();
+  return (
+    <>
+      {report.entries.map((entry, index) => {
+        const name =
+          entry.kind === "worktree"
+            ? ((entry.threadId === null
+                ? entry.path
+                : entry.path?.split(/[\\/]/).findLast(Boolean)) ?? gt("Worktrees"))
+            : entry.kind === "logs"
+              ? gt("Rotated logs")
+              : gt("Browser artifacts");
+        return (
+          <SettingsRow
+            key={`${entry.path ?? entry.kind}:${entry.threadId ?? index}`}
+            title={<span className="wrap-anywhere select-text">{name}</span>}
+            description={
+              <span className="block space-y-2 wrap-anywhere select-text">
+                <span className={`block ${entry.outcome === "failed" ? "text-destructive" : ""}`}>
+                  {entry.planned ? gt("Will be cleaned up") : entry.reason}
+                  {entry.outcome === "removed" && entry.snapshotRef
+                    ? " · " + gt("Snapshot saved")
+                    : ""}
+                </span>
+                <span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-l border-border/60 pl-3">
+                  <span>{gt("Machine")}</span>
+                  <span className="text-foreground/80">{environmentLabel}</span>
+                  {entry.projectPath && (
+                    <>
+                      <span>{gt("Project")}</span>
+                      <code className="text-foreground/80">{entry.projectPath}</code>
+                    </>
+                  )}
+                  {entry.path && (
+                    <>
+                      <span>{gt("Folder")}</span>
+                      <code className="text-foreground/80">{entry.path}</code>
+                    </>
+                  )}
+                  {entry.threadTitle && (
+                    <>
+                      <span>{gt("Thread")}</span>
+                      <span>{entry.threadTitle}</span>
+                    </>
+                  )}
+                </span>
+              </span>
+            }
+            control={
+              (entry.outcome === "removed" ||
+                (entry.outcome === "kept" && entry.bytes !== null)) && (
+                <span className="text-xs text-muted-foreground">
+                  {[
+                    entry.kind !== "worktree" && entry.files !== null
+                      ? entry.files === 1
+                        ? gt("1 file")
+                        : gt("{count} files", { count: entry.files })
+                      : null,
+                    entry.bytes !== null ? formatBytes(entry.bytes) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              )
+            }
+          />
+        );
+      })}
+      {report.omittedCount > 0 && (
+        <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+          {gt(
+            "{omitted, plural, one {{environment}: {count} more result.} other {{environment}: {count} more results.}}",
+            {
+              omitted: report.omittedCount,
+              environment: environmentLabel,
+              count: report.omittedCount,
+            },
+          )}
+        </p>
+      )}
+      {report.entries.length === 0 && report.omittedCount === 0 && (
+        <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+          {gt("{environment}: Nothing needed cleanup.", { environment: environmentLabel })}
+        </p>
+      )}
+    </>
+  );
+}
+
+export interface StorageSettingsScreenProps {
+  /** Mounted for Disk usage when host_status.disk is reported (P5-U2's exported DiskUsageSection). */
+  readonly diskUsageSection?: ReactNode;
+  /** Mounted for the live Worktrees rules section (P5-U2's exported WorktreeSettingsSection). */
+  readonly worktreeSection?: ReactNode;
+  /** Mounted inside id="storage-cleanup" (P5-U2's exported WorktreeCleanupPreviewPanel). */
+  readonly previewPanel?: ReactNode;
+}
+
+export function StorageSettingsScreen({
+  diskUsageSection,
+  worktreeSection,
+  previewPanel,
+}: StorageSettingsScreenProps) {
+  const gt = useGT();
+  const locale = useLocale();
+  const setting = useTranslatedSearchableSetting();
+  const nowMinute = useNowMinute();
+  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
+  const diskPressure = useAtomValue(diskPressureAtom(GOAT2_ENVIRONMENT_ID));
+  const hasLiveDiskUsage = diskPressure._tag === "Success" && diskPressure.value !== null;
+
+  const { status, hasRules, cleanupFeed, runUnavailable, runPending, runCleanup } =
+    useHostStorageSettings();
+
+  if (status === "loading") {
+    return (
+      <FallbackToastProviders>
+        <SettingsPageContainer>
+          <p
+            role="status"
+            data-storage-loading=""
+            className="px-3 text-sm text-muted-foreground sm:px-4"
+          >
+            {gt("Loading storage settings…")}
+          </p>
+        </SettingsPageContainer>
+      </FallbackToastProviders>
+    );
+  }
+
+  if (status === "unavailable") {
+    return (
+      <FallbackToastProviders>
+        <SettingsPageContainer>
+          <p
+            role="status"
+            data-storage-unavailable=""
+            className="px-3 text-sm text-muted-foreground sm:px-4"
+          >
+            {gt("Storage settings are not available on this host.")}
+          </p>
+        </SettingsPageContainer>
+      </FallbackToastProviders>
+    );
+  }
+
+  const report = cleanupFeed.ready ? cleanupFeed.report : null;
+  const countsSummary = report
+    ? report.counts.failed > 0
+      ? gt("{removed} removed, {kept} kept, {failed} failed", report.counts)
+      : gt("{removed} removed, {kept} kept", {
+          removed: report.counts.removed,
+          kept: report.counts.kept,
+        })
+    : "";
+
+  const deleteNowDescription = !cleanupFeed.ready
+    ? gt("Cleanup runner and history are not available on this host yet.")
+    : !hasRules
+      ? gt("Turn on a cleanup rule to use this.")
+      : report !== null
+        ? [
+            gt("Last run {time}. {size} recovered.", {
+              time: storageRelativeTime(report.finishedAt, locale, nowMs),
+              size: formatBytes(report.bytesFreed),
+            }),
+            report.counts.failed > 0
+              ? gt("Could not remove: {count}.", { count: report.counts.failed })
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" ")
+        : gt("Cleanup hasn't run yet.");
+
+  const handleDeleteNow = async () => {
+    const outcome = await runCleanup();
+    if (outcome.ok) {
+      const firstFailure = outcome.report?.entries.find((entry) => entry.outcome === "failed");
+      if (firstFailure) {
+        toastManager.add({
+          type: "error",
+          title: gt("Cleanup failed on {environment}", { environment: GOAT2_ENVIRONMENT_LABEL }),
+          description: firstFailure.reason,
+        });
+      }
+      return;
+    }
+    if (!outcome.notAvailable && !outcome.ignored) {
+      toastManager.add({
+        type: "error",
+        title: gt("Could not run cleanup on {environment}", {
+          environment: GOAT2_ENVIRONMENT_LABEL,
+        }),
+        description: outcome.error,
+      });
+    }
+  };
+
+  return (
+    <FallbackToastProviders>
+      <SettingsPageContainer>
+        {/* GOAT 1 DiskUsageSettings.tsx:55 — Disk usage (live P5-U2 DiskUsageSection when host_status.disk is reported; calm unavailable state otherwise) */}
+        {hasLiveDiskUsage ? (
+          diskUsageSection !== undefined ? diskUsageSection : <V1DiskUsageSection />
+        ) : (
+          <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
+            <SettingsRow
+              title={gt("Free space")}
+              description={gt("Free disk space reporting is not available on this host yet.")}
+              data-disk-usage-unavailable=""
+            />
+            <SettingsRow
+              title={gt("GOAT folders")}
+              description={gt("Folder usage scanning and item cleanup are not available on this host yet.")}
+              data-disk-usage-folders-unavailable=""
+            />
+          </SettingsSection>
+        )}
+
+        {/* GOAT 1 StorageSettings.tsx:129,566-567 — Worktree location + P5-U2 WorktreeSettingsSection.
+            P5-U2's WorktreeSettingsSection renders its own <SettingsSection id="storage-worktrees" title="Worktrees">,
+            so the calm unavailable Worktree location row sits cleanly right above it without duplicating the Worktrees heading. */}
+        <div className="space-y-3" data-storage-worktrees-group="">
+          <SettingsGroup>
+            <SettingsRow
+              {...setting("storage-worktrees-location")}
+              description={gt(
+                "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the GOAT home folder.",
+              )}
+              status={gt("Worktree location is not available on this host yet.")}
+              data-worktrees-directory-unavailable=""
+            />
+          </SettingsGroup>
+          {worktreeSection !== undefined ? worktreeSection : <V1WorktreeSettingsSection />}
+        </div>
+
+        {/* GOAT 1 StorageSettings.tsx:764-798 — Artifacts and logs */}
+        <SettingsSection id="storage-artifacts" title={gt("Artifacts and logs")}>
+          <SettingsRow
+            title={gt("Delete old browser artifacts")}
+            description={gt(
+              "Delete saved browser captures after this many days. Older capture links will no longer open.",
+            )}
+            status={gt("Browser artifact cleanup is not available on this host yet.")}
+            data-artifacts-unavailable=""
+          />
+          <SettingsRow
+            title={gt("Delete old rotated logs")}
+            description={gt(
+              "Delete inactive rotated log files after this many days. Current logs are kept.",
+            )}
+            status={gt("Rotated log cleanup is not available on this host yet.")}
+            data-logs-unavailable=""
+          />
+        </SettingsSection>
+
+        {/* GOAT 1 StorageSettings.tsx:424,799 — Cleanup */}
+        <SettingsSection id="storage-cleanup" title={gt("Cleanup")} variant="plain">
+          {previewPanel !== undefined ? previewPanel : <Goat2WorktreeCleanupPreviewPanel />}
+          <SettingsGroup>
+            <SettingsRow
+              {...setting("storage-delete-now")}
+              status={
+                runUnavailable
+                  ? gt("Manual cleanup is not available on this host yet.")
+                  : undefined
+              }
+              description={
+                <span data-cleanup-unavailable={!cleanupFeed.ready ? "" : undefined}>
+                  {deleteNowDescription}
+                </span>
+              }
+              control={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!cleanupFeed.ready || !hasRules || runPending || runUnavailable}
+                  onClick={() => void handleDeleteNow()}
+                >
+                  {runPending ? gt("Deleting…") : gt("Delete now")}
+                </Button>
+              }
+            />
+          </SettingsGroup>
+          {report !== null && (
+            <FoldedSettingsSection
+              id="storage-cleanup-last-run"
+              title={gt("Last run")}
+              headerPlacement="inside"
+              summary={countsSummary}
+            >
+              <CleanupResults report={report} environmentLabel={GOAT2_ENVIRONMENT_LABEL} />
+            </FoldedSettingsSection>
+          )}
+        </SettingsSection>
+
+        {/* GOAT 1 DatabaseStorageNotice.tsx:37-44 & StorageSettings.tsx:800-807 — Database */}
+        <SettingsSection id="storage-database" title={gt("Database")}>
+          <SettingsRow
+            title={gt("Reclaim freed database space")}
+            description={gt("Database storage reporting is not available on this host yet.")}
+            data-database-storage-unavailable=""
+          />
+        </SettingsSection>
+      </SettingsPageContainer>
+    </FallbackToastProviders>
+  );
+}

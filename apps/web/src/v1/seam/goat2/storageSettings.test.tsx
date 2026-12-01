@@ -1,0 +1,461 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "../../../host/client.ts";
+import { demoWorld, withWorktreeCleanup } from "../../../host/demoWorld.ts";
+import { FakeHost } from "../../../host/fakeHost.ts";
+import { HostProvider, type HostContextValue } from "../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../host/outbox.ts";
+import type { ConnectionState, Transport } from "../../../host/transport.ts";
+import type { ClientFrame, HostFrame } from "../../../host/wire.ts";
+import { SETTINGS_STORAGE_PATH } from "../../../settings/SettingsMode.tsx";
+import { SETTINGS_GROUPS, settingsSection } from "../../../settings/SettingsNav.tsx";
+import { DiskUsageSection } from "../../../settings/storage/DiskUsageSection.tsx";
+import { WorktreeCleanupPreviewPanel } from "../../../settings/storage/WorktreeCleanupPreviewPanel.tsx";
+import { WorktreeSettingsSection } from "../../../settings/storage/WorktreeSettingsSection.tsx";
+import { resolveV1Navigation } from "../../../ui-state/v1Navigation.ts";
+import { LIVE_SETTINGS_SEARCH_ITEMS, searchSettings } from "../components/settings/settingsSearch.ts";
+import { setGoat2Location } from "../npm/tanstack-react-router.tsx";
+import { installDiskUsagePort } from "./diskUsage.ts";
+import { V1I18n } from "./i18n.tsx";
+import { StorageSettingsScreen } from "./StorageSettingsScreen.tsx";
+import { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktreeCleanup.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanupRender: (() => void) | null = null;
+let activeClient: HostClient | null = null;
+
+async function flushUi(ticks = 6) {
+  for (let i = 0; i < ticks; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+class RefusingSettingsTransport implements Transport {
+  state: ConnectionState = "open";
+  received: ClientFrame[] = [];
+  private stateCbs = new Set<(state: ConnectionState) => void>();
+  private frameCbs = new Set<(frame: HostFrame) => void>();
+
+  send(frame: ClientFrame): void {
+    this.received.push(frame);
+    if (frame.type === "subscribe_settings") {
+      queueMicrotask(() => {
+        for (const cb of this.frameCbs) {
+          cb({
+            type: "error",
+            subId: frame.subId,
+            code: "not_available",
+            message: "Settings feed is not available on this host.",
+          });
+        }
+      });
+    } else if (frame.type === "subscribe_storage_cleanup") {
+      queueMicrotask(() => {
+        for (const cb of this.frameCbs) {
+          cb({
+            type: "error",
+            subId: frame.subId,
+            code: "not_available",
+            message: "Storage cleanup is not available on this host.",
+          });
+        }
+      });
+    }
+  }
+
+  onFrame(cb: (frame: HostFrame) => void): () => void {
+    this.frameCbs.add(cb);
+    return () => this.frameCbs.delete(cb);
+  }
+
+  onState(cb: (state: ConnectionState) => void): () => void {
+    this.stateCbs.add(cb);
+    return () => this.stateCbs.delete(cb);
+  }
+
+  close(): void {
+    this.state = "closed";
+    for (const cb of this.stateCbs) cb("closed");
+  }
+}
+
+function makeHostContext(client: HostClient): HostContextValue {
+  return {
+    client,
+    now: () => new Date("2026-11-30T12:00:00.000Z"),
+    desktop: false,
+    build: null,
+  };
+}
+
+function wireCleanupPort(client: HostClient) {
+  installCleanupPort({
+    watch: (cb) => client.watchStorageCleanup(cb),
+    respond: async (input) => {
+      const result = await client.respondWorktreeCleanupPreview(input);
+      if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup failed.");
+    },
+  });
+  installStorageCleanupSettingsWrite(async (patch) => {
+    const result = await client.updateStorageCleanupSettings(patch);
+    if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed.");
+  });
+}
+
+async function renderStorageScreen(client: HostClient | null) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const screen = createElement(
+    V1I18n,
+    null,
+    createElement(StorageSettingsScreen, {
+      diskUsageSection: createElement(DiskUsageSection),
+      worktreeSection: createElement(WorktreeSettingsSection),
+      previewPanel: createElement(WorktreeCleanupPreviewPanel),
+    }),
+  );
+  act(() => {
+    root.render(
+      client ? createElement(HostProvider, { value: makeHostContext(client) }, screen) : screen,
+    );
+  });
+  cleanupRender = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  await flushUi();
+  return container;
+}
+
+beforeEach(() => {
+  setGoat2Location({ pathname: SETTINGS_STORAGE_PATH, hash: "", search: {}, state: {} });
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+  if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
+    Element.prototype.getAnimations = () => [];
+  }
+  if (typeof window.matchMedia !== "function") {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => ({
+        matches: false,
+        media: "",
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => true,
+      })),
+    });
+  }
+});
+
+afterEach(() => {
+  cleanupRender?.();
+  cleanupRender = null;
+  installDiskUsagePort(null);
+  installStorageCleanupSettingsWrite(null);
+  installCleanupPort(null);
+  activeClient?.close();
+  activeClient = null;
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+});
+
+describe("Settings › Storage (Neon W8)", () => {
+  it("wires /settings/storage as live in SettingsNav, v1Navigation, and CommandPalette search while keeping Snapshots separate", () => {
+    const storage = settingsSection(SETTINGS_STORAGE_PATH);
+    expect(storage).not.toBeNull();
+    expect(storage?.label).toBe("Storage");
+    expect(storage?.live).toBe(true);
+
+    const dataGroup = SETTINGS_GROUPS.find((g) => g.label === "Data");
+    expect(dataGroup?.sections.map((s) => s.path)).toContain(SETTINGS_STORAGE_PATH);
+    expect(settingsSection("/settings/snap-shot")?.live).toBe(false);
+
+    const navPatch = resolveV1Navigation(
+      { pathname: "/settings/storage", search: { machine: "local" } },
+      { bots: [], projects: [] },
+    );
+    expect(navPatch).toEqual({
+      mode: "settings",
+      settingsPath: "/settings/storage",
+      settingsSearch: { machine: "local" },
+    });
+
+    expect(
+      searchSettings("Open storage settings", LIVE_SETTINGS_SEARCH_ITEMS).some(
+        (item) => item.to === SETTINGS_STORAGE_PATH,
+      ),
+    ).toBe(true);
+    expect(
+      searchSettings("worktree cleanup", LIVE_SETTINGS_SEARCH_ITEMS).some(
+        (item) => item.to === SETTINGS_STORAGE_PATH,
+      ),
+    ).toBe(true);
+    expect(
+      searchSettings("Worktree location", LIVE_SETTINGS_SEARCH_ITEMS).some(
+        (item) => item.targetId === "storage-worktrees-location",
+      ),
+    ).toBe(true);
+    expect(
+      searchSettings("Artifacts and logs", LIVE_SETTINGS_SEARCH_ITEMS).some(
+        (item) => item.targetId === "storage-artifacts",
+      ),
+    ).toBe(true);
+  });
+
+  it("mounts P5-U2 WorktreeSettingsSection + GOAT 1's 4 missing sections in verbatim v1 order with no duplicate Worktrees heading", async () => {
+    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    activeClient = client;
+    wireCleanupPort(client);
+
+    const container = await renderStorageScreen(client);
+
+    expect(container.textContent).toContain(
+      "Where worktrees live, when they are cleaned up, and artifacts and logs.",
+    );
+
+    // Verify exact top-to-bottom section heading order and zero duplicate "Worktrees" headings.
+    const headings = [...container.querySelectorAll("section > div h2")].map((h) =>
+      h.textContent?.trim(),
+    );
+    expect(headings).toEqual([
+      "Disk usage",
+      "Worktrees",
+      "Artifacts and logs",
+      "Cleanup",
+      "Database",
+    ]);
+
+    // 1. Disk usage (calm unavailable, zero fake numbers/buttons)
+    const diskUsage = container.querySelector("#storage-disk-usage");
+    expect(diskUsage).not.toBeNull();
+    expect(diskUsage?.textContent).toContain("Free space");
+    expect(diskUsage?.textContent).toContain("GOAT folders");
+    expect(diskUsage?.textContent).toContain("not available on this host yet");
+    expect(diskUsage?.querySelectorAll("button")).toHaveLength(0);
+
+    // 2. Worktree location row right above P5-U2 WorktreeSettingsSection
+    const worktreesLocation = container.querySelector("#storage-worktrees-location");
+    const worktreesSection = container.querySelector("#storage-worktrees");
+    if (!worktreesLocation || !worktreesSection) {
+      throw new Error("Expected worktrees location row and worktrees section");
+    }
+    expect(
+      worktreesLocation.compareDocumentPosition(worktreesSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(worktreesLocation?.textContent).toContain("Worktree location");
+    expect(worktreesLocation?.textContent).toContain(
+      "Worktree location is not available on this host yet.",
+    );
+    expect(worktreesLocation?.querySelectorAll("input, button")).toHaveLength(0);
+
+    // P5-U2 WorktreeSettingsSection live rows
+    expect(worktreesSection?.textContent).toContain("Keep the most recently used worktrees");
+    expect(worktreesSection?.textContent).toContain("Clean up when a thread is archived");
+    expect(worktreesSection?.textContent).toContain("Clean up worktrees with uncommitted changes");
+    expect(worktreesSection?.textContent).toContain("Keep snapshots for");
+    expect(worktreesSection?.textContent).toContain("Preview before automatic cleanup");
+    expect(worktreesSection?.textContent).toContain("Delete worktrees with deleted threads");
+    expect(worktreesSection?.textContent).toContain("Clean up worktrees unused for");
+    expect(worktreesSection?.textContent).toContain("Delete settled worktrees");
+    expect(worktreesSection?.textContent).toContain("Delete merged worktrees");
+    expect(worktreesSection?.textContent).toContain("Delete unchanged worktrees");
+
+    // 3. Artifacts and logs (calm unavailable, zero fake retention controls)
+    const artifacts = container.querySelector("#storage-artifacts");
+    expect(artifacts).not.toBeNull();
+    expect(artifacts?.textContent).toContain("Delete old browser artifacts");
+    expect(artifacts?.textContent).toContain("Delete old rotated logs");
+    expect(artifacts?.textContent).toContain("not available on this host yet");
+    expect(artifacts?.querySelectorAll("input, button")).toHaveLength(0);
+
+    // 4. Cleanup: calm unavailable when subscribe_storage_cleanup answers not_available
+    expect(container.querySelector("#storage-cleanup")).not.toBeNull();
+    expect(container.querySelector("[data-cleanup-unavailable]")).not.toBeNull();
+    expect(container.textContent).toContain(
+      "Cleanup runner and history are not available on this host yet.",
+    );
+    expect(container.querySelector("#storage-cleanup-last-run")).toBeNull();
+    const deleteNow = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Delete now",
+    );
+    expect(deleteNow).toBeDefined();
+    expect(deleteNow?.disabled).toBe(true);
+
+    // 5. Database (calm unavailable, zero fake numbers/buttons)
+    const database = container.querySelector("#storage-database");
+    expect(database).not.toBeNull();
+    expect(database?.textContent).toContain("Reclaim freed database space");
+    expect(database?.textContent).toContain("not available on this host yet");
+    expect(database?.querySelectorAll("button")).toHaveLength(0);
+
+    // Toggling a live worktree switch (owned by P5-U2 WorktreeSettingsSection) persists via update_settings.
+    const mergedSwitch = container.querySelector<HTMLElement>(
+      '[role="switch"][aria-label="Delete merged worktrees"]',
+    );
+    expect(mergedSwitch).not.toBeNull();
+    expect(mergedSwitch?.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => {
+      mergedSwitch?.click();
+    });
+    await flushUi();
+
+    expect(fake.received).toContainEqual(
+      expect.objectContaining({
+        type: "update_settings",
+        storageCleanup: { worktreeOnMerge: false },
+      }),
+    );
+    expect(mergedSwitch?.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("mounts P5-U2 WorktreeCleanupPreviewPanel inside #storage-cleanup and handles run_storage_cleanup not_available calmly", async () => {
+    const fake = new FakeHost(withWorktreeCleanup(demoWorld(), true), {
+      now: () => "2026-11-30T12:00:00.000Z",
+    });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    activeClient = client;
+    wireCleanupPort(client);
+
+    const container = await renderStorageScreen(client);
+
+    const cleanupSection = container.querySelector("#storage-cleanup");
+    expect(cleanupSection).not.toBeNull();
+    expect(cleanupSection?.textContent).toContain("Worktree cleanup preview");
+    expect(cleanupSection?.textContent).toContain("3 worktrees match the cleanup rules below.");
+    expect(cleanupSection?.textContent).toContain("Clean up now");
+    expect(cleanupSection?.textContent).toContain("Turn off");
+
+    // Last run folded section renders when cleanup feed delivers a report.
+    expect(container.querySelector("#storage-cleanup-last-run")).not.toBeNull();
+
+    // Clicking Delete now when FakeHost answers run_storage_cleanup with not_available shows calm inline status without crashing.
+    const deleteNow = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Delete now",
+    );
+    expect(deleteNow).toBeDefined();
+    expect(deleteNow?.disabled).toBe(false);
+
+    await act(async () => {
+      deleteNow?.click();
+    });
+    await flushUi();
+
+    expect(fake.received).toContainEqual(
+      expect.objectContaining({ type: "run_storage_cleanup" }),
+    );
+    expect(container.textContent).toContain("Manual cleanup is not available on this host yet.");
+    expect(deleteNow?.disabled).toBe(true);
+  });
+
+  it("renders v1's calm unavailable state without crashes or fake numbers when subscribe_settings answers not_available", async () => {
+    const transport = new RefusingSettingsTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    activeClient = client;
+
+    const container = await renderStorageScreen(client);
+
+    expect(container.querySelector("[data-storage-unavailable]")).not.toBeNull();
+    expect(container.textContent).toContain("Storage settings are not available on this host.");
+    expect(container.querySelector("#storage-worktrees")).toBeNull();
+    expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
+  });
+
+  it("renders calm unavailable state when mounted without a HostProvider", async () => {
+    const container = await renderStorageScreen(null);
+
+    expect(container.querySelector("[data-storage-unavailable]")).not.toBeNull();
+    expect(container.textContent).toContain("Storage settings are not available on this host.");
+    expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
+  });
+
+  it("surfaces inline error from P5-U2 WorktreeSettingsSection without crashing when update_settings answers not_available", async () => {
+    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    activeClient = client;
+    wireCleanupPort(client);
+
+    const container = await renderStorageScreen(client);
+
+    vi.spyOn(client, "updateStorageCleanupSettings").mockResolvedValue({
+      type: "command_result",
+      reqId: "req-1",
+      ok: false,
+      error: {
+        code: "not_available",
+        reason: "not_available",
+        message: "Storage cleanup settings are not available.",
+        retryable: false,
+      },
+    });
+
+    const unchangedSwitch = container.querySelector<HTMLElement>(
+      '[role="switch"][aria-label="Delete unchanged worktrees"]',
+    );
+    expect(unchangedSwitch).not.toBeNull();
+    expect(unchangedSwitch?.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => {
+      unchangedSwitch?.click();
+    });
+    await flushUi();
+
+    expect(container.textContent).toContain("Storage cleanup settings are not available.");
+    expect(unchangedSwitch?.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("mounts P5-U2 live DiskUsageSection without duplicating Disk usage when host_status.disk is reported", async () => {
+    const fake = new FakeHost(demoWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    activeClient = client;
+    wireCleanupPort(client);
+    installDiskUsagePort({
+      watch: (cb) => {
+        cb({
+          type: "host_status",
+          subId: "test",
+          pressure: {
+            level: "ok",
+            since: "2026-11-30T12:00:00.000Z",
+            reasons: [],
+            loadPerCore: null,
+            eventLoopDelayMs: null,
+          },
+          disk: {
+            level: "warning",
+            since: "2026-11-30T12:00:00.000Z",
+            availableBytes: 20_000_000_000,
+            totalBytes: 100_000_000_000,
+          },
+          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+        });
+        return () => {};
+      },
+    });
+
+    const container = await renderStorageScreen(client);
+
+    const diskSections = container.querySelectorAll("#storage-disk-usage");
+    expect(diskSections).toHaveLength(1);
+    expect(diskSections[0]?.textContent).toContain("Running low");
+    expect(diskSections[0]?.textContent).toContain("Storage scanning is not available on this host yet.");
+  });
+});

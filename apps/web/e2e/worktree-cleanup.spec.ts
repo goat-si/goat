@@ -16,7 +16,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Review", exact: true }).click();
     // v1 WorktreeCleanupNotice.tsx:59-64 navigates to /settings/storage#storage-cleanup; GOAT 2 keeps navigation in app
     // state (ui-state/v1Navigation.ts), so Review opens Settings > Storage (Neon's page; planned until it lands).
-    await expect(page.locator('[data-settings-page="planned"]')).toBeVisible();
+    await expect(page.locator('[data-settings-page="storage"]')).toBeVisible();
     await expect.poll(() => page.evaluate(() => (window.history.state as { goat2Place?: { mode: string; settingsPath: string | null } } | null)?.goat2Place))
       .toMatchObject({ mode: "settings", settingsPath: "/settings/storage" });
     expect(await received(page)).toHaveLength(1);

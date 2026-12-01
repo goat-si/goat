@@ -4,11 +4,11 @@
 // Notifications, General (tool-call visibility) and About are live; the other sections open a Planned page until GOAT 2 builds them.
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import {
-  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, PaletteIcon,
+  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, HardDriveIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, PaletteIcon,
   ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -30,6 +30,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
   { label: "Machines", sections: [{ path: "/settings/machines", label: "Machines", icon: ServerIcon, live: true }] },
   { label: "Data", sections: [
     { path: SETTINGS_PROJECTS_PATH, label: "Projects", icon: FolderIcon, live: true },
+    { path: SETTINGS_STORAGE_PATH, label: "Storage", icon: HardDriveIcon, live: true },
     { path: "/settings/memory", label: "Memory", icon: BrainIcon, live: false },
     { path: SETTINGS_ARCHIVED_PATH, label: "Archived threads", icon: ArchiveIcon, live: true },
     { path: "/settings/snap-shot", label: "Snapshots", icon: SnapShotIcon, live: false },
