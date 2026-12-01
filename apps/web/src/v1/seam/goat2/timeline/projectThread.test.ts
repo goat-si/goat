@@ -33,11 +33,14 @@ describe("projectGoat2Thread", () => {
     expect(p.visibleTurnItems[0]?.item).toMatchObject({ type: "user_message", attachments });
   });
 
-  it("renders a future item as a generic notice", () => {
+  // G35 (owner 2026-12-01): no warning row for an item the user can't act on, as v1's decoder skips unknown members.
+  it("skips a future item and a screen cell, as v1 shows no row for either", () => {
     const future = { ...item("t", "r1", "new", at(2), { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("../../../../host/wire.ts").TurnItem;
-    const p = project([started(1, "r1", []), line(2, at(2), { type: "item.completed", runId: "r1", engineLocator: null, item: future })]);
+    const cell = item("t", "r1", "cell-1", at(3), { type: "screen_cell", cellStatus: "completed", action: "observe", durationMs: 5, images: [] } as never);
+    const p = project([started(1, "r1", []), line(2, at(2), { type: "item.completed", runId: "r1", engineLocator: null, item: future }),
+      line(3, at(3), { type: "item.completed", runId: "r1", engineLocator: null, item: cell })]);
     expect(p.undecodable).toEqual([]);
-    expect(p.visibleTurnItems[0]?.item).toMatchObject({ type: "system_notice", message: "Future action" });
+    expect(p.visibleTurnItems).toEqual([]);
   });
   it("keeps one quiet line per ask: waiting, then the answer; a runless ask too", () => {
     const opened = (seq: number, requestId: string, runId: string | null, summary: string): LogLine =>

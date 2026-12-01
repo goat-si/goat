@@ -1,9 +1,9 @@
 // GOAT 2 seam (lane F, devlog 070 Revision A2 step 1): GOAT 2 thread log lines -> v1 projected turn items, so the lifted
 // v1 timeline logic (session-logic deriveTimelineEntriesFromVisibleTurnItems, MessagesTimeline.logic
 // deriveMessagesTimelineRows) and rows render GOAT 2 threads unchanged. Items are built in v1's wire form (GOAT 2's
-// TurnItem was lifted from v1's, plus v1-only base fields) and decoded with v1's own schema, so dates, brands and
-// unknown item types behave exactly as in v1. An item v1 cannot decode is reported in `undecodable`, never dropped
-// silently.
+// TurnItem was lifted from v1's, plus v1-only base fields) and decoded with v1's own schema, so dates and brands behave
+// exactly as in v1. An item type this build does not know is skipped on purpose, as v1's decoder skips unknown members
+// (G35); a known item v1 cannot decode is reported in `undecodable`, never dropped silently.
 //
 // Rules: a user input shows once it reached a run (a system input as a quiet system_notice line) (run.started inputIds, or input.delivered accepted into its run); queued inputs stay in the queue banner. An item is grouped under its origin run by item.runId, also when it
 // arrives after that run's run.finished (lane E, Part 2 late subagent completions). Streamed text for an unfinished
@@ -16,7 +16,7 @@
 import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
@@ -66,8 +66,12 @@ function base(threadId: string, id: string, runId: string | null, at: string, st
   };
 }
 
-function fromTurnItem(item: TurnItem, lineRunId: string | null = null): Encoded {
-  if (!isKnownTurnItem(item)) return { ...item, nodeId: null, type: "system_notice", message: item.title ?? `Item: ${item.type}` } as unknown as Encoded;
+/** Whether an item gets a timeline row: known to this build and not a screen cell. */
+function shownAsRow(item: TurnItem): item is TurnItemKnown {
+  return isKnownTurnItem(item) && item.type !== "screen_cell";
+}
+
+function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Encoded {
   if (item.type === "user_message") return { ...item, attachments: attachmentMetadata(item.attachments), nodeId: null } as unknown as Encoded;
   // A workspace preparation failure (P5-W) is v1's failed error item with the preparation code (v1's server writes it
   // so; TimelineWorkEntryRow.tsx:270-345 draws its message, log and Retry): class unknown, retryable = canRetry.
@@ -251,14 +255,15 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
       }
       case "item.completed": {
         const item = line.item;
+        // No row of its own (G35, owner 2026-12-01): an item type this build does not know is skipped, as v1's decoder
+        // skips unknown members (ForwardCompatibleUnionArray, orchestrationV2.ts:1698 @916b5ccc1b2); a screen cell has
+        // no v1 member and shows on its goat_screen_run call (GOAT 1 drew no row for it).
+        if (!shownAsRow(item)) break;
         // Inputs are shown from input.accepted / run.started; an engine echo of the same message is not a second row.
         if (isKnownTurnItem(item) && item.type === "user_message") {
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
         }
-        // A screen cell's row (GOAT 2 only, no v1 member) shows as thumbnails on its goat_screen_run call
-        // (screenCellThumbnails.tsx), never as a row of its own.
-        if (isKnownTurnItem(item) && item.type === "screen_cell") break;
         if (isKnownTurnItem(item) && item.type === "workspace_preparation") {
           replacePreparation();
           const enc = keyed(fromTurnItem(item, line.runId), owners, line.runId, owners.claim(item.id, line.runId));
@@ -310,7 +315,7 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   const { activeRunId, activeRunStartedAt } = projected;
   let ordinal = projected.nextOrdinal;
   const owners = projected.itemOwners;
-  const order: Encoded[] = running.map((item) => ({ ...keyed(fromTurnItem(item), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ }));
+  const order: Encoded[] = running.filter(shownAsRow).map((item) => ({ ...keyed(fromTurnItem(item), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ }));
   for (const [itemId, text] of entries) {
     const at = activeRunStartedAt ?? new Date(0).toISOString();
     // A live stream belongs to the live run (itemKeys.ts).
