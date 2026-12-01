@@ -1,4 +1,5 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
+import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
 import { goat2PerfHook } from "./perfHook.ts";
@@ -170,6 +171,7 @@ export class HostClient {
   private fleetWatchers = new Set<(feed: FleetFeed) => void>();
   private fleetSubId: string | null = null;
   private lastFleet: FleetFeed | null = null;
+  private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
@@ -452,6 +454,7 @@ export class HostClient {
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
       this.phonesFeed.onOpen();
       this.hostCapability.onOpen();
+      this.hostStatusFeed.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       if (this.cleanupWatchers.size > 0) this.subscribeStorageCleanup();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
@@ -461,6 +464,7 @@ export class HostClient {
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.phonesFeed.onClosed();
       this.hostCapability.onClosed();
+      this.hostStatusFeed.onClosed();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
       if (this.providerSubscribers() > 0) {
         this.providersSubId = null;
@@ -622,6 +626,7 @@ export class HostClient {
       return;
     }
     if (this.hostCapability.onFrame(frame)) return;
+    if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
     if (frame.type === "command_result") {
       this.outbox.onResult(frame);
@@ -1195,6 +1200,8 @@ export class HostClient {
   /** The pending computer-use permission capability, watched only while its page is open. */
   watchPermissionsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb); }
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
+  /** The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. */
+  watchHostStatus(cb: (status: HostStatus | null) => void): () => void { return this.hostStatusFeed.watch(cb); }
 
   /** Paired phones and waiting pairings (phones.ts); the latest feed is replayed to a new watcher. */
   watchPhones(cb: (feed: PhonesFeed) => void): () => void {
