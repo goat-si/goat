@@ -460,7 +460,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
             assert_eq!(error.reason, "model_provider");
             assert_eq!(
                 error.message,
-                "This thread runs on Codex, and claude-sonnet-5-5 is a Claude model. Omit model to give the child this thread's model."
+                "This thread runs on Codex, and claude-sonnet-5-5 is a Claude model. Omit model to give the child this thread's model, or name its provider with target.providerInstanceId."
             );
         }
         other => panic!("{other:?}"),
