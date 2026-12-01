@@ -353,17 +353,12 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const openedChild = openSubagent(cards, activeThreadId);
   const cardList = Object.values(cards);
   const shells: EnvironmentThreadShell[] = [];
-  // Every GOAT 2 child is a v1 task.create subagent (lineage subagent, cardShell.ts): no row of its own; it is kept
-  // for v1's subagent index, so a child that asks puts its owner row into Priority with the child's request.
+  // GOAT 2 children are v1 task.create subagents (cardShell.ts): no row; kept for v1's subagent index below.
   const subagentShells: EnvironmentThreadShell[] = [];
   const cardByKey = new Map<string, Goat2SidebarCard>();
   for (const card of cardList) {
-    if (card.parent) {
-      const child = cardShell(card, cards);
-      if (child) subagentShells.push(child);
-      continue;
-    }
     const shell = cardShell(card, cards);
+    if (card.parent) { if (shell) subagentShells.push(shell); continue; }
     // Side chats live in their main thread's side chat tab, never as rows (v1 Sidebar.logic.ts:926, P3-T wp5b).
     if (!shell || isSideChatThread(shell)) continue;
     shells.push(shell);
@@ -460,8 +455,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   useLayoutEffect(() => { publishThreadSidebarResults(searchResultsKey ? searchResultsKey.split("\n") : []); }, [searchResultsKey]);
   // v1 Sidebar.tsx:1070-1079, 2983-2985: each owner row carries its delegated children's pending request.
   const allShells = subagentShells.length === 0 ? shells : [...shells, ...subagentShells];
-  const subagentIndex = buildSidebarSubagentIndex(allShells);
-  const attentionByOwnerKey = subagentIndex.attentionByOwnerKey;
+  const { attentionByOwnerKey } = buildSidebarSubagentIndex(allShells);
   const fold = foldLaunchedThreadsByFamily({ visible, all: allShells, now, delegatedAttentionByKey: attentionByOwnerKey, unseen: (thread) => ownRank(thread) === 2 }, keyOf);
   const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
 
