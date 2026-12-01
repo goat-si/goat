@@ -1,6 +1,6 @@
 // Shared 40px top bar across every GOAT 2 screen (BotHome, Threads, Inbox, Usage, Fleet, Settings).
 // Reuses v1's ThreadTitlebarControls so every screen gets identical icons, sizing, spacing, disabled-aware
-// History Back/Forward, GOAT brand mark, and live Bell without hand-editing generated paper/parts.tsx.
+// History Back/Forward, GOAT brand mark, and live Activity/Projects Bell toggle without hand-editing generated paper/parts.tsx.
 import type { HTMLAttributes, ReactNode } from "react";
 import { ThreadTitlebarControls, V1Boundary } from "@v1/surfaces";
 import { useWebT } from "../i18n/index.ts";
@@ -16,29 +16,38 @@ export interface SharedTitlebarControlsProps {
   readonly wordmark: boolean;
   readonly onToggleSidebar: () => void;
   readonly onOpenGoat: () => void;
-  readonly onOpenInbox?: (() => void) | undefined;
-  readonly inboxActive?: boolean | undefined;
+  readonly onToggleActivity?: (() => void) | undefined;
+  readonly activityActive?: boolean | undefined;
+  readonly activityShortcutLabel?: string | null | undefined;
   readonly bellCount?: number | undefined;
   readonly width?: number | undefined;
   readonly fill?: boolean | undefined;
   readonly probe?: ReactNode;
 }
 
-/** Unified left titlebar control group: Toggle, Back, Forward, GOAT mark, optional live Bell. */
+/** Unified left titlebar control group: Toggle, Back, Forward, GOAT mark, optional Activity/Projects Bell toggle. */
 export function SharedTitlebarControls({
   sidebarOpen,
   sidebarToggleDisabled = false,
   wordmark,
   onToggleSidebar,
   onOpenGoat,
-  onOpenInbox,
-  inboxActive = false,
+  onToggleActivity,
+  activityActive = true,
+  activityShortcutLabel,
   bellCount,
   width,
   fill = false,
   probe,
 }: SharedTitlebarControlsProps) {
   const webT = useWebT();
+  const bellAriaLabel =
+    bellCount !== undefined && bellCount > 0
+      ? webT(activityActive ? "nav.turnOffActivityViewPriority" : "nav.viewActivityPriority", {
+          count: bellCount,
+        })
+      : webT(activityActive ? "nav.turnOffActivityView" : "nav.viewActivity");
+  const bellTooltip = activityShortcutLabel ? `${bellAriaLabel} (${activityShortcutLabel})` : bellAriaLabel;
   return (
     <V1Boundary
       style={{
@@ -61,10 +70,12 @@ export function SharedTitlebarControls({
           ? {
               bell: {
                 count: bellCount,
+                tooltip: bellTooltip,
                 props: {
-                  "aria-label": webT("nav.openInbox"),
-                  ...(inboxActive ? { "aria-current": "page" as const } : {}),
-                  ...(onOpenInbox ? { onClick: onOpenInbox } : {}),
+                  "aria-label": bellAriaLabel,
+                  "aria-pressed": activityActive,
+                  ...(activityActive ? { "data-pressed": "" } : {}),
+                  ...(onToggleActivity ? { onClick: onToggleActivity } : {}),
                 } as HTMLAttributes<HTMLButtonElement>,
               },
             }
@@ -103,8 +114,9 @@ export interface TopBarProps {
   readonly bellCount: number;
   readonly onToggleSidebar: () => void;
   readonly onOpenGoat: () => void;
-  readonly onOpenInbox?: (() => void) | undefined;
-  readonly inboxActive?: boolean | undefined;
+  readonly onToggleActivity?: (() => void) | undefined;
+  readonly activityActive?: boolean | undefined;
+  readonly activityShortcutLabel?: string | null | undefined;
   readonly title: ReactNode;
   readonly actions?: ReactNode;
 }
@@ -119,8 +131,9 @@ export function TopBar({
   bellCount,
   onToggleSidebar,
   onOpenGoat,
-  onOpenInbox,
-  inboxActive = false,
+  onToggleActivity,
+  activityActive = true,
+  activityShortcutLabel,
   title,
   actions,
 }: TopBarProps) {
@@ -163,8 +176,9 @@ export function TopBar({
           fill={expandedWithSidebar}
           onToggleSidebar={onToggleSidebar}
           onOpenGoat={onOpenGoat}
-          onOpenInbox={onOpenInbox}
-          inboxActive={inboxActive}
+          onToggleActivity={onToggleActivity}
+          activityActive={activityActive}
+          activityShortcutLabel={activityShortcutLabel}
           bellCount={showBell ? bellCount : undefined}
         />
       </div>

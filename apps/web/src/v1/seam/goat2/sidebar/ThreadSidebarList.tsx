@@ -48,6 +48,7 @@ import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThread } from "./threadMenu.ts";
 import { openSubagent } from "./subagentIndex.ts";
+import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import {
   buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow,
   SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarVirtualList, ThreadSidebarVirtualSearchList,
@@ -122,6 +123,8 @@ export interface ThreadSidebarListProps {
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
   /** The host's projects (subscribe_projects), for the header's project scope; empty until the host serves them. */
   readonly projects?: ReadonlyArray<WireProject>;
+  /** Sidebar view mode: Activity (Priority/Pinned/Snoozed/Threads) or Projects (grouped by project folder). */
+  readonly sidebarView?: "activity" | "projects" | undefined;
 }
 
 // Keys and own ranks per shell object (shells are cached per card, so an unchanged card keeps both): the list derives
@@ -290,6 +293,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const sidebarThreadSortOrder = useClientSettings((s) => s.sidebarThreadSortOrder);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const projectsSidebarEnabled = useClientSettings((s) => s.projectsSidebarEnabled);
+  const isProjectsView = (props.sidebarView ?? (projectsSidebarEnabled ? "projects" : "activity")) === "projects";
   const hostProjects = environmentProjectsOf(props.projects ?? NO_PROJECTS);
   const projectGroups = sidebarProjectGroupsOf(hostProjects, {
     grouping: projectGroupingSettings,
@@ -393,6 +398,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const releasingKeys = useRef(new Map<string, number>());
   const [, setReleaseVersion] = useState(0);
   const rankOf = new Map<string, ThreadPriorityRank>();
+  const sectionByKey = new Map<string, SidebarSection>();
   const pinned: EnvironmentThreadShell[] = [];
   const priority: EnvironmentThreadShell[] = [];
   const threads: EnvironmentThreadShell[] = [];
@@ -410,6 +416,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const isPinned = thread.pinnedAt != null;
     const isSettled = !isPinned && !isSnoozed && (thread.settledOverride === "settled" || rank === null);
     const section = resolveThreadListSection({ snoozed: isSnoozed, settled: isSettled, pinned: isPinned, priority: rank !== null });
+    sectionByKey.set(key, section);
     if (rank !== null) rankOf.set(key, rank);
     if (section === "priority") priority.push(thread);
     else if (section === "pinned") pinned.push(thread);
@@ -471,7 +478,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const dndSensors = useSensors(
     useSensor(SidebarPointerSensor, { distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }),
   );
-  const pinnedSortable = (virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf);
+  const pinnedSortable = (isProjectsView || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf);
   const pinnedSortableSet = new Set(pinnedSortable);
   // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag
   // into or out of Pinned yet).
@@ -812,7 +819,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // Unread is a bold title (structure/71 O-4); virtualized roots use data-goat2-unread in sidebar.css (O(1)),
   // keeping per-row CSS only for non-virtualized rows or expanded nested launch-group children.
   const unreadRules = (() => {
-    if (virtualized && fold.childrenByParentKey.size === 0) return "";
+    if (!isProjectsView && virtualized && fold.childrenByParentKey.size === 0) return "";
     const drawnKeys = new Set<string>();
     const drawn = (thread: EnvironmentThreadShell, includeSelf: boolean) => {
       const key = keyOf(thread);
@@ -824,7 +831,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         for (const child of shownChildrenOf(key)) drawn(child, true);
       }
     };
-    for (const root of renderedRoots) drawn(root, !virtualized);
+    for (const root of isProjectsView ? fold.roots : renderedRoots) drawn(root, isProjectsView || !virtualized);
     if (drawnKeys.size === 0) return "";
     return shells
       .filter((t) => drawnKeys.has(keyOf(t)) && cardByKey.get(keyOf(t))?.unread === true)
@@ -906,7 +913,20 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         )
       ) : (
       <SortableContext items={pinnedSortable} strategy={verticalListSortingStrategy}>
-        {virtualModel !== null ? (
+        {isProjectsView ? (
+          <ThreadSidebarProjectsView
+            roots={fold.roots}
+            pinnedRows={pinnedRows}
+            projectGroups={projectGroups}
+            scopedKeys={scopedKeys}
+            cardByKey={cardByKey}
+            activeRootKey={activeRootKey}
+            sidebarThreadSortOrder={sidebarThreadSortOrder}
+            keyOf={keyOf}
+            sectionOf={(thread) => sectionByKey.get(keyOf(thread)) ?? "settled"}
+            renderRow={renderRow}
+          />
+        ) : virtualModel !== null ? (
           <ThreadSidebarVirtualList
             items={virtualModel.items}
             orderedThreadIds={virtualModel.orderedThreadIds}
@@ -923,7 +943,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             extraData={{ activeKey, openedChildId: openedChild?.child.id ?? null, stoppingDelegatedChildKey, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat }}
           />
         ) : (
-        <ul ref={attachList} role="presentation" data-goat2-thread-list="" className="relative flex flex-1 flex-col gap-px">
+        <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex flex-1 flex-col gap-px">
           {priorityRows.length > 0 ? (
             <SidebarPriorityHeader
               key="priority-header"

@@ -600,14 +600,15 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     expect(sendFrames()).toHaveLength(2);
   });
 
-  it("ThreadMode wires SharedTitlebarControls bell to onOpenInbox/setUi and sets aria-current='page' when ui.mode === 'inbox'", () => {
+  it("ThreadMode wires SharedTitlebarControls bell to toggle Activity vs Projects sidebar view without hijacking to Inbox", async () => {
+    window.localStorage.removeItem("goat2:v1-client-settings");
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const card = makeCard("t-bell-1", "Thread Bell Test");
     seedCards(transport, [card]);
 
     const setUi = vi.fn();
-    const onOpenInbox = vi.fn();
+    const onToggleActivity = vi.fn();
     const baseUi: UiState = {
       ...DEFAULT_UI,
       mode: "threads",
@@ -615,7 +616,7 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
       threadId: "t-bell-1",
     };
 
-    // Case 1: explicit onOpenInbox prop + non-inbox mode
+    // Case 1: explicit activityActive + onToggleActivity props
     let host = mountWithHost(
       client,
       createElement(ThreadMode, {
@@ -626,34 +627,34 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
         stamp: createElement("div"),
         toggleSidebar: vi.fn(),
         bellCount: 2,
-        onOpenInbox,
+        activityActive: true,
+        onToggleActivity,
       }),
     );
 
     let bellButton = host.querySelector<HTMLButtonElement>("[data-thread-sidebar-bell] button");
     expect(bellButton).not.toBeNull();
-    expect(bellButton?.getAttribute("aria-label")).toBe("Open Inbox");
+    expect(bellButton?.getAttribute("aria-label")).toBe("Turn off activity view, 2 in Priority");
+    expect(bellButton?.getAttribute("aria-pressed")).toBe("true");
+    expect(bellButton?.hasAttribute("data-pressed")).toBe(true);
     expect(bellButton?.getAttribute("aria-current")).toBeNull();
+    expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
     setUi.mockClear();
     act(() => {
       bellButton?.click();
     });
-    expect(onOpenInbox).toHaveBeenCalledTimes(1);
+    expect(onToggleActivity).toHaveBeenCalledTimes(1);
     expect(setUi).not.toHaveBeenCalled();
 
     cleanup?.();
     cleanup = null;
 
-    // Case 2: omitted onOpenInbox (falls back to setUi({ mode: "inbox" })) + ui.mode === "inbox" sets aria-current="page"
-    const inboxUi: UiState = {
-      ...baseUi,
-      mode: "inbox",
-    };
+    // Case 2: omitted props fall back to live ClientSettings Activity <-> Projects toggle (never navigates to Inbox)
     host = mountWithHost(
       client,
       createElement(ThreadMode, {
-        ui: inboxUi,
+        ui: baseUi,
         setUi,
         rail: createElement("div"),
         lights: createElement("div"),
@@ -664,13 +665,26 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     );
 
     bellButton = host.querySelector<HTMLButtonElement>("[data-thread-sidebar-bell] button");
-    expect(bellButton).not.toBeNull();
-    expect(bellButton?.getAttribute("aria-current")).toBe("page");
+    expect(bellButton?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
     setUi.mockClear();
-    act(() => {
+    await act(async () => {
       bellButton?.click();
+      await Promise.resolve();
     });
-    expect(setUi).toHaveBeenCalledWith({ mode: "inbox" });
+    expect(setUi).not.toHaveBeenCalledWith(expect.objectContaining({ mode: "inbox" }));
+    expect(bellButton?.getAttribute("aria-pressed")).toBe("false");
+    expect(bellButton?.hasAttribute("data-pressed")).toBe(false);
+    expect(bellButton?.getAttribute("aria-label")).toBe("View activity, 2 in Priority");
+    expect(host.querySelector('[data-sidebar-view="projects"]')).not.toBeNull();
+
+    // Clicking again restores Activity view
+    await act(async () => {
+      bellButton?.click();
+      await Promise.resolve();
+    });
+    expect(bellButton?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
   });
 });

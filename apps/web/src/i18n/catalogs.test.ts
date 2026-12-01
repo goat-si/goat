@@ -246,12 +246,28 @@ describe("web i18n live rendering in English and Korean", () => {
         wordmark: true,
         onToggleSidebar: vi.fn(),
         onOpenGoat: vi.fn(),
-        onOpenInbox: vi.fn(),
+        onToggleActivity: vi.fn(),
+        activityActive: true,
         bellCount: 2,
       }),
     );
     const bellButton = topBarView.container.querySelector("[data-thread-sidebar-bell] button");
-    expect(bellButton?.getAttribute("aria-label")).toBe("대기함 열기");
+    expect(bellButton?.getAttribute("aria-label")).toBe("활동 보기 끄기, 우선 항목 2개");
     topBarView.unmount();
+
+    const projectsBellView = mount(
+      createElement(SharedTitlebarControls, {
+        sidebarOpen: true,
+        wordmark: true,
+        onToggleSidebar: vi.fn(),
+        onOpenGoat: vi.fn(),
+        onToggleActivity: vi.fn(),
+        activityActive: false,
+        bellCount: 0,
+      }),
+    );
+    const projectsBellButton = projectsBellView.container.querySelector("[data-thread-sidebar-bell] button");
+    expect(projectsBellButton?.getAttribute("aria-label")).toBe("활동 보기");
+    projectsBellView.unmount();
   });
 });

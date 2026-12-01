@@ -72,6 +72,10 @@ import { prepareThreadShells as prepareShells } from "./sidebar/cardShell.ts";
 import { RailAccountMenu as AccountMenu } from "./RailAccountMenu.tsx";
 import { ThreadHeaderBreadcrumb as HeaderBreadcrumb } from "./ThreadHeaderBreadcrumb.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
+import {
+  useSidebarActivityShortcutLabel as useSidebarActivityShortcutLabelHook,
+  useSidebarActivityToggle as useSidebarActivityToggleHook,
+} from "../components/sidebar/SidebarViewToggles.tsx";
 import { SidebarResizeHandle as ResizeHandle } from "./sidebar/SidebarResizeHandle.tsx";
 import { RailMorePopover as MorePopover } from "./sidebar/RailMorePopover.tsx";
 import {
@@ -143,6 +147,8 @@ export const prepareThreadShells: typeof Api.prepareThreadShells = prepareShells
 export const RailAccountMenu: typeof Api.RailAccountMenu = AccountMenu;
 export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderBreadcrumb;
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
+export const useSidebarActivityToggle: typeof Api.useSidebarActivityToggle = useSidebarActivityToggleHook;
+export const useSidebarActivityShortcutLabel: typeof Api.useSidebarActivityShortcutLabel = useSidebarActivityShortcutLabelHook;
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
 export const SidebarResizeHandle: typeof Api.SidebarResizeHandle = ResizeHandle;
 export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;

@@ -26,6 +26,7 @@ import { NowStrip } from "./bot-home/NowStrip.tsx";
 import { nowItems } from "./bot-home/nowItems.ts";
 import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "./shell/TopBar.tsx";
+import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
@@ -44,7 +45,7 @@ import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSe
 import { MemorySettingsMain, SETTINGS_MEMORY_PATH } from "./settings/MemorySettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { connectSnoozeSettings, createV1ThreadChipInsertion, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { connectSnoozeSettings, createV1ThreadChipInsertion, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -250,6 +251,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 
   const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
   const openGoatHome = () => setUi({ mode: "bots", botId: "main", panelThreadId: null });
+  const sidebarActivity = useSidebarActivityToggle();
+  const sidebarActivityShortcutLabel = useSidebarActivityShortcutLabel();
+  const toggleSidebarActivity = () => {
+    void sidebarActivity.toggleActivity();
+    if (ui.mode !== "threads") {
+      setUi({ mode: "threads", sidebarOpen: true });
+    }
+  };
   const toggleModeSidebar = () => {
     if (modeHasSidebar) toggleSidebar();
   };
@@ -270,8 +279,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       bellCount={globalNeedsYouCount}
       onToggleSidebar={toggleModeSidebar}
       onOpenGoat={openGoatHome}
-      onOpenInbox={() => setUi({ mode: "inbox" })}
-      inboxActive={ui.mode === "inbox"}
+      onToggleActivity={toggleSidebarActivity}
+      activityActive={sidebarActivity.activityActive}
+      activityShortcutLabel={sidebarActivityShortcutLabel}
       title={title}
       actions={actions}
     />
@@ -474,7 +484,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       main={main ? <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
         button={btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId, title: main.name })} /> : null}
       extra={railExtra}
-      home={<P.RailHome button={btn(webT("nav.threads"), () => setUi({ mode: "threads" }), { "data-active": ui.mode === "threads", title: webT("nav.threads") })} />}
+      home={<RailThreadsButton active={ui.mode === "threads"} button={btn(webT("nav.threads"), () => setUi({ mode: "threads" }), { "data-active": ui.mode === "threads", title: webT("nav.threads") })} />}
       more={<div ref={railMoreRef} style={{ position: "relative" }}>
         <P.RailMore button={btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch, title: webT("nav.moreCustomizeRail") })} />
         {railSearch && (
@@ -703,7 +713,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         onDismissOverlay={responsiveSidebar.closeOverlay}
         sidebarWidth={sharedSidebarWidth}
         bellCount={globalNeedsYouCount}
-        onOpenInbox={() => setUi({ mode: "inbox" })}
+        activityActive={sidebarActivity.activityActive}
+        onToggleActivity={toggleSidebarActivity}
+        activityShortcutLabel={sidebarActivityShortcutLabel}
       />
     );
   } else if (ui.mode === "fleet") {

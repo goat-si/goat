@@ -78,7 +78,11 @@ export declare const ThreadTitlebarControls: ComponentType<{
   readonly onOpenGoat: () => void;
   /** Open sidebar: the row's width (to the sidebar's right edge) and the bell + needs-you count at its end. */
   readonly width?: number | undefined;
-  readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
+  readonly bell?: {
+    readonly count: number;
+    readonly props: HTMLAttributes<HTMLButtonElement>;
+    readonly tooltip?: string | undefined;
+  } | undefined;
   /** Whether to show the full GOAT wordmark (defaults to sidebarOpen). */
   readonly wordmark?: boolean | undefined;
   /** Fill available horizontal width inside a flex container (shared TopBar). */
@@ -86,6 +90,14 @@ export declare const ThreadTitlebarControls: ComponentType<{
   /** Disable the sidebar toggle on screens that have no sidebar (Inbox, Usage). */
   readonly sidebarToggleDisabled?: boolean | undefined;
 }>;
+/** Thread sidebar Activity vs Projects view toggle (1:1 with GOAT 1 SidebarViewToggles.tsx). */
+export declare function useSidebarActivityToggle(): {
+  readonly supported: boolean;
+  readonly activityActive: boolean;
+  readonly toggleActivity: () => Promise<void>;
+};
+/** Resolved shortcut label for sidebar.toggleActivity (e.g. ⌥⌘U), or null when unbound. */
+export declare function useSidebarActivityShortcutLabel(): string | null;
 /** The thread sidebar's list from v1 (structure/72): Pinned, Priority, the Threads fold, launch groups; v1 two-line rows. */
 export declare const ThreadSidebarList: ComponentType<{
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
@@ -121,6 +133,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   /** The host's projects (subscribe_projects) for the header's project scope; empty until the host serves them. */
   readonly projects?: ReadonlyArray<import("@goat2/contracts-rs").Project>;
+  /** Sidebar view mode: Activity (Priority/Pinned/Snoozed/Threads) or Projects (grouped by project folder). */
+  readonly sidebarView?: "activity" | "projects" | undefined;
 }>;
 /** The new thread's hero: v1's draft hero (DraftHeroHeadline) with its project picker (owner new-thread brief part 1). */
 export declare const NewThreadHero: ComponentType;

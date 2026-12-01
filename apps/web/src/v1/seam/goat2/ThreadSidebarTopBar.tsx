@@ -93,7 +93,11 @@ export function ThreadTitlebarControls(props: {
   readonly onOpenGoat: () => void;
   /** Open sidebar: the row's width (to the sidebar's right edge) and the bell at its end. */
   readonly width?: number | undefined;
-  readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
+  readonly bell?: {
+    readonly count: number;
+    readonly props: HTMLAttributes<HTMLButtonElement>;
+    readonly tooltip?: string | undefined;
+  } | undefined;
   /** Whether to show the full GOAT wordmark (defaults to sidebarOpen). */
   readonly wordmark?: boolean | undefined;
   /** Fill available horizontal width inside a flex container (shared TopBar). */
@@ -163,13 +167,18 @@ export function ThreadTitlebarControls(props: {
       >
         <SidebarBrandMark wordmark={showWordmark} />
       </a>
-      {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} /> : null}
+      {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} tooltip={props.bell.tooltip} /> : null}
     </div>
   );
 }
 
 /** The bell and the needs-you count at the right of the thread sidebar's top row (owner 2026-11-29, structure/71). */
-function ThreadSidebarBell(props: { readonly count: number; readonly bell: HTMLAttributes<HTMLButtonElement>; readonly probe?: boolean | undefined }) {
+function ThreadSidebarBell(props: {
+  readonly count: number;
+  readonly bell: HTMLAttributes<HTMLButtonElement>;
+  readonly tooltip?: string | undefined;
+  readonly probe?: boolean | undefined;
+}) {
   const countLabel = props.count === 1 ? "1 waiting on you" : `${props.count} waiting on you`;
   if (props.probe) {
     return (
@@ -179,11 +188,28 @@ function ThreadSidebarBell(props: { readonly count: number; readonly bell: HTMLA
       </div>
     );
   }
+  const button = (
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      className="relative top-auto translate-y-0"
+      aria-label="Notifications"
+      {...props.bell}
+      aria-describedby={props.count > 0 ? "thread-sidebar-bell-count" : undefined}
+    >
+      <BellIcon className="size-4" />
+    </Button>
+  );
   return (
     <div data-thread-sidebar-bell="" className="ml-auto flex shrink-0 items-center gap-1">
-      <Button size="icon-sm" variant="ghost" aria-label="Notifications" {...props.bell} aria-describedby={props.count > 0 ? "thread-sidebar-bell-count" : undefined}>
-        <BellIcon className="size-4" />
-      </Button>
+      {props.tooltip ? (
+        <Tooltip>
+          <TooltipTrigger render={button} />
+          <TooltipPopup side="bottom">{props.tooltip}</TooltipPopup>
+        </Tooltip>
+      ) : (
+        button
+      )}
       {props.count > 0 ? <span id="thread-sidebar-bell-count" aria-label={countLabel} className="text-xs tabular-nums text-muted-foreground">{props.count}</span> : null}
     </div>
   );

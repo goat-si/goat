@@ -1,0 +1,272 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Project } from "@goat2/contracts-rs";
+import { App } from "../App.tsx";
+import { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
+import type { ConnectionState, Transport } from "../host/transport.ts";
+import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
+import { UiStore } from "../ui-state/uiState.ts";
+
+class StubTransport implements Transport {
+  state: ConnectionState = "closed";
+  readonly sent: ClientFrame[] = [];
+  private readonly frameCbs = new Set<(f: HostFrame) => void>();
+  private readonly stateCbs = new Set<(s: ConnectionState) => void>();
+  private readonly projects: ReadonlyArray<Project>;
+
+  constructor(projects: ReadonlyArray<Project>) {
+    this.projects = projects;
+  }
+
+  send(frame: ClientFrame): void {
+    this.sent.push(frame);
+    if (frame.type === "subscribe_projects") {
+      this.emit({ type: "projects", subId: frame.subId, projects: [...this.projects] });
+    }
+  }
+
+  onFrame(cb: (f: HostFrame) => void): () => void {
+    this.frameCbs.add(cb);
+    return () => {
+      this.frameCbs.delete(cb);
+    };
+  }
+
+  onState(cb: (s: ConnectionState) => void): () => void {
+    this.stateCbs.add(cb);
+    return () => {
+      this.stateCbs.delete(cb);
+    };
+  }
+
+  open(): void {
+    this.state = "open";
+    for (const cb of this.stateCbs) cb("open");
+  }
+
+  emit(frame: HostFrame): void {
+    for (const cb of this.frameCbs) cb(frame);
+  }
+
+  close(): void {
+    for (const cb of this.stateCbs) cb("closed");
+  }
+}
+
+function makeProject(id: string, title: string, workspaceRoot: string): Project {
+  return {
+    id,
+    title,
+    workspaceRoot,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+    archivedAt: null,
+    deletedAt: null,
+  };
+}
+
+function makeCard(
+  id: string,
+  title: string,
+  projectId: string,
+  cwd: string,
+  needsYou: ThreadCard["needsYou"] = null,
+): ThreadCard {
+  return {
+    id,
+    kind: "user",
+    title,
+    projectId,
+    botId: null,
+    parent: null,
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      runtimeMode: "full-access",
+      cwd,
+    },
+    engineRef: null,
+    status: needsYou ? "needs_you" : "idle",
+    needsYou,
+    ...(needsYou ? { openAsks: 1 } : {}),
+    latestAnswerExcerpt: "",
+    children: { running: 0, total: 0 },
+    followUpMode: "steer",
+    archivedAt: null,
+    updatedAt: "2026-12-01T01:00:00Z",
+    epoch: "e1",
+    appliedSeq: 1,
+    cardSeq: 1,
+  } as ThreadCard;
+}
+
+function seedCards(transport: StubTransport, cards: ReadonlyArray<ThreadCard>) {
+  const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
+  if (!cardsSub || cardsSub.type !== "subscribe_cards") {
+    throw new Error("Expected subscribe_cards frame before seeding cards");
+  }
+  for (const card of cards) {
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  }
+  transport.emit({
+    type: "cards_caught_up",
+    subId: cardsSub.subId,
+    cursor: { epoch: "e1", cardSeq: cards.length },
+  });
+}
+
+let cleanup: (() => void) | null = null;
+
+beforeEach(() => {
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  window.localStorage.clear();
+  if (typeof window.ResizeObserver === "undefined") {
+    Object.defineProperty(window, "ResizeObserver", {
+      configurable: true,
+      value: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    });
+  }
+  if (typeof window.matchMedia !== "function") {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+  }
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  document.body.innerHTML = "";
+  window.localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", () => {
+  it("renders Mobile Threads icon on leftmost rail, switches cleanly to Threads, and toggles Activity <-> Projects on Bell without opening Inbox", async () => {
+    const projects = [
+      makeProject("proj-alpha", "Alpha Repo", "/Users/jun/Developer/alpha"),
+      makeProject("proj-beta", "Beta Repo", "/Users/jun/Developer/beta"),
+    ];
+    const transport = new StubTransport(projects);
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    seedCards(transport, [
+      makeCard("t-alpha-1", "Alpha feature work", "proj-alpha", "/Users/jun/Developer/alpha", {
+        id: "req-alpha",
+        kind: "approval",
+        summary: "Approve command",
+      } as unknown as ThreadCard["needsYou"]),
+      makeCard("t-beta-1", "Beta bug fix", "proj-beta", "/Users/jun/Developer/beta"),
+    ]);
+
+    const store = new UiStore({ mode: "bots", sidebarOpen: true }, null);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanup = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, desktop: false, build: null, now: () => new Date("2026-12-01T02:00:00Z") },
+          children: createElement(App, { ui: store, scene: null }),
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    // 1. Leftmost rail "Threads" button uses exact Mobile text.alignleft/IconAlignLeft icon (not Home/House)
+    const threadsBtn = host.querySelector<HTMLElement>("[data-rail-threads]");
+    expect(threadsBtn).not.toBeNull();
+    expect(threadsBtn?.getAttribute("aria-label")).toBe("Threads");
+    expect(threadsBtn?.querySelector("svg")?.getAttribute("data-icon")).toBe("threads-align-left");
+    expect(threadsBtn?.innerHTML).not.toContain("M15 21v-8");
+
+    // Switch to Threads mode via the rail Threads button
+    await act(async () => {
+      threadsBtn?.click();
+      await Promise.resolve();
+    });
+    expect(store.get().mode).toBe("threads");
+    expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
+
+    // 2. Top-left Bell starts active (Activity view) with live needsYouCount=1
+    const bellBtn = host.querySelector<HTMLButtonElement>("[data-thread-sidebar-bell] button");
+    expect(bellBtn).not.toBeNull();
+    expect(bellBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(bellBtn?.hasAttribute("data-pressed")).toBe(true);
+    expect(bellBtn?.getAttribute("aria-label")).toBe("Turn off activity view, 1 in Priority");
+
+    // Clicking Bell switches to Projects view grouped by project folders and does NOT open Inbox
+    await act(async () => {
+      bellBtn?.click();
+      await Promise.resolve();
+    });
+    expect(store.get().mode).toBe("threads");
+    expect(bellBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(bellBtn?.hasAttribute("data-pressed")).toBe(false);
+    expect(bellBtn?.getAttribute("aria-label")).toBe("View activity, 1 in Priority");
+    const projectsList = host.querySelector('[data-sidebar-view="projects"]');
+    expect(projectsList).not.toBeNull();
+    expect(projectsList?.textContent).toContain("Alpha Repo");
+    expect(projectsList?.textContent).toContain("Beta Repo");
+    expect(projectsList?.textContent).toContain("Alpha feature work");
+    expect(projectsList?.textContent).toContain("Beta bug fix");
+
+    // Collapsing a project group hides its threads; expanding brings them back
+    const alphaToggle = [...(projectsList?.querySelectorAll<HTMLButtonElement>("[data-project-group-toggle]") ?? [])]
+      .find((el) => el.textContent?.includes("Alpha Repo"));
+    expect(alphaToggle).toBeDefined();
+    expect(alphaToggle?.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => {
+      alphaToggle?.click();
+    });
+    expect(alphaToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(projectsList?.textContent).not.toContain("Alpha feature work");
+    await act(async () => {
+      alphaToggle?.click();
+    });
+    expect(alphaToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(projectsList?.textContent).toContain("Alpha feature work");
+
+    // Clicking Bell again returns to Activity view
+    await act(async () => {
+      bellBtn?.click();
+      await Promise.resolve();
+    });
+    expect(bellBtn?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
+
+    // 3. Separate Inbox icon in leftmost rail still opens Inbox cleanly
+    const railInboxBtn = host.querySelector<HTMLElement>('[data-rail-inbox] [role="button"]');
+    expect(railInboxBtn).not.toBeNull();
+    await act(async () => {
+      railInboxBtn?.click();
+      await Promise.resolve();
+    });
+    expect(store.get().mode).toBe("inbox");
+  });
+});
