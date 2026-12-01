@@ -11,11 +11,22 @@ test.afterAll(() => rmSync(join(dir, "dist"), { recursive: true, force: true }))
 async function scroll(page: Page) {
   const container = page.locator("[data-goat2-thread-list]");
   const dimensions = await container.evaluate((el) => {
-    let p = el.parentElement;
-    while (p && !(p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
-    if (!p) throw new Error("No scrollable sidebar ancestor");
-    p.setAttribute("data-measure-scroll", ""); p.scrollTop = 0;
-    return { height: p.scrollHeight, client: p.clientHeight };
+    const isScrollable = (node: Element): node is HTMLElement =>
+      node instanceof HTMLElement &&
+      node.scrollHeight > node.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(node).overflowY);
+    let scroller: HTMLElement | null =
+      Array.from(el.querySelectorAll<HTMLElement>("*")).find(isScrollable) ?? null;
+    if (!scroller) {
+      let p = el.parentElement;
+      while (p && !isScrollable(p)) p = p.parentElement;
+      scroller = p;
+    }
+    if (!scroller) throw new Error("No scrollable sidebar container");
+    document.querySelectorAll("[data-measure-scroll]").forEach((n) => n.removeAttribute("data-measure-scroll"));
+    scroller.setAttribute("data-measure-scroll", "");
+    scroller.scrollTop = 0;
+    return { height: scroller.scrollHeight, client: scroller.clientHeight };
   });
   const scroller = page.locator("[data-measure-scroll]");
   await scroller.hover();
@@ -93,6 +104,13 @@ test("measure a large thread sidebar", async ({ browser }) => {
     const allRows = await rows.count();
     const expandedScroll = await scroll(page);
     const target = page.locator('[data-sidebar-row="goat2-local:many-thread-100"][data-testid="sidebar-row-card"]');
+    // Under LegendList virtualization, scroll back from the bottom until the target row mounts into the viewport.
+    for (let step = 0; step < 30 && (await target.count()) === 0; step++) {
+      await page.locator("[data-measure-scroll]").evaluate((el, fraction) => {
+        el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * fraction);
+      }, step / 30);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    }
     await target.scrollIntoViewIfNeeded();
     const clickStart = await page.evaluate(() => performance.now());
     await target.click();

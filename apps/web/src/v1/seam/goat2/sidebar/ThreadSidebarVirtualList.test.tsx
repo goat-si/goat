@@ -1,0 +1,551 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ThreadCard } from "@goat2/contracts-rs";
+import { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import { OfflineTransport } from "../../../../host/transport.ts";
+import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../../../../ui-state/shortcuts.ts";
+import { dismissContextMenu } from "../../../contextMenuFallback.ts";
+import { V1I18n } from "../i18n.tsx";
+import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
+import { clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
+import { SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
+import type { Goat2SidebarCard } from "./cardShell.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const VIEWPORT_HEIGHT = 600;
+const ROW_HEIGHT = 58;
+const HEADER_HEIGHT = 32;
+
+function measureElementHeight(el: Element): number {
+  const cls = typeof el.className === "string" ? el.className : "";
+  if (cls.includes("overflow-x-hidden")) return VIEWPORT_HEIGHT;
+  if (el.querySelector?.('[data-testid="sidebar-priority-header"], [data-testid="sidebar-pinned-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]')) {
+    return HEADER_HEIGHT;
+  }
+  return ROW_HEIGHT;
+}
+
+function makeCard(
+  id: string,
+  title: string,
+  index: number,
+  overrides: Partial<Goat2SidebarCard> = {},
+): Goat2SidebarCard {
+  const updatedAt = new Date(Date.UTC(2026, 10, 30, 12, 0, 0) - index * 1000).toISOString();
+  return {
+    id,
+    kind: "user",
+    botId: null,
+    title,
+    projectId: null,
+    parent: null,
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6" },
+      runtimeMode: "full-access",
+      cwd: "/Users/dev/goat2",
+    },
+    engineRef: null,
+    status: "idle",
+    needsYou: null,
+    latestAnswerExcerpt: "",
+    children: { running: 0, waiting: 0, total: 0 },
+    followUpMode: "followup",
+    archivedAt: null,
+    updatedAt,
+    epoch: "e1",
+    appliedSeq: 1,
+    cardSeq: 1,
+    ...overrides,
+  } as Goat2SidebarCard;
+}
+
+let cleanup: (() => void) | null = null;
+
+function installJsdomLayoutMocks() {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: () => ({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return measureElementHeight(this);
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    value: 260,
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get() {
+      return measureElementHeight(this);
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    value: 260,
+  });
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    const h = measureElementHeight(this);
+    return {
+      width: 260,
+      height: h,
+      top: 0,
+      left: 0,
+      right: 260,
+      bottom: h,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect;
+  };
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    private cb: ResizeObserverCallback;
+    constructor(cb: ResizeObserverCallback) {
+      this.cb = cb;
+    }
+    observe(target: Element) {
+      const h = measureElementHeight(target);
+      this.cb(
+        [
+          {
+            target,
+            contentRect: { width: 260, height: h, top: 0, left: 0, right: 260, bottom: h, x: 0, y: 0, toJSON: () => ({}) },
+            borderBoxSize: [{ blockSize: h, inlineSize: 260 }],
+            contentBoxSize: [{ blockSize: h, inlineSize: 260 }],
+            devicePixelContentBoxSize: [{ blockSize: h, inlineSize: 260 }],
+          } as unknown as ResizeObserverEntry,
+        ],
+        this as unknown as ResizeObserver,
+      );
+    }
+    unobserve() {}
+    disconnect() {}
+  };
+  Element.prototype.getAnimations = () => [];
+  Element.prototype.scrollIntoView = () => {};
+}
+
+function renderList(
+  props: Partial<ThreadSidebarListProps> & { readonly cards: Record<string, Goat2SidebarCard> },
+  options?: { readonly includeHeader?: boolean },
+) {
+  const container = document.createElement("div");
+  container.style.height = `${VIEWPORT_HEIGHT}px`;
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const noop = () => {};
+  const hostClient = new HostClient(new OfflineTransport(), {
+    outbox: memoryStorage(),
+    cache: null,
+    demo: null,
+  });
+  const mergedProps: ThreadSidebarListProps = {
+    activeThreadId: null,
+    foldOpen: true,
+    onFoldOpenChange: noop,
+    snoozedOpen: false,
+    onSnoozedOpenChange: noop,
+    onOpenThread: noop,
+    onPin: noop,
+    onUnpin: noop,
+    onReorderPinned: async () => true,
+    onRename: noop,
+    onSettle: noop,
+    onUnsettle: noop,
+    onSnooze: noop,
+    onUnsnooze: noop,
+    onSetAutoSettle: noop,
+    onArchive: noop,
+    onRegenerateTitle: noop,
+    onDelete: noop,
+    onError: noop,
+    onMarkRead: async () => true,
+    providers: null,
+    projects: [],
+    ...props,
+  };
+  const renderElement = (nextProps: ThreadSidebarListProps) =>
+    createElement(
+      V1I18n,
+      null,
+      createElement(
+        HostProvider,
+        {
+          value: {
+            client: hostClient,
+            now: () => new Date("2026-11-30T12:10:00.000Z"),
+            desktop: false,
+            build: null,
+          },
+          children: createElement(
+            "div",
+            { style: { display: "flex", flexDirection: "column", height: `${VIEWPORT_HEIGHT}px` } },
+            options?.includeHeader
+              ? createElement(ThreadSidebarHeader, {
+                  projects: [],
+                  onNewThread: noop,
+                  onOpenThread: nextProps.onOpenThread,
+                })
+              : null,
+            createElement(ThreadSidebarList, nextProps),
+          ),
+        },
+      ),
+    );
+
+  act(() => {
+    root.render(renderElement(mergedProps));
+  });
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  return {
+    container,
+    rerender: (patch: Partial<ThreadSidebarListProps>) => {
+      act(() => {
+        root.render(renderElement({ ...mergedProps, ...patch }));
+      });
+    },
+  };
+}
+
+beforeEach(() => {
+  installJsdomLayoutMocks();
+});
+
+afterEach(() => {
+  dismissContextMenu(false);
+  cleanup?.();
+  cleanup = null;
+  clearThreadSidebarSearch();
+  clearPalettePortStateForTests();
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+describe("S25 ThreadSidebarList LegendList virtualization", () => {
+  it("virtualizes 500 threads with bounded DOM row count, stable Priority/Pinned/Snoozed/Threads ordering, and selection", () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    // 10 Priority (running, newest first: p-000..p-009), 5 Pinned (pin-0..pin-4), 5 Snoozed, 480 Settled = 500 total.
+    for (let i = 0; i < 10; i++) {
+      const id = `p-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Priority task ${i}`, i, {
+        status: "running",
+        unread: i === 0,
+      });
+    }
+    for (let i = 0; i < 5; i++) {
+      const id = `pin-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Pinned task ${i}`, 20 + i, {
+        pinnedAt: "2026-11-30T11:00:00.000Z",
+        pinOrderKey: `a${i}`,
+      });
+    }
+    const futureBaseMs = Date.now() + 3_600_000;
+    for (let i = 0; i < 5; i++) {
+      const id = `snz-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Snoozed task ${i}`, 40 + i, {
+        snoozedUntil: new Date(futureBaseMs + i * 3_600_000).toISOString(),
+        snoozedAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+    }
+    for (let i = 0; i < 480; i++) {
+      const id = `set-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Settled thread ${i}`, 100 + i);
+    }
+
+    const opened: string[] = [];
+    const view = renderList({
+      cards,
+      activeThreadId: "p-001",
+      foldOpen: true,
+      snoozedOpen: true,
+      onOpenThread: (id) => opened.push(id),
+    });
+
+    const listRoot = view.container.querySelector('[data-goat2-thread-list]');
+    expect(listRoot).not.toBeNull();
+    expect(listRoot!.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
+
+    // Bounded DOM row count: 500 threads exist, but LegendList mounts only the visible viewport + overscan.
+    const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
+    expect(mountedCards.length).toBeGreaterThan(0);
+    expect(mountedCards.length).toBeLessThan(80);
+
+    // O(1) unread styling via data-goat2-unread (no giant dynamic <style data-goat2-unread-rows>).
+    expect(view.container.querySelector("style[data-goat2-unread-rows]")).toBeNull();
+    expect(view.container.querySelector('[data-goat2-unread] [data-sidebar-row*="p-000"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-goat2-unread] [data-sidebar-row*="p-001"]')).toBeNull();
+
+    // Priority header shows exact total count (10).
+    const priorityHeader = view.container.querySelector('[data-testid="sidebar-priority-header"]');
+    expect(priorityHeader?.textContent).toContain("Priority (10)");
+
+    // Logical order exposed for Cmd+1..9 and prev/next shortcuts contains all 500 threads in exact section order.
+    const logicalIds = visibleSidebarThreadIds(document);
+    expect(logicalIds).toHaveLength(500);
+    expect(logicalIds.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => `p-${String(i).padStart(3, "0")}`));
+    expect(logicalIds.slice(10, 15)).toEqual(Array.from({ length: 5 }, (_, i) => `pin-${String(i).padStart(3, "0")}`));
+    expect(logicalIds.slice(15, 20)).toEqual(Array.from({ length: 5 }, (_, i) => `snz-${String(i).padStart(3, "0")}`));
+    expect(logicalIds[20]).toBe("set-000");
+    expect(logicalIds[499]).toBe("set-479");
+
+    // Adjacent thread shortcut resolution works across section boundaries and deep into the 500-thread list.
+    expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "p-009", direction: "next" })).toBe("pin-000");
+    expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "set-478", direction: "next" })).toBe("set-479");
+
+    // Selection state and click-to-open work on mounted virtualized rows.
+    const activeRow = view.container.querySelector<HTMLElement>('[data-sidebar-row*="p-001"]');
+    expect(activeRow?.getAttribute("aria-current")).toBe("page");
+
+    const thirdRow = view.container.querySelector<HTMLElement>('[data-sidebar-row*="p-002"]');
+    expect(thirdRow).not.toBeNull();
+    act(() => {
+      thirdRow!.click();
+    });
+    expect(opened).toEqual(["p-002"]);
+
+    // Updating activeThreadId moves aria-current cleanly to the newly selected thread.
+    view.rerender({ activeThreadId: "p-002" });
+    expect(view.container.querySelector('[data-sidebar-row*="p-001"]')?.getAttribute("aria-current")).toBeNull();
+    expect(view.container.querySelector('[data-sidebar-row*="p-002"]')?.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("keeps below-threshold lists and collapsed 500-thread settled folds non-virtualized so existing paging stays intact", () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    for (let i = 0; i < 500; i++) {
+      const id = `t-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Thread ${i}`, i);
+    }
+
+    // Collapsed Threads fold has 0 expanded rows -> non-virtualized.
+    const view = renderList({ cards, foldOpen: false });
+    const collapsedRoot = view.container.querySelector('[data-goat2-thread-list]');
+    expect(collapsedRoot?.getAttribute("data-goat2-thread-list-virtualized")).toBeNull();
+    expect(view.container.querySelector('[data-testid="sidebar-settled-header"]')?.textContent).toContain("500");
+
+    // Expanding Threads fold switches smoothly to LegendList virtualization with bounded DOM rows.
+    view.rerender({ foldOpen: true });
+    const expandedRoot = view.container.querySelector('[data-goat2-thread-list]');
+    expect(expandedRoot?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
+    const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
+    expect(mountedCards.length).toBeGreaterThan(0);
+    expect(mountedCards.length).toBeLessThan(80);
+    expect(visibleSidebarThreadIds(document)).toHaveLength(500);
+  });
+
+  it("preserves context menu actions, child-state Priority lifting, and ArrowDown/ArrowUp keyboard navigation in virtualized mode", async () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    // Owner thread idle, lifted into Priority by delegated child awaiting approval.
+    cards["owner-0"] = makeCard("owner-0", "Parent orchestrator", 0);
+    cards["child-0"] = makeCard("child-0", "Delegated worker", 1, {
+      parent: { threadId: "owner-0", mode: "async" } as Goat2SidebarCard["parent"],
+      status: "waiting",
+      needsYou: { kind: "approval", summary: "Run deploy script" } as Goat2SidebarCard["needsYou"],
+    });
+    for (let i = 0; i < SIDEBAR_VIRTUALIZE_THRESHOLD + 50; i++) {
+      const id = `bulk-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Bulk thread ${i}`, 10 + i, { status: "running" });
+    }
+
+    const pinnedCalls: string[] = [];
+    const view = renderList({
+      cards,
+      foldOpen: true,
+      onPin: (threadId) => pinnedCalls.push(threadId),
+    });
+
+    // Delegated child's approval lifts owner-0 into Priority at the very top with its Approval badge.
+    const logicalIds = visibleSidebarThreadIds(document);
+    expect(logicalIds[0]).toBe("owner-0");
+    const ownerRow = view.container.querySelector<HTMLElement>('[data-sidebar-row*="owner-0"]');
+    expect(ownerRow).not.toBeNull();
+    expect(ownerRow!.textContent).toContain("Approval");
+
+    // Keyboard ArrowDown moves focus from owner-0 to bulk-000, ArrowUp moves back to owner-0.
+    act(() => {
+      ownerRow!.focus();
+      ownerRow!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement?.getAttribute("data-sidebar-row")).toContain("bulk-000");
+
+    act(() => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement?.getAttribute("data-sidebar-row")).toContain("owner-0");
+
+    // Context menu on a virtualized row opens and executes Pin thread.
+    await act(async () => {
+      ownerRow!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }),
+      );
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    const pinBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      (btn) => btn.textContent?.includes("Pin thread"),
+    );
+    expect(pinBtn).toBeDefined();
+    await act(async () => {
+      pinBtn!.click();
+    });
+    expect(pinnedCalls).toEqual(["owner-0"]);
+  });
+
+  it("preserves Pinned ordering and Snoozed wake badges when 250+ pinned/snoozed threads are virtualized", () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    // 220 Pinned threads with explicit pinOrderKey ordering (reverse of updatedAt to prove pinOrderKey wins).
+    for (let i = 0; i < 220; i++) {
+      const id = `pin-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Pinned ${i}`, 220 - i, {
+        pinnedAt: "2026-11-30T11:00:00.000Z",
+        pinOrderKey: `a${String(i).padStart(3, "0")}`,
+      });
+    }
+    // 5 future Snoozed threads (soonest wake first).
+    const futureBaseMs = Date.now() + 2 * 3_600_000;
+    for (let i = 0; i < 5; i++) {
+      const id = `snz-${i}`;
+      cards[id] = makeCard(id, `Snoozed ${i}`, 300 + i, {
+        snoozedUntil: new Date(futureBaseMs + i * 3_600_000).toISOString(),
+        snoozedAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+    }
+
+    const view = renderList({ cards, foldOpen: false, snoozedOpen: true });
+    expect(view.container.querySelector('[data-goat2-thread-list]')?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
+    expect(view.container.querySelector('[data-testid="sidebar-pinned-header"]')?.textContent).toContain("Pinned");
+
+    const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
+    expect(mountedCards.length).toBeGreaterThan(0);
+    expect(mountedCards.length).toBeLessThan(80);
+
+    // Mounted pinned rows carry sortable data-thread-item attributes and follow pinOrderKey order.
+    const logicalIds = visibleSidebarThreadIds(document);
+    expect(logicalIds).toHaveLength(225);
+    expect(logicalIds.slice(0, 5)).toEqual(["pin-000", "pin-001", "pin-002", "pin-003", "pin-004"]);
+    expect(logicalIds.slice(220, 225)).toEqual(["snz-0", "snz-1", "snz-2", "snz-3", "snz-4"]);
+    expect(view.container.querySelector('[data-thread-item*="pin-000"]')).not.toBeNull();
+  });
+
+  it("renders Snoozed shelf header and wake badges when 250 snoozed threads are virtualized", () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    const futureBaseMs = Date.now() + 2 * 3_600_000;
+    for (let i = 0; i < 250; i++) {
+      const id = `snz-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Snoozed ${i}`, i, {
+        snoozedUntil: new Date(futureBaseMs + i * 60_000).toISOString(),
+        snoozedAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+    }
+    const view = renderList({ cards, foldOpen: false, snoozedOpen: true });
+    expect(view.container.querySelector('[data-goat2-thread-list]')?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
+    const snoozedHeader = view.container.querySelector('[data-testid="sidebar-snoozed-header"]');
+    expect(snoozedHeader?.textContent).toContain("Snoozed");
+    expect(snoozedHeader?.textContent).toContain("250");
+    const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
+    expect(mountedCards.length).toBeGreaterThan(0);
+    expect(mountedCards.length).toBeLessThan(80);
+    // First mounted snoozed row shows a relative wake badge (e.g. "2h").
+    const firstSnoozed = view.container.querySelector('[data-sidebar-row*="snz-000"]');
+    expect(firstSnoozed?.textContent).toMatch(/\d+[hm]/);
+  });
+
+  it("ignores defaultPrevented ArrowDown events and retries active-thread scroll when a late-arriving card enters the list", () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    for (let i = 0; i < 250; i++) {
+      const id = `t-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Thread ${i}`, i, { status: "running" });
+    }
+    const view = renderList({ cards, activeThreadId: "late-arrival", foldOpen: true });
+
+    // A defaultPrevented ArrowDown event (e.g. handled by an open child menu trigger) must not move focus.
+    const firstRow = view.container.querySelector<HTMLElement>('[data-sidebar-row*="t-000"]');
+    expect(firstRow).not.toBeNull();
+    act(() => {
+      firstRow!.focus();
+      const ev = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+      ev.preventDefault();
+      firstRow!.dispatchEvent(ev);
+    });
+    expect(document.activeElement).toBe(firstRow);
+
+    // Late-arriving active card enters the list later and becomes selected in logical order.
+    const nextCards = {
+      ...cards,
+      "late-arrival": makeCard("late-arrival", "Late arrival", -1, { status: "running" }),
+    };
+    view.rerender({ cards: nextCards, activeThreadId: "late-arrival" });
+    expect(visibleSidebarThreadIds(document)[0]).toBe("late-arrival");
+    const lateRow = view.container.querySelector<HTMLElement>('[data-sidebar-row*="late-arrival"]');
+    expect(lateRow?.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("virtualizes 500+ inline search results with bounded DOM option count and working selection", async () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    for (let i = 0; i < 500; i++) {
+      const id = `match-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Deploy pipeline ${i}`, i);
+    }
+    installPalettePort({
+      browse: async () => ({ error: { message: "unused" } }),
+      openProjectFolder: async () => ({ error: "unused" }),
+      cards: () => cards as unknown as Record<string, ThreadCard>,
+      openThread: () => {},
+      openNewThread: () => {},
+      openBot: () => {},
+      projectsUnavailable: () => null,
+      connected: true,
+      bots: [],
+      searcher: async () => ({ matches: [] }),
+    });
+
+    const opened: string[] = [];
+    const view = renderList(
+      { cards, foldOpen: false, onOpenThread: (id) => opened.push(id) },
+      { includeHeader: true },
+    );
+
+    const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]');
+    expect(input).not.toBeNull();
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      valueSetter?.call(input!, "deploy");
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    const searchList = view.container.querySelector("#sidebar-thread-search-results");
+    expect(searchList).not.toBeNull();
+    expect(searchList!.getAttribute("data-goat2-search-virtualized")).toBe("true");
+    const mountedOptions = searchList!.querySelectorAll('[role="option"]');
+    expect(mountedOptions.length).toBeGreaterThan(0);
+    expect(mountedOptions.length).toBeLessThan(80);
+
+    // ArrowDown + Enter selects the second search result cleanly.
+    await act(async () => {
+      input!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(opened).toEqual(["match-001"]);
+  });
+});

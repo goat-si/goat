@@ -1,0 +1,492 @@
+// GOAT 2 Part 5 Blocker S25: LegendList virtualization for large thread sidebars.
+// Preserves Priority, Pinned (with @dnd-kit drag-to-reorder), Snoozed, and Threads sections,
+// context menus, unread/snooze/child-state badges, and keyboard navigation (row arrows + global shortcuts).
+import { LegendList, type LegendListRef } from "@legendapp/list/react";
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { ProviderDriverKind, ProviderInstanceId } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { pinOrderKeyBetween } from "@goat/client-runtime/state/thread-sort";
+import type { SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
+import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
+import type { SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
+import { ChevronDownIcon } from "../../../components/solar/index.tsx";
+
+/** Minimum expanded sidebar item count before switching from plain DOM list to LegendList virtualization. */
+export const SIDEBAR_VIRTUALIZE_THRESHOLD = 200;
+
+// GOAT 2 (mesh-30, PRD perf.md #14): Priority and Pinned list this many rows in non-virtualized mode, then a
+// "Show N more" row in the settled shelf's markup adds a page.
+export const SECTION_INITIAL_COUNT = 50;
+export const SECTION_PAGE_COUNT = 50;
+
+/** The first count rows, plus the open thread's row when it ranks further down (it is always listed, as the settled
+ * shelf keeps it: v1 projectSettledLaunchShelf routeKey). */
+export function windowRows<T>(
+  rows: ReadonlyArray<T>,
+  count: number,
+  page: number,
+  keyOf: (row: T) => string,
+  routeKey: string | null,
+): { shown: T[]; hidden: number; next: number } {
+  if (rows.length <= count) return { shown: [...rows], hidden: 0, next: 0 };
+  const routeAt = routeKey === null ? -1 : rows.findIndex((row) => keyOf(row) === routeKey);
+  const listed = (n: number) => Math.min(rows.length, n) + (routeAt >= n ? 1 : 0);
+  const shown = rows.slice(0, count);
+  if (routeAt >= count) {
+    const routed = rows[routeAt];
+    if (routed !== undefined) shown.push(routed);
+  }
+  return { shown, hidden: rows.length - shown.length, next: listed(count + page) - listed(count) };
+}
+
+/** v1 topOfPinnedRunOrderKey (hooks/threadPinOrder.ts:4-11, goat 916b5ccc1b2) over the shown pins. */
+export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undefined>): string | null {
+  let firstKey: string | null = null;
+  for (const key of keys) {
+    if (key == null) continue;
+    if (firstKey === null || key < firstKey) firstKey = key;
+  }
+  return pinOrderKeyBetween(null, firstKey);
+}
+
+/** The provider fields the row reads (GOAT 2 ServerProviderEntry, structurally). */
+export interface Goat2SidebarProvider {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly displayName?: string | undefined;
+  readonly enabled: boolean;
+  readonly acpAgentId?: string | undefined;
+}
+
+const NO_PROVIDERS: ReadonlyMap<string, SidebarProviderEntry> = new Map();
+const providerMaps = new WeakMap<object, ReadonlyMap<string, SidebarProviderEntry>>();
+
+/** v1's provider entries (providerInstances.ts ProviderInstanceEntry, the fields the row picks) from GOAT 2's list. */
+export function providerEntriesOf(
+  providers: ReadonlyArray<Goat2SidebarProvider> | null,
+): ReadonlyMap<string, SidebarProviderEntry> {
+  if (!providers) return NO_PROVIDERS;
+  const hit = providerMaps.get(providers);
+  if (hit) return hit;
+  const map = new Map<string, SidebarProviderEntry>(
+    providers.map((p) => [
+      p.instanceId,
+      {
+        instanceId: ProviderInstanceId.make(p.instanceId),
+        driverKind: ProviderDriverKind.make(p.driver),
+        enabled: p.enabled,
+        displayName: p.displayName ?? p.instanceId,
+        ...(p.acpAgentId ? { acpRegistryAgentId: p.acpAgentId } : {}),
+        models: [],
+      },
+    ]),
+  );
+  providerMaps.set(providers, map);
+  return map;
+}
+
+/** v1's settled shelf "Show N more" row (Sidebar.tsx settled tail), also paging Priority and Pinned in GOAT 2. */
+export function ShowMoreRow({
+  id,
+  parent,
+  count,
+  onClick,
+}: {
+  id: string;
+  parent?: string;
+  count: number;
+  onClick: () => void;
+}) {
+  return (
+    <li className="list-none">
+      <button
+        type="button"
+        data-sidebar-row={id}
+        data-sidebar-parent={parent}
+        onClick={onClick}
+        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:text-sidebar-muted-foreground"
+      >
+        <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+        {"Show " + count + " more"}
+      </button>
+    </li>
+  );
+}
+
+/** Estimated size of a two-line sidebar card row (`[contain-intrinsic-size:auto_58px]` + 1px gap). */
+const ESTIMATED_THREAD_ROW_SIZE = 59;
+const VIRTUAL_DRAW_DISTANCE = 300;
+const ESTIMATED_SIDEBAR_LIST_SIZE = { width: 260, height: 640 };
+
+/** Well-known symbol shared with `src/ui-state/shortcuts.ts` so Cmd+1..9 and prev/next see full logical order. */
+export const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
+
+export type SidebarVirtualItem =
+  | { readonly kind: "priority-header"; readonly key: "priority-header"; readonly count: number }
+  | { readonly kind: "pinned-header"; readonly key: "pinned-header" }
+  | { readonly kind: "snoozed-header"; readonly key: "snoozed-shelf-header"; readonly count: number; readonly expanded: boolean }
+  | { readonly kind: "settled-header"; readonly key: "settled-shelf-header"; readonly count: number; readonly expanded: boolean }
+  | {
+      readonly kind: "thread";
+      readonly key: string;
+      readonly threadId: string;
+      readonly thread: EnvironmentThreadShell;
+      readonly section: SidebarSection;
+      readonly unread: boolean;
+    };
+
+export interface BuildSidebarVirtualItemsInput {
+  readonly priorityRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly visibleSnoozed: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozedOpen: boolean;
+  readonly settledRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly settledCount: number;
+  readonly foldOpen: boolean;
+  readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
+  readonly isUnread: (key: string) => boolean;
+}
+
+export interface SidebarVirtualModel {
+  readonly items: ReadonlyArray<SidebarVirtualItem>;
+  readonly orderedThreadIds: ReadonlyArray<string>;
+}
+
+/** Builds the flat section-ordered row model for LegendList and the logical thread ID order for shortcuts. */
+export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): SidebarVirtualModel {
+  const items: SidebarVirtualItem[] = [];
+  const orderedThreadIds: string[] = [];
+  const pushThread = (thread: EnvironmentThreadShell, section: SidebarSection) => {
+    const key = input.keyOf(thread);
+    const threadId = thread.id as string;
+    items.push({ kind: "thread", key, threadId, thread, section, unread: input.isUnread(key) });
+    orderedThreadIds.push(threadId);
+  };
+
+  if (input.priorityRows.length > 0) {
+    items.push({ kind: "priority-header", key: "priority-header", count: input.priorityRows.length });
+    for (const thread of input.priorityRows) pushThread(thread, "priority");
+  }
+  if (input.pinnedRows.length > 0) {
+    items.push({ kind: "pinned-header", key: "pinned-header" });
+    for (const thread of input.pinnedRows) pushThread(thread, "pinned");
+  }
+  if (input.snoozedRows.length > 0) {
+    items.push({
+      kind: "snoozed-header",
+      key: "snoozed-shelf-header",
+      count: input.snoozedRows.length,
+      expanded: input.snoozedOpen,
+    });
+    for (const thread of input.visibleSnoozed) pushThread(thread, "snoozed");
+  }
+  items.push({
+    kind: "settled-header",
+    key: "settled-shelf-header",
+    count: input.settledCount,
+    expanded: input.foldOpen,
+  });
+  for (const thread of input.settledRows) pushThread(thread, "settled");
+
+  return { items, orderedThreadIds };
+}
+
+function virtualItemRowAttr(item: SidebarVirtualItem): string | null {
+  if (item.kind === "thread") return item.key;
+  if (item.kind === "snoozed-header") return "shelf:snoozed";
+  if (item.kind === "settled-header") return "shelf:settled";
+  return null;
+}
+
+function virtualItemsAreEqual(previous: SidebarVirtualItem, next: SidebarVirtualItem): boolean {
+  if (previous.kind !== next.kind || previous.key !== next.key) return false;
+  if (previous.kind === "thread" && next.kind === "thread") {
+    return (
+      previous.thread === next.thread &&
+      previous.section === next.section &&
+      previous.unread === next.unread
+    );
+  }
+  if (previous.kind === "priority-header" && next.kind === "priority-header") {
+    return previous.count === next.count;
+  }
+  if (
+    (previous.kind === "snoozed-header" && next.kind === "snoozed-header") ||
+    (previous.kind === "settled-header" && next.kind === "settled-header")
+  ) {
+    return previous.count === next.count && previous.expanded === next.expanded;
+  }
+  return true;
+}
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+
+export interface ThreadSidebarVirtualListProps {
+  readonly items: ReadonlyArray<SidebarVirtualItem>;
+  readonly orderedThreadIds: ReadonlyArray<string>;
+  readonly activeKey: string | null;
+  readonly draggingPinKey: string | null;
+  readonly renamingKey: string | null;
+  readonly canMarkAllRead: boolean;
+  readonly onMarkAllRead: () => void;
+  readonly canClearRead: boolean;
+  readonly onClearRead: () => void;
+  readonly onToggleSnoozed: () => void;
+  readonly onToggleFold: () => void;
+  readonly renderThreadRow: (thread: EnvironmentThreadShell, section: SidebarSection) => ReactNode;
+  readonly extraData: unknown;
+}
+
+export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<LegendListRef | null>(null);
+  const lastScrolledActiveKeyRef = useRef<string | null>(null);
+  const pendingFocusFrameRef = useRef<number | null>(null);
+
+  // ratchet-allow react-effect-hooks -- publishes logical thread order on the DOM root for global keyboard shortcuts across virtualized rows
+  useLayoutEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    const host = node as unknown as Record<symbol, unknown>;
+    host[SIDEBAR_THREAD_ORDER_SYMBOL] = props.orderedThreadIds;
+    return () => {
+      delete host[SIDEBAR_THREAD_ORDER_SYMBOL];
+    };
+  }, [props.orderedThreadIds]);
+
+  // ratchet-allow react-effect-hooks -- scrolls a newly selected thread into view when it is outside the mounted LegendList window
+  useEffect(() => {
+    if (props.activeKey === null) {
+      lastScrolledActiveKeyRef.current = null;
+      return;
+    }
+    if (props.activeKey === lastScrolledActiveKeyRef.current) return;
+    const index = props.items.findIndex((item) => item.kind === "thread" && item.key === props.activeKey);
+    if (index < 0 || listRef.current === null) return;
+    lastScrolledActiveKeyRef.current = props.activeKey;
+    const existing = listRef.current.getState?.().elementAtIndex(index);
+    if (existing instanceof HTMLElement) {
+      existing.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return;
+    }
+    void listRef.current.scrollIndexIntoView?.({ index, animated: false });
+  }, [props.activeKey, props.items]);
+
+  // ratchet-allow react-effect-hooks -- cancels any pending focus animation frame on unmount
+  useEffect(() => {
+    return () => {
+      if (pendingFocusFrameRef.current !== null) {
+        cancelAnimationFrame(pendingFocusFrameRef.current);
+        pendingFocusFrameRef.current = null;
+      }
+    };
+  }, []);
+
+  const focusRowByAttr = (rowAttr: string): boolean => {
+    const root = containerRef.current;
+    if (!root) return false;
+    const target = root.querySelector<HTMLElement>(`[data-sidebar-row="${escapeAttrValue(rowAttr)}"]`);
+    if (!target) return false;
+    target.focus();
+    target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return true;
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
+      return;
+    }
+    const eventTarget = event.target;
+    if (!(eventTarget instanceof HTMLElement)) return;
+    if (eventTarget.closest("input, textarea, [contenteditable='true'], [role='menu'], [role='dialog']")) {
+      return;
+    }
+    const currentRow = eventTarget.closest<HTMLElement>("[data-sidebar-row]");
+    const currentAttr = currentRow?.getAttribute("data-sidebar-row");
+    if (!currentAttr) return;
+
+    const navigable: Array<{ readonly index: number; readonly rowAttr: string }> = [];
+    for (let index = 0; index < props.items.length; index++) {
+      const item = props.items[index];
+      if (!item) continue;
+      const rowAttr = virtualItemRowAttr(item);
+      if (rowAttr !== null) navigable.push({ index, rowAttr });
+    }
+    const currentPos = navigable.findIndex((entry) => entry.rowAttr === currentAttr);
+    if (currentPos < 0) return;
+
+    const nextPos =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? navigable.length - 1
+          : Math.min(navigable.length - 1, Math.max(0, currentPos + (event.key === "ArrowDown" ? 1 : -1)));
+    const target = navigable[nextPos];
+    if (!target || nextPos === currentPos) return;
+
+    event.preventDefault();
+    if (pendingFocusFrameRef.current !== null) {
+      cancelAnimationFrame(pendingFocusFrameRef.current);
+      pendingFocusFrameRef.current = null;
+    }
+    if (focusRowByAttr(target.rowAttr)) return;
+    const scrollPromise = listRef.current?.scrollIndexIntoView?.({ index: target.index, animated: false });
+    void Promise.resolve(scrollPromise).then(() => {
+      pendingFocusFrameRef.current = requestAnimationFrame(() => {
+        pendingFocusFrameRef.current = null;
+        focusRowByAttr(target.rowAttr);
+      });
+    });
+  };
+
+  const alwaysRenderKeys: string[] = [];
+  if (props.draggingPinKey !== null) alwaysRenderKeys.push(props.draggingPinKey);
+  if (props.renamingKey !== null && props.renamingKey !== props.draggingPinKey) {
+    alwaysRenderKeys.push(props.renamingKey);
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      role="presentation"
+      data-goat2-thread-list=""
+      data-goat2-thread-list-virtualized="true"
+      data-dragging-pin={props.draggingPinKey !== null ? "" : undefined}
+      onKeyDown={handleKeyDown}
+      className="relative flex min-h-0 flex-1 flex-col"
+    >
+      <LegendList<SidebarVirtualItem>
+        ref={listRef}
+        data={props.items}
+        keyExtractor={(item) => item.key}
+        getItemType={(item) => (item.kind === "thread" ? "thread" : "header")}
+        itemsAreEqual={virtualItemsAreEqual}
+        extraData={props.extraData}
+        recycleItems={false}
+        estimatedItemSize={ESTIMATED_THREAD_ROW_SIZE}
+        estimatedListSize={ESTIMATED_SIDEBAR_LIST_SIZE}
+        drawDistance={VIRTUAL_DRAW_DISTANCE}
+        {...(alwaysRenderKeys.length > 0 ? { alwaysRender: { keys: alwaysRenderKeys } } : {})}
+        className="min-h-0 flex-1 overflow-x-hidden"
+        style={{ height: "100%" }}
+        renderItem={({ item }) => {
+          if (item.kind === "priority-header") {
+            return (
+              <ul role="presentation" className="m-0 list-none p-0 pb-px">
+                <SidebarPriorityHeader
+                  count={item.count}
+                  canMarkAllRead={props.canMarkAllRead}
+                  onMarkAllRead={props.onMarkAllRead}
+                  canClearRead={props.canClearRead}
+                  onClearRead={props.onClearRead}
+                />
+              </ul>
+            );
+          }
+          if (item.kind === "pinned-header") {
+            return (
+              <ul role="presentation" className="m-0 list-none p-0 pb-px">
+                <li data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+                  <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
+                </li>
+              </ul>
+            );
+          }
+          if (item.kind === "snoozed-header") {
+            return (
+              <ul role="presentation" className="m-0 list-none p-0 pb-px">
+                <SidebarSectionHeader
+                  marker="snoozed-header"
+                  label="Snoozed"
+                  count={item.count}
+                  toggle={{ expanded: item.expanded, onToggle: props.onToggleSnoozed }}
+                />
+              </ul>
+            );
+          }
+          if (item.kind === "settled-header") {
+            return (
+              <ul role="presentation" className="m-0 list-none p-0 pb-px">
+                <SidebarSectionHeader
+                  marker="settled-header"
+                  label="Threads"
+                  count={item.count}
+                  toggle={{ expanded: item.expanded, onToggle: props.onToggleFold }}
+                />
+              </ul>
+            );
+          }
+          return (
+            <ul
+              role="presentation"
+              data-goat2-unread={item.unread ? "" : undefined}
+              data-dragging-pin-item={item.key === props.draggingPinKey ? "" : undefined}
+              className="m-0 list-none p-0 pb-px"
+            >
+              {props.renderThreadRow(item.thread, item.section)}
+            </ul>
+          );
+        }}
+      />
+    </div>
+  );
+}
+
+export interface ThreadSidebarVirtualSearchListProps {
+  readonly results: ReadonlyArray<EnvironmentThreadShell>;
+  readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
+  readonly highlightedIndex: number;
+  readonly renderResult: (thread: EnvironmentThreadShell, index: number) => ReactNode;
+  readonly extraData: unknown;
+}
+
+export function ThreadSidebarVirtualSearchList(props: ThreadSidebarVirtualSearchListProps) {
+  const listRef = useRef<LegendListRef | null>(null);
+
+  // ratchet-allow react-effect-hooks -- keeps keyboard-highlighted search result scrolled into view in virtualized results
+  useEffect(() => {
+    if (props.highlightedIndex < 0 || props.highlightedIndex >= props.results.length) return;
+    const existing = listRef.current?.getState?.().elementAtIndex(props.highlightedIndex);
+    if (existing instanceof HTMLElement) {
+      existing.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return;
+    }
+    void listRef.current?.scrollIndexIntoView?.({ index: props.highlightedIndex, animated: false });
+  }, [props.highlightedIndex, props.results]);
+
+  return (
+    <div
+      id="sidebar-thread-search-results"
+      role="listbox"
+      aria-label="Thread search results"
+      data-goat2-search-virtualized="true"
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      <LegendList<EnvironmentThreadShell>
+        ref={listRef}
+        data={props.results}
+        keyExtractor={(thread) => props.keyOf(thread)}
+        extraData={props.extraData}
+        recycleItems={false}
+        estimatedItemSize={ESTIMATED_THREAD_ROW_SIZE}
+        estimatedListSize={ESTIMATED_SIDEBAR_LIST_SIZE}
+        drawDistance={VIRTUAL_DRAW_DISTANCE}
+        className="min-h-0 flex-1 overflow-x-hidden"
+        style={{ height: "100%" }}
+        renderItem={({ item, index }) => (
+          <ul role="presentation" className="m-0 list-none p-0 pb-px">
+            {props.renderResult(item, index)}
+          </ul>
+        )}
+      />
+    </div>
+  );
+}

@@ -22,7 +22,7 @@ import { DndContext, closestCenter, useSensor, useSensors, type CollisionDetecti
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import * as Schema from "effect/Schema";
-import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
+import { OrchestrationProjectShell, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
@@ -42,10 +42,10 @@ import {
   type ThreadPriorityRank,
   type ThreadPriorityReadPlan,
 } from "@goat/client-runtime/state/thread-list-priority";
-import { SidebarSearchResultRow, SortableThreadRow, type SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
+import { SidebarSearchResultRow, SortableThreadRow } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGroup.tsx";
 import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
-import { pinOrderKeyBetween, planPinnedReorder, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
+import { planPinnedReorder, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import {
   nextShownOrder,
@@ -74,7 +74,6 @@ import {
 import { environmentProjectsOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
-import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
@@ -85,6 +84,27 @@ import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import { openSubagent } from "./subagentIndex.ts";
+import {
+  buildSidebarVirtualItems,
+  providerEntriesOf,
+  SECTION_INITIAL_COUNT,
+  SECTION_PAGE_COUNT,
+  ShowMoreRow,
+  SIDEBAR_VIRTUALIZE_THRESHOLD,
+  ThreadSidebarVirtualList,
+  ThreadSidebarVirtualSearchList,
+  topOfPinnedRunOrderKey,
+  windowRows,
+  type Goat2SidebarProvider,
+} from "./ThreadSidebarVirtualList.tsx";
+export {
+  SECTION_INITIAL_COUNT,
+  SECTION_PAGE_COUNT,
+  SIDEBAR_VIRTUALIZE_THRESHOLD,
+  topOfPinnedRunOrderKey,
+  windowRows,
+  type Goat2SidebarProvider,
+};
 import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
@@ -113,23 +133,6 @@ export function heldPinOrder<T extends Pick<EnvironmentThreadShell, "environment
 // v1 Sidebar.tsx:289-290.
 const SETTLED_TAIL_INITIAL_COUNT = 10;
 const SETTLED_TAIL_PAGE_COUNT = 25;
-// GOAT 2 (mesh-30, PRD perf.md #14): Priority and Pinned list this many rows, then a "Show N more" row in the settled
-// shelf's markup adds a page. v1 lists every active thread (no cap, no virtualization at 916b5ccc1b2), so thousands of
-// running threads across machines made every change re-render and re-measure thousands of rows.
-export const SECTION_INITIAL_COUNT = 50;
-export const SECTION_PAGE_COUNT = 50;
-
-/** The first count rows, plus the open thread's row when it ranks further down (it is always listed, as the settled
- * shelf keeps it: v1 projectSettledLaunchShelf routeKey); hidden is how many rows are not listed and next how many
- * another page of page rows lists (fewer than page when the open thread's row in that page is already listed). */
-export function windowRows<T>(rows: ReadonlyArray<T>, count: number, page: number, keyOf: (row: T) => string, routeKey: string | null): { shown: T[]; hidden: number; next: number } {
-  if (rows.length <= count) return { shown: [...rows], hidden: 0, next: 0 };
-  const routeAt = routeKey === null ? -1 : rows.findIndex((row) => keyOf(row) === routeKey);
-  const listed = (n: number) => Math.min(rows.length, n) + (routeAt >= n ? 1 : 0);
-  const shown = rows.slice(0, count);
-  if (routeAt >= count) shown.push(rows[routeAt]!);
-  return { shown, hidden: rows.length - shown.length, next: listed(count + page) - listed(count) };
-}
 
 export interface ThreadSidebarListProps {
   /** Every thread card (bots and archived threads are left out here). */
@@ -172,39 +175,6 @@ export interface ThreadSidebarListProps {
   readonly projects?: ReadonlyArray<WireProject>;
 }
 
-/** The provider fields the row reads (GOAT 2 ServerProviderEntry, structurally). */
-export interface Goat2SidebarProvider {
-  readonly instanceId: string;
-  readonly driver: string;
-  readonly displayName?: string | undefined;
-  readonly enabled: boolean;
-  readonly acpAgentId?: string | undefined;
-}
-
-const NO_PROVIDERS: ReadonlyMap<string, SidebarProviderEntry> = new Map();
-const providerMaps = new WeakMap<object, ReadonlyMap<string, SidebarProviderEntry>>();
-/** v1's provider entries (providerInstances.ts ProviderInstanceEntry, the fields the row picks) from GOAT 2's list. */
-function providerEntriesOf(providers: ReadonlyArray<Goat2SidebarProvider> | null): ReadonlyMap<string, SidebarProviderEntry> {
-  if (!providers) return NO_PROVIDERS;
-  const hit = providerMaps.get(providers);
-  if (hit) return hit;
-  const map = new Map<string, SidebarProviderEntry>(
-    providers.map((p) => [
-      p.instanceId,
-      {
-        instanceId: ProviderInstanceId.make(p.instanceId),
-        driverKind: ProviderDriverKind.make(p.driver),
-        enabled: p.enabled,
-        displayName: p.displayName ?? p.instanceId,
-        ...(p.acpAgentId ? { acpRegistryAgentId: p.acpAgentId } : {}),
-        models: [],
-      },
-    ]),
-  );
-  providerMaps.set(providers, map);
-  return map;
-}
-
 // Keys and own ranks per shell object (shells are cached per card, so an unchanged card keeps both): the list derives
 // them for every thread on every update, and 10,000 threads made that a large share of each commit (mesh-30).
 const keyCache = new WeakMap<object, string>();
@@ -237,20 +207,6 @@ function projectOf(card: Goat2SidebarCard): EnvironmentProject {
   };
   projectCache.set(cacheKey, project);
   return project;
-}
-
-/**
- * v1 topOfPinnedRunOrderKey (hooks/threadPinOrder.ts:4-11, goat 916b5ccc1b2) over the shown pins: a new pin goes above
- * the first keyed pin, with v1's key alphabet (threadSort.ts pinOrderKeyBetween); null when an existing key is not a v1
- * key (v1 then pins without a key, which sorts after the keyed pins, newest first: sortPinnedThreadsByOrderKey).
- */
-export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undefined>): string | null {
-  let firstKey: string | null = null;
-  for (const key of keys) {
-    if (key == null) continue;
-    if (firstKey === null || key < firstKey) firstKey = key;
-  }
-  return pinOrderKeyBetween(null, firstKey);
 }
 
 let sidebarCommits = 0;
@@ -531,6 +487,11 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const hiddenCount = props.foldOpen ? Math.max(0, shelf.listed.length - shelf.visible.length) : 0;
   const [priorityCount, setPriorityCount] = useState(SECTION_INITIAL_COUNT);
   const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
+  const [draggingPinKey, setDraggingPinKey] = useState<string | null>(null);
+  const virtualSettledRows = props.foldOpen ? shelf.listed : shelf.rendered;
+  const virtualized =
+    priorityRows.length + pinnedRows.length + visibleSnoozed.length + virtualSettledRows.length >=
+    SIDEBAR_VIRTUALIZE_THRESHOLD;
   const priorityWindow = windowRows(priorityRows, priorityCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   const pinnedWindow = windowRows(pinnedRows, pinnedCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   useEffect(() => {
@@ -543,7 +504,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const dndSensors = useSensors(
     useSensor(SidebarPointerSensor, { distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }),
   );
-  const pinnedSortable = pinnedWindow.shown.map(keyOf);
+  const pinnedSortable = (virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf);
   const pinnedSortableSet = new Set(pinnedSortable);
   // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag
   // into or out of Pinned yet).
@@ -553,6 +514,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // key between its new neighbours, or the shown pins get spread keys when there is no room; the writes go one by one
   // and stop at the first refusal.
   const handlePinnedDragEnd = (event: DragEndEvent) => {
+    setDraggingPinKey(null);
     const moved = String(event.active.id);
     const over = event.over === null ? null : String(event.over.id);
     if (over === null || over === moved || pinDrop !== null) return;
@@ -855,21 +817,68 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       setReleaseVersion((v) => v + 1);
     });
   };
-  // Unread is a bold title (structure/71 O-4), whatever the row's status slot shows (running, waiting, failed...). Rules
-  // only for the rows drawn (a root or a child folded under one), so the style sheet stays as small as the list.
-  // The rows drawn: the listed roots and, under an expanded launch group, the children it shows (recursively).
-  const drawnKeys = new Set<string>();
-  const drawn = (thread: EnvironmentThreadShell) => {
+  // Unread is a bold title (structure/71 O-4); virtualized roots use data-goat2-unread in sidebar.css (O(1)),
+  // keeping per-row CSS only for non-virtualized rows or expanded nested launch-group children.
+  const unreadRules = (() => {
+    if (virtualized && fold.childrenByParentKey.size === 0) return "";
+    const drawnKeys = new Set<string>();
+    const drawn = (thread: EnvironmentThreadShell, includeSelf: boolean) => {
+      const key = keyOf(thread);
+      if (includeSelf) {
+        if (drawnKeys.has(key)) return;
+        drawnKeys.add(key);
+      }
+      if (fold.childrenByParentKey.has(key) && groups.isExpanded(key)) {
+        for (const child of groups.shownChildren(key)) drawn(child, true);
+      }
+    };
+    for (const root of renderedRoots) drawn(root, !virtualized);
+    if (drawnKeys.size === 0) return "";
+    return shells
+      .filter((t) => drawnKeys.has(keyOf(t)) && cardByKey.get(keyOf(t))?.unread === true)
+      .map((t) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(keyOf(t)) + '"] span[dir] { font-weight: 600; }')
+      .join("\n");
+  })();
+  const searchHighlightedIndex = activeResultIndex(search);
+  const renderSearchResult = (thread: EnvironmentThreadShell, index: number) => {
     const key = keyOf(thread);
-    if (drawnKeys.has(key)) return;
-    drawnKeys.add(key);
-    if (fold.childrenByParentKey.has(key) && groups.isExpanded(key)) for (const child of groups.shownChildren(key)) drawn(child);
+    const card = cardByKey.get(key)!;
+    return (
+      <SidebarSearchResultRow
+        key={key}
+        isSettled={thread.pinnedAt == null && ownRank(thread) === null}
+        thread={thread}
+        {...rowProject(thread, card)}
+        environmentLabel={null}
+        environmentMachine="server"
+        providerEntryByInstanceId={providerEntries}
+        isHighlighted={searchHighlightedIndex === index}
+        isRouteActive={key === activeKey}
+        resultId={`sidebar-thread-search-result-${index}`}
+        searchMatch={threadSearchMatchByKey.get(threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id })) ?? null}
+        searchQuery={search.query}
+        searchMatchQuery={threadSearch.query}
+        onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
+        onSelect={() => { clearThreadSidebarSearch(); props.onOpenThread(thread.id as string); }}
+        onContextMenu={(_ref, position) => openMenu(key, position, true)}
+        onFileDropThreads={noop}
+      />
+    );
   };
-  for (const root of renderedRoots) drawn(root);
-  const unreadRules = shells
-    .filter((t) => drawnKeys.has(keyOf(t)) && cardByKey.get(keyOf(t))?.unread === true)
-    .map((t) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(keyOf(t)) + '"] span[dir] { font-weight: 600; }')
-    .join("\n");
+  const virtualModel = !isSearching && virtualized
+    ? buildSidebarVirtualItems({
+        priorityRows,
+        pinnedRows,
+        snoozedRows,
+        visibleSnoozed,
+        snoozedOpen: props.snoozedOpen,
+        settledRows: virtualSettledRows,
+        settledCount: shelf.count,
+        foldOpen: props.foldOpen,
+        keyOf,
+        isUnread: (key) => cardByKey.get(key)?.unread === true,
+      })
+    : null;
   return (
     <InThreadSidebar value={true}>
     <DndContext
@@ -877,54 +886,51 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       collisionDetection={pinnedCollision}
       modifiers={DND_MODIFIERS}
       autoScroll={SidebarPointerSensor.autoScrollOptions}
+      onDragStart={(event) => setDraggingPinKey(String(event.active.id))}
+      onDragCancel={() => setDraggingPinKey(null)}
       onDragEnd={handlePinnedDragEnd}
     >
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
       {isSearching ? (
         // v1 Sidebar.tsx:2803-2902: the search results replace the list while the person searches.
         searchResults.length > 0 ? (
-          <ul id="sidebar-thread-search-results" role="listbox" aria-label="Thread search results" className="flex flex-col gap-px">
-            {searchResults.map((thread, index) => {
-              const key = keyOf(thread);
-              const card = cardByKey.get(key)!;
-              return (
-                <SidebarSearchResultRow
-                  key={key}
-                  isSettled={thread.pinnedAt == null && ownRank(thread) === null}
-                  thread={thread}
-                  {...rowProject(thread, card)}
-                  environmentLabel={null}
-                  environmentMachine="server"
-                  providerEntryByInstanceId={providerEntriesOf(props.providers)}
-                  isHighlighted={activeResultIndex(search) === index}
-                  isRouteActive={key === activeKey}
-                  resultId={`sidebar-thread-search-result-${index}`}
-                  searchMatch={
-                    threadSearchMatchByKey.get(
-                      threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
-                    ) ?? null
-                  }
-                  searchQuery={search.query}
-                  searchMatchQuery={threadSearch.query}
-                  onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
-                  onSelect={() => { clearThreadSidebarSearch(); props.onOpenThread(thread.id as string); }}
-                  onContextMenu={(_ref, position) => openMenu(key, position, true)}
-                  onFileDropThreads={noop}
-                />
-              );
-            })}
-          </ul>
+          searchResults.length >= SIDEBAR_VIRTUALIZE_THRESHOLD ? (
+            <ThreadSidebarVirtualSearchList
+              results={searchResults}
+              keyOf={keyOf}
+              highlightedIndex={searchHighlightedIndex}
+              renderResult={renderSearchResult}
+              extraData={{ searchHighlightedIndex, activeKey, query: search.query, matchQuery: threadSearch.query, providerEntries }}
+            />
+          ) : (
+            <ul id="sidebar-thread-search-results" role="listbox" aria-label="Thread search results" className="flex flex-col gap-px">
+              {searchResults.map(renderSearchResult)}
+            </ul>
+          )
         ) : (
           <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-            {threadSearch.isPending
-              ? "Searching thread messages…"
-              : threadSearch.failed
-                ? "Couldn't search thread messages."
-                : "No threads found"}
+            {threadSearch.isPending ? "Searching thread messages…" : threadSearch.failed ? "Couldn't search thread messages." : "No threads found"}
           </p>
         )
       ) : (
       <SortableContext items={pinnedSortable} strategy={verticalListSortingStrategy}>
+        {virtualModel !== null ? (
+          <ThreadSidebarVirtualList
+            items={virtualModel.items}
+            orderedThreadIds={virtualModel.orderedThreadIds}
+            activeKey={activeRootKey}
+            draggingPinKey={draggingPinKey}
+            renamingKey={renaming?.key ?? null}
+            canMarkAllRead={canMarkAllRead}
+            onMarkAllRead={() => runRead(markReadPlan())}
+            canClearRead={canClearRead}
+            onClearRead={() => runRead(clearPlan())}
+            onToggleSnoozed={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
+            onToggleFold={() => props.onFoldOpenChange(!props.foldOpen)}
+            renderThreadRow={(thread, section) => renderRow(thread, section)}
+            extraData={{ activeKey, openedChildId: openedChild?.child.id ?? null, renaming, pinDrop, canMarkAllRead, canClearRead, providerEntries, timestampFormat }}
+          />
+        ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" className="relative flex flex-1 flex-col gap-px">
           {priorityRows.length > 0 ? (
             <SidebarPriorityHeader
@@ -970,6 +976,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           {shelf.rendered.map((thread) => renderRow(thread, "settled"))}
           {hiddenCount > 0 ? <ShowMoreRow id="settled:more" parent="shelf:settled" count={Math.min(hiddenCount, SETTLED_TAIL_PAGE_COUNT)} onClick={() => setSettledTail((tail) => ({ scopeKey: tail.scopeKey, count: tail.count + SETTLED_TAIL_PAGE_COUNT }))} /> : null}
         </ul>
+        )}
       </SortableContext>
       )}
     </DndContext>
@@ -978,21 +985,3 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     </InThreadSidebar>
   );
 });
-
-/** v1's settled shelf "Show N more" row (Sidebar.tsx settled tail), also paging Priority and Pinned in GOAT 2. */
-function ShowMoreRow({ id, parent, count, onClick }: { id: string; parent?: string; count: number; onClick: () => void }) {
-  return (
-    <li className="list-none">
-      <button
-        type="button"
-        data-sidebar-row={id}
-        data-sidebar-parent={parent}
-        onClick={onClick}
-        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:text-sidebar-muted-foreground"
-      >
-        <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-        {"Show " + count + " more"}
-      </button>
-    </li>
-  );
-}

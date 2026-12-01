@@ -16,9 +16,22 @@
 }
 
 /* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list
-   writes for its unread threads (ThreadSidebarList.tsx), whatever the status slot shows. */
+   writes for its unread threads (ThreadSidebarList.tsx), or data-goat2-unread in virtualized mode, whatever the status slot shows. */
 :where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.size-2.rounded-full.bg-info {
   display: none;
+}
+:where([data-goat2-thread-list]) [data-goat2-unread] > li > [data-sidebar-row] span[dir] {
+  font-weight: 600;
+}
+
+/* During pinned drag-to-reorder in virtualized LegendList mode, relax PositionView's paint/layout containment so the
+   dragged row and displaced siblings are not clipped to their 59px container boxes and the dragged row paints on top. */
+:where([data-goat2-thread-list][data-dragging-pin]) [style*="contain"] {
+  contain: style !important;
+  overflow: visible !important;
+}
+:where([data-goat2-thread-list][data-dragging-pin]) div:has(> ul[data-dragging-pin-item]) {
+  z-index: 20 !important;
 }
 
 /* Needs you: a blue dot before the row's visible Approval / Input status (v1 shows only those two labels; its own

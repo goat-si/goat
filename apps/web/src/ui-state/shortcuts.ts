@@ -389,9 +389,18 @@ export function resolveAdjacentThreadId(input: {
   return currentIndex < threadIds.length - 1 ? (threadIds[currentIndex + 1] ?? null) : null;
 }
 
+const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
+
 /** Reads visible sidebar thread IDs in display order for Cmd+1..9 thread jumping (v1 THREAD_JUMP_KEYBINDING_COMMANDS). */
 export function visibleSidebarThreadIds(doc: Pick<Document, "querySelectorAll"> | null | undefined): string[] {
   if (!doc) return [];
+  const listRoot = (doc as Partial<Document>).querySelector?.<HTMLElement>("[data-goat2-thread-list]");
+  const virtualOrder = listRoot
+    ? (listRoot as unknown as Record<symbol, unknown>)[SIDEBAR_THREAD_ORDER_SYMBOL]
+    : undefined;
+  if (Array.isArray(virtualOrder)) {
+    return virtualOrder.filter((id): id is string => typeof id === "string" && id.length > 0);
+  }
   const rows = doc.querySelectorAll<HTMLElement>("[data-goat2-thread-list] [data-sidebar-row]");
   const ids: string[] = [];
   for (const row of rows) {
