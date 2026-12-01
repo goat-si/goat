@@ -1314,7 +1314,279 @@ fn validate_declaration_strict(decl: &Declaration) -> Result<(), CssSanitizerRej
     // (including custom properties `--*`).
     scan_value_functions(&decl.raw_value, false)?;
 
+    // Pass 4: Cap visual extents, reject transparent foregrounds, and restrict custom properties
+    // to safe color tokens so allowed properties cannot cover or collapse UI.
+    validate_allowed_property_value(prop, &decl.decoded_value)?;
+
     Ok(())
+}
+
+fn validate_allowed_property_value(prop: &str, value: &str) -> Result<(), CssSanitizerRejection> {
+    let clean = strip_important(value).trim();
+    if clean.is_empty() {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::CssParseError,
+            format!("Empty CSS value for property `{prop}`."),
+            Some(prop.to_owned()),
+        ));
+    }
+    let lower = clean.to_ascii_lowercase();
+
+    if let Some(var_name) = prop.strip_prefix("--") {
+        // Reject structural / Tailwind layout / typography / z-index / shadow custom properties.
+        const FORBIDDEN_CUSTOM_PREFIXES: &[&str] = &[
+            "tw-",
+            "spacing",
+            "text-",
+            "font-size",
+            "container",
+            "breakpoint",
+            "radius",
+            "leading",
+            "tracking",
+            "shadow",
+            "inset",
+            "z-",
+            "width",
+            "height",
+            "padding",
+            "margin",
+            "opacity",
+            "scale",
+            "translate",
+            "rotate",
+            "blur",
+            "display",
+            "visibility",
+            "pointer",
+        ];
+        if FORBIDDEN_CUSTOM_PREFIXES
+            .iter()
+            .any(|prefix| var_name == *prefix || var_name.starts_with(prefix))
+        {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::ProtectedUiHidden,
+                format!("Custom property `{prop}` cannot override layout or typography tokens."),
+                Some(prop.to_owned()),
+            ));
+        }
+        // Custom properties in theme CSS must hold a valid color, var(...), color-mix(...), or safe gradient.
+        let is_safe_color_expr = parse_css_color(clean).is_some()
+            || lower.starts_with("var(--")
+            || lower.starts_with("color-mix(")
+            || lower.starts_with("linear-gradient(")
+            || lower.starts_with("radial-gradient(")
+            || lower.starts_with("conic-gradient(");
+        if !is_safe_color_expr {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::ProtectedUiHidden,
+                format!("Custom property `{prop}` must resolve to a valid color value."),
+                Some(prop.to_owned()),
+            ));
+        }
+        return Ok(());
+    }
+
+    match prop {
+        "color" | "fill" | "stroke" => {
+            if let Some(rgba) = parse_css_color(clean)
+                && rgba.a < 0.2
+            {
+                return Err(CssSanitizerRejection::new(
+                    CssSanitizerErrorCode::ProtectedUiHidden,
+                    format!("Property `{prop}` cannot make text or icons transparent."),
+                    Some(clean.to_owned()),
+                ));
+            }
+        }
+        "outline" | "outline-width" | "border" | "border-width" => {
+            validate_bounded_lengths(prop, &lower, 0.0, 16.0, false)?;
+        }
+        "box-shadow" | "text-shadow" => {
+            validate_bounded_lengths(prop, &lower, -32.0, 32.0, false)?;
+        }
+        "letter-spacing" if lower != "normal" => {
+            validate_letter_spacing(&lower)?;
+        }
+        "line-height" if lower != "normal" => {
+            validate_line_height(&lower)?;
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+fn validate_bounded_lengths(
+    prop: &str,
+    lower: &str,
+    min_px: f64,
+    max_px: f64,
+    allow_percent: bool,
+) -> Result<(), CssSanitizerRejection> {
+    // Strip function calls like rgb(...) / oklch(...) so color numbers aren't mistaken for lengths.
+    let outside_fns = strip_function_args(lower);
+    for token in outside_fns.split(|c: char| c.is_ascii_whitespace() || c == ',' || c == '/') {
+        let tok = token.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let Some((num, unit)) = split_number_and_unit(tok) else {
+            continue;
+        };
+        let px_equiv = match unit {
+            "" if num == 0.0 => 0.0,
+            "" => {
+                // Non-zero unitless numbers are invalid for border/outline/shadow lengths.
+                return Err(CssSanitizerRejection::new(
+                    CssSanitizerErrorCode::ProtectedUiHidden,
+                    format!("Disallowed numeric length `{tok}` in `{prop}`."),
+                    Some(prop.to_owned()),
+                ));
+            }
+            "px" => num,
+            "rem" | "em" => num * 16.0,
+            "pt" => num * (4.0 / 3.0),
+            "%" if allow_percent => num,
+            _ => {
+                return Err(CssSanitizerRejection::new(
+                    CssSanitizerErrorCode::ProtectedUiHidden,
+                    format!("Disallowed length unit `{unit}` in `{prop}`."),
+                    Some(tok.to_owned()),
+                ));
+            }
+        };
+        if !px_equiv.is_finite() || px_equiv < min_px || px_equiv > max_px {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::ProtectedUiHidden,
+                format!("Length `{tok}` in `{prop}` exceeds safe visual bounds."),
+                Some(tok.to_owned()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_letter_spacing(lower: &str) -> Result<(), CssSanitizerRejection> {
+    let Some((num, unit)) = split_number_and_unit(lower) else {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::ProtectedUiHidden,
+            "Unsupported letter-spacing value.",
+            Some(lower.to_owned()),
+        ));
+    };
+    let px = match unit {
+        "" if num == 0.0 => 0.0,
+        "px" => num,
+        "em" | "rem" => num * 16.0,
+        _ => {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::ProtectedUiHidden,
+                "Disallowed unit in letter-spacing.",
+                Some(lower.to_owned()),
+            ));
+        }
+    };
+    if !px.is_finite() || !(-1.0..=8.0).contains(&px) {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::ProtectedUiHidden,
+            "letter-spacing is outside safe readability bounds.",
+            Some(lower.to_owned()),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_line_height(lower: &str) -> Result<(), CssSanitizerRejection> {
+    let Some((num, unit)) = split_number_and_unit(lower) else {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::ProtectedUiHidden,
+            "Unsupported line-height value.",
+            Some(lower.to_owned()),
+        ));
+    };
+    let ok = match unit {
+        "" => (1.0..=3.0).contains(&num),
+        "px" => (12.0..=64.0).contains(&num),
+        "em" | "rem" => (0.8..=4.0).contains(&num),
+        "%" => (100.0..=300.0).contains(&num),
+        _ => false,
+    };
+    if !num.is_finite() || !ok {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::ProtectedUiHidden,
+            "line-height is outside safe readability bounds.",
+            Some(lower.to_owned()),
+        ));
+    }
+    Ok(())
+}
+
+fn strip_function_args(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                out.push(' ');
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                out.push(' ');
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn split_number_and_unit(tok: &str) -> Option<(f64, &str)> {
+    let bytes = tok.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut i = 0;
+    if matches!(bytes[i], b'+' | b'-') {
+        i += 1;
+    }
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            saw_digit = true;
+            i += 1;
+        } else if b == b'.' && !saw_dot {
+            saw_dot = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if !saw_digit {
+        return None;
+    }
+    // Scientific notation (e.g. `1e5px`).
+    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+        let exp_start = i;
+        i += 1;
+        if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+            i += 1;
+        }
+        let mut exp_digits = false;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            exp_digits = true;
+            i += 1;
+        }
+        if !exp_digits {
+            i = exp_start;
+        }
+    }
+    let num = parse_finite_f64(&tok[..i])?;
+    let unit = &tok[i..];
+    Some((num, unit))
 }
 
 fn is_hiding_or_layout_property(prop: &str) -> bool {
@@ -2829,5 +3101,37 @@ mod tests {
         assert!(validate_machine_color("transparent").is_err());
         assert!(validate_machine_color("rgba(1,2,3,NaN)").is_err());
         assert!(validate_machine_color("rgb(inf, 0, 0)").is_err());
+    }
+
+    #[test]
+    fn rejects_round2_visual_overlay_transparent_and_tailwind_token_bypasses() {
+        for payload in [
+            "span { outline: 99999px solid #fff; }",
+            "div { box-shadow: 0 0 0 99999px #000; }",
+            "button { border-width: 99999px; }",
+            "button { color: transparent; }",
+            "svg { fill: transparent; stroke: transparent; }",
+            "div { --spacing: -999px; }",
+            "div { --text-sm: 0px; --text-base: 0px; }",
+            "p, span { letter-spacing: -999px; line-height: 0; }",
+            "div { --custom-token: 0px; }",
+        ] {
+            let Err(err) = sanitize_css(payload) else {
+                panic!("expected rejection for: {payload}");
+            };
+            assert_eq!(
+                err.code,
+                CssSanitizerErrorCode::ProtectedUiHidden,
+                "payload={payload}, err={err:?}"
+            );
+        }
+
+        // Legitimate bounded borders, shadows, typography, and color custom properties still pass.
+        let ok = sanitize_css(
+            ":root { --accent: #0169cc; --surface-tint: color-mix(in oklch, #0169cc 10%, transparent); } \
+             .card { border: 1px solid #2f2f2f; outline: 2px solid #0169cc; box-shadow: 0 2px 8px rgba(0,0,0,0.2); \
+                     letter-spacing: 0.02em; line-height: 1.5; color: #0d0d0d; background-color: #ffffff; }",
+        );
+        assert!(ok.is_ok(), "{ok:?}");
     }
 }
