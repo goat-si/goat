@@ -1,5 +1,8 @@
-//! v1 provider-pi/src/server/status.ts:118-158,193-215,295-315,472-510.
+//! v1 provider-pi/src/server/status.ts:118-158,193-215,295-360,472-510; commands.ts:1-100.
 use super::session::{PiProfile, base_launch, spawn};
+use crate::catalog::{
+    ProbeCatalog, ProbeCatalogUpdate, ProviderSkill, ProviderSlashCommand, SlashCommandInput,
+};
 use goat2_contracts::{
     ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult,
     ServerProviderAuth, ServerProviderAuthStatus, ServerProviderCli, ServerProviderModel,
@@ -9,11 +12,16 @@ use goat2_engine_api::EngineError;
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path, time::Duration};
 
+/// v1 status.ts:77 `PI_RPC_DISCOVERY_TIMEOUT_MS`.
+const PI_RPC_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The machine probe. Its lists come from `get_commands`; a failed command read lists only
+/// /compact (status.ts:211-213,296,312-313), a missing CLI reports none.
 pub(super) async fn probe(
     binary: &Path,
     profile: PiProfile,
     env: &std::collections::BTreeMap<String, String>,
-) -> Result<ProviderProbeResult, EngineError> {
+) -> Result<(ProviderProbeResult, ProbeCatalogUpdate), EngineError> {
     let checked_at = super::events::now();
     let mut command = tokio::process::Command::new(binary);
     command.arg("--version").kill_on_drop(true);
@@ -48,7 +56,7 @@ pub(super) async fn probe(
     let output = match output {
         Ok(output) => output,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ProviderProbeResult {
+            let missing = ProviderProbeResult {
                 installed: false,
                 version: None,
                 installed_version: None,
@@ -59,7 +67,8 @@ pub(super) async fn probe(
                 models: vec![default_model(profile)],
                 checked_at,
                 message: Some(format!("{} executable not found", profile.binary())),
-            });
+            };
+            return Ok((missing, ProbeCatalogUpdate::Unchanged));
         }
         Err(e) => return Err(EngineError::Unavailable(e.to_string())),
     };
@@ -71,25 +80,16 @@ pub(super) async fn probe(
         )));
     }
     let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let mut launch = base_launch(binary.to_path_buf(), profile);
-    launch
-        .env_set
-        .extend(env.iter().map(|(k, v)| (k.into(), v.into())));
-    launch.args.extend([
-        "--mode".into(),
-        "rpc".into(),
-        "--no-session".into(),
-        "--offline".into(),
-    ]);
-    let (mut child, client, _inbound) = spawn(&launch)?;
+    let (mut child, client, _inbound) = spawn(&discovery_launch(binary, profile, env))?;
     let inventory = async {
         let state = client.call(json!({"type":"get_state"})).await?;
         let inventory = client.call(json!({"type":"get_available_models"})).await?;
-        Ok::<_, crate::jsonl::CallError>((state, inventory))
+        let commands = client.call(json!({"type":"get_commands"})).await.ok();
+        Ok::<_, crate::jsonl::CallError>((state, inventory, commands))
     }
     .await;
     child.shutdown().await;
-    let (state, inventory) =
+    let (state, inventory, commands) =
         inventory.map_err(|e| EngineError::Transport(super::session::call_reason(&e)))?;
     let parsed = parse_models(&inventory, &state)?;
     let authenticated = !parsed.is_empty();
@@ -101,7 +101,7 @@ pub(super) async fn probe(
     };
     let mut models = vec![default_model(profile)];
     models.extend(parsed);
-    Ok(ProviderProbeResult {
+    let probe = ProviderProbeResult {
         installed: true,
         version: Some(version),
         installed_version: None,
@@ -116,7 +116,146 @@ pub(super) async fn probe(
         models,
         checked_at,
         message: None,
+    };
+    Ok((
+        probe,
+        ProbeCatalogUpdate::Listed(parse_commands(commands.as_ref())),
+    ))
+}
+
+fn discovery_launch(
+    binary: &Path,
+    profile: PiProfile,
+    env: &std::collections::BTreeMap<String, String>,
+) -> crate::process::Launch {
+    let mut launch = base_launch(binary.to_path_buf(), profile);
+    launch
+        .env_set
+        .extend(env.iter().map(|(k, v)| (k.into(), v.into())));
+    launch.args.extend([
+        "--mode".into(),
+        "rpc".into(),
+        "--no-session".into(),
+        "--offline".into(),
+    ]);
+    launch
+}
+
+/// One folder's lists: `get_commands` from Pi started in that folder, within 30 s; any failure
+/// fails the folder (v1 status.ts:325-360).
+pub(super) async fn discover_commands_for_cwd(
+    binary: &Path,
+    profile: PiProfile,
+    env: &std::collections::BTreeMap<String, String>,
+    cwd: &Path,
+) -> Result<ProbeCatalog, EngineError> {
+    let mut launch = discovery_launch(binary, profile, env);
+    launch.cwd = Some(cwd.to_path_buf());
+    let (mut child, client, _inbound) = spawn(&launch)?;
+    let commands = tokio::time::timeout(
+        PI_RPC_DISCOVERY_TIMEOUT,
+        client.call(json!({"type":"get_commands"})),
+    )
+    .await;
+    child.shutdown().await;
+    match commands {
+        Ok(Ok(data)) => Ok(parse_commands(Some(&data))),
+        Ok(Err(error)) => Err(EngineError::Transport(super::session::call_reason(&error))),
+        Err(_) => Err(EngineError::Transport(
+            "Pi command discovery timed out".into(),
+        )),
+    }
+}
+
+/// commands.ts:4-9: get_commands omits TUI builtins, so GOAT offers /compact (mapped to RPC compact).
+fn pi_compact() -> ProviderSlashCommand {
+    ProviderSlashCommand {
+        name: "compact".into(),
+        description: Some("Summarize the conversation and reduce context usage".into()),
+        input: Some(SlashCommandInput {
+            hint: "Optional instructions".into(),
+        }),
+    }
+}
+
+/// commands.ts:97-100: a trimmed, non-empty string field.
+fn record_string(value: Option<&Value>, key: &str) -> Option<String> {
+    let text = value?.get(key)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// commands.ts:37-43.
+fn normalize_skill_scope(scope: Option<String>) -> Option<String> {
+    let scope = scope?;
+    Some(match scope.trim().to_lowercase().as_str() {
+        "global" | "personal" => "user".into(),
+        "workspace" | "local" => "project".into(),
+        _ => scope,
     })
+}
+
+/// commands.ts:26-30,45-91: `source: "skill"` entries are skills (`skill:` prefix dropped); the
+/// rest are slash commands after /compact, which replaces any engine `compact`.
+fn parse_commands(data: Option<&Value>) -> ProbeCatalog {
+    let mut catalog = ProbeCatalog {
+        skills: Vec::new(),
+        slash_commands: vec![pi_compact()],
+    };
+    let Some(commands) = data
+        .and_then(|data| data.get("commands"))
+        .and_then(Value::as_array)
+    else {
+        return catalog;
+    };
+    for command in commands {
+        let Some(command_name) = record_string(Some(command), "name") else {
+            continue;
+        };
+        let description = record_string(Some(command), "description");
+        if record_string(Some(command), "source").as_deref() == Some("skill") {
+            let name = command_name
+                .strip_prefix("skill:")
+                .unwrap_or(&command_name)
+                .to_owned();
+            if name.is_empty() {
+                continue;
+            }
+            let source_info = command.get("sourceInfo");
+            let interface = command.get("interface");
+            let first = |key: &str, sources: [Option<&Value>; 3]| {
+                sources
+                    .into_iter()
+                    .find_map(|source| record_string(source, key))
+            };
+            catalog.skills.push(ProviderSkill {
+                path: first("path", [source_info, Some(command), None])
+                    .unwrap_or_else(|| format!("pi:skill:{name}")),
+                scope: normalize_skill_scope(
+                    record_string(source_info, "scope")
+                        .or_else(|| record_string(Some(command), "location")),
+                ),
+                display_name: first("displayName", [Some(command), source_info, interface]),
+                short_description: first(
+                    "shortDescription",
+                    [Some(command), source_info, interface],
+                ),
+                name,
+                description,
+                enabled: true,
+                user_invocation_only: None,
+                user_invocable: None,
+            });
+            continue;
+        }
+        if command_name != "compact" {
+            catalog.slash_commands.push(ProviderSlashCommand {
+                name: command_name,
+                description,
+                input: None,
+            });
+        }
+    }
+    catalog
 }
 
 fn default_model(profile: PiProfile) -> ServerProviderModel {

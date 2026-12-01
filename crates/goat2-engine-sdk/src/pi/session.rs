@@ -119,6 +119,41 @@ impl PiFactory {
     pub(super) fn binary(&self) -> &std::path::Path {
         &self.binary
     }
+    /// [EngineFactory::probe_instance] plus Pi's skills and slash commands ([crate::catalog]): the
+    /// machine lists from the probe's `get_commands`, or with `cwd` that folder's, from a
+    /// `get_commands` run in it (v1 provider-pi/src/server/driver.ts:271-297 @916b5ccc1b2).
+    pub async fn probe_instance_with_catalog(
+        &self,
+        target: &ProviderTarget,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<(ProviderProbeResult, crate::catalog::ProbeCatalogUpdate), EngineError> {
+        let (binary, env) = self.probe_launch(target);
+        let (probe, machine) = super::probe::probe(&binary, self.profile, &env).await?;
+        let Some(cwd) = cwd else {
+            return Ok((probe, machine));
+        };
+        let folder =
+            match super::probe::discover_commands_for_cwd(&binary, self.profile, &env, cwd).await {
+                Ok(catalog) => crate::catalog::ProbeCatalogUpdate::Listed(catalog),
+                // driver.ts:281-289.
+                Err(_) => crate::catalog::ProbeCatalogUpdate::Failed(format!(
+                    "Failed to discover {} workspace commands.",
+                    self.profile.name()
+                )),
+            };
+        Ok((probe, folder))
+    }
+    /// The instance's own binary and environment (the host probes every instance this way).
+    fn probe_launch(
+        &self,
+        target: &ProviderTarget,
+    ) -> (PathBuf, std::collections::BTreeMap<String, String>) {
+        let launch = target.launch.as_ref();
+        let binary = launch
+            .and_then(|l| l.binary.clone())
+            .unwrap_or_else(|| self.binary.clone());
+        (binary, launch.map(|l| l.env.clone()).unwrap_or_default())
+    }
 }
 
 // v1 rpc.ts:311-333: string id and type response identify RPC replies.
@@ -1367,7 +1402,9 @@ impl EngineFactory for PiFactory {
         crate::capabilities::for_driver(&self.profile.driver()).expect("Pi capabilities")
     }
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
-        super::probe::probe(&self.binary, self.profile, &Default::default()).await
+        super::probe::probe(&self.binary, self.profile, &Default::default())
+            .await
+            .map(|(probe, _)| probe)
     }
 
     /// Probe one provider instance with its own binary and environment (the host probes every
@@ -1376,12 +1413,10 @@ impl EngineFactory for PiFactory {
         &self,
         target: &ProviderTarget,
     ) -> Result<ProviderProbeResult, EngineError> {
-        let launch = target.launch.as_ref();
-        let binary = launch
-            .and_then(|l| l.binary.clone())
-            .unwrap_or_else(|| self.binary.clone());
-        let env = launch.map(|l| l.env.clone()).unwrap_or_default();
-        super::probe::probe(&binary, self.profile, &env).await
+        let (binary, env) = self.probe_launch(target);
+        super::probe::probe(&binary, self.profile, &env)
+            .await
+            .map(|(probe, _)| probe)
     }
 
     async fn generate_text(

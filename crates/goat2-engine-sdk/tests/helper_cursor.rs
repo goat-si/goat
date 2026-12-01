@@ -881,3 +881,80 @@ async fn second_auth_start_cancels_previous_flow_before_starting_replacement() {
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The probe's skills and slash commands (v1 provider-cursor skills.ts:227-294, status.ts:61-74,
+/// driver.ts:451-470 @916b5ccc1b2): /compact always, skills only for a folder, from its project roots
+/// and the instance's home. The backend port refuses connections, so no Cursor request leaves.
+#[tokio::test]
+async fn cursor_probe_catalog_lists_compact_and_a_folders_skills() {
+    use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
+    let dir = temp_test_dir("catalog");
+    let (project, home) = (dir.join("project"), dir.join("home"));
+    for (root, relative) in [
+        (&project, ".cursor/skills/alpha"),
+        (&home, ".claude/skills/beta"),
+    ] {
+        std::fs::create_dir_all(root.join(relative)).unwrap();
+        std::fs::write(
+            root.join(relative).join("SKILL.md"),
+            "---\ndescription: d\n---\n",
+        )
+        .unwrap();
+    }
+    let (factory, _, _) = setup("cursor-catalog");
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("cursor"),
+        launch: Some(LaunchSpec {
+            binary: None,
+            args: vec![],
+            env: [
+                ("HOME".to_owned(), home.display().to_string()),
+                (
+                    "CURSOR_BACKEND_URL".to_owned(),
+                    "http://127.0.0.1:9".to_owned(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let names = |update: ProbeCatalogUpdate| match update {
+        ProbeCatalogUpdate::Listed(catalog) => (
+            catalog
+                .skills
+                .into_iter()
+                .map(|skill| (skill.name, skill.scope))
+                .collect::<Vec<_>>(),
+            catalog
+                .slash_commands
+                .into_iter()
+                .map(|command| command.name)
+                .collect::<Vec<_>>(),
+        ),
+        other => panic!("{other:?}"),
+    };
+    let (_, machine) = factory
+        .probe_instance_with_catalog(&target, None)
+        .await
+        .expect("machine probe");
+    assert_eq!(names(machine), (vec![], vec!["compact".to_owned()]));
+    let (_, folder) = factory
+        .probe_instance_with_catalog(&target, Some(&project))
+        .await
+        .expect("folder probe");
+    assert_eq!(
+        names(folder),
+        (
+            vec![
+                ("alpha".to_owned(), Some("project".to_owned())),
+                ("beta".to_owned(), Some("user".to_owned()))
+            ],
+            vec!["compact".to_owned()]
+        )
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

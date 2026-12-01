@@ -15,9 +15,11 @@ import {
   type ReadOpenCodeGoUsageOptions,
 } from "../opencode/usageLimits.ts";
 import { OPENCODE2_USAGE_TIMEOUT_MS, readOpenCode2ServerUsageLimits } from "./usageLimits.ts";
+import { COMPACT_SLASH_COMMAND, type ProbeCatalog } from "../../catalog.ts";
+import { entries, openCode2Commands, openCode2Skills } from "../opencode/catalog.ts";
 
 const exec = promisify(execFile);
-type ProbeRuntime = Pick<OpenCode2Runtime, "client" | "version" | "close" | "fetchServer">;
+type ProbeRuntime = Pick<OpenCode2Runtime, "client" | "version" | "close" | "fetchServer"> & Partial<Pick<OpenCode2Runtime, "events">>;
 export interface OpenCode2ProbeDependencies {
   select?: (params: ProbeParams) => Promise<ProbedOpenCode>;
   startRuntime?: (options: {
@@ -99,6 +101,92 @@ function activating(error: unknown): boolean {
   return (value.name === "ServiceUnavailableError" || value._tag === "ServiceUnavailableError") && value.service === "plugin";
 }
 
+interface CatalogTiming {
+  readonly now: () => number;
+  readonly wait: (milliseconds: number, signal: AbortSignal) => Promise<void>;
+  readonly deadline: number;
+  readonly signal: AbortSignal;
+}
+
+// v1 status.ts:544-569: a location's scan has ended once command.updated and skill.updated name it.
+function followScans(events: AsyncIterable<unknown> | undefined, signal: AbortSignal) {
+  const seen = new Map<string, Set<string>>();
+  const done = new Set<string>();
+  const waiters = new Set<() => void>();
+  if (events) void (async () => {
+    for await (const event of events) {
+      if (signal.aborted) return;
+      if (!object(event) || (event.type !== "command.updated" && event.type !== "skill.updated")) continue;
+      const directory = object(event.location) && typeof event.location.directory === "string" ? event.location.directory : undefined;
+      if (directory === undefined) continue;
+      const types = seen.get(directory) ?? new Set<string>();
+      seen.set(directory, types.add(event.type));
+      if (types.size < 2) continue;
+      seen.delete(directory);
+      done.add(directory);
+      for (const wake of [...waiters]) wake();
+    }
+  })().catch(() => {});
+  return {
+    seen: (directory: string) => done.has(directory),
+    scanned: (directory: string) => new Promise<void>((resolve) => {
+      const check = () => { if (done.has(directory)) { waiters.delete(check); resolve(); } };
+      waiters.add(check);
+      check();
+    }),
+  };
+}
+
+/**
+ * Skills and slash commands next to the models. Machine probe (v1 status.ts:592-606,684-704,728-746):
+ * skills without a location, read 250 ms apart until a finished scan lists the built-ins (5 s at most;
+ * a failure or timeout lists none), and /compact. A folder (driver.ts:910-936, status.ts:571-590,
+ * openCode2Workspace.ts:88-130): its skills and commands, read again once its scan ends (10 s at most);
+ * any failure fails that folder's lists.
+ */
+async function readOpenCode2Catalog(runtime: ProbeRuntime, cwd: string | null, timing: CatalogTiming, scans: ReturnType<typeof followScans>): Promise<ProbeCatalog> {
+  const { client } = runtime;
+  const left = (cap: number) => Math.max(0, Math.min(cap, timing.deadline - timing.now()));
+  const data = (value: unknown) => (object(value) ? entries(value.data) : []);
+  if (cwd === null) {
+    const until = timing.now() + left(5_000);
+    try {
+      for (;;) {
+        const skills = data(await bounded(until - timing.now(), timing.signal, (signal) => client.skill.list(undefined, { signal })));
+        if (skills.length > 0) return { skills: openCode2Skills(skills), slashCommands: [COMPACT_SLASH_COMMAND] };
+        if (timing.now() + 250 >= until) break;
+        await timing.wait(250, timing.signal);
+      }
+    } catch { /* status.ts:697-699: logged in v1; the machine lists no skills */ }
+    return { skills: [], slashCommands: [COMPACT_SLASH_COMMAND] };
+  }
+  const until = timing.now() + left(20_000);
+  const input = { location: { directory: cwd } };
+  const read = async () => {
+    const [skills, commands] = await Promise.all([
+      bounded(until - timing.now(), timing.signal, (signal) => client.skill.list(input, { signal })),
+      bounded(until - timing.now(), timing.signal, (signal) => client.command.list(input, { signal })),
+    ]);
+    if (!object(skills) || !Array.isArray(skills.data) || !object(commands) || !Array.isArray(commands.data)) throw new Error("Invalid skill or command list");
+    // OpenCode names a location by its resolved path (openCode2Workspace.ts:88).
+    const directory = object(skills.location) && typeof skills.location.directory === "string" ? skills.location.directory : cwd;
+    return { skills: skills.data as unknown[], commands: commands.data as unknown[], directory };
+  };
+  try {
+    const first = await read();
+    // status.ts:576-584: a scan already seen ending needs no second read.
+    if (scans.seen(first.directory)) return { skills: openCode2Skills(first.skills), slashCommands: openCode2Commands(first.commands) };
+    const waiting = new AbortController();
+    try {
+      await Promise.race([scans.scanned(first.directory), timing.wait(Math.min(10_000, Math.max(0, until - timing.now())), waiting.signal)]);
+    } finally { waiting.abort(); }
+    const second = await read();
+    return { skills: openCode2Skills(second.skills), slashCommands: openCode2Commands(second.commands) };
+  } catch {
+    return { catalogError: `Failed to list OpenCode commands and skills for '${cwd}'` };
+  }
+}
+
 // status.ts:145-210, 366-380, 647-675 at 916b5ccc1b.
 function projectModels(catalog: CatalogModel[], names: Map<string, string>): ServerProviderModel[] {
   const releaseLine = (id: string) => id.toLowerCase().split(/[-_]/).map((token) => /^\d+(\.\d+)?[bm]$/.test(token) ? token : token.replace(/[\d.]+/g, "")).join("");
@@ -162,12 +250,15 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
         return pendingStart;
       });
     } catch (error) { if (error instanceof Error && error.message === "Inventory read timed out") return pending(); throw error; }
+    const lists = new AbortController();
     try {
       const actual = classifyOpenCodeCliVersion(runtime.version);
       if (!actual || actual.generation !== "v2" || actual.version !== runtime.version) throw new Error("Invalid running version");
       version = runtime.version;
       const input = { location: { directory: cwd } };
       const wait = dependencies.sleep ?? sleep;
+      // Listens before the model reads boot the location, so their scan is not missed (status.ts:574).
+      const scans = followScans(runtime.events, lists.signal);
       const read = async (deadline = 20_000) => {
         const reads = new AbortController();
         try {
@@ -206,6 +297,7 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
       const { models, names } = settled;
       const inventory = projectModels(models, names);
       const ready = inventory.length > 0;
+      const catalog = await readOpenCode2Catalog(runtime, params.cwd, { now, wait, deadline: budgetDeadline, signal: lists.signal }, scans);
       const checkedAt = host.now();
       const providerInstanceId = params.instanceId ?? "opencode";
       let usageOutcome: OpenCodeUsageOutcome | undefined;
@@ -252,6 +344,7 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
         models: inventory,
         checkedAt,
         capabilities: capabilitiesForOpenCode2(version),
+        ...catalog,
         message: ready ? `OpenCode ${version} lists ${inventory.length} model${inventory.length === 1 ? "" : "s"}.` : "OpenCode 2 is running, but it did not list any models yet.",
         ...(usageOutcome === undefined
           ? {}
@@ -259,7 +352,7 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
             ? { usage: usageOutcome.usage }
             : { usageClear: true }),
       };
-    } finally { await bounded(3_000, startup.signal, () => runtime.close()); }
+    } finally { lists.abort(); await bounded(3_000, startup.signal, () => runtime.close()); }
   } catch (error) {
     if (extUrl) {
       const detail = error instanceof Error ? error.message.toLowerCase() : "";

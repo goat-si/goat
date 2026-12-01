@@ -118,7 +118,22 @@ fn main() {
                 &request,
                 json!({"models":[{"provider":"fake", "id":"fake-model", "name":"Fake model", "reasoning":false}, {"provider":"vendor/nested", "id":"custom/model", "name":"Slash model"}]}),
             ),
-            "get_commands" => response(&request, json!({"commands":[]})),
+            // A fake-pi-commands.json in the working folder wins, then FAKE_PI_COMMANDS (JSON data);
+            // FAKE_PI_COMMANDS_ERROR fails the read.
+            "get_commands" => {
+                if std::env::var("FAKE_PI_COMMANDS_ERROR").is_ok() {
+                    emit(
+                        json!({"type":"response","id":request["id"],"command":"get_commands","success":false,"error":"commands unavailable"}),
+                    );
+                    continue;
+                }
+                let data = std::fs::read_to_string("fake-pi-commands.json")
+                    .ok()
+                    .or_else(|| std::env::var("FAKE_PI_COMMANDS").ok())
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .unwrap_or_else(|| json!({"commands":[]}));
+                response(&request, data)
+            }
             "get_session_stats" => response(
                 &request,
                 if usage_case {

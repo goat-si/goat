@@ -12,6 +12,7 @@
 //! One engine process (and its process group) per thread: a crash ends only that thread's run.
 
 pub mod capabilities;
+pub mod catalog;
 pub mod helper;
 mod jsonl;
 pub mod pi;

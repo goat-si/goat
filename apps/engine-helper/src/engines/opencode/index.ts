@@ -12,6 +12,7 @@ import { selectOpenCodeRuntime, type ProbedOpenCode } from "../opencode2/select.
 import { generateOpenCode2Text } from "../opencode2/textGeneration.ts";
 import { generateOpenCode1Text } from "./textGeneration.ts";
 import { readOpenCodeGoUsageLimits, type OpenCodeUsageOutcome, type ReadOpenCodeGoUsageOptions } from "./usageLimits.ts";
+import { openCode1Catalog } from "./catalog.ts";
 import type { LaunchSpec, ProbeParams, ProbeResult } from "../../protocol.ts";
 import type { EngineHost } from "../../engine.ts";
 
@@ -91,6 +92,11 @@ export async function probeOpenCode1(
       const connected = new Set(catalog.connected);
       const models = catalog.all.filter((p) => connected.has(p.id)).flatMap((provider) => Object.values(provider.models).filter((model) => model.name?.trim()).map((model) => ({ slug: `${provider.id}/${model.id}`, name: model.name, isCustom: false, isDefault: catalog.default[provider.id] === model.id, capabilities: variantCapabilities(provider.id, Object.keys(model.variants ?? {})) })));
       const ready = connected.size > 0 && models.length > 0;
+      // v1 status.ts:944-961: the inventory that lists models also lists skills and commands.
+      const lists = await openCode1Catalog({
+        skills: () => api.app.skills({}, { throwOnError: true }).then((reply) => reply.data),
+        commands: () => api.command.list({}, { throwOnError: true }).then((reply) => reply.data),
+      }, params.cwd);
       const checkedAt = host.now();
       let usageOutcome: OpenCodeUsageOutcome | undefined;
       if (dependencies.readGoUsage) {
@@ -113,6 +119,7 @@ export async function probeOpenCode1(
         auth: { status: ready ? "authenticated" : "unknown", type: "opencode" },
         models,
         checkedAt,
+        ...lists,
         ...(usageOutcome === undefined
           ? {}
           : usageOutcome.kind === "snapshot"

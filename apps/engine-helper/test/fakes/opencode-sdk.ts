@@ -7,6 +7,7 @@ let statusReached: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let captureStatus = false;
 let promptGate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let modelLimits: { input?: number; context: number } | undefined;
+let inventory: { skills?: unknown[]; commands?: unknown[]; skillsError?: boolean } = {};
 let providerGate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let providerReached: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let promptReached: ReturnType<typeof Promise.withResolvers<void>> | undefined;
@@ -27,7 +28,8 @@ const nativeMetadata = new Map<string, Record<string, unknown>>();
 const nativeStatuses = new Map<string, "idle" | "busy">();
 let mcpStatus: "connected" | "failed" | "disabled" | "needs_auth" | "missing" = "connected";
 let fakeServerPassword = "";
-export function reset() { calls.length = 0; servers.length = 0; children.clear(); nativePermissions.clear(); nativeMetadata.clear(); nativeStatuses.clear(); mcpStatus = "connected"; fakeServerPassword = ""; statusGate = undefined; statusReached = undefined; captureStatus = false; promptGate = undefined; promptReached = undefined; ignorePromptAbort = false; historyGate = undefined; historyReached = undefined; historyFinished = undefined; abortGate = undefined; abortReached = undefined; abortTarget = undefined; abortFailure = undefined; modelLimits = undefined; providerGate = undefined; providerReached = undefined; history = []; health = { healthy: true, version: "1.15.13" }; }
+export function setInventory(value: typeof inventory) { inventory = value; }
+export function reset() { inventory = {}; calls.length = 0; servers.length = 0; children.clear(); nativePermissions.clear(); nativeMetadata.clear(); nativeStatuses.clear(); mcpStatus = "connected"; fakeServerPassword = ""; statusGate = undefined; statusReached = undefined; captureStatus = false; promptGate = undefined; promptReached = undefined; ignorePromptAbort = false; historyGate = undefined; historyReached = undefined; historyFinished = undefined; abortGate = undefined; abortReached = undefined; abortTarget = undefined; abortFailure = undefined; modelLimits = undefined; providerGate = undefined; providerReached = undefined; history = []; health = { healthy: true, version: "1.15.13" }; }
 export function setServerPassword(value: string) { fakeServerPassword = value; }
 export function setModelLimits(limits: { input?: number; context: number }) { modelLimits = limits; }
 export function holdProvider() { const gate = Promise.withResolvers<void>(); const reached = Promise.withResolvers<void>(); providerGate = gate; providerReached = reached; return { reached: reached.promise, release: () => gate.resolve() }; }
@@ -158,6 +160,8 @@ export function createOpencodeClient() {
     mcp: { async add(args: unknown) { calls.push({ method: "mcp.add", args }); return data(mcpStatus === "missing" ? {} : { goat: mcpStatus === "failed" ? { status: mcpStatus, error: "synthetic failure" } : { status: mcpStatus } }); } },
     permission: { async reply(args: { requestID: string }) { calls.push({ method: "permission.reply", args }); if (args.requestID === "request-1") emitFinish("session-fake", "answer"); return data(true); } },
     question: { async reply(args: { requestID: string }) { calls.push({ method: "question.reply", args }); if (args.requestID === "question-1") emitFinish("session-fake", "question-answer"); return data(true); }, async reject(args: unknown) { calls.push({ method: "question.reject", args }); return data(true); } },
+    app: { async skills(args: unknown) { calls.push({ method: "app.skills", args }); if (inventory.skillsError) throw new Error("fake skills failure"); return data(inventory.skills ?? []); } },
+    command: { async list(args: unknown) { calls.push({ method: "command.list", args }); return data(inventory.commands ?? []); } },
     provider: { async list() { providerReached?.resolve(); if (providerGate) await providerGate.promise; return data({ all: [{ id: "test", name: "Test", models: { model: { id: "model", name: "Test model", ...(modelLimits ? { limit: modelLimits } : {}) } } }], connected: ["test"], default: { test: "model" } }); } },
   };
 }
