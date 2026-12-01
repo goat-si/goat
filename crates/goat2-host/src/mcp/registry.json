@@ -13,6 +13,18 @@
         "path": {
           "type": "string"
         },
+        "name": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "verb": {
+          "type": "string"
+        },
         "paths": {
           "type": "array",
           "items": {
@@ -30,6 +42,9 @@
         },
         "cursor": {
           "type": "string"
+        },
+        "host": {
+          "type": "string"
         }
       },
       "required": [],
@@ -41,7 +56,7 @@
         "args": {}
       }
     ],
-    "guide": "Find paths with goat_describe. Pass path, paths or query; limit is 1-50, default 10. Pass nextCursor with the same query and path for the next page.",
+    "guide": "Find paths with goat_describe. Pass path (or aliases name, tool, resource, resource+verb), paths, or query; limit is 1-50, default 10. Pass nextCursor with the same query and path for the next page. Remote host queries are refused until remote describe routing is available.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false
@@ -65,11 +80,28 @@
         },
         "args": {
           "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "input": {
+          "type": "object"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "verb": {
+          "type": "string"
         }
       },
-      "required": [
-        "path"
-      ],
+      "required": [],
+      "minProperties": 1,
       "additionalProperties": false
     },
     "examples": [
@@ -80,7 +112,7 @@
         }
       }
     ],
-    "guide": "Find paths with goat_describe. An invalid_request for an argument the path does not take, or one that does not decode, carries details.expectedSignature, the path's arguments on one line.",
+    "guide": "Find paths with goat_describe. Accepts {path, args} as well as aliases {name, arguments}, {tool, input}, and {resource, verb}; conflicting aliases are refused. An invalid_request for an argument the path does not take, or one that does not decode, carries details.expectedSignature, the path's arguments on one line.",
     "idempotencyReason": "Dispatches through the target tool's own authorization and idempotency admission; args.clientRequestId belongs to that target. Caching the dispatcher would bypass target replay checks and freeze call-again flows.",
     "annotations": {
       "idempotentHint": false,
@@ -1678,8 +1710,8 @@
     "path": "screen.run",
     "listing": "screen",
     "name": "goat_screen_run",
-    "summary": "Run a bounded screen cell when the runtime is ready",
-    "description": "Run one bounded JavaScript cell (an async function body; return its value) against GOAT screen targets. Results list which targets are available. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
+    "summary": "Run one bounded JavaScript cell against available GOAT browser tabs or admitted desktop apps",
+    "description": "Run one bounded JavaScript cell against available GOAT browser tabs or admitted desktop apps. Input: code, an optional one-line title for the timeline row, optional reset and lowering-only limits. Returns receipts and availability; images are separate content blocks.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Runs a cell only against the calling thread's own screen targets, behind the engine capability gate and per-target admission.",
@@ -1690,7 +1722,7 @@
         "args": {"code":"return 1"}
       }
     ],
-    "guide": "Use only the current runtime-supplied invocationToken; never invent or reuse one. The token is optional while the runtime is not ready. A valid request returns not-ready and a next step until execution is available.",
+    "guide": "Use only the current runtime-supplied invocationToken; never invent or reuse one. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
     "idempotencyReason": "A cell may contain input; after an unknown outcome observe before acting again. Never automatically replay the cell.",
     "annotations": {"idempotentHint": false, "openWorldHint": true}
   }

@@ -36,6 +36,40 @@ impl SurfaceError {
             details: None,
         }
     }
+
+    pub fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
+    }
+}
+
+/// Paging metadata keys preserved across outbound MCP truncation.
+pub const PAGING_METADATA_KEYS: &[&str] = &[
+    "nextCursor",
+    "nextTextOffset",
+    "nextOffset",
+    "nextBefore",
+    "afterSequence",
+    "cursor",
+    "total",
+    "returned",
+    "hasMore",
+    "eof",
+    "surfaceVersion",
+];
+
+/// Extract non-null paging metadata keys from a JSON object payload.
+pub fn extract_paging_metadata(value: &Value) -> Option<serde_json::Map<String, Value>> {
+    let obj = value.as_object()?;
+    let mut out = serde_json::Map::new();
+    for &key in PAGING_METADATA_KEYS {
+        if let Some(v) = obj.get(key)
+            && !v.is_null()
+        {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// v1 `AgentSurfaceHandoff`: what a person has to finish.
@@ -94,6 +128,18 @@ impl SurfaceResult {
         }
     }
 
+    pub fn ok_with_meta(value: impl Serialize, meta: impl Serialize) -> Self {
+        Self::Ok {
+            value: serde_json::to_value(value).unwrap_or(Value::Null),
+            meta: Some(serde_json::to_value(meta).unwrap_or(Value::Null)),
+            images: Vec::new(),
+        }
+    }
+
+    pub fn needs_human(handoff: Handoff, next: Option<NextCall>) -> Self {
+        Self::NeedsHuman { handoff, next }
+    }
+
     pub fn err(
         code: ErrorCode,
         reason: impl Into<String>,
@@ -108,10 +154,103 @@ impl SurfaceResult {
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok { .. })
     }
+
+    pub fn is_error(&self) -> bool {
+        matches!(self, Self::Error { .. })
+    }
+
+    pub fn is_needs_human(&self) -> bool {
+        matches!(self, Self::NeedsHuman { .. })
+    }
+
+    pub fn error(&self) -> Option<&SurfaceError> {
+        match self {
+            Self::Error { error } => Some(error),
+            _ => None,
+        }
+    }
+
+    pub fn paging_metadata(&self) -> Option<serde_json::Map<String, Value>> {
+        let Self::Ok { value, .. } = self else {
+            return None;
+        };
+        extract_paging_metadata(value)
+    }
 }
 
 impl From<SurfaceError> for SurfaceResult {
     fn from(error: SurfaceError) -> Self {
         Self::Error { error }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn surface_error_with_details_attaches_details() {
+        let err = SurfaceError::new(ErrorCode::NotFound, "unknown_path", "missing", false)
+            .with_details(json!({"nearest": ["thread.send"]}));
+        assert_eq!(err.details, Some(json!({"nearest": ["thread.send"]})));
+        let res: SurfaceResult = err.into();
+        assert!(res.is_error());
+        assert!(!res.is_ok());
+        assert!(!res.is_needs_human());
+        assert_eq!(res.error().unwrap().reason, "unknown_path");
+    }
+
+    #[test]
+    fn surface_result_constructors_and_predicates_work() {
+        let ok = SurfaceResult::ok_with_meta(
+            json!({
+                "items": [1, 2],
+                "nextCursor": "cur-1",
+                "total": 10,
+                "returned": 2,
+                "hasMore": true,
+                "cursor": null
+            }),
+            json!({"operation": {"kind": "task"}}),
+        );
+        assert!(ok.is_ok());
+        assert!(!ok.is_error());
+        assert!(!ok.is_needs_human());
+        assert!(ok.error().is_none());
+        let paging = ok.paging_metadata().expect("paging metadata present");
+        assert_eq!(paging.get("nextCursor"), Some(&json!("cur-1")));
+        assert_eq!(paging.get("total"), Some(&json!(10)));
+        assert_eq!(paging.get("returned"), Some(&json!(2)));
+        assert_eq!(paging.get("hasMore"), Some(&json!(true)));
+        assert!(!paging.contains_key("cursor"));
+
+        let serialized = serde_json::to_value(&ok).unwrap();
+        assert_eq!(serialized["status"], "ok");
+        assert_eq!(serialized["meta"]["operation"]["kind"], "task");
+
+        let handoff = Handoff {
+            handoff_id: "h1".into(),
+            kind: "approval".into(),
+            title: "Approve action".into(),
+            state: "open".into(),
+            expires_at: None,
+            target_path: "thread.launch".into(),
+        };
+        let next = NextCall {
+            after: "approval".into(),
+            path: "thread.launch".into(),
+            args: Some(json!({"title": "t"})),
+        };
+        let nh = SurfaceResult::needs_human(handoff, Some(next));
+        assert!(nh.is_needs_human());
+        assert!(!nh.is_ok());
+        assert!(!nh.is_error());
+        assert!(nh.error().is_none());
+        assert!(nh.paging_metadata().is_none());
+        let nh_json = serde_json::to_value(&nh).unwrap();
+        assert_eq!(nh_json["status"], "needs_human");
+        assert_eq!(nh_json["handoff"]["handoffId"], "h1");
+        assert_eq!(nh_json["next"]["path"], "thread.launch");
     }
 }

@@ -10,8 +10,8 @@ use axum::{
 use rmcp::{
     ErrorData, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
-        PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        CallToolRequestParams, CallToolResponse, ListToolsResult, PaginatedRequestParams,
+        ServerCapabilities, ServerConfig, Tool,
     },
     service::{RequestContext, RoleServer},
     transport::streamable_http_server::{
@@ -20,16 +20,146 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{Arc, OnceLock},
 };
 use tokio::sync::{Mutex, watch};
 
 mod catalog;
+mod describe;
 pub(crate) mod host_status;
+mod outbound;
 pub mod remote_dispatch;
 pub mod schedule;
 pub(crate) mod workspace_path;
+
+use describe::describe;
+#[cfg(test)]
+use outbound::{
+    ANTIGRAVITY_MCP_RESULT_MAX_BYTES, DEFAULT_MCP_RESULT_MAX_BYTES,
+    STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES, tool_result, tool_result_with_cap,
+};
+use outbound::{is_write_effect, mcp_result_max_bytes, tool_result_with_policy};
+
+/// GOAT 1 `screen-target/36` JavaScript cell API contract, ported verbatim from
+/// `packages/v1/contracts/src/screenTargetApi.ts` and attached to `screen.run`'s guide.
+pub const SCREEN_TARGET_API: &str = r#"// goat_screen_run cell API, contract screen-target/36. Await every call, alone or in one Promise.all; the cell's return value comes back as JSON.
+// At most 4 calls wait for answers at once (pendingCalls); a fifth throws pending_limit with nothing sent: await some first.
+// Every target goes: observe, confirm it is the right one, act, observe the effect, check the task, then hand back or finish.
+// Stop from the person ends the cell at once.
+type ElementHandle = { readonly elementHandle: string }; // a copy is refused
+type Target = ElementHandle | number | string | { window: [x: number, y: number] } | [x: number, y: number] | { role?: string; name: string } | { id: string };
+// number: [N] in the latest observe. string: a tab's Playwright selector or snapshot ref, or an app element's name (reads once if needed).
+// { id }: an app element's accessibility id, as its observation lists it; language-independent.
+// { window: [x, y] }: macOS app window points from the window's top-left (the unit of app element frames), recommended first; [x, y]: pixels of the latest screenshot.
+// macOS app points stay usable after input until the window moves or resizes (observe first after input that changed content); tab [x, y] survive clicks and end on other input, the next observe() or screenshot(), or a new page.
+// Linux and Windows apps take points only in click: [x, y] pixels of a screenshot whose window position the driver proved (else unsupported, nothing sent), usable after input until the window moves, resizes or rescales (stale_reference: take a new screenshot); other app actions there use observe() numbers.
+type Done = { ok: true; verdict: "confirmed" | "unverifiable" | "suspected_noop"; note?: string; warnings?: string[]; result?: { debug: { value?: unknown; evidence: string[] } } };
+// suspected_noop: sent, but its effect was not seen; later inputs still run; observe when the next step depends on it.
+// warnings: driver notes that may change what you believe (focus restoration, disabled actions).
+// screen.debug = true adds diagnostic details to every input in this cell; verify: true on a supported app input reads evidence and adds details for that call.
+type ReadTime = { ms?: number; phases?: { driverMs: number; parseMs: number; renderMs: number; bridgeMs: number } };
+// Observation targetRef, targetGeneration, surfaceGeneration and phases are readable but non-enumerable (lost in spread, JSON and screen.values copies); screen.debug = true makes them enumerable and adds phases.hops to app reads when proxy timing is available.
+// ReadTime (observe, screenshot): host time of the read (driver call or a tab's browser snapshot; tree parsing; rendering; the rest); absent if it would not fit the reply.
+type Shot = { imageRef: string; pixelWidth: number; pixelHeight: number; omitted?: boolean; [k: string]: unknown };
+// The picture returns as an image beside the cell's JSON under its imageRef; [x, y] count its pixels from the top-left. omitted: over the cell's image limit.
+// A key (option, query or tab condition) a method below does not take is refused unsent (invalid_argument), naming those it takes.
+// Diagnostic value: observed evidence and window reports when available.
+// confirmed: the effect is proven. unverifiable: sent, its effect unproven and maybe already done,
+// so observe before resending; still a success: go on and observe when you need the result. A refused or failed call, in any call form, throws
+// ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail? };
+// after nothingSent the cell goes on as before. GOAT refuses on its own only with strict input guards on (Settings > Computer use):
+// a failed write that may have landed stops later input, and chat sends without { send: true },
+// chat point clicks, paste and table name cells are refused unsent.
+// nothingSent covers only its own call: a cell ending on it after an earlier input went out keeps
+// that input's safety, and its nextStep names that input; read again before resending it.
+// Pass { send: true } only on the final action that submits or sends a message, after the person confirmed;
+// keep it off while typing a draft or pressing Enter to search. Never press cmd+v unless this cell copied the clipboard content itself.
+// Diff text uses + added, ~ changed and - removed rows; unchanged rows keep their numbers. Tab focus changes use focus [N] or focus none.
+// obs.ref(n) holds an element across awaits, passed as the target argument itself; refused unsent (stale_reference) after the target is read again (observe({after}) pages keep it). Bare numbers always mean the latest observation. Arguments are plain data.
+interface Observation extends ReadTime { ref(n: number): ElementHandle; effect?: string; // first post-input diff: window evidence, not proof of the intended effect
+  text: string; observationId: string; snapshot?: string; mode: "full" | "diff" | "query"; baseObservationId?: string;
+  targetRef: { id: string; kind: "app" | "tab"; generation: number };
+  targetGeneration: number; surfaceGeneration: number; // control and document generations; a change retires refs
+  scope: string; complete: boolean; truncated: boolean; loading: boolean;
+  omitted?: { kind: "frames" | "virtualized" | "pixels" | "budget"; detail?: string }[]; // absence there proves nothing
+  resetReason?: string; // an unsafe diff, including tab frame refs, came back full, never as "no change"
+  incompleteSearch?: boolean; // a query that could not search everything: a miss proves nothing
+  rolesPresent?: string[]; // app role-query miss: up to 32 sorted bare roles from this read (filtered if the driver filtered)
+  warnings?: string[]; // apps, as on Done
+  otherWindows?: { window_id: number; title: string }[]; // apps: the app's other windows on screen, as this cell listed them
+  title?: string; url?: string; image?: Shot } // image: with screenshot: true
+interface TargetBase { kind: "app" | "tab"; identity: string; environment: string; generation: number;
+  owner?: string; // tabs: agent, unclaimed or human; profile and privacy too when the host knows them
+  capabilities: string[]; note?: string; // note: GOAT's own notes for this app or site
+  observe(o?: { diff?: boolean; screenshot?: boolean; interactiveOnly?: boolean }): Promise<Observation>; // a diff after the first; app numbers from the latest full read stay valid until rows are added, removed or renumbered, then apply diffs and use the latest observation, or diff: false for the whole tree
+  screenshot(): Promise<ReadTime & Shot>; // tabs: the image of observe({ screenshot: true }), no options; element numbers then need a new observe()
+  click(t: Target, o?: { button?: "right"; count?: number; send?: boolean; timeoutMs?: number; checked?: boolean; action?: "press" | "show_menu" | "pick" | "confirm" | "cancel" | "open" | "show_alternate_ui" | "show_default_ui" | string; modifiers?: ("cmd" | "shift" | "alt" | "ctrl")[]; verify?: boolean }): Promise<Done>; // tabs: count 1, 2 or 3; tabs only: timeoutMs waits for the target (5 s), checked sets a checkbox, radio or switch, clicking only when it differs; apps only: action. Tab verify adds diagnostics without extra reads. App verify: true reads the window list before and after the input, beside a read of the acted element when a unique label with text or selection names it; with no new window it relists up to 3 more times, 100 ms apart (4 for one that opens or closes a window). Element changes are evidence only; a window proven opened or closed confirms. A suspected_noop right after a whole observe gets one more window read whose changed rows confirm it (never a close); that read replaces earlier numbers
+  type(text: string, t?: Target, o?: { send?: boolean; verify?: boolean }): Promise<Done>; // verify: as on click
+  press(key: string, t?: Target, o?: { send?: boolean; verify?: boolean; holdMs?: number; delivery_mode?: "foreground" }): Promise<Done>; // "Enter", "cmd+a"; apps focus the target, tabs click it first; apps only: holdMs 0..30000 (driver support), foreground after a non-menu backgroundUnavailable refusal, not with send
+  scroll(t: Target | null, direction: "up" | "down" | "left" | "right", amount?: number): Promise<Done>;
+  setValue(t: Target, value: string): Promise<Done>;
+  drag(from: Target, to: Target, o?: { send?: boolean; verify?: boolean }): Promise<Done>;
+  waitFor(c: Condition, o?: number | { timeoutMs?: number }): Promise<{ met: boolean; download?: object }>; // tabs 15 s default, apps 10 s max; answers within the cell; download: the file a tab's { download: true } took
+  verify(c: Condition): Promise<{ met: boolean }> }
+// Tab Condition: { text } | { url } | { load: "load" | "domContentLoaded" | "networkIdle" } | { download: true } | { target } | { role, name? },
+// and with target or role: enabled?, value?, checked?, selected? (true/false or exact value of the one match) and state?: "attached" | "detached" | "visible" | "hidden".
+// url: a substring, or with * a glob of the whole URL (* spans anything, / included). download: one started after this tab's latest input has saved; each wait takes the next.
+// text is visible page text, not the title. After goto, back, forward or reload the same tab acts on the new page.
+// Never click a file input: upload() it. Custom dropdown: click, observe(), click the option.
+// Read typed CJK or autocomplete text back before Enter.
+// A canvas, map or drawing has no elements inside: click [x, y] from tab.screenshot(); other input retires those points (stale_reference: take a new one). scroll may leave the page moving.
+// A selector still matching nothing 2 s after its page loaded throws target_missing, nothing sent; waitFor({ target }) waits for one that appears later.
+interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<object>; // tabs you opened need no claim
+  hover(t: Target, o?: { timeoutMs?: number }): Promise<Done>; // moves the pointer over it, showing hover-only controls; a selector matching several hovers the first
+  goto(url: string): Promise<Done>; back(): Promise<Done>; forward(): Promise<Done>; reload(): Promise<Done>; close(): Promise<Done>; // close: a tab this agent opened
+  read(): Promise<object>; fetch(url: string, o?: { format?: "markdown" | "text" }): Promise<object>; // fetch runs in the page, so its CORS and CSP apply; a failure's detail is cors, csp, dns or network
+  fillLogin(secretRef: string, t?: Target): Promise<object>; fillCard(secretRef: string, t?: Target): Promise<object>;
+  fillOneTimeCode(secretRef: string, t?: Target): Promise<object>;
+  fillSecret(t: Target | { selector: string }, secretRef: string): Promise<object>; // observed elements and exact observed names are focused first; any other string is a CSS selector
+  upload(t: Target, files: string[]): Promise<object>;
+  dialog(action: "accept" | "dismiss", promptText?: string): Promise<object>;
+  evaluate(expression: string): Promise<unknown>;
+  logs(o?: { since?: string }): Promise<object> } // since is an inclusive ISO 8601 instant
+// App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" is met, and bound "closed", only when the driver proves the window closed.
+// waitFor({gone: true, role?, name?}) is met only when a complete check of the window finds no match; name matches labels and values too. Otherwise { met: false, reason: "still_present" | "incomplete_read" }; on Windows the check is never complete.
+// Narrow waitFor/verify with { role: "AXStaticText", value: "702" } or { value: "702" } when several elements share a role, or { name, value } when named.
+// Decided steps in one app window: start them together and await once to send one GOAT-side group,
+// each member an individual driver call, in order: await Promise.all(["7", "+", "2", "="].map((k) => app.click(k)));
+// An await on each call, as in a for loop, sends each alone. Each gets its own result;
+// with strict input guards on, later group members are not run after a failed step, so read every result: only a step whose own result says nothingSent went unsent.
+// Bind a window an input opened (a chat, a document) from otherWindows to read it: screen.app({ bundle_id, window_id }).
+// A large window keeps its toolbar and visible items first; omitted names what was left out and the next part,
+// which app.observe({ after: n }) reads from the same read. app.observe({ query: { role?, name?, text?, id? } })
+// searches up to 4,096 elements for matches on every field, with their ancestors as context.
+// app.observe({ depth: 1..10 }) reads the window and shows it to that depth; "(+K)" counts children left out. app.observe({ within: n }) then shows [n]'s subtree from that same read, sending nothing, and keeps its numbers; a newer read or any input ends it.
+interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean }): Promise<Done>; launch(): Promise<Done>;
+  selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done>;
+  // selectText (macOS): selects text in a field named by number, id or role and name (never a point) without changing its value; the text must match once
+  // unless a zero-based occurrence picks one (prefix and suffix narrow matches); cursor_before or cursor_after places the caret instead.
+  windowId?: number; launched: boolean } // launched: screen.app started or reopened it
+declare const screen: {
+  // Native apps and browser dialogs only; web pages in any browser go through tab()/openTab(), never app().
+  // app() without window_id: a running app with one window on screen binds it, never opening another; several
+  // windows or processes are ambiguous; for a minimized or hidden window, pass the window_id screen.discover() lists with its title instead of opening a new one.
+  // A closed app is launched in the background and its first window bound in the same call; a running
+  // one is never relaunched, so with no window yet it throws: call app() again once one shows. The window is sought
+  // for 5 s (a last check may take 2 s more); no window then throws, the app still running. Several
+  // installed copies: a running one wins, else /Applications. A name shared by apps with different ids is ambiguous.
+  // path: a launch_path list_apps lists (macOS) picks the copy to launch.
+  // A string is the app's name, or its bundle id when no app has that name. bundleId and windowId are aliases.
+  app(q: string | { bundle_id?: string; bundleId?: string; name?: string; path?: string; window_id?: number; windowId?: number }): Promise<App>;
+  launch(q: { bundle_id?: string; name?: string; path?: string }): Promise<{ pid: number; windows: object[] }>; // starts it, binds nothing
+  tab(q: string | { tabId?: string; url?: string; mentionId?: string }): Promise<Tab>; // a string is a tab id or URL; reuse a matching open tab
+  openTab(q: { url: string }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; an address that does not connect throws and closes its tab, or names it if it could not
+  discover(): Promise<{ apps: unknown; windows: unknown; tabs: unknown; unavailable: object }>; // app and window rows another thread now uses carry inUse: true and holderThreadId (it may have just finished); holdersUnknown: true: some rows were not checked
+  state: object; // state values survive later turns until reset; targets survive cells of one turn, but targets must be bound again each turn; rebinding the same unmoved window returns the same target within a turn. A refused stale target names why and the call to bind it again.
+  debug: boolean; // initially false
+};
+// Batch decided steps in one cell and observe once at the end. A failed cell still returns its
+// receipts; an uncaught host failure is reported as that call's receipt, and a cell that fails in its own
+// code also returns value.partial: each call's return before the failure. Every cell outcome, result or error, carries windowsOpened (plus windowsOpenedTruncated, windowsOpenedUnverified): windows listed as newly opened for the apps the cell used."#;
+
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
     VALUE.get_or_init(|| {
@@ -41,6 +171,12 @@ fn registry() -> &'static Vec<Value> {
         // The contracts generator is the single owner of the public request schema.
         screen["inputSchema"] =
             goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>();
+        let base_guide = screen["guide"].as_str().unwrap_or("");
+        screen["guide"] = if base_guide.is_empty() {
+            json!(SCREEN_TARGET_API)
+        } else {
+            json!(format!("{base_guide}\n\n{SCREEN_TARGET_API}"))
+        };
         entries
     })
 }
@@ -60,228 +196,87 @@ fn entry(name: &str) -> Option<&'static Value> {
 pub(crate) fn listed(path: &str) -> bool {
     registry().iter().any(|e| e["path"] == path)
 }
-fn described(e: &Value, detail: &str, path: bool) -> Value {
-    if detail == "full" && path {
-        return e.clone();
-    }
-    let mut result = json!({"path":e["path"], "name":e["name"], "summary":e["summary"]});
-    if detail != "names" {
-        for key in ["effect", "requires", "description"] {
-            if let Some(value) = e.get(key) {
-                result[key] = value.clone();
-            }
-        }
-        result["signature"] = json!(signature(e));
-        if path {
-            for key in ["guide", "examples"] {
-                if let Some(value) = e.get(key) {
-                    result[key] = value.clone();
-                }
-            }
-        }
-    }
-    result
-}
 fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
 }
-fn nearest(name: &str, screen_capable: bool) -> Vec<&'static str> {
-    let first = name.split(['.', '_']).next().unwrap_or("");
-    registry()
-        .iter()
-        .filter_map(|e| e["path"].as_str())
-        .filter(|p| screen_capable || *p != "screen.run")
-        .filter(|p| !first.is_empty() && p.contains(first))
-        .take(3)
-        .collect()
+
+const CALL_ARG_KEYS: &[&str] = &[
+    "path",
+    "name",
+    "tool",
+    "resource",
+    "verb",
+    "args",
+    "arguments",
+    "input",
+];
+
+fn is_meta_path(path: &str) -> bool {
+    entry(path).is_some_and(|e| {
+        matches!(
+            e["path"].as_str(),
+            Some("surface.call" | "surface.describe")
+        )
+    })
 }
-fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
-    let entries = registry();
-    let detail = args
-        .get("detail")
-        .and_then(Value::as_str)
-        .unwrap_or("summary");
-    if !["names", "summary", "full"].contains(&detail) {
-        return invalid(entry("surface.describe").unwrap(), "Invalid detail".into());
-    }
-    if let Some(paths) = args.get("paths").and_then(Value::as_array) {
-        let mut found = Vec::new();
-        let mut missing = Vec::new();
-        for p in paths {
-            if let Some(s) = p.as_str() {
-                if let Some(e) = entry(s).filter(|e| screen_capable || e["path"] != "screen.run") {
-                    if !found.iter().any(|found: &Value| found["path"] == e["path"]) {
-                        found.push(described(e, detail, true));
-                    }
-                } else {
-                    missing.push(json!({"path":s,"nearest":nearest(s, screen_capable)}));
-                }
-            }
+
+/// Fail-closed argument resolver for `goat_call` (`surface.call`), matching
+/// `goat2_contracts::goat_call_target` alias rules.
+fn resolve_call_args(args: &Value) -> Result<(String, Value), String> {
+    let Some(obj) = args.as_object() else {
+        return Err("Expected object arguments".into());
+    };
+    for key in obj.keys() {
+        if !CALL_ARG_KEYS.contains(&key.as_str()) {
+            return Err(format!("Unknown goat_call argument: {key}"));
         }
-        return SurfaceResult::ok(json!({"depth":"paths","entries":found,"missing":missing}));
     }
-    if detail == "full" && (args.get("query").is_some() || args.get("path").is_none()) {
-        return invalid(entry("surface.describe").unwrap(), "detail \"full\" describes paths: pass one as path, such as \"thread.send\", or up to 10 as paths, without query.".into());
-    }
-    if let Some(q) = args.get("query").and_then(Value::as_str) {
-        let words: Vec<_> = q.split_whitespace().map(str::to_lowercase).collect();
-        let mut matches = Vec::new();
-        for e in entries {
-            if !screen_capable && e["path"] == "screen.run" {
-                continue;
-            }
-            if let Some(resource) = args.get("path").and_then(Value::as_str)
-                && e["path"]
-                    .as_str()
-                    .is_none_or(|p| p.split('.').next() != Some(resource))
-            {
-                continue;
-            }
-            let aliases = e["aliases"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .unwrap_or_default();
-            let text = format!(
-                "{} {} {} {} {} {}",
-                e["path"], e["name"], aliases, e["summary"], e["description"], e["guide"]
-            )
-            .to_lowercase();
-            let matched: Vec<_> = words
-                .iter()
-                .filter(|w| text.contains(w.as_str()))
-                .cloned()
-                .collect();
-            let exact = e["path"]
-                .as_str()
-                .is_some_and(|p| p.eq_ignore_ascii_case(q))
-                || e["name"]
-                    .as_str()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(q))
-                || e["aliases"].as_array().is_some_and(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .any(|p| p.eq_ignore_ascii_case(q))
-                });
-            if exact || !matched.is_empty() {
-                let mut x = described(e, detail, false);
-                x["match"] = json!(if exact {
-                    "exact"
-                } else if matched.len() == words.len() {
-                    "all"
-                } else {
-                    "partial"
-                });
-                x["matchedWords"] = json!(matched);
-                matches.push(x);
-            }
-        }
-        let mode = if matches.iter().any(|e| e["match"] == "exact") {
-            "exact"
-        } else if matches.iter().any(|e| e["match"] == "all") {
-            "all"
-        } else if matches.is_empty() {
-            "none"
-        } else {
-            "partial"
-        };
-        matches.retain(|e| e["match"] == mode);
-        let total = matches.len();
-        let limit = args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(10)
-            .clamp(1, 50) as usize;
-        let offset = if let Some(cursor) = args.get("cursor").and_then(Value::as_str) {
-            let Ok(c) = serde_json::from_str::<Value>(cursor) else {
-                return invalid(
-                    entry("surface.describe").expect("registry entry"),
-                    "Invalid cursor".into(),
-                );
+    let mut targets: Vec<String> = Vec::new();
+    for key in ["path", "name", "tool"] {
+        if let Some(v) = obj.get(key) {
+            let Some(s) = v.as_str().filter(|s| !s.trim().is_empty()) else {
+                return Err(format!("{key} must be a non-empty string"));
             };
-            if c["version"] != version()
-                || c["query"] != q
-                || c["path"] != args.get("path").cloned().unwrap_or(Value::Null)
-            {
-                return invalid(
-                    entry("surface.describe").expect("registry entry"),
-                    "Cursor belongs to another search".into(),
-                );
+            targets.push(s.to_owned());
+        }
+    }
+    match (obj.get("resource"), obj.get("verb")) {
+        (Some(r), Some(v)) => {
+            let Some(rs) = r.as_str().filter(|s| !s.trim().is_empty()) else {
+                return Err("resource and verb must be non-empty strings".into());
+            };
+            let Some(vs) = v.as_str().filter(|s| !s.trim().is_empty()) else {
+                return Err("resource and verb must be non-empty strings".into());
+            };
+            targets.push(format!("{rs}.{vs}"));
+        }
+        (None, None) => {}
+        _ => return Err("resource and verb must both be provided".into()),
+    }
+    if targets.is_empty() {
+        return Err("Missing path".into());
+    }
+    let target = targets[0].clone();
+    if targets.iter().any(|t| t != &target) {
+        return Err("Conflicting path aliases".into());
+    }
+    let mut payloads: Vec<&Value> = Vec::new();
+    for key in ["args", "arguments", "input"] {
+        if let Some(v) = obj.get(key) {
+            if !v.is_object() && !v.is_null() {
+                return Err("args must be an object".into());
             }
-            match c["offset"].as_u64().and_then(|n| usize::try_from(n).ok()) {
-                Some(n) if n < total => n,
-                _ => {
-                    return invalid(
-                        entry("surface.describe").expect("registry entry"),
-                        "Invalid cursor offset".into(),
-                    );
-                }
-            }
-        } else {
-            0
-        };
-        let page: Vec<_> = matches.into_iter().skip(offset).take(limit).collect();
-        let next = offset + page.len();
-        let mut result = json!({"depth":"search","surfaceVersion":version(),"query":q,"mode":mode,"returned":page.len(),"total":total,"truncated":next<total,"entries":page});
-        if next < total {
-            result["nextCursor"] = json!(
-                json!({"version":version(),"query":q,"path":args.get("path"),"offset":next})
-                    .to_string()
-            );
-        }
-        return SurfaceResult::ok(result);
-    }
-    if let Some(path) = args.get("path").and_then(Value::as_str) {
-        if let Some(e) = entry(path).filter(|e| screen_capable || e["path"] != "screen.run") {
-            return SurfaceResult::ok(json!({"depth":"path","entry":described(e, detail, true)}));
-        }
-        let selected: Vec<_> = entries
-            .iter()
-            .filter(|e| {
-                if !screen_capable && e["path"] == "screen.run" {
-                    return false;
-                }
-                e["path"]
-                    .as_str()
-                    .is_some_and(|p| p.split('.').next() == Some(path))
-            })
-            .collect();
-        if selected.is_empty() {
-            return SurfaceResult::err(
-                ErrorCode::NotFound,
-                "unknown_path",
-                format!(
-                    "No GOAT path or tool is named {path}. Search with goat_describe {{ query }}."
-                ),
-                false,
-            );
-        }
-        let selected: Vec<_> = selected
-            .into_iter()
-            .map(|e| described(e, detail, false))
-            .collect();
-        return SurfaceResult::ok(json!({"depth":"resource","resource":path,"entries":selected}));
-    }
-    let mut resources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for e in entries {
-        if !screen_capable && e["path"] == "screen.run" {
-            continue;
-        }
-        if let Some((r, v)) = e["path"].as_str().and_then(|s| s.split_once('.')) {
-            resources.entry(r).or_default().push(v);
+            payloads.push(v);
         }
     }
-    let resources: Vec<_> = resources
-        .into_iter()
-        .map(|(r, v)| json!({"resource":r,"verbs":v}))
-        .collect();
-    SurfaceResult::ok(
-        json!({"depth":"surface","surfaceVersion":version(),"resources":resources,"next":"Pass a resource, path, paths, or query to goat_describe."}),
-    )
+    if payloads.windows(2).any(|pair| pair[0] != pair[1]) {
+        return Err("Conflicting argument aliases".into());
+    }
+    let payload = match payloads.first().copied() {
+        Some(v) if v.is_object() => v.clone(),
+        _ => json!({}),
+    };
+    Ok((target, payload))
 }
 
 mod failure_classes;
@@ -869,7 +864,7 @@ async fn dispatch(
             )
             .await
         }
-        "surface.describe" => describe(&args, screen_capable),
+        "surface.describe" => describe(&args, caller, screen_capable),
         "html.render" => {
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
                 .await
@@ -1998,15 +1993,17 @@ impl Service {
             }
         }
         if path == "surface.call" {
-            let Some(nested) = args.get("path").and_then(Value::as_str) else {
-                return invalid(e, "Missing path".into());
+            let (nested_path, nested_args) = match resolve_call_args(&args) {
+                Ok(resolved) => resolved,
+                Err(message) => return invalid(e, message),
             };
-            return Box::pin(self.call(
-                grant,
-                nested,
-                args.get("args").cloned().unwrap_or_else(|| json!({})),
-            ))
-            .await;
+            if is_meta_path(&nested_path) {
+                return invalid(
+                    e,
+                    "This tool cannot run inside goat_call. Call it directly.".into(),
+                );
+            }
+            return Box::pin(self.call(grant, &nested_path, nested_args)).await;
         }
         // thread.start clamps its wait in the host (C5-41); thread.wait refuses above 60 s.
         if path == "thread.wait"
@@ -2275,36 +2272,25 @@ fn listed_tools(entries: &[Value]) -> Vec<Tool> {
         })
         .collect()
 }
+const CORE_SIGNATURE_PATHS: &[&str] = &[
+    "thread.read",
+    "thread.send",
+    "thread.status",
+    "thread.list",
+    "thread.wait",
+    "thread.launch",
+    "thread.interrupt",
+    "thread.report_result",
+    "task.create",
+    "origin.report",
+    "host.status",
+    "provider.list",
+    "schedule.create",
+    "handoff.create",
+];
+
 fn core_signatures(entries: &[Value]) -> Vec<String> {
-    const PATHS: &[&str] = &[
-        "thread.read",
-        "thread.send",
-        "thread.status",
-        "thread.list",
-        "thread.search",
-        "thread.wait",
-        "thread.unwatch",
-        "thread.launch",
-        "thread.interrupt",
-        "thread.report_result",
-        "task.create",
-        "task.read",
-        "task.cancel",
-        "origin.report",
-        "pull_request.link",
-        "pull_request.watch",
-        "pull_request.unwatch",
-        "pull_request.list",
-        "review_findings.record",
-        "host.status",
-        "provider.list",
-        "ssh.thread_launch",
-        "schedule.create",
-        "computer_use.request",
-        "decision.request",
-        "handoff.create",
-    ];
-    PATHS
+    CORE_SIGNATURE_PATHS
         .iter()
         .filter_map(|path| entries.iter().find(|e| e["path"] == *path))
         .map(signature)
@@ -2336,11 +2322,18 @@ impl ServerHandler for Service {
                     .iter()
                     .filter(|e| e["listing"] == "screen")
                     .map(|e| {
-                        Tool::new(
+                        let mut tool = Tool::new(
                             e["name"].as_str().unwrap_or("").to_owned(),
                             e["description"].as_str().unwrap_or("").to_owned(),
                             e["inputSchema"].as_object().cloned().unwrap_or_default(),
-                        )
+                        );
+                        tool.meta = Some(rmcp::model::MetaObject(
+                            json!({"anthropic/alwaysLoad": true})
+                                .as_object()
+                                .unwrap()
+                                .clone(),
+                        ));
+                        tool
                     }),
             );
         }
@@ -2359,190 +2352,56 @@ impl ServerHandler for Service {
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
         let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
         let args = Value::Object(req.arguments.unwrap_or_default());
-        let result = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
-            Some("screen.run") => self.call(grant, "screen.run", args).await,
-            Some("surface.describe") => match self.host.caller(&grant).await {
-                Ok(_) => describe(&args, grant.screen_capable),
-                Err(e) => e.into(),
-            },
-            Some("surface.call") => {
-                if let Some(path) = args.get("path").and_then(Value::as_str) {
-                    if entry(path).is_some_and(|e| {
-                        matches!(
-                            e["path"].as_str(),
-                            Some("surface.call" | "surface.describe")
-                        )
-                    }) {
+        let (result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
+            Some("screen.run") => (
+                self.call(grant, "screen.run", args).await,
+                is_write_effect(entry("screen.run")),
+            ),
+            Some("surface.describe") => (
+                match self.host.caller(&grant).await {
+                    Ok(caller) => describe(&args, &caller, grant.screen_capable),
+                    Err(e) => e.into(),
+                },
+                false,
+            ),
+            Some("surface.call") => match resolve_call_args(&args) {
+                Ok((target_path, target_args)) => {
+                    if is_meta_path(&target_path) {
                         // goat_call into goat_call or goat_describe is refused (no meta hops).
                         // screen.run stays reachable by path: Service::call applies the grant's
                         // screen binding (screen_engine_not_ready) and shares the direct call's
                         // admission, so a second hop cannot bypass it.
-                        invalid(
-                            entry("surface.call").unwrap(),
-                            "This tool cannot run inside goat_call. Call it directly.".into(),
+                        (
+                            invalid(
+                                entry("surface.call").expect("registry has surface.call"),
+                                "This tool cannot run inside goat_call. Call it directly.".into(),
+                            ),
+                            false,
                         )
                     } else {
-                        self.call(
-                            grant,
-                            path,
-                            args.get("args").cloned().unwrap_or_else(|| json!({})),
+                        let target_is_write = is_write_effect(entry(&target_path));
+                        (
+                            self.call(grant, &target_path, target_args).await,
+                            target_is_write,
                         )
-                        .await
                     }
-                } else {
+                }
+                Err(message) => (
                     invalid(
                         entry("surface.call").expect("registry has surface.call"),
-                        "Missing path".into(),
-                    )
-                }
-            }
-            Some(path) => self.call(grant, path, args).await,
+                        message,
+                    ),
+                    false,
+                ),
+            },
+            Some(path) => (
+                self.call(grant, path, args).await,
+                is_write_effect(entry(path)),
+            ),
             None => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
-        Ok(tool_result_with_cap(result, max_bytes)?.into())
+        Ok(tool_result_with_policy(result, max_bytes, is_write)?.into())
     }
-}
-
-/// Default outbound byte cap for serialized MCP tool JSON payloads.
-const DEFAULT_MCP_RESULT_MAX_BYTES: usize = 32 * 1024;
-/// Tighter outbound byte cap for Antigravity and ACP callers to protect their tool context.
-const ACP_MCP_RESULT_MAX_BYTES: usize = 8 * 1024;
-/// Small responses up to this byte size keep both `content[0].text` and `structuredContent` so
-/// existing MCP callers and tests stay untouched. Larger responses carry the complete capped JSON
-/// in `content[0].text` (read by every MCP 2025-03-26 / 2025-06-18 client, including Pi, Claude,
-/// Antigravity, Codex, and `goat2-contracts::tool_output`) and omit `structuredContent` so
-/// serialized bytes are not doubled.
-const STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES: usize = 2 * 1024;
-/// Maximum raw byte slice included in a truncated envelope's `preview` field.
-const TRUNCATED_PREVIEW_MAX_BYTES: usize = 1024;
-const TRUNCATED_HINT: &str =
-    "Response exceeded outbound MCP byte cap; narrow the query or paginate with limit/cursor.";
-
-fn mcp_result_max_bytes(driver_kind: Option<&str>) -> usize {
-    match driver_kind {
-        Some("antigravity" | "acpRegistry" | "grok" | "fx") => ACP_MCP_RESULT_MAX_BYTES,
-        _ => DEFAULT_MCP_RESULT_MAX_BYTES,
-    }
-}
-
-fn utf8_prefix(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-fn build_truncated_envelope(
-    value: &Value,
-    original_bytes: usize,
-    max_bytes: usize,
-    preview: &str,
-) -> Value {
-    let status = value.get("status").and_then(Value::as_str).unwrap_or("ok");
-    let mut out = json!({
-        "status": status,
-        "truncated": true,
-        "originalBytes": original_bytes,
-        "maxBytes": max_bytes,
-        "preview": preview,
-        "hint": TRUNCATED_HINT,
-    });
-    if status == "error"
-        && let Some(err_obj) = value.get("error").and_then(Value::as_object)
-    {
-        let mut preserved = serde_json::Map::new();
-        for key in ["code", "reason", "retryable"] {
-            if let Some(v) = err_obj.get(key) {
-                preserved.insert(key.to_owned(), v.clone());
-            }
-        }
-        if let Some(msg) = err_obj.get("message").and_then(Value::as_str) {
-            preserved.insert(
-                "message".to_owned(),
-                Value::String(utf8_prefix(msg, 256).to_owned()),
-            );
-        }
-        out["error"] = Value::Object(preserved);
-    }
-    out
-}
-
-fn truncate_value_to_cap(value: &Value, serialized: &str, max_bytes: usize) -> Value {
-    let original_bytes = serialized.len();
-    let mut preview_limit = TRUNCATED_PREVIEW_MAX_BYTES.min(max_bytes / 2);
-    loop {
-        let preview = utf8_prefix(serialized, preview_limit);
-        let candidate = build_truncated_envelope(value, original_bytes, max_bytes, preview);
-        if candidate.to_string().len() <= max_bytes {
-            return candidate;
-        }
-        if preview_limit == 0 {
-            let status = value.get("status").and_then(Value::as_str).unwrap_or("ok");
-            let minimal = json!({
-                "status": status,
-                "truncated": true,
-                "originalBytes": original_bytes,
-                "maxBytes": max_bytes,
-                "hint": TRUNCATED_HINT,
-            });
-            if minimal.to_string().len() <= max_bytes {
-                return minimal;
-            }
-            return json!({
-                "status": status,
-                "truncated": true,
-                "originalBytes": original_bytes,
-            });
-        }
-        preview_limit /= 2;
-    }
-}
-
-/// The MCP tool result for a surface result using the default outbound byte cap.
-#[cfg_attr(not(test), allow(dead_code))]
-fn tool_result(result: SurfaceResult) -> Result<CallToolResult, ErrorData> {
-    tool_result_with_cap(result, DEFAULT_MCP_RESULT_MAX_BYTES)
-}
-
-/// The MCP tool result for a surface result: its JSON capped to `max_bytes` in `content[0].text`
-/// (and also in `structuredContent` for small responses up to
-/// `STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES`, omitted for larger responses so the payload is not
-/// duplicated twice on the wire), plus one image block per screenshot a screen cell returned.
-/// Screenshots travel outside the JSON (never serialized) and are base64-encoded only here, at
-/// the edge.
-fn tool_result_with_cap(
-    mut result: SurfaceResult,
-    max_bytes: usize,
-) -> Result<CallToolResult, ErrorData> {
-    let is_error = matches!(result, SurfaceResult::Error { .. });
-    let images = match &mut result {
-        SurfaceResult::Ok { images, .. } => std::mem::take(images),
-        _ => Vec::new(),
-    };
-    let mut value =
-        serde_json::to_value(result).map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-    let mut serialized = value.to_string();
-    if serialized.len() > max_bytes {
-        value = truncate_value_to_cap(&value, &serialized, max_bytes);
-        serialized = value.to_string();
-    }
-    let keep_structured = serialized.len() <= STRUCTURED_CONTENT_DUPLICATE_MAX_BYTES;
-    let mut content = vec![ContentBlock::text(serialized)];
-    for image in images {
-        use base64::Engine as _;
-        content.push(ContentBlock::image(
-            base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-            image.mime_type,
-        ));
-    }
-    let mut output = CallToolResult::success(content);
-    output.structured_content = keep_structured.then_some(value);
-    output.is_error = Some(is_error);
-    Ok(output)
 }
 
 #[cfg(test)]

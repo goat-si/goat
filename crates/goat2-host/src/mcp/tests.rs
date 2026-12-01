@@ -32,6 +32,8 @@ struct Fake {
     block_organize: std::sync::atomic::AtomicBool,
     organize_started: tokio::sync::Notify,
     handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
+    large_write_receipt: std::sync::atomic::AtomicBool,
+    large_read_response: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -399,15 +401,24 @@ impl McpHost for Fake {
         self.settles_own && path == "thread.start"
     }
     fn grant(&self, token: &str) -> Option<McpGrant> {
+        let driver_kind = match token {
+            "antigravity" | "antigravity-parent" => Some("antigravity".to_owned()),
+            "grok" => Some("grok".to_owned()),
+            "fx" => Some("fx".to_owned()),
+            "acpRegistry" => Some("acpRegistry".to_owned()),
+            _ => None,
+        };
         match token {
             "good" | "untrusted" | "inactive" | "stale-host" | "stale-process" | "parent"
-            | "worker" | "antigravity" => Some(McpGrant {
-                thread_id: ThreadId::from(token),
-                process_generation: 1,
-                host_generation: 1,
-                screen_capable: token != "untrusted",
-                driver_kind: (token == "antigravity").then(|| "antigravity".to_owned()),
-            }),
+            | "worker" | "antigravity" | "antigravity-parent" | "grok" | "fx" | "acpRegistry" => {
+                Some(McpGrant {
+                    thread_id: ThreadId::from(token),
+                    process_generation: 1,
+                    host_generation: 1,
+                    screen_capable: token != "untrusted",
+                    driver_kind,
+                })
+            }
             _ => None,
         }
     }
@@ -437,8 +448,9 @@ impl McpHost for Fake {
             process_generation: 1,
             thread_id: g.thread_id.clone(),
             run_id: RunId::from("run"),
-            kind: if g.thread_id.as_str() == "parent"
-                && !self.parent_is_worker.load(Ordering::SeqCst)
+            kind: if (g.thread_id.as_str() == "parent"
+                && !self.parent_is_worker.load(Ordering::SeqCst))
+                || g.thread_id.as_str() == "antigravity-parent"
             {
                 ThreadKind::Bot
             } else {
@@ -542,6 +554,12 @@ impl McpHost for Fake {
     }
     async fn thread_launch(&self, _: &api::Caller, _: api::ThreadLaunchArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.launch");
+        if self.large_write_receipt.load(Ordering::SeqCst) {
+            return SurfaceResult::ok(json!({
+                "receiptId": "launch-rcpt-1",
+                "details": "w".repeat(36 * 1024),
+            }));
+        }
         SurfaceResult::ok(json!({}))
     }
     async fn task_create(&self, _: &api::Caller, _: api::TaskCreateArgs) -> SurfaceResult {
@@ -634,6 +652,17 @@ impl McpHost for Fake {
     }
     async fn thread_list(&self, _: &api::Caller, _: api::ThreadListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.list");
+        if self.large_read_response.load(Ordering::SeqCst) {
+            return SurfaceResult::ok(json!({
+                "threads": "r".repeat(12 * 1024),
+                "nextCursor": "thr-next-cursor-42",
+                "nextTextOffset": 8192,
+                "cursor": "thr-cur-41",
+                "total": 120,
+                "returned": 20,
+                "hasMore": true,
+            }));
+        }
         SurfaceResult::ok(json!({}))
     }
     async fn thread_wait(&self, _: &api::Caller, _: api::ThreadWaitArgs) -> SurfaceResult {
@@ -741,11 +770,16 @@ impl McpHost for Fake {
     ) -> SurfaceResult {
         self.routes.lock().unwrap().push("handoff.create");
         self.calls.fetch_add(1, Ordering::SeqCst);
+        let title = if self.large_write_receipt.load(Ordering::SeqCst) {
+            format!("{}: {}", a.label, "h".repeat(12 * 1024))
+        } else {
+            a.label
+        };
         SurfaceResult::NeedsHuman {
             handoff: api::Handoff {
                 handoff_id: format!("sec_{}", a.client_request_id.as_deref().unwrap_or("1")),
                 kind: "secret".into(),
-                title: a.label,
+                title,
                 state: "open".into(),
                 expires_at: None,
                 target_path: "handoff.create".into(),
@@ -1025,10 +1059,9 @@ async fn meta_discovery_and_direct_calls() {
     let (url, host) = serve().await;
     let list = rpc(&url, "good", "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    for tool in &tools[..2] {
+    for tool in &tools[..3] {
         assert_eq!(tool["_meta"]["anthropic/alwaysLoad"], true);
     }
-    assert!(tools[2].get("_meta").is_none());
     let description = tools[1]["description"].as_str().unwrap();
     for sig in super::core_signatures(super::registry()) {
         assert!(description.contains(&sig));
@@ -1047,9 +1080,17 @@ async fn meta_discovery_and_direct_calls() {
         json!({"path":"project.create", "detail":"full"}),
     )
     .await;
-    assert_eq!(
-        full["value"]["entry"],
-        *super::entry("project.create").unwrap()
+    let expected_entry = super::entry("project.create").unwrap().as_object().unwrap();
+    let actual_entry = full["value"]["entry"].as_object().unwrap();
+    for (k, v) in expected_entry {
+        assert_eq!(actual_entry.get(k), Some(v), "field {k} mismatch");
+    }
+    assert_eq!(actual_entry.get("available"), Some(&json!({"now": true})));
+    assert!(
+        actual_entry
+            .get("signature")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("(project.create "))
     );
     assert!(full["value"]["entry"].to_string().len() > 10000);
     let search = call(
@@ -1079,6 +1120,12 @@ async fn meta_discovery_and_direct_calls() {
             .as_str()
             .unwrap()
             .contains("no.such.path")
+    );
+    assert!(
+        !missing["error"]["details"]["nearest"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
     let args = json!({"threadId":"child"});
     assert_eq!(
@@ -3553,19 +3600,20 @@ fn tool_result_truncates_oversized_payload_cleanly_with_utf8_safety_and_preserve
     );
     assert_eq!(default_out.is_error, Some(false));
 
-    // Tighter ACP/Antigravity cap (8 KiB) triggers earlier than default 32 KiB.
+    // Tighter Antigravity cap (8 KiB) triggers earlier than default 32 KiB.
     let medium_for_default = SurfaceResult::ok(json!({"data": "a".repeat(12 * 1024)}));
     let acp_out =
-        super::tool_result_with_cap(medium_for_default, super::ACP_MCP_RESULT_MAX_BYTES).unwrap();
+        super::tool_result_with_cap(medium_for_default, super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES)
+            .unwrap();
     let acp_content = serde_json::to_value(&acp_out.content).unwrap();
     let acp_text = acp_content[0]["text"].as_str().unwrap();
     let acp_parsed: Value = serde_json::from_str(acp_text).unwrap();
     assert_eq!(acp_parsed["truncated"], true);
     assert_eq!(
         acp_parsed["maxBytes"].as_u64().unwrap(),
-        super::ACP_MCP_RESULT_MAX_BYTES as u64
+        super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES as u64
     );
-    assert!(acp_text.len() <= super::ACP_MCP_RESULT_MAX_BYTES);
+    assert!(acp_text.len() <= super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
 
     // Oversized error preserves isError, status, code, reason, retryable.
     let huge_err = SurfaceResult::err(
@@ -3574,7 +3622,8 @@ fn tool_result_truncates_oversized_payload_cleanly_with_utf8_safety_and_preserve
         "🔥".repeat(12 * 1024),
         true,
     );
-    let err_out = super::tool_result_with_cap(huge_err, super::ACP_MCP_RESULT_MAX_BYTES).unwrap();
+    let err_out =
+        super::tool_result_with_cap(huge_err, super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES).unwrap();
     assert_eq!(err_out.is_error, Some(true));
     let err_content = serde_json::to_value(&err_out.content).unwrap();
     let err_text = err_content[0]["text"].as_str().unwrap();
@@ -3583,13 +3632,13 @@ fn tool_result_truncates_oversized_payload_cleanly_with_utf8_safety_and_preserve
     assert_eq!(err_val["truncated"], true);
     assert_eq!(err_val["error"]["reason"], "too_big_detail");
     assert_eq!(err_val["error"]["retryable"], true);
-    assert!(err_text.len() <= super::ACP_MCP_RESULT_MAX_BYTES);
+    assert!(err_text.len() <= super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES);
 }
 
 #[tokio::test]
 async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
     let (url, _host) = serve().await;
-    // project.create full schema is ~10.6 KiB: fits under default 32 KiB, truncated under 8 KiB ACP cap.
+    // project.create full schema is ~10.6 KiB: fits under default 32 KiB, truncated under 8 KiB Antigravity cap.
     let default_res = call(
         &url,
         "good",
@@ -3611,9 +3660,11 @@ async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
     assert_eq!(agy_res["truncated"], true);
     assert_eq!(
         agy_res["maxBytes"].as_u64().unwrap(),
-        super::ACP_MCP_RESULT_MAX_BYTES as u64
+        super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES as u64
     );
-    assert!(agy_res["originalBytes"].as_u64().unwrap() > super::ACP_MCP_RESULT_MAX_BYTES as u64);
+    assert!(
+        agy_res["originalBytes"].as_u64().unwrap() > super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES as u64
+    );
 }
 
 #[tokio::test]
@@ -3826,4 +3877,540 @@ async fn control_plane_pre_validation_refuses_invalid_inputs_before_caller() {
     assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
     assert_eq!(host.control_write_auth_calls.load(Ordering::SeqCst), 0);
     assert!(host.routes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn goat_describe_parity_stop_words_tfidf_multi_tier_nearest_availability_coverage_and_host() {
+    let (url, _) = serve().await;
+
+    // 1. Stop-word stripping + TF-IDF ranking: "send a message to a thread" ranks thread.send #1.
+    let ranked = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"query": "send a message to a thread"}),
+    )
+    .await;
+    assert_eq!(ranked["status"], "ok", "{ranked}");
+    assert_eq!(ranked["value"]["mode"], "all");
+    let entries = ranked["value"]["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["path"], "thread.send", "{entries:?}");
+    assert_eq!(entries[0]["match"], "all");
+    assert_eq!(
+        ranked["value"]["coverage"]["ignoredWords"],
+        json!(["a", "to"])
+    );
+    assert_eq!(ranked["value"]["coverage"]["resources"], json!("all"));
+    assert_eq!(
+        ranked["value"]["coverage"]["fields"],
+        json!(["path", "name", "summary", "description", "guide"])
+    );
+    assert_eq!(ranked["value"]["coverage"]["notServed"], 0);
+
+    // 2. Multi-tier retention: exact + all + partial all retained in tier priority order.
+    let multi = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"query": "thread.send", "limit": 50}),
+    )
+    .await;
+    assert_eq!(multi["value"]["mode"], "exact");
+    let multi_entries = multi["value"]["entries"].as_array().unwrap();
+    assert_eq!(multi_entries[0]["path"], "thread.send");
+    assert_eq!(multi_entries[0]["match"], "exact");
+    assert!(multi_entries.iter().any(|e| e["match"] == "all"));
+    assert!(multi_entries.iter().any(|e| e["match"] == "partial"));
+    for item in multi_entries {
+        assert!(item["matchedWords"].is_array());
+        assert!(item["unmatchedWords"].is_array());
+        assert!(item["available"].is_object());
+    }
+
+    // 3. Levenshtein nearest-match suggestions for typos (paths, unknown path, zero-match query).
+    let typo_path = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"path": "thred.send"}),
+    )
+    .await;
+    assert_eq!(typo_path["error"]["code"], "not_found");
+    assert_eq!(typo_path["error"]["reason"], "unknown_path");
+    assert_eq!(
+        typo_path["error"]["details"]["nearest"][0],
+        json!("thread.send")
+    );
+
+    let typo_paths = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"paths": ["thread.launc"]}),
+    )
+    .await;
+    assert_eq!(
+        typo_paths["value"]["missing"][0]["nearest"][0],
+        json!("thread.launch")
+    );
+
+    let none_query = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"query": "thred.snd"}),
+    )
+    .await;
+    assert_eq!(none_query["value"]["mode"], "none");
+    assert_eq!(none_query["value"]["total"], 0);
+    assert_eq!(none_query["value"]["nearest"][0], json!("thread.send"));
+    assert!(
+        none_query["value"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("No path shares a word with this query")
+    );
+
+    // 4. Caller availability + coverage.unavailableToCaller + coverage.notServed.
+    let parent_report = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"query": "report result", "path": "thread", "limit": 50}),
+    )
+    .await;
+    assert_eq!(
+        parent_report["value"]["coverage"]["resources"],
+        json!(["thread"])
+    );
+    assert_eq!(parent_report["value"]["coverage"]["unavailableToCaller"], 1);
+    let report_item = parent_report["value"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == "thread.report_result")
+        .unwrap();
+    assert_eq!(report_item["available"]["now"], false);
+    assert_eq!(
+        report_item["available"]["reason"],
+        "Only worker threads can report results."
+    );
+
+    let worker_report = call(
+        &url,
+        "worker",
+        "goat_describe",
+        json!({"path": "thread.report_result"}),
+    )
+    .await;
+    assert_eq!(
+        worker_report["value"]["entry"]["available"],
+        json!({"now": true})
+    );
+
+    let untrusted_unrelated = call(
+        &url,
+        "untrusted",
+        "goat_describe",
+        json!({"query": "memory forget"}),
+    )
+    .await;
+    assert_eq!(untrusted_unrelated["value"]["coverage"]["notServed"], 0);
+
+    let untrusted_screen = call(
+        &url,
+        "untrusted",
+        "goat_describe",
+        json!({"query": "screen cell"}),
+    )
+    .await;
+    assert_eq!(untrusted_screen["value"]["coverage"]["notServed"], 1);
+
+    // 5. Describe aliases, honest remote host refusal, and input validation.
+    let alias_resource = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"resource": "thread"}),
+    )
+    .await;
+    assert_eq!(alias_resource["value"]["depth"], "resource");
+    assert_eq!(alias_resource["value"]["resource"], "thread");
+
+    let alias_rv = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"resource": "thread", "verb": "send"}),
+    )
+    .await;
+    assert_eq!(alias_rv["value"]["depth"], "path");
+    assert_eq!(alias_rv["value"]["entry"]["path"], "thread.send");
+
+    let remote_host = call(
+        &url,
+        "parent",
+        "goat_describe",
+        json!({"query": "thread", "host": "mac-studio"}),
+    )
+    .await;
+    assert_eq!(remote_host["status"], "error");
+    assert_eq!(remote_host["error"]["code"], "unavailable");
+    assert_eq!(remote_host["error"]["reason"], "not_available");
+
+    for invalid_req in [
+        json!({"host": ""}),
+        json!({"host": "   "}),
+        json!({"host": null}),
+        json!({"query": "thread", "limit": 0}),
+        json!({"query": "x".repeat(501)}),
+        json!({"verb": "send"}),
+        json!({"path": "thread.send", "name": "thread.list"}),
+        json!({"paths": []}),
+        json!({"paths": ["a","b","c","d","e","f","g","h","i","j","k"]}),
+        json!({"paths": ["thread.list"], "query": "thread"}),
+        json!({"paths": ["thread.list"], "path": "thread"}),
+        json!({"paths": [""]}),
+    ] {
+        let res = call(&url, "parent", "goat_describe", invalid_req).await;
+        assert_eq!(res["error"]["reason"], "invalid_params", "{res}");
+    }
+}
+
+#[tokio::test]
+async fn goat_call_aliases_validation_meta_hop_blocking_and_no_dead_core_signatures() {
+    // Zero dead paths in core_signatures.
+    for path in super::CORE_SIGNATURE_PATHS {
+        assert!(
+            super::registry().iter().any(|e| e["path"] == *path),
+            "dead path in CORE_SIGNATURE_PATHS: {path}"
+        );
+    }
+    assert_eq!(
+        super::core_signatures(super::registry()).len(),
+        super::CORE_SIGNATURE_PATHS.len()
+    );
+
+    let (url, host) = serve().await;
+
+    // Valid alias spellings: {name, arguments}, {tool, input}, {resource, verb, args}, matching combos, null payload.
+    for payload in [
+        json!({"name": "thread.read", "arguments": {"threadId": "child"}}),
+        json!({"tool": "goat_thread_read", "input": {"threadId": "child"}}),
+        json!({"resource": "thread", "verb": "read", "args": {"threadId": "child"}}),
+        json!({
+            "path": "thread.read",
+            "name": "thread.read",
+            "resource": "thread",
+            "verb": "read",
+            "args": {"threadId": "child"},
+            "arguments": {"threadId": "child"},
+            "input": {"threadId": "child"}
+        }),
+        json!({"name": "thread.list", "arguments": null}),
+    ] {
+        let res = call(&url, "good", "goat_call", payload.clone()).await;
+        assert_eq!(res["status"], "ok", "{payload}: {res}");
+    }
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &[
+            "thread.read",
+            "thread.read",
+            "thread.read",
+            "thread.read",
+            "thread.list"
+        ]
+    );
+
+    // Invalid/conflicting/unknown/meta-hop payloads are refused fail-closed before dispatch.
+    let before = host.routes.lock().unwrap().len();
+    for bad in [
+        json!({}),
+        json!({"path": "thread.read", "name": "thread.list"}),
+        json!({"path": "thread.read", "resource": "thread", "verb": "list"}),
+        json!({"resource": "thread"}),
+        json!({"verb": "read"}),
+        json!({"path": "thread.list", "args": {"limit": 1}, "arguments": {"limit": 2}}),
+        json!({"path": "thread.list", "args": {"limit": 1}, "input": {"limit": 2}}),
+        json!({"path": "thread.list", "args": "not-an-object"}),
+        json!({"path": "thread.list", "unknownKey": true}),
+        // Meta-hop blocked across all alias spellings
+        json!({"name": "surface.call", "arguments": {"path": "thread.list"}}),
+        json!({"tool": "goat_call", "input": {"path": "thread.list"}}),
+        json!({"tool": "goat_surface_call", "input": {"path": "thread.list"}}),
+        json!({"resource": "surface", "verb": "call", "args": {"path": "thread.list"}}),
+        json!({"name": "goat_describe", "arguments": {}}),
+        json!({"resource": "surface", "verb": "describe", "args": {}}),
+    ] {
+        let res = call(&url, "good", "goat_call", bad.clone()).await;
+        assert_eq!(
+            res["error"]["reason"], "invalid_params",
+            "expected invalid_params for {bad}: {res}"
+        );
+    }
+    assert_eq!(host.routes.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn goat_screen_run_metadata_and_screen_target_api_parity() {
+    let (url, _) = serve().await;
+    let list = rpc(&url, "good", "tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 3);
+    for tool in tools {
+        assert_eq!(
+            tool["_meta"]["anthropic/alwaysLoad"], true,
+            "missing alwaysLoad on {}",
+            tool["name"]
+        );
+    }
+
+    let described = call(&url, "good", "goat_describe", json!({"path": "screen.run"})).await;
+    assert_eq!(described["status"], "ok", "{described}");
+    let guide = described["value"]["entry"]["guide"].as_str().unwrap();
+    for needle in [
+        "screen-target/36",
+        "ElementHandle",
+        "interface TargetBase",
+        "interface Tab extends TargetBase",
+        "interface App extends TargetBase",
+        "type Done = { ok: true; verdict: \"confirmed\" | \"unverifiable\" | \"suspected_noop\"",
+        "pixelWidth",
+        "pixelHeight",
+        "discover(): Promise<",
+        "tab(q:",
+        "openTab(q:",
+        "app(q:",
+        "launch(q:",
+        "menu(path:",
+        "read(): Promise<object>",
+        "debug: boolean",
+        "state: object",
+        "ScreenError",
+    ] {
+        assert!(guide.contains(needle), "screen.run guide missing {needle}");
+    }
+    // Every method declared on TargetBase, Tab, and App in SCREEN_TARGET_API must exist in
+    // goat2-screen-cell's known target method list (never hallucinated methods).
+    for forbidden in ["readPage(", "invokeMenu(", "getAccessibilityTree("] {
+        assert!(
+            !guide.contains(forbidden),
+            "screen.run guide must not advertise nonexistent method {forbidden}"
+        );
+    }
+    let known_target_methods: std::collections::HashSet<&str> = [
+        "observe",
+        "click",
+        "hover",
+        "type",
+        "press",
+        "scroll",
+        "setValue",
+        "drag",
+        "waitFor",
+        "verify",
+        "rightClick",
+        "selectText",
+        "pressKey",
+        "typeText",
+        "fillLogin",
+        "fillOneTimeCode",
+        "fillCard",
+        "fillSecret",
+        "upload",
+        "dialog",
+        "evaluate",
+        "logs",
+        "status",
+        "read",
+        "fetch",
+        "claim",
+        "keep",
+        "goto",
+        "navigate",
+        "reload",
+        "back",
+        "forward",
+        "close",
+        "select",
+        "screenshot",
+        "menu",
+        "launch",
+        "getWindowState",
+        "verifyState",
+        "bringToFront",
+        "endForeground",
+    ]
+    .into_iter()
+    .collect();
+    let mut in_target_interface = false;
+    let mut checked_methods = 0usize;
+    for line in super::SCREEN_TARGET_API.lines() {
+        let code = line.split("//").next().unwrap_or("");
+        let body = if code.starts_with("interface TargetBase")
+            || code.starts_with("interface Tab ")
+            || code.starts_with("interface App ")
+        {
+            in_target_interface = true;
+            code.split_once('{').map_or("", |(_, after)| after)
+        } else if code.starts_with("declare const ") || code.starts_with("interface Observation") {
+            in_target_interface = false;
+            continue;
+        } else if in_target_interface {
+            code
+        } else {
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        let bytes = body.as_bytes();
+        for (idx, &b) in bytes.iter().enumerate() {
+            match b {
+                b'{' | b'(' => depth += 1,
+                b'}' | b')' => depth = depth.saturating_sub(1),
+                b';' if depth == 0 => {
+                    let stmt = body[start..idx].trim();
+                    if let Some((name, _)) = stmt.split_once('(') {
+                        let name = name.trim();
+                        if !name.is_empty()
+                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        {
+                            assert!(
+                                known_target_methods.contains(name),
+                                "SCREEN_TARGET_API declares target method `{name}` not in screen-cell prelude"
+                            );
+                            checked_methods += 1;
+                        }
+                    }
+                    start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        let tail = body[start..].trim().trim_end_matches('}').trim();
+        if let Some((name, _)) = tail.split_once('(') {
+            let name = name.trim();
+            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                assert!(
+                    known_target_methods.contains(name),
+                    "SCREEN_TARGET_API declares target method `{name}` not in screen-cell prelude"
+                );
+                checked_methods += 1;
+            }
+        }
+    }
+    assert!(
+        checked_methods >= 28,
+        "expected to audit >= 28 target methods, audited {checked_methods}"
+    );
+}
+
+#[tokio::test]
+async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_read_cursors_over_http()
+ {
+    let (url, host) = serve().await;
+
+    // 1. Grok, fx, and acpRegistry get 32 KiB (NOT 8 KiB) while Antigravity keeps 8 KiB.
+    for token in ["grok", "fx", "acpRegistry"] {
+        let res = call(
+            &url,
+            token,
+            "goat_describe",
+            json!({"path": "project.create", "detail": "full"}),
+        )
+        .await;
+        assert_eq!(res["status"], "ok", "{token}: {res}");
+        assert!(
+            res.get("truncated").is_none(),
+            "{token} should not truncate ~11 KiB payload under 32 KiB cap"
+        );
+    }
+    let agy_desc = call(
+        &url,
+        "antigravity",
+        "goat_describe",
+        json!({"path": "project.create", "detail": "full"}),
+    )
+    .await;
+    assert_eq!(agy_desc["truncated"], true);
+    assert_eq!(
+        agy_desc["maxBytes"].as_u64().unwrap(),
+        super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES as u64
+    );
+
+    // 2. Write receipts (both direct and via goat_call) are NEVER truncated even > 32 KiB on Antigravity.
+    host.large_write_receipt.store(true, Ordering::SeqCst);
+    let via_call = call(
+        &url,
+        "antigravity-parent",
+        "goat_call",
+        json!({"path": "thread.launch", "args": {"title": "Build", "clientRequestId": "w-cap-1"}}),
+    )
+    .await;
+    assert_eq!(via_call["status"], "ok", "{via_call}");
+    assert!(via_call.get("truncated").is_none());
+    assert_eq!(via_call["value"]["receiptId"], "launch-rcpt-1");
+    assert_eq!(
+        via_call["value"]["details"].as_str().unwrap().len(),
+        36 * 1024
+    );
+
+    let direct_write = call(
+        &url,
+        "antigravity-parent",
+        "goat_thread_launch",
+        json!({"title": "Build direct", "clientRequestId": "w-cap-2"}),
+    )
+    .await;
+    assert_eq!(direct_write["status"], "ok", "{direct_write}");
+    assert!(direct_write.get("truncated").is_none());
+    assert_eq!(
+        direct_write["value"]["details"].as_str().unwrap().len(),
+        36 * 1024
+    );
+
+    // 3. needs_human handoffs are NEVER truncated even > 8 KiB on Antigravity.
+    let handoff = call(
+        &url,
+        "antigravity",
+        "goat_call",
+        json!({
+            "path": "handoff.create",
+            "args": {
+                "label": "Big secret handoff",
+                "reason": "Need credential",
+                "clientRequestId": "nh-cap-1",
+                "wait": false
+            }
+        }),
+    )
+    .await;
+    assert_eq!(handoff["status"], "needs_human", "{handoff}");
+    assert!(handoff.get("truncated").is_none());
+    assert!(handoff["handoff"]["title"].as_str().unwrap().len() > 12 * 1024);
+
+    // 4. Oversized reads via goat_call ARE truncated (using target's read effect, NOT surface.call's
+    //    destructive effect) AND preserve paging cursors.
+    host.large_read_response.store(true, Ordering::SeqCst);
+    let paged_read = call(
+        &url,
+        "antigravity",
+        "goat_call",
+        json!({"path": "thread.list", "args": {}}),
+    )
+    .await;
+    assert_eq!(paged_read["status"], "ok");
+    assert_eq!(paged_read["truncated"], true);
+    assert_eq!(
+        paged_read["maxBytes"].as_u64().unwrap(),
+        super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES as u64
+    );
+    assert_eq!(paged_read["nextCursor"], "thr-next-cursor-42");
+    assert_eq!(paged_read["nextTextOffset"], 8192);
+    assert_eq!(paged_read["cursor"], "thr-cur-41");
+    assert_eq!(paged_read["paging"]["nextCursor"], "thr-next-cursor-42");
+    assert_eq!(paged_read["paging"]["total"], 120);
+    assert_eq!(paged_read["paging"]["returned"], 20);
+    assert_eq!(paged_read["paging"]["hasMore"], true);
 }

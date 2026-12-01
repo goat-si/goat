@@ -163,7 +163,10 @@ async fn a_user_thread_session_gets_the_goat_rules() {
     let text = wait_first_instructions(&fake).await;
     assert!(text.starts_with("## GOAT development discipline"), "{text}");
     assert!(text.contains("## GOAT orchestration"), "{text}");
-    assert!(text.contains("`thread.start` delegates"), "{text}");
+    assert!(
+        text.contains("`task.create` (or local `thread.start`) delegates"),
+        "{text}"
+    );
     assert!(
         text.contains(
             "<runtime_info>You run in GOAT through the Codex harness, as gpt-6.1-terra with high reasoning effort; say so only if asked."
@@ -173,9 +176,13 @@ async fn a_user_thread_session_gets_the_goat_rules() {
     // Screen-code is active on Codex with GOAT MCP, and materialized to disk.
     assert!(text.contains("<screen_code>"), "{text}");
     assert!(text.contains("Read the screen-code skill at "), "{text}");
-    // No rule or capability points at an unserved/unattached tool.
+    // No rule or capability points at an unserved/unattached tool; served ones get their rule
+    // (`thread.launch` is registered since remote dispatch).
     assert!(!text.contains("memory.recall"), "{text}");
-    assert!(!text.contains("thread.launch"), "{text}");
+    assert!(
+        text.contains("`thread.launch` starts a top-level sidebar thread"),
+        "{text}"
+    );
     assert!(!text.contains("<browser>"), "{text}");
     assert!(!text.contains("<computer_use>"), "{text}");
 
