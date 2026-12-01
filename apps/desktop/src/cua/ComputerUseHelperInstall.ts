@@ -24,12 +24,14 @@ import { windowsHelperBundle } from "./ComputerUseHelperWindows.ts";
  *   computer-use-helper/GOAT Computer Use.app       the build that runs
  *   computer-use-helper/generations/<cdhash>/       the build it replaced, kept for rollback
  *   computer-use-helper/previous, rejected          links into generations
+ *   computer-use-helper/locks/<id>.lock             active peer session locks (JSON { pid, owner? })
  *
  * The path never changes because macOS keys its screen capture approvals to the executable's path
  * as well as its signature (#2175); a path per build asked for them again after every update. A
  * new build is staged in generations without extended attributes, must satisfy the running
  * GOAT.app's team and the helper's bundle id with an intact seal, and must answer hello. It moves
- * to the fixed path only while no helper runs, and the build it replaces moves into generations.
+ * to the fixed path only while no helper runs and no active peer holds a lock, and the build it
+ * replaces moves into generations.
  * A build that lost grants its predecessor had is moved back out and remembered in rejected, so
  * it is not copied again on every start. Ad-hoc and dev builds run the helper in place: an ad-hoc
  * signature has no team to check a copy against.
@@ -39,6 +41,15 @@ export interface HelperCodeSignature {
   readonly cdhash: string;
   /** The Developer ID team, absent for ad-hoc code. */
   readonly team: string | undefined;
+}
+
+/** Directory under `<root>` holding per-peer `.lock` files for live helper sessions. */
+export const HELPER_PEER_LOCKS_DIR = "locks";
+
+interface HelperPeerLockHolder {
+  readonly lockPath: string;
+  readonly pid?: number;
+  readonly owner?: string;
 }
 
 export interface HelperInstallDependencies {
@@ -54,6 +65,8 @@ export interface HelperInstallDependencies {
     bundle: string,
     bundleId: string,
   ) => Promise<{ readonly accessibility: boolean; readonly screenRecording: boolean }>;
+  /** Whether a peer lock's recorded PID is still alive. Defaults to signal-0 probing. */
+  readonly isProcessAlive?: (pid: number) => boolean;
 }
 
 export interface HelperInstallInput {
@@ -79,6 +92,142 @@ type Grants = { readonly accessibility: boolean; readonly screenRecording: boole
 const lostGrant = (before: Grants, after: Grants | undefined) =>
   (before.accessibility && !after?.accessibility) ||
   (before.screenRecording && !after?.screenRecording);
+
+const processAlive = (pid: number): boolean => {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+const parsePeerLock = (
+  text: string,
+): { readonly pid: number; readonly owner?: string } | undefined => {
+  const trimmed = text.trim();
+  if (/^[1-9]\d*$/u.test(trimmed)) {
+    const pid = Number(trimmed);
+    return Number.isSafeInteger(pid) && pid > 0 ? { pid } : undefined;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as { readonly pid?: unknown; readonly owner?: unknown };
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      typeof parsed.pid !== "number" ||
+      !Number.isSafeInteger(parsed.pid) ||
+      parsed.pid <= 0
+    )
+      return undefined;
+    const owner =
+      typeof parsed.owner === "string" && parsed.owner.trim().length > 0
+        ? parsed.owner.trim()
+        : undefined;
+    return owner === undefined ? { pid: parsed.pid } : { pid: parsed.pid, owner };
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Checks `<root>/locks/*.lock` for an active peer holding the installed helper bundle.
+ * Stale locks whose PID is no longer alive are removed; unreadable or malformed lock files
+ * fail safe (treated as active) so a live peer session is never disrupted.
+ */
+async function inspectHelperPeerLock(
+  root: string,
+  isProcessAlive: (pid: number) => boolean = processAlive,
+): Promise<HelperPeerLockHolder | undefined> {
+  const locksDir = NodePath.join(root, HELPER_PEER_LOCKS_DIR);
+  let entries: string[];
+  try {
+    entries = await NodeFSP.readdir(locksDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return { lockPath: locksDir };
+  }
+  let active: HelperPeerLockHolder | undefined;
+  for (const entry of entries.sort()) {
+    if (entry.startsWith(".") || !entry.endsWith(".lock")) continue;
+    const lockPath = NodePath.join(locksDir, entry);
+    let content: string;
+    try {
+      content = await NodeFSP.readFile(lockPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      active ??= { lockPath };
+      continue;
+    }
+    const parsed = parsePeerLock(content);
+    if (parsed === undefined) {
+      active ??= { lockPath };
+      continue;
+    }
+    if (isProcessAlive(parsed.pid)) {
+      active ??= {
+        lockPath,
+        pid: parsed.pid,
+        ...(parsed.owner === undefined ? {} : { owner: parsed.owner }),
+      };
+      continue;
+    }
+    await NodeFSP.rm(lockPath, { force: true }).catch(() => undefined);
+  }
+  return active;
+}
+
+/**
+ * Acquires a peer session lock under `<root>/locks/` via atomic temp-file rename so other
+ * processes defer bundle swaps while the peer holds a live helper session.
+ */
+export async function acquireHelperPeerLock(
+  root: string,
+  options: { readonly pid?: number; readonly owner?: string } = {},
+): Promise<{ readonly path: string; readonly release: () => Promise<void> }> {
+  const pid = options.pid ?? process.pid;
+  const locksDir = NodePath.join(root, HELPER_PEER_LOCKS_DIR);
+  await NodeFSP.mkdir(locksDir, { recursive: true, mode: 0o700 });
+  const id = NodeCrypto.randomUUID();
+  const tempPath = NodePath.join(locksDir, `.tmp-${id}`);
+  const lockPath = NodePath.join(locksDir, `${pid}-${id}.lock`);
+  const payload = JSON.stringify({
+    pid,
+    ...(options.owner === undefined ? {} : { owner: options.owner }),
+  });
+  try {
+    await NodeFSP.writeFile(tempPath, payload, { mode: 0o600 });
+    await NodeFSP.rename(tempPath, lockPath);
+  } catch (error) {
+    await NodeFSP.rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  let released = false;
+  return {
+    path: lockPath,
+    release: async () => {
+      if (released) return;
+      released = true;
+      await NodeFSP.rm(lockPath, { force: true }).catch(() => undefined);
+    },
+  };
+}
+
+const deferredByPeerNote = (holder: HelperPeerLockHolder): string => {
+  const details = [
+    ...(holder.owner ? [holder.owner] : []),
+    ...(holder.pid === undefined ? [] : [`pid ${holder.pid}`]),
+  ];
+  const who = details.length > 0 ? ` (${details.join(", ")})` : "";
+  return (
+    "Deferred updating " +
+    COMPUTER_USE_HELPER_NAME +
+    " because an active peer" +
+    who +
+    " holds its lock."
+  );
+};
 
 export function makeHelperInstaller(dependencies: HelperInstallDependencies) {
   const install = async (input: HelperInstallInput): Promise<HelperInstallResult> => {
@@ -163,22 +312,42 @@ export function makeHelperInstaller(dependencies: HelperInstallDependencies) {
       ...(note ? { note } : {}),
     });
 
+    const checkPeerLock = () => inspectHelperPeerLock(input.root, dependencies.isProcessAlive);
+    let peerLockChecked = false;
+    let cachedPeerLock: HelperPeerLockHolder | undefined;
+    const peerLock = async () => {
+      if (!peerLockChecked) {
+        peerLockChecked = true;
+        cachedPeerLock = await checkPeerLock();
+      }
+      return cachedPeerLock;
+    };
+
     let running = await runningBuild();
     // Earlier versions ran the build that `current` names from its generation; it moves here once.
     const legacy = running === undefined ? await linked("current") : undefined;
     if (legacy !== undefined && (await valid(legacy))) {
       if (input.busy) return { kind: "found", path: bundleOf(legacy) };
+      const holder = await peerLock();
+      if (holder !== undefined)
+        return { kind: "found", path: bundleOf(legacy), note: deferredByPeerNote(holder) };
       await move(bundleOf(legacy), active);
       await NodeFSP.rm(NodePath.join(generations, legacy), { recursive: true, force: true });
       running = legacy;
     }
-    if (!input.busy) await NodeFSP.rm(NodePath.join(input.root, "current"), { force: true });
+    if (!input.busy && (await peerLock()) === undefined)
+      await NodeFSP.rm(NodePath.join(input.root, "current"), { force: true });
     if (running !== undefined) {
       if (running === wanted) return use();
       if (input.busy || (await linked("rejected")) === wanted) return use();
+      const holder = await peerLock();
+      if (holder !== undefined) return use(deferredByPeerNote(holder));
     }
     // Busy with a copy that fails its check: the sealed one in GOAT.app is the only safe choice.
     if (input.busy) return { kind: "found", path: input.source };
+    const preStageHolder = await peerLock();
+    if (preStageHolder !== undefined)
+      return { kind: "found", path: input.source, note: deferredByPeerNote(preStageHolder) };
 
     await NodeFSP.mkdir(generations, { recursive: true });
     const staging = await NodeFSP.mkdtemp(NodePath.join(generations, ".staging-"));
@@ -192,6 +361,13 @@ export function makeHelperInstaller(dependencies: HelperInstallDependencies) {
       )
         throw new Error("the copy in " + input.root + " does not match GOAT.app's");
       await dependencies.probe(staged, input.bundleId);
+      // Re-check right before mutating active: a peer may have started a session during staging.
+      const swapHolder = await checkPeerLock();
+      if (swapHolder !== undefined) {
+        return running !== undefined
+          ? use(deferredByPeerNote(swapHolder))
+          : { kind: "found", path: input.source, note: deferredByPeerNote(swapHolder) };
+      }
       if (running !== undefined) {
         await move(active, bundleOf(running));
         kept = running;
