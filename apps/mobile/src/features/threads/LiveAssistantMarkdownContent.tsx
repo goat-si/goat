@@ -7,6 +7,9 @@ import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates"
 import { memo } from "react";
 
 import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations";
+import { Platform, View } from "react-native";
+
+import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
 import type {
   MarkdownImageRenderer,
   SelectableMarkdownSkill,
@@ -14,6 +17,11 @@ import type {
 import { useAssistantMessageText } from "../../state/entities";
 import type { MarkdownLinkHandlers, MarkdownStyleSet } from "./AssistantMarkdownBlocks";
 import { AssistantMarkdownContent } from "./AssistantMarkdownContent";
+
+const WIDE_MARKDOWN_BLOCK_OPTIONS = {
+  includeBlockquotes: Platform.OS === "ios",
+  includeOrderedLists: Platform.OS === "android",
+} as const;
 
 /**
  * Leaf subscriber for a single streaming assistant message. While the timeline holds
@@ -39,16 +47,19 @@ export const LiveAssistantMarkdownContent = memo(function LiveAssistantMarkdownC
   if (renderedText.trim().length === 0) {
     return null;
   }
+  const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
   return (
-    <AssistantMarkdownContent
-      markdown={renderedText}
-      streaming={props.streaming}
-      environmentId={props.environmentId}
-      markdownStyles={props.markdownStyles}
-      linkHandlers={props.linkHandlers}
-      onUseArtifactTemplate={props.onUseArtifactTemplate}
-      renderImage={props.renderImage}
-      skills={props.skills}
-    />
+    <View className={hasWideBlock ? "w-full" : undefined}>
+      <AssistantMarkdownContent
+        markdown={renderedText}
+        streaming={props.streaming}
+        environmentId={props.environmentId}
+        markdownStyles={props.markdownStyles}
+        linkHandlers={props.linkHandlers}
+        onUseArtifactTemplate={props.onUseArtifactTemplate}
+        renderImage={props.renderImage}
+        skills={props.skills}
+      />
+    </View>
   );
 });

@@ -2422,7 +2422,7 @@ export const ThreadFeed = memo(function ThreadFeed({
     headerMaterialVisibleRef.current = visible;
     onHeaderMaterialVisibilityChange?.(visible);
   };
-  const autoLoadedFeedLengthRef = useRef<number | null>(null);
+  const autoLoadedPageKeyRef = useRef<string | null>(null);
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const distanceFromTop = Math.max(0, event.nativeEvent.contentOffset.y + anchorTopInset);
     reportHeaderMaterialVisibility(distanceFromTop > 6);
@@ -2436,8 +2436,9 @@ export const ThreadFeed = memo(function ThreadFeed({
     });
     maybeAutoLoadEarlierHistory({
       history: props.historyControls,
+      threadKey: feedThreadKey,
       feedLength: presentedFeed.length,
-      lastTriggeredLength: autoLoadedFeedLengthRef,
+      lastTriggeredKey: autoLoadedPageKeyRef,
       settling,
       listLoaded: loadedListKeyRef.current === listMountKey,
       followsEnd,

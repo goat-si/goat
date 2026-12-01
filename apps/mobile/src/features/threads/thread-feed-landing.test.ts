@@ -1,8 +1,9 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import {
   feedHasLanded,
   feedHeaderHidden,
   feedLoadingOverlayLabel,
+  maybeAutoLoadEarlierHistory,
   shouldAutoLoadEarlierHistory,
 } from "./thread-feed-landing";
 
@@ -128,4 +129,69 @@ it("auto-loads earlier history only after landing when the user scrolls near the
       scrollLength: 800,
     }),
   ).toBe(false);
+});
+
+it("keys auto-load deduplication by thread and history cursor across folded pages and thread switches", () => {
+  const onLoadEarlier = vi.fn();
+  const lastTriggeredKey = { current: null as string | null };
+  const base = {
+    feedLength: 12,
+    lastTriggeredKey,
+    settling: false,
+    listLoaded: true,
+    followsEnd: false,
+    distanceFromTop: 40,
+    contentLength: 1800,
+    scrollLength: 800,
+  };
+
+  maybeAutoLoadEarlierHistory({
+    ...base,
+    threadKey: "env:thread-1",
+    history: {
+      cursor: "cursor-a",
+      hasMoreHistory: true,
+      loading: false,
+      error: null,
+      onLoadEarlier,
+    },
+  });
+  // Duplicate scroll event for same cursor does not fire again.
+  maybeAutoLoadEarlierHistory({
+    ...base,
+    threadKey: "env:thread-1",
+    history: {
+      cursor: "cursor-a",
+      hasMoreHistory: true,
+      loading: false,
+      error: null,
+      onLoadEarlier,
+    },
+  });
+  // Advanced cursor fires even if folded rows left feedLength unchanged.
+  maybeAutoLoadEarlierHistory({
+    ...base,
+    threadKey: "env:thread-1",
+    history: {
+      cursor: "cursor-b",
+      hasMoreHistory: true,
+      loading: false,
+      error: null,
+      onLoadEarlier,
+    },
+  });
+  // Switching to another thread with the same feedLength still auto-loads.
+  maybeAutoLoadEarlierHistory({
+    ...base,
+    threadKey: "env:thread-2",
+    history: {
+      cursor: "cursor-b",
+      hasMoreHistory: true,
+      loading: false,
+      error: null,
+      onLoadEarlier,
+    },
+  });
+
+  expect(onLoadEarlier).toHaveBeenCalledTimes(3);
 });

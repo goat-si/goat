@@ -74,14 +74,16 @@ export function shouldAutoLoadEarlierHistory(input: {
 export function maybeAutoLoadEarlierHistory(input: {
   readonly history:
     | {
+        readonly cursor?: string | null;
         readonly hasMoreHistory: boolean;
         readonly loading: boolean;
         readonly error: string | null;
         readonly onLoadEarlier: () => void;
       }
     | undefined;
+  readonly threadKey: string;
   readonly feedLength: number;
-  readonly lastTriggeredLength: { current: number | null };
+  readonly lastTriggeredKey: { current: string | null };
   readonly settling: boolean;
   readonly listLoaded: boolean;
   readonly followsEnd: boolean;
@@ -90,7 +92,8 @@ export function maybeAutoLoadEarlierHistory(input: {
   readonly scrollLength: number;
 }): void {
   const { history } = input;
-  if (!history || input.lastTriggeredLength.current === input.feedLength) return;
+  const pageKey = `${input.threadKey}:${history?.cursor ?? input.feedLength}`;
+  if (!history || input.lastTriggeredKey.current === pageKey) return;
   if (
     !shouldAutoLoadEarlierHistory({
       settling: input.settling,
@@ -106,7 +109,7 @@ export function maybeAutoLoadEarlierHistory(input: {
   ) {
     return;
   }
-  input.lastTriggeredLength.current = input.feedLength;
+  input.lastTriggeredKey.current = pageKey;
   history.onLoadEarlier();
 }
 

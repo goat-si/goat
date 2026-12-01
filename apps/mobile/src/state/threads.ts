@@ -80,7 +80,7 @@ const createdThreadStateFamily = Atom.family((key: string) => {
       : get(environmentThreads.stateAtom(ref.environmentId, ref.threadId)),
   ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`mobile-created-thread-state:${key}`));
 });
-function createdThreadStateAtom(environmentId: EnvironmentId, threadId: ThreadId) {
+export function createdThreadStateAtom(environmentId: EnvironmentId, threadId: ThreadId) {
   return createdThreadStateFamily(threadKey({ environmentId, threadId }));
 }
 
