@@ -80,10 +80,6 @@ type ValueResponder = Responder<Value, agent_client_protocol::V1>;
 pub type AttachmentResolver =
     Arc<dyn Fn(&ThreadId, &ChatAttachment) -> Option<PathBuf> + Send + Sync>;
 
-/// The thread's saved attachments folder, which a flavor's client file reader may serve
-/// (v1 `host.paths.attachmentsDir`, AntigravityAdapterV2.ts:154-155). The host knows the folder.
-pub type AttachmentsFolder = Arc<dyn Fn(&ThreadId) -> Option<PathBuf> + Send + Sync>;
-
 /// Where a provider probe takes an agent's URL sign-in (v1 probe.ts:466-487 with a
 /// `runtimeCoordinator`): the action is published and the answer is the person's consent. The
 /// agent's `elicitation/create` stays open until the future answers; it ends with the probe.
@@ -118,12 +114,14 @@ impl Default for AcpTimeouts {
 /// hydrated tools by over two seconds.
 pub const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);
 
+/// How many of a session's attachments its client file reader keeps serving (the newest).
+const MAX_READABLE_ATTACHMENTS: usize = 1024;
+
 /// Starts ACP agent processes for one flavor.
 #[derive(Clone)]
 pub struct AcpEngineFactory {
     flavor: Arc<dyn AcpFlavor>,
     resolver: Option<AttachmentResolver>,
-    attachments_folder: Option<AttachmentsFolder>,
     timeouts: AcpTimeouts,
     client_version: String,
     /// GOAT's stdio MCP bridge for agents that do not take HTTP MCP (see [crate::mcp]).
@@ -152,7 +150,6 @@ impl AcpEngineFactory {
         Self {
             flavor,
             resolver: None,
-            attachments_folder: None,
             timeouts: AcpTimeouts::default(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             mcp_bridge: McpBridgeCommand::locate(),
@@ -225,12 +222,6 @@ impl AcpEngineFactory {
 
     pub fn with_attachment_resolver(mut self, resolver: AttachmentResolver) -> Self {
         self.resolver = Some(resolver);
-        self
-    }
-
-    /// Where each thread's saved attachments live, for flavors that serve `fs/read_text_file`.
-    pub fn with_attachments_folder(mut self, folder: AttachmentsFolder) -> Self {
-        self.attachments_folder = Some(folder);
         self
     }
 
@@ -382,7 +373,10 @@ struct Shared {
     exited: AtomicBool,
     timeouts: AcpTimeouts,
     resolver: Option<AttachmentResolver>,
-    attachments_folder: Option<AttachmentsFolder>,
+    /// The saved files of this session's attachments, the only GOAT files a flavor's client file
+    /// reader serves beside the thread's folder (v1 `attachmentsDir`, AntigravityAdapterV2.ts:
+    /// 154-155, held uploads only; GOAT 2's `blobs/` also holds message bodies and tool output).
+    attachment_files: Mutex<Vec<PathBuf>>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     /// Bumped when the agent advertises commands or config options (probes wait on it).
     advertised: watch::Sender<u64>,
@@ -932,16 +926,13 @@ impl Shared {
                 self.on_elicitation(params, responder, true)
             }
             // v1 adapter.ts:5081-5087: the flavor's client file reader, with the thread's folder
-            // and its saved attachments.
+            // and this session's attachments.
             "fs/read_text_file" => {
                 let cwd = self.policy.lock().expect("policy").cwd.clone();
-                let attachments = self
-                    .attachments_folder
-                    .as_ref()
-                    .and_then(|folder| folder(&self.thread_id));
+                let attachments = self.attachment_files.lock().expect("attachments").clone();
                 match self
                     .flavor
-                    .read_text_file(&params, cwd.as_deref(), attachments.as_deref())
+                    .read_text_file(&params, cwd.as_deref(), &attachments)
                 {
                     None => {
                         let _ = responder
@@ -1797,6 +1788,17 @@ impl Shared {
         }
         let resolved: Vec<(&ChatAttachment, Option<PathBuf>)> =
             attachments.iter().map(|a| (*a, resolve(a))).collect();
+        {
+            // The agent may read what was attached to it, and no other saved file.
+            let mut files = self.attachment_files.lock().expect("attachments");
+            for path in resolved.iter().filter_map(|(_, path)| path.clone()) {
+                if !files.contains(&path) {
+                    files.push(path);
+                }
+            }
+            let excess = files.len().saturating_sub(MAX_READABLE_ATTACHMENTS);
+            files.drain(..excess);
+        }
         let prompt_attachments: Vec<PromptAttachment<'_>> = resolved
             .iter()
             .map(|(attachment, path)| PromptAttachment {
@@ -3418,7 +3420,7 @@ impl AcpEngineFactory {
             exited: AtomicBool::new(false),
             timeouts: self.timeouts.clone(),
             resolver: self.resolver.clone(),
-            attachments_folder: self.attachments_folder.clone(),
+            attachment_files: Mutex::new(Vec::new()),
             shutdown_tx: Mutex::new(None),
             advertised: watch::channel(0).0,
             mcp_over_acp: OnceLock::new(),

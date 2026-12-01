@@ -55,9 +55,7 @@ use goat2_engine_acp::registry::{
     RegistryAgentFlavor, RegistryError, RegistrySettings,
 };
 use goat2_engine_acp::sign_in::{self, SignInFlows};
-use goat2_engine_acp::{
-    AcpEngineFactory, AcpFlavor, AttachmentResolver, AttachmentsFolder, LaunchCommand,
-};
+use goat2_engine_acp::{AcpEngineFactory, AcpFlavor, AttachmentResolver, LaunchCommand};
 use goat2_engine_api::{
     EngineError, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
     ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TurnSettings, TurnStartResult,
@@ -1831,9 +1829,8 @@ fn waiting_row(settings: &RegistrySettings, version: Option<String>) -> Provider
     row
 }
 
-/// Every ACP factory the host builds: the flavor, its probe settings, the attachment lookup
-/// (only saved `blobs/<name>` files of the thread) and the thread's attachments folder for client
-/// file reads. `AcpEngineFactory::new` locates the MCP bridge.
+/// Every ACP factory the host builds: the flavor, its probe settings and the attachment lookup
+/// (only saved `blobs/<name>` files of the thread). `AcpEngineFactory::new` locates the MCP bridge.
 fn host_factory(
     data_dir: &Path,
     flavor: Arc<dyn AcpFlavor>,
@@ -1841,7 +1838,6 @@ fn host_factory(
 ) -> AcpEngineFactory {
     AcpEngineFactory::new(flavor)
         .with_attachment_resolver(attachment_resolver(data_dir))
-        .with_attachments_folder(attachments_folder(data_dir))
         .with_probe_config(probe)
 }
 
@@ -1849,18 +1845,6 @@ fn attachment_resolver(data_dir: &Path) -> AttachmentResolver {
     let threads = data_dir.join("threads");
     Arc::new(move |thread_id, attachment| {
         super::codex::attachment_path(&threads, thread_id, attachment)
-    })
-}
-
-/// `<dataDir>/threads/<id>/blobs`, the thread's saved attachments (v1 `attachmentsDir`,
-/// AntigravityAdapterV2.ts:154-155). Only the thread's own folder: other threads and the thread's
-/// records stay outside. An id that is not one folder name has none.
-fn attachments_folder(data_dir: &Path) -> AttachmentsFolder {
-    let threads = data_dir.join("threads");
-    Arc::new(move |thread_id| {
-        let id = thread_id.as_str();
-        let plain = !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\\', '\0']);
-        plain.then(|| threads.join(id).join("blobs"))
     })
 }
 
@@ -1998,19 +1982,6 @@ mod tests {
             Some(dir.path().join("threads/t1/blobs/a.png"))
         );
         assert_eq!(resolve(&t1, &attachment("../secret")), None);
-    }
-
-    /// Client file reads see only the thread's own saved attachments folder.
-    #[test]
-    fn the_attachments_folder_is_the_threads_own_blobs() {
-        let folder = attachments_folder(Path::new("/d"));
-        assert_eq!(
-            folder(&ThreadId::new("t1")),
-            Some(PathBuf::from("/d/threads/t1/blobs"))
-        );
-        for id in ["", ".", "..", "../t2", "a/b"] {
-            assert_eq!(folder(&ThreadId::new(id)), None, "{id}");
-        }
     }
 
     /// A local registry agent resolves through the catalog without the network.

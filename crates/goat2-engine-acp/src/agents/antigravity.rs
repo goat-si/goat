@@ -225,7 +225,7 @@ pub struct Antigravity {
     /// v1 `defaultModel`: what "default" selects when the session offers it.
     pub default_model: Option<String>,
     /// An attachments folder readable through `fs/read_text_file` with the thread's folder, beside
-    /// the thread's own saved attachments the host names per session.
+    /// the session's own attachment files.
     pub attachments_dir: Option<PathBuf>,
     pub sessions: AntigravitySessions,
     /// What sessions showed about each profile's account, for the probe (shared with the
@@ -763,18 +763,19 @@ impl AcpFlavor for Antigravity {
         true
     }
     /// v1 `clientFileSystem.readTextFile` (AntigravityAdapterV2.ts:154-155, 176-196, 294-302): the
-    /// thread's folder and the attachments folders; a served read completes its tool call.
+    /// thread's folder and the attachments (each attached file, not its folder: GOAT 2's `blobs/`
+    /// also holds message bodies and tool output); a served read completes its tool call.
     fn read_text_file(
         &self,
         request: &Value,
         cwd: Option<&str>,
-        attachments: Option<&std::path::Path>,
+        attachments: &[PathBuf],
     ) -> Option<ClientRead> {
         let roots: Vec<PathBuf> = cwd
             .map(PathBuf::from)
             .into_iter()
             .chain(self.attachments_dir.clone())
-            .chain(attachments.map(std::path::Path::to_path_buf))
+            .chain(attachments.iter().cloned())
             .collect();
         let response = antigravity_files::read_client_text_file(&roots, request);
         let session = request
