@@ -23,11 +23,13 @@ mode: InputMode, text: string, attachments?: Array<ChatAttachment>,
  */
 clientRequestId: string,
 /**
- * Authenticated caller, set by the host (including the MCP session's thread), never by a UI
- * client. `from` remains the input source; these fields identify who inside it sent the input.
- * The host adds the sender note only to engine text, never logged text: for an agent thread,
- * `[GOAT: the agent in GOAT thread "<id>" sent this message, not the user.]`; for MCP without
- * a sender thread, `[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.
+ * Lane E's host slice sets these from its authenticated caller (including the MCP session's
+ * thread), never from a UI client; today's host leaves them absent. `from` remains the input
+ * source; these fields identify who inside it sent the input. Lane E adds the sender note
+ * only to engine text, never logged text: when `createdBy` is `agent` and `senderThreadId` is
+ * present, `[GOAT: the agent in GOAT thread "<id>" sent this message, not the user.]`; otherwise
+ * when `createdBy` is `agent` and `creationSource` is `mcp`,
+ * `[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.
  * A leading slash command or $skill receives no note (v1 LEADING_COMMAND).
  */
 createdBy?: Actor,

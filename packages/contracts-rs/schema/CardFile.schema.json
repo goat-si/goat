@@ -1767,11 +1767,21 @@
           },
           "type": "array"
         },
+        "createdBy": {
+          "$ref": "#/$defs/Actor",
+          "description": "Lane A's store slice copies these from `input.accepted` and keeps them through checkpoints\nand compaction so a queued input delivered after a restart still gets its sender note.\nToday's fold leaves them absent."
+        },
+        "creationSource": {
+          "$ref": "#/$defs/CreationSource"
+        },
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
         "mode": {
           "$ref": "#/$defs/InputMode"
+        },
+        "senderThreadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "source": {
           "$ref": "#/$defs/InputSource"

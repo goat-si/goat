@@ -388,6 +388,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 // C5-34: any source (person, child result, system) moves it.
                 card.latest_user_message_at = iso(&line.at);
                 fold.queued_inputs.push(QueuedInput {
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
                     input_id: e.input_id.clone(),
                     text: e.text.clone(),
                     mode: e.mode.clone(),

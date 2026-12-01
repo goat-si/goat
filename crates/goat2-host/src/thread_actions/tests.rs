@@ -75,6 +75,9 @@ fn request(kind: RequestKind) -> RequestOpened {
 
 fn queued(id: &str, source: InputSource) -> QueuedInput {
     QueuedInput {
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
         input_id: InputId::from(id),
         text: "x".into(),
         mode: InputMode::Followup,

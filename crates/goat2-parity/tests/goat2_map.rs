@@ -120,6 +120,9 @@ fn inflight_steer_in_fold_never_proves_enqueue() {
         ..Default::default()
     };
     fold.queued_inputs.push(QueuedInput {
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
         input_id: "raw".into(),
         text: "x".into(),
         mode: InputMode::Steer,
@@ -473,6 +476,9 @@ fn checkpoint_with_inflight_steer_does_not_emit_queue_changed() {
     };
     checkpoint.fold.active_run_id = Some("run".into());
     checkpoint.fold.queued_inputs = vec![QueuedInput {
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
         input_id: "steer".into(),
         text: "x".into(),
         mode: InputMode::Steer,

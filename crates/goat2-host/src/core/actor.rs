@@ -1936,6 +1936,9 @@ impl Actor {
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
             input_id: input_id.clone(),
             text: input.text,
             mode: mode.clone(),

@@ -456,11 +456,13 @@ pub struct InputAccepted {
     /// Idempotency key, kept so the host dedupes across restarts. Host-generated for child and
     /// system inputs.
     pub client_request_id: String,
-    /// Authenticated caller, set by the host (including the MCP session's thread), never by a UI
-    /// client. `from` remains the input source; these fields identify who inside it sent the input.
-    /// The host adds the sender note only to engine text, never logged text: for an agent thread,
-    /// `[GOAT: the agent in GOAT thread "<id>" sent this message, not the user.]`; for MCP without
-    /// a sender thread, `[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.
+    /// Lane E's host slice sets these from its authenticated caller (including the MCP session's
+    /// thread), never from a UI client; today's host leaves them absent. `from` remains the input
+    /// source; these fields identify who inside it sent the input. Lane E adds the sender note
+    /// only to engine text, never logged text: when `createdBy` is `agent` and `senderThreadId` is
+    /// present, `[GOAT: the agent in GOAT thread "<id>" sent this message, not the user.]`; otherwise
+    /// when `createdBy` is `agent` and `creationSource` is `mcp`,
+    /// `[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.
     /// A leading slash command or $skill receives no note (v1 LEADING_COMMAND).
     #[serde(
         default,
@@ -1331,6 +1333,33 @@ pub struct QueuedInput {
     pub source: InputSource,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ChatAttachment>,
+    /// Lane A's store slice copies these from `input.accepted` and keeps them through checkpoints
+    /// and compaction so a queued input delivered after a restart still gets its sender note.
+    /// Today's fold leaves them absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Actor")]
+    pub created_by: Option<Actor>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadId")]
+    pub sender_thread_id: Option<ThreadId>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CreationSource")]
+    pub creation_source: Option<CreationSource>,
 }
 
 /// Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the

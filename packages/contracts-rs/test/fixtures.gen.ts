@@ -2267,6 +2267,37 @@ export const fold__checkpoint_checkpoint = {
   "runningChildIds": []
 } satisfies Fold;
 
+export const fold__checkpoint_checkpoint_sender = {
+  "activeRunId": null,
+  "activeRunInputIds": [],
+  "activeRunReachedEngine": true,
+  "counters": {
+    "inputs": 1,
+    "items": 1,
+    "runs": 1
+  },
+  "heldInputs": [],
+  "lastRunOutcome": null,
+  "openRequests": [],
+  "queuedInputs": [
+    {
+      "createdBy": "agent",
+      "creationSource": "mcp",
+      "inputId": "example",
+      "mode": "steer",
+      "senderThreadId": "thread-1",
+      "source": {
+        "kind": "user"
+      },
+      "text": "example"
+    }
+  ],
+  "runningChildIds": [],
+  "startingInputIds": [
+    "example"
+  ]
+} satisfies Fold;
+
 export const fold__checkpoint_checkpoint_starting_inputs = {
   "activeRunId": null,
   "activeRunInputIds": [],
@@ -4741,6 +4772,71 @@ export const log_event__checkpoint = {
   "type": "checkpoint"
 } satisfies LogEvent;
 
+export const log_event__checkpoint_sender = {
+  "card": {
+    "appliedSeq": 1,
+    "archivedAt": null,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "cwd": "example",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "example"
+      },
+      "providerInstanceId": "codex",
+      "runtimeMode": "auto"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "id": "example",
+    "kind": "bot",
+    "latestAnswerExcerpt": "example",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "queued",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "fold": {
+    "activeRunId": null,
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": true,
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": null,
+    "openRequests": [],
+    "queuedInputs": [
+      {
+        "createdBy": "agent",
+        "creationSource": "mcp",
+        "inputId": "example",
+        "mode": "steer",
+        "senderThreadId": "thread-1",
+        "source": {
+          "kind": "user"
+        },
+        "text": "example"
+      }
+    ],
+    "runningChildIds": [],
+    "startingInputIds": [
+      "example"
+    ]
+  },
+  "type": "checkpoint"
+} satisfies LogEvent;
+
 export const log_event__checkpoint_starting_inputs = {
   "card": {
     "appliedSeq": 1,
@@ -6202,6 +6298,74 @@ export const log_line__checkpoint = {
     "openRequests": [],
     "queuedInputs": [],
     "runningChildIds": []
+  },
+  "seq": 1,
+  "type": "checkpoint",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__checkpoint_sender = {
+  "at": "2026-11-28T10:00:00Z",
+  "card": {
+    "appliedSeq": 1,
+    "archivedAt": null,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "cwd": "example",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "example"
+      },
+      "providerInstanceId": "codex",
+      "runtimeMode": "auto"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "id": "example",
+    "kind": "bot",
+    "latestAnswerExcerpt": "example",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "queued",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "fold": {
+    "activeRunId": null,
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": true,
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": null,
+    "openRequests": [],
+    "queuedInputs": [
+      {
+        "createdBy": "agent",
+        "creationSource": "mcp",
+        "inputId": "example",
+        "mode": "steer",
+        "senderThreadId": "thread-1",
+        "source": {
+          "kind": "user"
+        },
+        "text": "example"
+      }
+    ],
+    "runningChildIds": [],
+    "startingInputIds": [
+      "example"
+    ]
   },
   "seq": 1,
   "type": "checkpoint",
@@ -10073,6 +10237,38 @@ export const thread_card__checkpoint_checkpoint = {
   "parent": null,
   "projectId": null,
   "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__checkpoint_checkpoint_sender = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "status": "queued",
   "title": "example",
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies ThreadCard;

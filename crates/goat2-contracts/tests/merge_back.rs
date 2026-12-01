@@ -108,3 +108,10 @@ fn old_input_line_keeps_its_exact_wire_bytes() {
     let line: LogLine = serde_json::from_str(old).unwrap();
     assert_eq!(serde_json::to_string(&line).unwrap(), old);
 }
+
+#[test]
+fn old_checkpoint_with_queued_input_keeps_its_exact_wire_bytes() {
+    let old = include_str!("fixtures/old_checkpoint_wire.txt").trim_end();
+    let line: LogLine = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&line).unwrap(), old);
+}

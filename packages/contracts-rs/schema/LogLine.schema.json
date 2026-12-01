@@ -1237,7 +1237,7 @@
         },
         "createdBy": {
           "$ref": "#/$defs/Actor",
-          "description": "Authenticated caller, set by the host (including the MCP session's thread), never by a UI\nclient. `from` remains the input source; these fields identify who inside it sent the input.\nThe host adds the sender note only to engine text, never logged text: for an agent thread,\n`[GOAT: the agent in GOAT thread \"<id>\" sent this message, not the user.]`; for MCP without\na sender thread, `[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.\nA leading slash command or $skill receives no note (v1 LEADING_COMMAND)."
+          "description": "Lane E's host slice sets these from its authenticated caller (including the MCP session's\nthread), never from a UI client; today's host leaves them absent. `from` remains the input\nsource; these fields identify who inside it sent the input. Lane E adds the sender note\nonly to engine text, never logged text: when `createdBy` is `agent` and `senderThreadId` is\npresent, `[GOAT: the agent in GOAT thread \"<id>\" sent this message, not the user.]`; otherwise\nwhen `createdBy` is `agent` and `creationSource` is `mcp`,\n`[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]`.\nA leading slash command or $skill receives no note (v1 LEADING_COMMAND)."
         },
         "creationSource": {
           "$ref": "#/$defs/CreationSource",
@@ -2226,11 +2226,21 @@
           },
           "type": "array"
         },
+        "createdBy": {
+          "$ref": "#/$defs/Actor",
+          "description": "Lane A's store slice copies these from `input.accepted` and keeps them through checkpoints\nand compaction so a queued input delivered after a restart still gets its sender note.\nToday's fold leaves them absent."
+        },
+        "creationSource": {
+          "$ref": "#/$defs/CreationSource"
+        },
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
         "mode": {
           "$ref": "#/$defs/InputMode"
+        },
+        "senderThreadId": {
+          "$ref": "#/$defs/ThreadId"
         },
         "source": {
           "$ref": "#/$defs/InputSource"
