@@ -20,6 +20,8 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import type { HostClient } from "../../../../host/client.ts";
 import { readDomShortcutContext, resolveDailyShortcut } from "../../../../ui-state/shortcuts.ts";
 import { ModelChip } from "../../../../providers/ModelChip.tsx";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
+import { __setClientSettingsForTests, updateClientSettings } from "../../hooks/useSettings.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -646,5 +648,248 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
     });
     expect(rescanGlobalSkills).toHaveBeenCalledTimes(2);
     expect(latestItems.some((i) => i.id === "skill:global:goat:recovered-skill")).toBe(true);
+  });
+
+  it("reads ClientSettings.showSkillsInSlashMenu live for / menu while $ always shows skills", async () => {
+    using _restoreSettings = __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      showSkillsInSlashMenu: true,
+    });
+
+    const rescanGlobalSkills = vi.fn(async () => ({
+      ok: true,
+      value: {
+        globalSkills: {
+          skills: [
+            {
+              name: "goat:review-pr",
+              path: "/skills/review-pr",
+              scope: "goat",
+              enabled: true,
+              displayName: "Review PR",
+              description: "Review pull request diffs",
+            },
+          ],
+        },
+      },
+    }));
+    const emptySnap = { state: { cards: {} } };
+    const fakeClient = {
+      rescanGlobalSkills,
+      watchSettings: () => () => {},
+      subscribe: () => () => {},
+      getSnapshot: () => emptySnap,
+    } as unknown as HostClient;
+
+    let editorHandle: ComposerEditorHandle | null = null;
+    let latestValue = "";
+
+    function SettingsSlashHarness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-active",
+        providers: SAMPLE_PROVIDERS,
+        sideChatAvailable: true,
+        canFork: true,
+        editorRef: ref,
+        disabledGlobalSkillsOverride: [],
+        disabledBuiltInSkillsOverride: ["goat-docs"],
+      });
+
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        attachments: { title: "Attachments" },
+        picker: createElement("div"),
+        send: createElement("button", { type: "button" }, "Send"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open,
+          triggerKind: triggers.trigger?.kind ?? null,
+          items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex,
+          isLoading: triggers.isLoading,
+          emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex,
+          onSelect: triggers.selectItem,
+          onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            ref.current = inst;
+            editorHandle = inst;
+          },
+          value,
+          placeholder: "Ask anything",
+          onChange: (next) => {
+            latestValue = next;
+            setValue(next);
+          },
+          onSubmit: () => {},
+          onTriggerEvent: triggers.onTriggerEvent,
+          onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+
+    act(() =>
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } },
+          createElement(SettingsSlashHarness),
+        ),
+      ),
+    );
+
+    // 1. With showSkillsInSlashMenu = true, `/` fetches global skills and shows commands + skills
+    await act(async () => {
+      editorHandle!.insertText("/");
+      await Promise.resolve();
+    });
+    expect(rescanGlobalSkills).toHaveBeenCalledTimes(1);
+    const optionsWhenEnabled = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    ).map((el) => el.dataset.composerItemId);
+    expect(optionsWhenEnabled).toEqual([
+      "slash:side",
+      "slash:model",
+      "slash:fork",
+      "skill:global:goat:review-pr",
+      "skill:builtin:goat-discipline",
+    ]);
+
+    // Selecting a skill from `/` inserts `$goat:review-pr ` chip cleanly
+    const reviewSkillOpt = document.querySelector<HTMLElement>('[data-composer-item-id="skill:global:goat:review-pr"]');
+    expect(reviewSkillOpt).not.toBeNull();
+    act(() => reviewSkillOpt!.click());
+    expect(latestValue).toBe("$goat:review-pr ");
+
+    // 2. Toggle showSkillsInSlashMenu -> false: `/` shows ONLY commands
+    await act(async () => {
+      await updateClientSettings({ showSkillsInSlashMenu: false });
+      editorHandle!.setValue("");
+    });
+    await act(async () => {
+      editorHandle!.insertText("/");
+      await Promise.resolve();
+    });
+    const optionsWhenDisabled = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    ).map((el) => el.dataset.composerItemId);
+    expect(optionsWhenDisabled).toEqual(["slash:side", "slash:model", "slash:fork"]);
+
+    // 3. `$` STILL shows skills when showSkillsInSlashMenu is false
+    act(() => editorHandle!.setValue(""));
+    await act(async () => {
+      editorHandle!.insertText("$");
+      await Promise.resolve();
+    });
+    const dollarOptions = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    ).map((el) => el.dataset.composerItemId);
+    expect(dollarOptions).toEqual(["skill:global:goat:review-pr", "skill:builtin:goat-discipline"]);
+  });
+
+  it("renders a single contiguous 'Global skills' group before 'Built-in skills' on /s with zero duplicate React keys", async () => {
+    using _restoreSettings = __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      showSkillsInSlashMenu: true,
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const mixedGlobals: GlobalSkillEntry[] = [
+      {
+        name: "goat:style-lint",
+        path: "/skills/style-lint",
+        scope: "goat",
+        enabled: true,
+        displayName: "Style Lint",
+        description: "Check formatting",
+      },
+      {
+        name: "goat:deploy-app",
+        path: "/skills/deploy-app",
+        scope: "goat",
+        enabled: true,
+        displayName: "Deploy App",
+        description: "Run deploy",
+      },
+    ];
+    let editorHandle: ComposerEditorHandle | null = null;
+
+    function SlashPrefixHarness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-active",
+        providers: SAMPLE_PROVIDERS,
+        sideChatAvailable: true,
+        canFork: true,
+        editorRef: ref,
+        globalSkillsOverride: mixedGlobals,
+        disabledGlobalSkillsOverride: [],
+        disabledBuiltInSkillsOverride: [],
+      });
+
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        attachments: { title: "Attachments" },
+        picker: createElement("div"),
+        send: createElement("button", { type: "button" }, "Send"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open,
+          triggerKind: triggers.trigger?.kind ?? null,
+          items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex,
+          isLoading: triggers.isLoading,
+          emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex,
+          onSelect: triggers.selectItem,
+          onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            ref.current = inst;
+            editorHandle = inst;
+          },
+          value,
+          placeholder: "Ask anything",
+          onChange: setValue,
+          onSubmit: () => {},
+          onTriggerEvent: triggers.onTriggerEvent,
+          onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+
+    act(() => root.render(createElement(SlashPrefixHarness)));
+    await act(async () => {
+      editorHandle!.insertText("/s");
+      await Promise.resolve();
+    });
+
+    const groups = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [data-composer-trigger-group]'),
+    ).map((el) => el.dataset.composerTriggerGroup);
+    expect(groups).toEqual(["Commands", "Global skills", "Built-in skills"]);
+
+    const optionIds = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    ).map((el) => el.dataset.composerItemId);
+    expect(optionIds).toEqual([
+      "slash:side",
+      "skill:global:goat:style-lint",
+      "skill:global:goat:deploy-app",
+      "skill:builtin:goat-discipline",
+      "skill:builtin:goat-docs",
+    ]);
+
+    const duplicateKeyErrors = errorSpy.mock.calls.filter((args) =>
+      args.some((arg) => typeof arg === "string" && arg.includes("same key")),
+    );
+    expect(duplicateKeyErrors).toEqual([]);
   });
 });

@@ -3,6 +3,7 @@ import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import {
   parseMarkdownToTiptapContent,
+  resolveComposerEnterSubmission,
   serializeComposerDoc,
   shouldSubmitComposerOnEnter,
 } from "./composerMarkdown.ts";
@@ -164,6 +165,33 @@ describe("composerMarkdown (TipTap schema round-trip & Enter shortcut rules)", (
     // P2-7: inside codeBlock or listItem, plain Enter does not submit under "enter"; Mod+Enter still submits
     expect(shouldSubmitComposerOnEnter({ event: base, sendShortcut: "enter", prompt: "- item", macPlatform: true, inMultilineBlock: true })).toBe(false);
     expect(shouldSubmitComposerOnEnter({ event: { ...base, metaKey: true }, sendShortcut: "enter", prompt: "- item", macPlatform: true, inMultilineBlock: true })).toBe(true);
+  });
+
+  it("resolves one-shot opposite-mode modifier chords while running and preserves IME guards", () => {
+    const base = { key: "Enter", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
+
+    // sendShortcut = "enter": Enter sends normally; Mod+Enter sends opposite while running
+    expect(resolveComposerEnterSubmission({ event: base, sendShortcut: "enter", prompt: "hi", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: false });
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
+    expect(resolveComposerEnterSubmission({ event: { ...base, ctrlKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: false, isRunning: true })).toEqual({ alternateModifier: true });
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true, isRunning: true })).toBeNull();
+    // Idle: Mod+Enter submits normally (not alternate)
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "enter", prompt: "hi", macPlatform: true, isRunning: false })).toEqual({ alternateModifier: false });
+
+    // sendShortcut = "mod-enter": Mod+Enter sends normally; Mod+Shift+Enter sends opposite while running
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: false });
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
+    expect(resolveComposerEnterSubmission({ event: { ...base, ctrlKey: true, shiftKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: false, isRunning: true })).toEqual({ alternateModifier: true });
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "mod-enter", prompt: "hi", macPlatform: true, isRunning: false })).toBeNull();
+
+    // sendShortcut = "mod-enter-multiline": Mod+Enter for single-line, Mod+Shift+Enter for multiline
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter-multiline", prompt: "single line", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: false });
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
+
+    // CJK IME guards block alternate chords too
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, isComposing: true }, sendShortcut: "enter", prompt: "한글", macPlatform: true, isRunning: true })).toBeNull();
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true, keyCode: 229 }, sendShortcut: "mod-enter", prompt: "한글", macPlatform: true, isRunning: true })).toBeNull();
   });
 });
 

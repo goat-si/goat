@@ -31,6 +31,14 @@ export declare const V1AppRootOverlay: ComponentType<{ readonly children?: React
 export declare function confirmDialog(message: string, options?: { readonly variant?: "default" | "destructive"; readonly initialFocus?: "cancel" | "confirm" }): Promise<boolean>;
 /** True while a themed confirm dialog is open, closing, or queued. */
 export declare function isConfirmDialogActive(): boolean;
+/** Reactive client setting for composer follow-up behavior while a turn is running ("queue" | "steer"). */
+export declare function useFollowUpBehavior(): "queue" | "steer";
+/** Reads live thread confirmation preferences from local client settings. */
+export declare function getThreadConfirmations(): {
+  readonly confirmThreadUnpin: boolean;
+  readonly confirmThreadArchive: boolean;
+  readonly confirmThreadDelete: boolean;
+};
 /** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
 export declare const V1Fixture: ComponentType;
 /** v1's GOAT mark (components/GoatWordmark.tsx): a currentColor svg, sized by width/height; needs no [data-v1] boundary. */
@@ -738,11 +746,12 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly placeholder: string;
     readonly ariaLabel?: string;
     readonly disabled?: boolean;
+    readonly isRunning?: boolean;
     readonly enableInlineChips?: boolean;
     readonly largePastes?: ReadonlyArray<V1LargePasteChip>;
     readonly className?: string;
     readonly onChange: (nextValue: string) => void;
-    readonly onSubmit: () => void;
+    readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
     readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
     readonly onStash?: () => boolean;
     readonly onLargePaste?: (pastedText: string) => void;

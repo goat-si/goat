@@ -9,7 +9,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
+import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -26,7 +26,8 @@ import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, defaultSelection, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
-import { followUpModeOf } from "../host/followUpMode.ts";
+import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
+import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
 import { useAgents } from "../agents/useAgents.ts";
 import { AgentRunningChip } from "../agents/AgentRunningChip.tsx";
@@ -418,21 +419,53 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       else if (last.outcome === "unchanged") setSidebarError("Title kept: the current title already fits this thread.");
     }
   }, [snap.cards]);
-  // Delete (v1 useThreadActions.ts:945-974 confirmAndDeleteThread): v1's question first, then the host's delete_thread;
-  // the open thread is left when it goes. GOAT 2 has no worktree holders to list in the question yet.
+  // Unpin, archive, and delete honor ClientSettings confirmThreadUnpin / confirmThreadArchive / confirmThreadDelete
+  // via the themed confirmDialog (v1 useThreadActions.ts:168-186, :945-974; Sidebar.tsx:2307-2312).
+  const inFlightConfirmations = useRef(new Set<string>());
+  const unpinThread = (threadId: string) => {
+    const title = snap.cards[threadId]?.title ?? "this thread";
+    runWithThreadConfirmation({
+      action: "unpin",
+      key: threadId,
+      title,
+      settings: getThreadConfirmations(),
+      confirm: confirmDialog,
+      isDialogActive: isConfirmDialogActive,
+      inFlight: inFlightConfirmations.current,
+      onConfirmed: () => command({ type: "unpin_thread", threadId }, "Could not unpin"),
+    });
+  };
+  const archiveThread = (threadId: string) => {
+    const title = snap.cards[threadId]?.title ?? "this thread";
+    runWithThreadConfirmation({
+      action: "archive",
+      key: threadId,
+      title,
+      settings: getThreadConfirmations(),
+      confirm: confirmDialog,
+      isDialogActive: isConfirmDialogActive,
+      inFlight: inFlightConfirmations.current,
+      onConfirmed: () => command({ type: "archive_thread", threadId, archived: true }, "Could not archive"),
+    });
+  };
   const deleteThread = (threadId: string) => {
     const title = snap.cards[threadId]?.title ?? "this thread";
-    void confirmDialog(
-      `Delete thread "${title}"?\nThis permanently clears conversation history for this thread.`,
-      { variant: "destructive" },
-    ).then((confirmed) => {
-      if (!confirmed) return;
-      setSidebarError(null);
-      void client.command({ type: "delete_thread", threadId }).then((r) => {
-        if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
-        // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
-        setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
-      });
+    runWithThreadConfirmation({
+      action: "delete",
+      key: threadId,
+      title,
+      settings: getThreadConfirmations(),
+      confirm: confirmDialog,
+      isDialogActive: isConfirmDialogActive,
+      inFlight: inFlightConfirmations.current,
+      onConfirmed: () => {
+        setSidebarError(null);
+        void client.command({ type: "delete_thread", threadId }).then((r) => {
+          if (!r.ok) { setSidebarError("Failed to delete thread: " + (r.error?.message ?? "the host did not take this.")); return; }
+          // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
+          setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
+        });
+      },
     });
   };
   const sidebar = effectiveSidebarOpen ? (
@@ -453,7 +486,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           snoozedOpen={ui.snoozedShelfOpen ?? false} onSnoozedOpenChange={(snoozedShelfOpen) => setUi({ snoozedShelfOpen })}
           onOpenThread={open}
           onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
-          onUnpin={(threadId) => command({ type: "unpin_thread", threadId }, "Could not unpin")}
+          onUnpin={unpinThread}
           onReorderPinned={(threadId, orderKey) => {
             setSidebarError(null);
             // v1's toast title for a refused pinned reorder (Sidebar.tsx:1935).
@@ -468,7 +501,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           onSnooze={(threadId, snoozedUntil) => command({ type: "snooze_thread", threadId, snoozedUntil }, "Could not snooze")}
           onUnsnooze={(threadId) => command({ type: "unsnooze_thread", threadId }, "Could not wake")}
           onSetAutoSettle={(threadId, enabled) => command({ type: "set_auto_settle", threadId, enabled }, "Could not update auto-settle")}
-          onArchive={(threadId) => command({ type: "archive_thread", threadId, archived: true }, "Could not archive")}
+          onArchive={archiveThread}
           onRegenerateTitle={regenerateTitle}
           onDelete={deleteThread}
           onError={setSidebarError}
@@ -732,19 +765,32 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   // Needs-you dock (structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
   const dock = useComposerDock({ threadId: card?.id ?? null, openRequests: card ? thread.openRequests : [], requestItems: thread.requestItems,
     hasOlder: thread.hasOlder, draft, setDraft, suspended: editing !== null });
+  const followUpBehavior = useFollowUpBehavior();
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
   // is pending the text stays where it is (sending would race the change); an open approval is declined only when the
-  // message really goes out (the dock first), then the text goes out under the thread's follow-up rule.
-  const followUp = async (target: ThreadCard, text: string): Promise<boolean> => {
+  // message really goes out (the dock first), then the text goes out under followUpBehavior (preserving card "collect").
+  const followUp = async (
+    target: ThreadCard,
+    text: string,
+    options?: { readonly alternateModifier?: boolean },
+  ): Promise<boolean> => {
     // Lane C C5-3: the host takes nothing for a fenced thread; the text stays in the composer.
     if (target.fenced !== undefined && target.fenced !== null) { setError(FENCED_TEXT); return false; }
     if (modelChangePending(target.id)) return false;
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
-    client.sendMessage({ threadId: target.id }, text, followUpModeOf(target));
+    client.sendMessage(
+      { threadId: target.id },
+      text,
+      followUpModeOf(target, {
+        followUpBehavior,
+        running,
+        alternateModifier: options?.alternateModifier,
+      }),
+    );
     return true;
   };
-  const submit = async () => {
+  const submit = async (options?: { readonly alternateModifier?: boolean }) => {
     if (busy.current) return;
     // `/side …` in a main thread opens its side chat with the question instead of sending (v1 useComposerSend.ts:800-818;
     // over an open question it leaves the question pending, v1 sideChatFromComposer.ts:33-67). A side chat has none.
@@ -759,11 +805,12 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     if (!expanded && (editing !== null || reviewComments.length === 0)) return;
     if (!editing && card && modelChangePending(card.id)) return;
     busy.current = true; setSubmitting(true);
-    try { await submitText(expanded, snapshot); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
+    try { await submitText(expanded, snapshot, options); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
   };
   const submitText = async (
     text: string,
     snapshot: { readonly text: string; readonly largePastes: typeof composer.largePastes },
+    options?: { readonly alternateModifier?: boolean },
   ) => {
     if (editing && card) {
       // P3-D: a queued message's line comments stay with it (they were set aside while its text was edited).
@@ -775,7 +822,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
       // P3-D: the thread's line comments ride after the text (v1 legacy send); only those sent are cleared.
       const sentComments = reviewComments;
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
-      if (await followUp(card, lineComments.messageWith(text, sentComments))) {
+      if (await followUp(card, lineComments.messageWith(text, sentComments), options)) {
         composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
         lineComments.remove(card.id, sentComments.map((comment) => comment.id));
@@ -903,9 +950,30 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   ) : null;
+  const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
+  const sendLabels = followUpSendButtonLabels({
+    editing: editing !== null,
+    running: runningPrimary,
+    card,
+    followUpBehavior,
+    macPlatform,
+  });
   const send = (
-    <div {...(btn(editing ? "Save queued message" : runningPrimary ? "Send (queues behind the running turn)" : "Send", () => void submit(), { "aria-disabled": !canSend }) as object)} data-send=""
-      style={{ alignItems: "center", backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", width: 28, flexShrink: 0 }}>
+    <div
+      {...(btn(sendLabels.ariaLabel, () => void submit(), {
+        "aria-disabled": !canSend,
+        ...(sendLabels.title ? { title: sendLabels.title } : {}),
+        onClick: (e) => void submit({ alternateModifier: e.metaKey || e.ctrlKey }),
+        onKeyDown: (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            void submit({ alternateModifier: e.metaKey || e.ctrlKey });
+          }
+        },
+      }) as object)}
+      data-send=""
+      style={{ alignItems: "center", backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", width: 28, flexShrink: 0 }}
+    >
       <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   );
@@ -973,8 +1041,8 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} largePastes={editing !== null ? [] : composer.largePastes}
-            onChange={editing !== null ? setEditingDraft : dock.onInput} onSubmit={() => void submit()}
+          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<V1ComposerEditor ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} ariaLabel="Message" disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+            onChange={editing !== null ? setEditingDraft : dock.onInput} onSubmit={(opts) => void submit(opts)}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}

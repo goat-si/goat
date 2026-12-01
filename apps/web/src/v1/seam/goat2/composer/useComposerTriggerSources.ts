@@ -20,6 +20,7 @@ import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { resolveModelShortName } from "../../../packages/client-runtime/src/modelShortName.ts";
 import { useGoat2BrowserTabsStore, type Goat2BrowserTab } from "../../previewStateStore.ts";
+import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
 import { BUILTIN_SKILL_ITEMS } from "../skillsMcpLogic.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
@@ -509,6 +510,7 @@ export function buildSkillTriggerItems(input: {
   const disabledGlobal = new Set(disabledGlobalSkills);
   const disabledBuiltIn = new Set(disabledBuiltInSkills);
 
+  const seenNames = new Set<string>();
   const globalMatches: Array<{
     item: Extract<ComposerTriggerItem, { kind: "skill" }>;
     score: number;
@@ -517,6 +519,9 @@ export function buildSkillTriggerItems(input: {
     if (!skill.enabled) continue;
     if (disabledGlobal.has(skill.name)) continue;
     if (skill.userInvocable === false) continue;
+    const normalizedName = skill.name.trim().toLowerCase();
+    if (seenNames.has(normalizedName)) continue;
+    seenNames.add(normalizedName);
     const label = skill.displayName?.trim() || skill.name;
     const desc = skill.description?.trim() || skill.name;
     const score = scoreTriggerMatch(q, skill.name, `${label} ${desc}`);
@@ -543,6 +548,9 @@ export function buildSkillTriggerItems(input: {
   for (const skill of BUILTIN_SKILL_ITEMS) {
     if (!MESSAGE_INVOCABLE_BUILTIN_SKILLS.has(skill.name)) continue;
     if (disabledBuiltIn.has(skill.name)) continue;
+    const normalizedName = skill.name.trim().toLowerCase();
+    if (seenNames.has(normalizedName)) continue;
+    seenNames.add(normalizedName);
     const score = scoreTriggerMatch(q, skill.name, `${skill.label} ${skill.description}`);
     if (score < 0) continue;
     builtInMatches.push({
@@ -561,6 +569,77 @@ export function buildSkillTriggerItems(input: {
   builtInMatches.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
 
   return [...globalMatches.map((m) => m.item), ...builtInMatches.map((m) => m.item)];
+}
+
+/**
+ * Builds `/` slash menu items: built-in slash commands (`/side`, `/model`, `/fork`), plus
+ * deduplicated user-invocable skills when `showSkillsInSlashMenu` is enabled (matching GOAT v1
+ * `useComposerMenuItems.ts` + `composerSlashCommandSearch.ts` @916b5ccc1b2).
+ */
+export function buildSlashMenuItems(input: {
+  readonly query: string;
+  readonly sideChatAvailable: boolean;
+  readonly canFork: boolean;
+  readonly showSkillsInSlashMenu: boolean;
+  readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
+  readonly disabledGlobalSkills: ReadonlyArray<string>;
+  readonly disabledBuiltInSkills: ReadonlyArray<string>;
+}): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "slash-command" | "skill" }>> {
+  const commandItems = buildSlashCommandItems({
+    query: input.query,
+    sideChatAvailable: input.sideChatAvailable,
+    canFork: input.canFork,
+  });
+  if (!input.showSkillsInSlashMenu) {
+    return commandItems;
+  }
+
+  const normalizedQuery = input.query.trim().toLowerCase();
+  const skillQuery =
+    normalizedQuery === "skill"
+      ? ""
+      : normalizedQuery.startsWith("skill:")
+        ? normalizedQuery.slice("skill:".length)
+        : normalizedQuery;
+
+  const matchedSkills = buildSkillTriggerItems({
+    globalSkills: input.globalSkills,
+    disabledGlobalSkills: input.disabledGlobalSkills,
+    disabledBuiltInSkills: input.disabledBuiltInSkills,
+    query: skillQuery,
+  });
+
+  // Match GOAT v1 composerSlashCommandSearch.ts: typing a prefix of "skill" (e.g. `/sk`) also surfaces skills.
+  if (
+    normalizedQuery.length > 0 &&
+    normalizedQuery !== "skill" &&
+    !normalizedQuery.startsWith("skill:") &&
+    "skill".startsWith(normalizedQuery)
+  ) {
+    const allSkills = buildSkillTriggerItems({
+      globalSkills: input.globalSkills,
+      disabledGlobalSkills: input.disabledGlobalSkills,
+      disabledBuiltInSkills: input.disabledBuiltInSkills,
+      query: "",
+    });
+    const matchedIds = new Set(matchedSkills.map((item) => item.id));
+    const fallbackSkills = allSkills.filter((item) => !matchedIds.has(item.id));
+    // Keep "Global skills" contiguous before "Built-in skills" so ComposerTriggerMenu never splits
+    // a category into two groups with duplicate React keys.
+    const matchedGlobal = matchedSkills.filter((item) => item.sourceKind === "global");
+    const fallbackGlobal = fallbackSkills.filter((item) => item.sourceKind === "global");
+    const matchedBuiltIn = matchedSkills.filter((item) => item.sourceKind === "builtin");
+    const fallbackBuiltIn = fallbackSkills.filter((item) => item.sourceKind === "builtin");
+    return [
+      ...commandItems,
+      ...matchedGlobal,
+      ...fallbackGlobal,
+      ...matchedBuiltIn,
+      ...fallbackBuiltIn,
+    ];
+  }
+
+  return [...commandItems, ...matchedSkills];
 }
 
 /** Builds `/` slash command suggestions (`/side`, `/model`, `/fork`). */
@@ -676,6 +755,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly globalSkillsOverride?: ReadonlyArray<GlobalSkillEntry> | null | undefined;
   readonly disabledGlobalSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly disabledBuiltInSkillsOverride?: ReadonlyArray<string> | undefined;
+  readonly showSkillsInSlashMenuOverride?: boolean | undefined;
 }
 
 export interface ComposerTriggerSourcesResult {
@@ -684,7 +764,12 @@ export interface ComposerTriggerSourcesResult {
   readonly emptyMessage: string;
 }
 
-function defaultEmptyMessage(kind: ComposerTriggerKind | null, query: string, hasPullRequestSource: boolean): string {
+function defaultEmptyMessage(
+  kind: ComposerTriggerKind | null,
+  query: string,
+  hasPullRequestSource: boolean,
+  showSkillsInSlashMenu: boolean,
+): string {
   switch (kind) {
     case "pull-request":
       return hasPullRequestSource
@@ -693,7 +778,13 @@ function defaultEmptyMessage(kind: ComposerTriggerKind | null, query: string, ha
           : "No open pull requests"
         : PULL_REQUESTS_UNCONNECTED_MESSAGE;
     case "slash-command":
-      return query.trim() ? `No command matching "/${query.trim()}"` : "No commands available";
+      return query.trim()
+        ? showSkillsInSlashMenu
+          ? `No command or skill matching "/${query.trim()}"`
+          : `No command matching "/${query.trim()}"`
+        : showSkillsInSlashMenu
+          ? "No commands or skills available"
+          : "No commands available";
     case "skill":
       return query.trim() ? `No skills matching "$${query.trim()}"` : "No skills available";
     case "path":
@@ -719,11 +810,14 @@ export function useComposerTriggerSources(
     globalSkillsOverride,
     disabledGlobalSkillsOverride,
     disabledBuiltInSkillsOverride,
+    showSkillsInSlashMenuOverride,
   } = input;
 
   const client = useOptionalHostClient();
   const cards = useOptionalHostCards(cardsOverride);
   const { liveSettings } = useHostSettingsFeed();
+  const storedShowSkillsInSlashMenu = useClientSettings((s) => s.showSkillsInSlashMenu);
+  const showSkillsInSlashMenu = showSkillsInSlashMenuOverride ?? storedShowSkillsInSlashMenu;
 
   // Client-local open browser tabs for the active thread (or new-thread page).
   const threadBrowserKey = useMemo(
@@ -797,7 +891,8 @@ export function useComposerTriggerSources(
   const [skillsLoading, setSkillsLoading] = useState(false);
   const skillsReqRef = useRef(0);
 
-  const isSkillTrigger = trigger?.kind === "skill";
+  const needsSkills =
+    trigger?.kind === "skill" || (trigger?.kind === "slash-command" && showSkillsInSlashMenu);
 
   useEffect(() => {
     if (globalSkillsOverride !== undefined && globalSkillsOverride !== null) {
@@ -805,7 +900,7 @@ export function useComposerTriggerSources(
       setSkillsLoading(false);
       return;
     }
-    if (!isSkillTrigger || !client) {
+    if (!needsSkills || !client) {
       setSkillsLoading(false);
       return;
     }
@@ -834,7 +929,7 @@ export function useComposerTriggerSources(
         if (reqId !== skillsReqRef.current) return;
         setSkillsLoading(false);
       });
-  }, [isSkillTrigger, client, globalSkillsOverride]);
+  }, [needsSkills, client, globalSkillsOverride]);
 
   const disabledGlobalSkills =
     disabledGlobalSkillsOverride ?? liveSettings?.disabledGlobalSkills ?? [];
@@ -869,10 +964,14 @@ export function useComposerTriggerSources(
           query: trigger.query,
         });
       case "slash-command":
-        return buildSlashCommandItems({
+        return buildSlashMenuItems({
           query: trigger.query,
           sideChatAvailable,
           canFork,
+          showSkillsInSlashMenu,
+          globalSkills: globalSkillsOverride ?? globalSkills,
+          disabledGlobalSkills,
+          disabledBuiltInSkills,
         });
       case "pull-request":
         return buildPullRequestItems(pullRequests, trigger.query);
@@ -890,17 +989,19 @@ export function useComposerTriggerSources(
     disabledBuiltInSkills,
     sideChatAvailable,
     canFork,
+    showSkillsInSlashMenu,
     pullRequests,
   ]);
 
   const isLoading =
     (trigger?.kind === "path" && pathLoading) ||
-    (trigger?.kind === "skill" && skillsLoading);
+    (needsSkills && skillsLoading);
 
   const emptyMessage = defaultEmptyMessage(
     trigger?.kind ?? null,
     trigger?.query ?? "",
     pullRequests !== undefined && pullRequests !== null,
+    showSkillsInSlashMenu,
   );
 
   return { items, isLoading, emptyMessage };

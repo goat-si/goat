@@ -38,7 +38,7 @@ import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settin
 import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, isDefaultKeybindingCommand, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, resolveKeybindingCommand, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle } from "@v1/surfaces";
+import { closeThreadRightPanelTab, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, isConfirmDialogActive, isDefaultKeybindingCommand, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, resolveKeybindingCommand, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadDiffPanel, toggleThreadRightPanel, useFollowUpBehavior, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -54,7 +54,7 @@ import { ProvidersMode } from "./providers/ProvidersMode.tsx";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { BotSettingsMain } from "./providers/BotSettings.tsx";
 import { useProviderLock } from "./providers/lock.ts";
-import { followUpModeOf } from "./host/followUpMode.ts";
+import { followUpModeOf, followUpSendButtonLabels } from "./host/followUpMode.ts";
 import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
 
@@ -1006,13 +1006,14 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
       }),
     [snap.connection, snap.everConnected, snap.disconnectCount, snap.intentionallyClosed, snap.demo, fenced, providerUsage, view?.lines, bot.card?.status],
   );
+  const followUpBehavior = useFollowUpBehavior();
   const runCommand = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
   };
-  const send = async () => {
+  const send = async (options?: { readonly alternateModifier?: boolean }) => {
     if (fenced) return;
     if (editing && bot.threadId) {
       const text = editingDraft.trim();
@@ -1030,7 +1031,15 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
     if (!expanded || modelChangePending(bot.threadId)) return;
     if (!(await dock.beforeSend())) return;
     if (modelChangePending(bot.threadId)) return;
-    client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, expanded, followUpModeOf(bot.card));
+    client.sendMessage(
+      bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId },
+      expanded,
+      followUpModeOf(bot.card, {
+        followUpBehavior,
+        running,
+        alternateModifier: options?.alternateModifier,
+      }),
+    );
     // Text typed while the approval was being declined stays.
     composer.recordSent(expanded);
     composer.clearAfterSend(snapshot.text, snapshot.largePastes);
@@ -1153,12 +1162,31 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
 
   const activeDraft = editing !== null ? editingDraft : draft;
   const canSend = (editing !== null ? editingDraft.trim() !== "" : composer.hasContent) && !fenced;
+  const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
+  const sendLabels = followUpSendButtonLabels({
+    editing: editing !== null,
+    running,
+    card: bot.card,
+    followUpBehavior,
+    macPlatform,
+  });
   const sendBtn = (
     <div
       {...(btn(
-        editing ? "Save queued message" : running ? "Send (queues behind the running turn)" : "Send",
+        sendLabels.ariaLabel,
         () => void send(),
-        { "aria-disabled": !canSend, "data-send": "" },
+        {
+          "aria-disabled": !canSend,
+          "data-send": "",
+          ...(sendLabels.title ? { title: sendLabels.title } : {}),
+          onClick: (e) => void send({ alternateModifier: e.metaKey || e.ctrlKey }),
+          onKeyDown: (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              void send({ alternateModifier: e.metaKey || e.ctrlKey });
+            }
+          },
+        },
       ) as object)}
       style={{
         alignItems: "center",
@@ -1211,9 +1239,10 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
               placeholder={dock.placeholder ?? `Message ${bot.name}`}
               ariaLabel={`Message ${bot.name}`}
               disabled={dock.inputDisabled}
+              isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
               onChange={editing !== null ? setEditingDraft : dock.onInput}
-              onSubmit={() => void send()}
+              onSubmit={(opts) => void send(opts)}
               onTriggerEvent={triggers.onTriggerEvent}
               onEditorKeyDown={triggers.onEditorKeyDown}
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}

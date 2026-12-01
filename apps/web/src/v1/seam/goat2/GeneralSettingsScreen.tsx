@@ -2,8 +2,9 @@
 // - Host-backed settings (crates/goat2-contracts/src/settings.rs HostSettings via watchSettings + update_settings):
 //   newWorktreesStartFromOrigin, textGenerationModelSelection, and threadTitleInstructions.
 // - Client-persisted General, Composer, and Confirmations settings (v1/seam/hooks/useSettings.ts ClientSettings):
-//   ToolCallVisibilityRow (live), timestampFormat (active in diff panels & snooze menus/previews), plus locally persisted
-//   Composer and Confirmations preferences awaiting downstream runtime wiring.
+//   ToolCallVisibilityRow, timestampFormat, Composer preferences (showSkillsInSlashMenu, composerRichTextEnabled,
+//   sendShortcut, followUpBehavior), and thread Confirmations (confirmThreadUnpin, confirmThreadArchive,
+//   confirmThreadDelete) are live; confirmQuit (Quit shortcut behavior) is persisted locally awaiting desktop shell wiring.
 // - Persisted Snooze & Usage-limit preferences (generalSnoozePrefs.ts, adapted from GOAT 1
 //   SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2, MIT; docs/PROVENANCE.md):
 //   snoozePresets is live in both the sidebar snooze menu button and thread row context menu;
@@ -244,9 +245,6 @@ function ComposerSettingsSection() {
 
   return (
     <SettingsSection id="composer-settings" title="Composer">
-      <LocalOnlyNotice>
-        Saved locally on this device. Composer preferences are stored now and awaiting composer runtime wiring.
-      </LocalOnlyNotice>
       <SettingsRow
         id="skills-in-slash-menu"
         title="Show skills in slash menu"
@@ -297,33 +295,6 @@ function ComposerSettingsSection() {
               void updateClientSettings({ composerRichTextEnabled: Boolean(checked) })
             }
             aria-label="Rich text composer"
-          />
-        }
-      />
-
-      <SettingsRow
-        id="composer-collapse"
-        title="Collapse composer on scroll"
-        description="Rest the composer of an existing thread into a single line when you scroll the conversation. Focus the composer or start typing to expand it again."
-        resetAction={
-          settings.composerCollapseOnScroll !== DEFAULT_CLIENT_SETTINGS.composerCollapseOnScroll ? (
-            <SettingResetButton
-              label="collapse composer on scroll"
-              onClick={() =>
-                void updateClientSettings({
-                  composerCollapseOnScroll: DEFAULT_CLIENT_SETTINGS.composerCollapseOnScroll,
-                })
-              }
-            />
-          ) : null
-        }
-        control={
-          <Switch
-            checked={settings.composerCollapseOnScroll}
-            onCheckedChange={(checked) =>
-              void updateClientSettings({ composerCollapseOnScroll: Boolean(checked) })
-            }
-            aria-label="Collapse composer on scroll"
           />
         }
       />
@@ -1208,7 +1179,7 @@ function ConfirmationsSection() {
   return (
     <SettingsSection id="confirmations" title="Confirmations">
       <LocalOnlyNotice>
-        Saved locally on this device. Confirmation preferences are stored now and awaiting sidebar and desktop shell wiring.
+        Saved locally on this device. Quit shortcut behavior is stored now and awaiting desktop shell wiring.
       </LocalOnlyNotice>
       <SettingsRow
         id="unpin-confirmation"

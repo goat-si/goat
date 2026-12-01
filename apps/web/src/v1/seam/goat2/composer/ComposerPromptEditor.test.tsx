@@ -548,4 +548,76 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
     // Re-create root for afterEach cleanup
     root = createRoot(host);
   });
+
+  it("emits alternateModifier on Mod+Enter (enter mode) and Mod+Shift+Enter (mod-enter mode) while running, preserving IME guards", () => {
+    const submissions: Array<{ text: string; alternate: boolean }> = [];
+    let handle: ComposerEditorHandle | null = null;
+    let setShortcut!: (next: "enter" | "mod-enter") => void;
+
+    function AlternateHarness() {
+      const [value, setValue] = useState("follow up");
+      const [shortcut, updateShortcut] = useState<"enter" | "mod-enter">("enter");
+      setShortcut = updateShortcut;
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      return createElement(ComposerPromptEditor, {
+        ref: (inst) => {
+          ref.current = inst;
+          handle = inst;
+        },
+        value,
+        placeholder: "Ask anything",
+        isRunning: true,
+        sendShortcut: shortcut,
+        onChange: setValue,
+        onSubmit: (opts) =>
+          submissions.push({
+            text: ref.current?.getValue() ?? value,
+            alternate: opts?.alternateModifier === true,
+          }),
+      });
+    }
+
+    act(() => root.render(createElement(AlternateHarness)));
+    const textbox = host.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')!;
+    expect(handle).not.toBeNull();
+
+    // sendShortcut = "enter": plain Enter -> alternate=false; Ctrl+Enter (non-mac jsdom) -> alternate=true
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    // IME composition must block Ctrl+Enter too
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }));
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    expect(submissions).toEqual([
+      { text: "follow up", alternate: false },
+      { text: "follow up", alternate: true },
+    ]);
+
+    // Switch to sendShortcut = "mod-enter": Ctrl+Enter -> alternate=false; Ctrl+Shift+Enter -> alternate=true
+    act(() => {
+      handle!.setValue("follow up");
+      setShortcut("mod-enter");
+    });
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    // IME must block Ctrl+Shift+Enter too
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, shiftKey: true, isComposing: true, bubbles: true, cancelable: true }));
+    });
+    expect(submissions).toEqual([
+      { text: "follow up", alternate: false },
+      { text: "follow up", alternate: true },
+      { text: "follow up", alternate: false },
+      { text: "follow up", alternate: true },
+    ]);
+  });
 });

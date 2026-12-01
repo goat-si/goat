@@ -713,12 +713,21 @@ describe("GeneralSettingsScreen component integration", () => {
       "Confirmations",
     ]);
     expect(container.textContent).toContain("Tool calls in chat");
-    expect(container.textContent).toContain("awaiting composer runtime wiring");
+    // Composer preferences are wired live and dead single-row collapse toggle is removed (DECISIONS 3ac19063e90).
+    expect(container.textContent).not.toContain("awaiting composer runtime wiring");
+    expect(container.querySelector('[aria-label="Collapse composer on scroll"]')).toBeNull();
+    expect(container.textContent).not.toContain("Collapse composer on scroll");
+    // Schema/storage field stays intact for backwards compatibility with saved settings.
+    expect(typeof getClientSettings().composerCollapseOnScroll).toBe("boolean");
     expect(container.textContent).toContain(
       "Applied live to the sidebar snooze menu button and thread context menu.",
     );
     expect(container.textContent).toContain("not yet wired to the host runtime");
-    expect(container.textContent).toContain("awaiting sidebar and desktop shell wiring");
+    // Confirmations notice narrowed strictly to desktop quit shortcut behavior (unpin/archive/delete are live).
+    expect(container.textContent).not.toContain("awaiting sidebar and desktop shell wiring");
+    expect(container.textContent).toContain(
+      "Quit shortcut behavior is stored now and awaiting desktop shell wiring.",
+    );
     client.close();
   }, 15_000);
 

@@ -27,6 +27,7 @@ import {
   buildPullRequestItems,
   buildSkillTriggerItems,
   buildSlashCommandItems,
+  buildSlashMenuItems,
   buildThreadMentionItems,
   createBfsWorkspacePathSearchPort,
 } from "./useComposerTriggerSources.ts";
@@ -542,5 +543,93 @@ describe("useComposerTriggerSources — BFS file search, models, threads, tabs, 
     );
     expect(prs).toHaveLength(1);
     expect(prs[0]?.label).toBe("#42 Add composer triggers");
+  });
+
+  it("merges deduplicated user-invocable skills into / slash menu when showSkillsInSlashMenu is true and omits them when false", () => {
+    const globalSkills: GlobalSkillEntry[] = [
+      { name: "goat:review-pr", path: "/skills/review", scope: "goat", enabled: true, displayName: "Review PR", description: "Review diffs" },
+      // Duplicate name (different case) must be deduped
+      { name: "GOAT:REVIEW-PR", path: "/skills/review-dup", scope: "goat", enabled: true, displayName: "Dup Review", description: "Duplicate" },
+      // Overrides built-in with same normalized name
+      { name: "goat-discipline", path: "/skills/custom-disc", scope: "goat", enabled: true, displayName: "Custom Discipline", description: "User override" },
+      { name: "goat:internal", path: "/skills/int", scope: "goat", enabled: true, userInvocable: false, displayName: "Internal" },
+    ];
+
+    // showSkillsInSlashMenu = true -> commands first, then deduped global + built-in skills
+    const withSkills = buildSlashMenuItems({
+      query: "",
+      sideChatAvailable: true,
+      canFork: true,
+      showSkillsInSlashMenu: true,
+      globalSkills,
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+    });
+    expect(withSkills.map((item) => item.id)).toEqual([
+      "slash:side",
+      "slash:model",
+      "slash:fork",
+      "skill:global:goat-discipline",
+      "skill:global:goat:review-pr",
+      "skill:builtin:goat-docs",
+    ]);
+
+    // `/skill:review` matches skill query after `skill:` prefix (GOAT v1 composerSlashCommandSearch.ts)
+    const prefixMatch = buildSlashMenuItems({
+      query: "skill:review",
+      sideChatAvailable: true,
+      canFork: true,
+      showSkillsInSlashMenu: true,
+      globalSkills,
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+    });
+    expect(prefixMatch.map((item) => item.id)).toEqual(["skill:global:goat:review-pr"]);
+
+    // `/sk` surfaces skills even though no command starts with "sk"
+    const skMatch = buildSlashMenuItems({
+      query: "sk",
+      sideChatAvailable: true,
+      canFork: true,
+      showSkillsInSlashMenu: true,
+      globalSkills,
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+    });
+    expect(skMatch.map((item) => item.kind)).toEqual(["skill", "skill", "skill"]);
+
+    // `/s` keeps all Global skills contiguous before Built-in skills (no interleaved categories)
+    const mixedGlobals: GlobalSkillEntry[] = [
+      { name: "goat:style-lint", path: "/skills/style", scope: "goat", enabled: true, displayName: "Style Lint", description: "Check style" },
+      { name: "goat:deploy-app", path: "/skills/deploy", scope: "goat", enabled: true, displayName: "Deploy App", description: "Run deploy" },
+    ];
+    const sMatch = buildSlashMenuItems({
+      query: "s",
+      sideChatAvailable: true,
+      canFork: true,
+      showSkillsInSlashMenu: true,
+      globalSkills: mixedGlobals,
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+    });
+    expect(sMatch.map((item) => [item.category, item.id])).toEqual([
+      ["Commands", "slash:side"],
+      ["Global skills", "skill:global:goat:style-lint"],
+      ["Global skills", "skill:global:goat:deploy-app"],
+      ["Built-in skills", "skill:builtin:goat-discipline"],
+      ["Built-in skills", "skill:builtin:goat-docs"],
+    ]);
+
+    // showSkillsInSlashMenu = false -> only slash commands
+    const withoutSkills = buildSlashMenuItems({
+      query: "",
+      sideChatAvailable: true,
+      canFork: true,
+      showSkillsInSlashMenu: false,
+      globalSkills,
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+    });
+    expect(withoutSkills.map((item) => item.id)).toEqual(["slash:side", "slash:model", "slash:fork"]);
   });
 });

@@ -44,6 +44,7 @@ export interface UseComposerTriggersInput {
   readonly globalSkillsOverride?: ReadonlyArray<GlobalSkillEntry> | null | undefined;
   readonly disabledGlobalSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly disabledBuiltInSkillsOverride?: ReadonlyArray<string> | undefined;
+  readonly showSkillsInSlashMenuOverride?: boolean | undefined;
 }
 
 export interface UseComposerTriggersResult {
@@ -77,6 +78,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     globalSkillsOverride,
     disabledGlobalSkillsOverride,
     disabledBuiltInSkillsOverride,
+    showSkillsInSlashMenuOverride,
   } = input;
 
   const triggerState = useComposerTriggerState<EditorTriggerMatch>(null);
@@ -96,6 +98,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     ...(globalSkillsOverride !== undefined ? { globalSkillsOverride } : {}),
     ...(disabledGlobalSkillsOverride !== undefined ? { disabledGlobalSkillsOverride } : {}),
     ...(disabledBuiltInSkillsOverride !== undefined ? { disabledBuiltInSkillsOverride } : {}),
+    ...(showSkillsInSlashMenuOverride !== undefined ? { showSkillsInSlashMenuOverride } : {}),
   });
 
   const [highlightedIndex, setHighlightedIndex] = useState(0);

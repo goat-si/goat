@@ -83,11 +83,22 @@ import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.ts
 import { V1ThreadDetailsPopover as ThreadDetailsPopover } from "./details/V1ThreadDetailsPopover.tsx";
 import { V1AppRootOverlay as AppRootOverlay } from "./V1AppRootOverlay.tsx";
 import { confirmWithDialogFallback as confirmDialogFn, isConfirmDialogActive as isConfirmActiveFn } from "./confirmDialog.ts";
+import { getClientSettings, useClientSettings } from "../hooks/useSettings.ts";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1AppRootOverlay: typeof Api.V1AppRootOverlay = AppRootOverlay;
 export const confirmDialog: typeof Api.confirmDialog = confirmDialogFn;
 export const isConfirmDialogActive: typeof Api.isConfirmDialogActive = isConfirmActiveFn;
+export const useFollowUpBehavior: typeof Api.useFollowUpBehavior = () =>
+  useClientSettings((s) => s.followUpBehavior);
+export const getThreadConfirmations: typeof Api.getThreadConfirmations = () => {
+  const settings = getClientSettings();
+  return {
+    confirmThreadUnpin: settings.confirmThreadUnpin,
+    confirmThreadArchive: settings.confirmThreadArchive,
+    confirmThreadDelete: settings.confirmThreadDelete,
+  };
+};
 export const V1ProviderSubagentRow: typeof Api.V1ProviderSubagentRow = ProviderSubagentRow;
 export const V1AgentInlineRow: typeof Api.V1AgentInlineRow = AgentInlineRow;
 export const V1AgentProviderIcon: typeof Api.V1AgentProviderIcon = AgentProviderIcon;

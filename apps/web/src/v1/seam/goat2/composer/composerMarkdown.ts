@@ -40,6 +40,64 @@ export function isSelectionInMultilineBlock(state: EditorState): boolean {
   return false;
 }
 
+export interface ComposerEnterSubmission {
+  readonly alternateModifier: boolean;
+}
+
+/**
+ * Resolves whether an Enter keydown inside the composer submits normally, submits with the one-shot
+ * opposite-mode follow-up modifier (`Mod+Enter` when plain Enter sends, `Mod+Shift+Enter` when `Mod+Enter`
+ * sends, only while `isRunning` is true), or returns `null` to insert a newline.
+ * Honors `ClientSettings["sendShortcut"]` and preserves CJK IME guards (`isComposing || keyCode === 229`).
+ * Adapted from GOAT v1 `apps/web/src/composer-logic.ts:51-93` and `apps/web/src/keybindings.ts:138-154` (@916b5ccc1b2).
+ */
+export function resolveComposerEnterSubmission(input: {
+  readonly event: ComposerEnterEventLike;
+  readonly sendShortcut: ComposerSendShortcut | undefined;
+  readonly prompt: string;
+  readonly macPlatform: boolean;
+  readonly inMultilineBlock?: boolean;
+  readonly isRunning?: boolean;
+}): ComposerEnterSubmission | null {
+  const {
+    event,
+    sendShortcut = "enter",
+    prompt,
+    macPlatform,
+    inMultilineBlock = false,
+    isRunning = false,
+  } = input;
+  if (event.key !== "Enter") return null;
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return null;
+  if (event.altKey) return null;
+
+  const mod = macPlatform ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  const hasNonPlatformMod = macPlatform ? event.ctrlKey : event.metaKey;
+  if (hasNonPlatformMod) return null;
+
+  const requiresMod =
+    sendShortcut === "mod-enter" ||
+    (sendShortcut === "mod-enter-multiline" && /[\r\n]/.test(prompt));
+
+  if (requiresMod) {
+    if (!mod) return null;
+    if (event.shiftKey) {
+      return isRunning ? { alternateModifier: true } : null;
+    }
+    return { alternateModifier: false };
+  }
+
+  if (event.shiftKey) return null;
+  if (mod) {
+    return { alternateModifier: isRunning };
+  }
+  // Inside a codeBlock or listItem, plain Enter inserts a newline / splits the list; Mod+Enter still submits.
+  if (inMultilineBlock) {
+    return null;
+  }
+  return { alternateModifier: false };
+}
+
 /**
  * Decides whether an Enter keydown inside the composer should submit the prompt or insert a newline.
  * Honors ClientSettings["sendShortcut"] ("enter" | "mod-enter-multiline" | "mod-enter") and guards IME composition.
@@ -52,25 +110,7 @@ export function shouldSubmitComposerOnEnter(input: {
   readonly macPlatform: boolean;
   readonly inMultilineBlock?: boolean;
 }): boolean {
-  const { event, sendShortcut = "enter", prompt, macPlatform, inMultilineBlock = false } = input;
-  if (event.key !== "Enter") return false;
-  if (event.isComposing || event.keyCode === 229 || event.repeat) return false;
-  if (event.shiftKey || event.altKey) return false;
-
-  const mod = macPlatform ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-  const requiresMod =
-    sendShortcut === "mod-enter" ||
-    (sendShortcut === "mod-enter-multiline" && /[\r\n]/.test(prompt));
-
-  if (requiresMod) {
-    return mod;
-  }
-  // Inside a codeBlock or listItem, plain Enter inserts a newline / splits the list; Mod+Enter still submits.
-  if (inMultilineBlock) {
-    return mod;
-  }
-  // When plain Enter sends, accept plain Enter (and Mod+Enter as an explicit submit chord).
-  return (!event.metaKey && !event.ctrlKey) || mod;
+  return resolveComposerEnterSubmission({ ...input, isRunning: false }) !== null;
 }
 
 const MARK_ORDER = ["strike", "bold", "italic", "code"] as const;

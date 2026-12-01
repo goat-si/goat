@@ -17,8 +17,8 @@ import {
   isCaretAtVisualEdge,
   isSelectionInMultilineBlock,
   parseMarkdownToTiptapContent,
+  resolveComposerEnterSubmission,
   serializeComposerDoc,
-  shouldSubmitComposerOnEnter,
   type ComposerSendShortcut,
 } from "./composerMarkdown.ts";
 import {
@@ -61,6 +61,8 @@ export interface ComposerPromptEditorProps {
   readonly placeholder: string;
   readonly ariaLabel?: string;
   readonly disabled?: boolean;
+  /** True when the active thread has a turn running (enables one-shot opposite queue/steer Enter chord). */
+  readonly isRunning?: boolean;
   /** Override client setting for send shortcut (defaults to useClientSettings().sendShortcut). */
   readonly sendShortcut?: ComposerSendShortcut;
   /** Override client setting for rich text rendering (defaults to useClientSettings().composerRichTextEnabled). */
@@ -73,7 +75,7 @@ export interface ComposerPromptEditorProps {
   readonly largePastes?: ReadonlyArray<LargePasteChip>;
   readonly className?: string;
   readonly onChange: (nextValue: string) => void;
-  readonly onSubmit: () => void;
+  readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
   readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
   readonly onStash?: () => boolean;
   readonly onLargePaste?: (pastedText: string) => void;
@@ -128,6 +130,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       placeholder,
       ariaLabel = "Message",
       disabled = false,
+      isRunning = false,
       enableInlineChips = true,
       extraExtensions,
       largePastes = [],
@@ -168,6 +171,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const callbacksRef = useRef({
       value,
       disabled,
+      isRunning,
       richText,
       hasChipExtensions,
       sendShortcut,
@@ -184,6 +188,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     callbacksRef.current = {
       value,
       disabled,
+      isRunning,
       richText,
       hasChipExtensions,
       sendShortcut,
@@ -275,24 +280,24 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               return false;
             }
 
-            // Enter submission (honors sendShortcut setting; Shift+Enter always inserts newline).
+            // Enter submission (honors sendShortcut setting & one-shot opposite follow-up chord; Shift+Enter inserts newline).
             if (event.key === "Enter") {
               if (cb.disabled) {
                 event.preventDefault();
                 return true;
               }
               const currentPrompt = serializeComposerDoc(view.state.doc, cb.richText);
-              if (
-                shouldSubmitComposerOnEnter({
-                  event,
-                  sendShortcut: cb.sendShortcut,
-                  prompt: currentPrompt,
-                  macPlatform: cb.macPlatform,
-                  inMultilineBlock: isSelectionInMultilineBlock(view.state),
-                })
-              ) {
+              const submission = resolveComposerEnterSubmission({
+                event,
+                sendShortcut: cb.sendShortcut,
+                prompt: currentPrompt,
+                macPlatform: cb.macPlatform,
+                inMultilineBlock: isSelectionInMultilineBlock(view.state),
+                isRunning: cb.isRunning,
+              });
+              if (submission) {
                 event.preventDefault();
-                cb.onSubmit();
+                cb.onSubmit(submission.alternateModifier ? { alternateModifier: true } : undefined);
                 return true;
               }
               // Explicit Shift+Enter inserts a hardBreak cleanly (or newline inside code block).
