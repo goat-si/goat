@@ -5,10 +5,9 @@
 // controls (:3747-3790) in v1's exact order: +, runtime mode (variant="thread"), flexible spacer, ModelChip +
 // ContextUsageRing, and Send / Stop. No single-row pill mode; no visible stash/bookmark button (42a33f90694).
 import { useCallback, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from "react";
-import type { ProviderInteractionMode, RuntimeMode } from "@goat/contracts";
+import type { RuntimeMode } from "@goat/contracts";
 import { ComposerSurface } from "../../../components/chat/ComposerSurface";
 import { ComposerAttachAction, ComposerAttachButton } from "../../../components/chat/ComposerAttachAction";
-import { ComposerControl, ComposerControlIcon } from "../../../components/chat/ComposerControl";
 import { ComposerFooterModeControls, type RuntimeModeOption } from "../../../components/chat/ComposerFooterControls";
 import { resolveCompatibleRuntimeMode } from "../../../components/chat/runtimeModeConfig";
 import {
@@ -16,8 +15,6 @@ import {
   useThreadContextDrop,
 } from "../../../components/chat/threadContextDrag";
 import { makeWorkspaceFileDropHandlers } from "../../../components/chat/workspaceFileDrop";
-import { BotIcon, PencilRulerIcon } from "../../../components/solar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -81,12 +78,6 @@ export function V1ThreadComposer(props: {
   readonly footerExtra?: ReactNode;
   readonly runtimeMode?: string | undefined;
   readonly onRuntimeModeChange?: ((mode: RuntimeMode) => void) | null | undefined;
-  /** W5-S3: Plan/Build interaction mode ("default" | "plan"). */
-  readonly interactionMode?: ProviderInteractionMode | undefined;
-  /** W5-S3: Whether to display the Plan/Build footer toggle (defaults to Boolean(onToggleInteractionMode)). */
-  readonly showInteractionModeToggle?: boolean | undefined;
-  /** W5-S3: Callback toggling interactionMode between "default" and "plan". */
-  readonly onToggleInteractionMode?: (() => void) | null | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
@@ -98,10 +89,6 @@ export function V1ThreadComposer(props: {
   const variant = props.variant ?? "thread";
   const showRuntimeMode = variant !== "bot" && props.runtimeMode !== undefined;
   const resolvedRuntimeMode = (props.runtimeMode ?? "full-access") as RuntimeMode;
-  const resolvedInteractionMode: ProviderInteractionMode =
-    props.interactionMode === "plan" ? "plan" : "default";
-  const showInteractionModeToggle =
-    props.showInteractionModeToggle ?? Boolean(props.onToggleInteractionMode);
   // GOAT 2 provider entries report no supported modes, which v1 reads as "all" (runtimeModeConfig.ts:40-42).
   const { options } = resolveCompatibleRuntimeMode(resolvedRuntimeMode, undefined);
   const modeOptions: ReadonlyArray<RuntimeModeOption> = options;
@@ -235,49 +222,6 @@ export function V1ThreadComposer(props: {
     return false;
   };
 
-  const interactionModeTooltip =
-    resolvedInteractionMode === "plan"
-      ? "Plan mode. Click to return to normal build mode"
-      : "Default mode. Click to enter plan mode";
-
-  const standaloneInteractionModeToggle =
-    !showRuntimeMode && showInteractionModeToggle ? (
-      <div
-        data-resting-block="interaction-mode"
-        className="order-first flex w-max min-w-max shrink-0 items-center gap-1"
-        {...(props.onToggleInteractionMode ? {} : { inert: true, "aria-disabled": true })}
-      >
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <ComposerControl
-                size="sm"
-                className="shrink-0 whitespace-nowrap"
-                aria-pressed={resolvedInteractionMode === "plan"}
-                type="button"
-                onClick={props.onToggleInteractionMode ?? noop}
-                aria-label={interactionModeTooltip}
-              />
-            }
-          >
-            {resolvedInteractionMode === "plan" ? (
-              <ComposerControlIcon
-                icon={PencilRulerIcon}
-                size="sm"
-                className="text-current opacity-100"
-              />
-            ) : (
-              <ComposerControlIcon icon={BotIcon} size="sm" opticalSize="large" />
-            )}
-            <span data-composer-control-label className="sr-only sm:not-sr-only">
-              {resolvedInteractionMode === "plan" ? "Plan" : "Build"}
-            </span>
-          </TooltipTrigger>
-          <TooltipPopup side="top">{interactionModeTooltip}</TooltipPopup>
-        </Tooltip>
-      </div>
-    ) : null;
-
   const boundaryStyle: CSSProperties =
     variant === "bot"
       ? {
@@ -297,15 +241,8 @@ export function V1ThreadComposer(props: {
           paddingTop: 8,
         };
 
-  const modeBlockDisabled = !props.onRuntimeModeChange && !props.onToggleInteractionMode;
-
   return (
-    <V1Boundary
-      data-goat2-composer=""
-      data-composer-variant={variant}
-      data-interaction-mode={resolvedInteractionMode}
-      style={boundaryStyle}
-    >
+    <V1Boundary data-goat2-composer="" data-composer-variant={variant} style={boundaryStyle}>
       <div
         data-chat-composer-stack="true"
         className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
@@ -329,7 +266,6 @@ export function V1ThreadComposer(props: {
                     <div
                       ref={surfaceRef}
                       data-chat-composer-surface="true"
-                      data-interaction-mode={resolvedInteractionMode}
                       data-drag-over={dragOver ? "true" : undefined}
                       {...(canDropThreadContext ? threadContextDropTargetProps() : {})}
                       onMouseDown={handleSurfaceMouseDown}
@@ -341,9 +277,6 @@ export function V1ThreadComposer(props: {
                         "rounded-2xl transition-[background-color] duration-200",
                         "data-[thread-context-over=true]:bg-accent/45 data-[thread-context-over=true]:ring-1 data-[thread-context-over=true]:ring-inset data-[thread-context-over=true]:ring-primary/70",
                         dragOver && "bg-accent/45 ring-1 ring-inset ring-primary/70",
-                        resolvedInteractionMode === "plan" &&
-                          !dragOver &&
-                          "ring-1 ring-inset ring-primary/40",
                       )}
                     >
                       {props.drawer}
@@ -395,23 +328,21 @@ export function V1ThreadComposer(props: {
                             <div
                               data-resting-block="mode"
                               className="order-first flex w-max min-w-max shrink-0 items-center gap-1"
-                              {...(modeBlockDisabled
-                                ? { inert: true, "aria-disabled": true }
-                                : {})}
+                              {...(props.onRuntimeModeChange
+                                ? {}
+                                : { inert: true, "aria-disabled": true })}
                             >
                               <ComposerFooterModeControls
-                                showInteractionModeToggle={showInteractionModeToggle}
-                                interactionMode={resolvedInteractionMode}
+                                showInteractionModeToggle={false}
+                                interactionMode="default"
                                 runtimeMode={resolvedRuntimeMode}
                                 runtimeModeOptions={modeOptions}
                                 size="sm"
-                                onToggleInteractionMode={props.onToggleInteractionMode ?? noop}
+                                onToggleInteractionMode={noop}
                                 onRuntimeModeChange={props.onRuntimeModeChange ?? noop}
                               />
                             </div>
-                          ) : (
-                            standaloneInteractionModeToggle
-                          )}
+                          ) : null}
                         </div>
                         <div
                           data-chat-composer-actions="right"

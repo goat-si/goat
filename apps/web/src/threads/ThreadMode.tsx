@@ -885,7 +885,6 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
       if (text) composer.recordSent(text);
-      composer.transferInteractionModeToThread(r.value.threadId);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
       resetNewThreadWorkspace();
@@ -1033,7 +1032,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
       <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   );
-  const canEditComposerModes = editing === null && dock.active !== "question" && !dock.inputDisabled;
+  const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
     const cards = client.getSnapshot().state.cards;
     const chips = refs
@@ -1116,16 +1115,12 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-            {...(canEditComposerModes ? { onToggleInteractionMode: composer.toggleInteractionMode } : {})}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
           picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
-          interactionMode={composer.interactionMode}
-          showInteractionModeToggle={canEditComposerModes}
-          onToggleInteractionMode={canEditComposerModes ? composer.toggleInteractionMode : null}
           dropTargetKey={card ? `thread:${card.id}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
-          onDropThreadContext={canEditComposerModes ? handleDropThreadContext : null}
+          onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />

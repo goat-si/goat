@@ -660,9 +660,6 @@ export declare function useV1RequestDock(input: {
   readonly error: string | null;
 };
 
-/** Composer Plan/Build interaction mode (W5-S3; matches v1 ProviderInteractionMode). */
-export type V1ComposerInteractionMode = "default" | "plan";
-
 /** Thread context payload dropped onto V1ThreadComposer via pointer drag or HTML5 drag-and-drop (W5-S3). */
 export interface V1DroppedThreadContextRef {
   readonly threadId: string;
@@ -690,12 +687,6 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly runtimeMode?: string | undefined;
   /** null: the control is shown but disabled. Optional/hidden in variant="bot". */
   readonly onRuntimeModeChange?: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null | undefined;
-  /** W5-S3: Composer Plan/Build interaction mode ("default" | "plan"). */
-  readonly interactionMode?: V1ComposerInteractionMode | undefined;
-  /** W5-S3: Whether to render the Plan/Build mode toggle control. */
-  readonly showInteractionModeToggle?: boolean | undefined;
-  /** W5-S3: Toggles interactionMode between "default" and "plan". */
-  readonly onToggleInteractionMode?: (() => void) | null | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
@@ -828,7 +819,6 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
     readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
     readonly onStash?: () => boolean;
-    readonly onToggleInteractionMode?: () => void;
     readonly onLargePaste?: (pastedText: string) => void;
     readonly onRemoveLargePaste?: (id: string) => void;
     readonly onExpandLargePaste?: (id: string) => void;
@@ -916,10 +906,6 @@ export declare function useV1ThreadComposerState(input: {
 }): {
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
-  readonly interactionMode: V1ComposerInteractionMode;
-  readonly setInteractionMode: (mode: V1ComposerInteractionMode) => void;
-  readonly toggleInteractionMode: () => void;
-  readonly transferInteractionModeToThread: (nextThreadId: string) => void;
   readonly largePastes: ReadonlyArray<V1LargePasteChip>;
   readonly setLargePastes: (next: ReadonlyArray<V1LargePasteChip>) => void;
   readonly hasContent: boolean;

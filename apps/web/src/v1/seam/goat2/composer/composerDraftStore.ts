@@ -15,25 +15,17 @@ export const MAX_PERSISTED_DRAFTS = 50;
 // Keep total persisted draft storage well under typical 5MB localStorage quotas.
 export const MAX_PERSISTED_TOTAL_CHARS = 1_500_000;
 
-export type ComposerInteractionMode = "default" | "plan";
-
 export interface ComposerDraftEntry {
   readonly text: string;
   readonly largePastes: ReadonlyArray<LargePasteChip>;
-  readonly interactionMode: ComposerInteractionMode;
   readonly updatedAt: number;
 }
 
 export const EMPTY_COMPOSER_DRAFT: ComposerDraftEntry = Object.freeze({
   text: "",
   largePastes: Object.freeze([]),
-  interactionMode: "default",
   updatedAt: 0,
 });
-
-function hasDraftData(entry: Pick<ComposerDraftEntry, "text" | "largePastes" | "interactionMode">): boolean {
-  return entry.text.length > 0 || entry.largePastes.length > 0 || entry.interactionMode === "plan";
-}
 
 interface PersistedDraftsPayload {
   readonly version: 1;
@@ -86,14 +78,12 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
   const largePastes = rawPastes
     .map(sanitizeLargePasteChip)
     .filter((chip): chip is LargePasteChip => chip !== null);
-  const interactionMode: ComposerInteractionMode =
-    candidate.interactionMode === "plan" ? "plan" : "default";
-  if (!hasDraftData({ text, largePastes, interactionMode })) return null;
+  if (text.length === 0 && largePastes.length === 0) return null;
   const updatedAt =
     typeof candidate.updatedAt === "number" && Number.isFinite(candidate.updatedAt)
       ? candidate.updatedAt
       : 0;
-  return { text, largePastes, interactionMode, updatedAt };
+  return { text, largePastes, updatedAt };
 }
 
 function entryCharWeight(entry: ComposerDraftEntry): number {
@@ -108,7 +98,7 @@ function pruneDrafts(
   byKey: Readonly<Record<string, ComposerDraftEntry>>,
 ): Record<string, ComposerDraftEntry> {
   const entries = Object.entries(byKey)
-    .filter(([, entry]) => hasDraftData(entry))
+    .filter(([, entry]) => entry.text.length > 0 || entry.largePastes.length > 0)
     .sort((a, b) => b[1].updatedAt - a[1].updatedAt);
 
   const kept: Record<string, ComposerDraftEntry> = {};
@@ -172,17 +162,9 @@ function persistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>): boo
     try {
       const fallback: PersistedDraftsPayload = {
         version: 1,
-        byKey:
-          newest[1].text.length > 0 || newest[1].interactionMode === "plan"
-            ? {
-                [newest[0]]: {
-                  text: newest[1].text,
-                  largePastes: [],
-                  interactionMode: newest[1].interactionMode,
-                  updatedAt: newest[1].updatedAt,
-                },
-              }
-            : {},
+        byKey: newest[1].text.length > 0
+          ? { [newest[0]]: { text: newest[1].text, largePastes: [], updatedAt: newest[1].updatedAt } }
+          : {},
       };
       storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(fallback));
       return true;
@@ -205,35 +187,24 @@ function updateKey(
   updater: (current: ComposerDraftEntry) => {
     readonly text: string;
     readonly largePastes: ReadonlyArray<LargePasteChip>;
-    readonly interactionMode?: ComposerInteractionMode;
   },
 ): void {
   useComposerDraftStoreInternal.setState((state) => {
     const current = state.byKey[key] ?? EMPTY_COMPOSER_DRAFT;
     const nextContent = updater(current);
-    const nextInteractionMode: ComposerInteractionMode =
-      nextContent.interactionMode ?? current.interactionMode;
     const sameText = nextContent.text === current.text;
     const samePastes =
       nextContent.largePastes.length === current.largePastes.length &&
       nextContent.largePastes.every((p, i) => p === current.largePastes[i]);
-    const sameInteractionMode = nextInteractionMode === current.interactionMode;
-    if (sameText && samePastes && sameInteractionMode) return state;
+    if (sameText && samePastes) return state;
 
     const nextByKey: Record<string, ComposerDraftEntry> = { ...state.byKey };
-    if (
-      !hasDraftData({
-        text: nextContent.text,
-        largePastes: nextContent.largePastes,
-        interactionMode: nextInteractionMode,
-      })
-    ) {
+    if (nextContent.text.length === 0 && nextContent.largePastes.length === 0) {
       delete nextByKey[key];
     } else {
       nextByKey[key] = {
         text: nextContent.text,
         largePastes: nextContent.largePastes,
-        interactionMode: nextInteractionMode,
         updatedAt: Date.now(),
       };
     }
@@ -263,44 +234,12 @@ export function setComposerDraftText(
 
 export function setComposerDraft(
   key: string,
-  next: {
-    readonly text: string;
-    readonly largePastes?: ReadonlyArray<LargePasteChip>;
-    readonly interactionMode?: ComposerInteractionMode;
-  },
+  next: { readonly text: string; readonly largePastes?: ReadonlyArray<LargePasteChip> },
 ): void {
   updateKey(key, (current) => ({
     text: next.text,
     largePastes: next.largePastes ?? current.largePastes,
-    interactionMode: next.interactionMode ?? current.interactionMode,
   }));
-}
-
-export function setComposerDraftInteractionMode(
-  key: string,
-  interactionMode: ComposerInteractionMode,
-): void {
-  updateKey(key, (current) => ({
-    text: current.text,
-    largePastes: current.largePastes,
-    interactionMode,
-  }));
-}
-
-export function toggleComposerDraftInteractionMode(key: string): ComposerInteractionMode {
-  const current = getComposerDraft(key);
-  const next: ComposerInteractionMode = current.interactionMode === "plan" ? "default" : "plan";
-  setComposerDraftInteractionMode(key, next);
-  return next;
-}
-
-export function transferComposerDraftInteractionMode(fromKey: string, toKey: string): void {
-  if (fromKey === toKey) return;
-  const fromEntry = getComposerDraft(fromKey);
-  if (fromEntry.interactionMode === "plan") {
-    setComposerDraftInteractionMode(toKey, "plan");
-    setComposerDraftInteractionMode(fromKey, "default");
-  }
 }
 
 export function addComposerLargePaste(key: string, chip: LargePasteChip): void {
@@ -335,7 +274,7 @@ export function expandComposerLargePaste(key: string, chipId: string): string | 
 }
 
 export function clearComposerDraft(key: string): void {
-  updateKey(key, () => ({ text: "", largePastes: [], interactionMode: "default" }));
+  updateKey(key, () => ({ text: "", largePastes: [] }));
 }
 
 export function useComposerDraft(key: string | null) {
@@ -349,11 +288,7 @@ export function useComposerDraft(key: string | null) {
     [key],
   );
   const setDraft = useCallback(
-    (next: {
-      readonly text: string;
-      readonly largePastes?: ReadonlyArray<LargePasteChip>;
-      readonly interactionMode?: ComposerInteractionMode;
-    }) => {
+    (next: { readonly text: string; readonly largePastes?: ReadonlyArray<LargePasteChip> }) => {
       if (key !== null) setComposerDraft(key, next);
     },
     [key],
@@ -374,12 +309,6 @@ export function useComposerDraft(key: string | null) {
     (chipId: string) => (key !== null ? expandComposerLargePaste(key, chipId) : null),
     [key],
   );
-  const setInteractionMode = (mode: ComposerInteractionMode) => {
-    if (key !== null) setComposerDraftInteractionMode(key, mode);
-  };
-  const toggleInteractionMode = () => {
-    if (key !== null) toggleComposerDraftInteractionMode(key);
-  };
   const clear = useCallback(() => {
     if (key !== null) clearComposerDraft(key);
   }, [key]);
@@ -387,14 +316,11 @@ export function useComposerDraft(key: string | null) {
   return {
     text: entry.text,
     largePastes: entry.largePastes,
-    interactionMode: entry.interactionMode,
     setText,
     setDraft,
     addLargePaste,
     removeLargePaste,
     expandLargePaste,
-    setInteractionMode,
-    toggleInteractionMode,
     clear,
   };
 }

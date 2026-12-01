@@ -79,8 +79,6 @@ export interface ComposerPromptEditorProps {
   readonly onSubmit: (options?: { readonly alternateModifier?: boolean }) => void;
   readonly onHistoryNavigate?: (direction: "backward" | "forward") => boolean;
   readonly onStash?: () => boolean;
-  /** W5-S3: Shift+Tab toggles Plan/Build interactionMode inside the editor (v1 ChatComposer parity). */
-  readonly onToggleInteractionMode?: () => void;
   readonly onLargePaste?: (pastedText: string) => void;
   readonly onRemoveLargePaste?: (id: string) => void;
   readonly onExpandLargePaste?: (id: string) => void;
@@ -90,25 +88,6 @@ export interface ComposerPromptEditorProps {
   readonly onTriggerEvent?: (event: ComposerTriggerEditorEvent) => void;
   /** W5-S2 pre-keydown hook (runs after IME check, BEFORE Enter-to-send & ArrowUp/Down history). */
   readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
-}
-
-/** Matches GOAT v1 Shift+Tab Plan/Build mode toggle shortcut (ignoring modifiers and key repeat). */
-export function isInteractionModeToggleShortcut(event: {
-  readonly key: string;
-  readonly shiftKey: boolean;
-  readonly metaKey: boolean;
-  readonly ctrlKey: boolean;
-  readonly altKey: boolean;
-  readonly repeat?: boolean;
-}): boolean {
-  return (
-    event.key === "Tab" &&
-    event.shiftKey &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.altKey &&
-    !event.repeat
-  );
 }
 
 function isOnlyFileNames(text: string, files: ReadonlyArray<File>): boolean {
@@ -194,7 +173,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onSubmit,
       onHistoryNavigate,
       onStash,
-      onToggleInteractionMode,
       onLargePaste,
       onRemoveLargePaste,
       onExpandLargePaste,
@@ -236,7 +214,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onSubmit,
       onHistoryNavigate,
       onStash,
-      onToggleInteractionMode,
       onLargePaste,
       onPasteFiles,
       onTriggerEvent,
@@ -254,7 +231,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onSubmit,
       onHistoryNavigate,
       onStash,
-      onToggleInteractionMode,
       onLargePaste,
       onPasteFiles,
       onTriggerEvent,
@@ -300,14 +276,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
             // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
             if (!cb.disabled && cb.onEditorKeyDown?.(event)) {
-              return true;
-            }
-
-            // W5-S3: Shift+Tab toggles Plan/Build interactionMode inside the composer (v1 ChatComposer parity).
-            if (!cb.disabled && cb.onToggleInteractionMode && isInteractionModeToggleShortcut(event)) {
-              event.preventDefault();
-              event.stopPropagation();
-              cb.onToggleInteractionMode();
               return true;
             }
 

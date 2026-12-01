@@ -1177,7 +1177,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
       <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   );
-  const canEditComposerModes = editing === null && dock.active !== "question" && !dock.inputDisabled;
+  const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
     const cards = client.getSnapshot().state.cards;
     const chips = refs
@@ -1233,16 +1233,12 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
               onEditorKeyDown={triggers.onEditorKeyDown}
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-              {...(canEditComposerModes ? { onToggleInteractionMode: composer.toggleInteractionMode } : {})}
               {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
               {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})}
             />
           }
-          interactionMode={composer.interactionMode}
-          showInteractionModeToggle={canEditComposerModes}
-          onToggleInteractionMode={canEditComposerModes ? composer.toggleInteractionMode : null}
           dropTargetKey={`bot:${bot.botId}`}
-          onDropThreadContext={canEditComposerModes ? handleDropThreadContext : null}
+          onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} openRequestNonce={modelPickerNonce} /></div>}
           send={dock.primary ?? stopAndSend}

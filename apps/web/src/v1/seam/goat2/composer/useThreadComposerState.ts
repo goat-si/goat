@@ -6,9 +6,7 @@ import {
   composerDraftKeyForThread,
   getComposerDraft,
   setComposerDraft,
-  transferComposerDraftInteractionMode,
   useComposerDraft,
-  type ComposerInteractionMode,
 } from "./composerDraftStore.ts";
 import {
   getRecordedPrompts,
@@ -36,10 +34,6 @@ export interface SideChatDraftAdapter {
 export interface ThreadComposerState {
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
-  readonly interactionMode: ComposerInteractionMode;
-  readonly setInteractionMode: (mode: ComposerInteractionMode) => void;
-  readonly toggleInteractionMode: () => void;
-  readonly transferInteractionModeToThread: (nextThreadId: string) => void;
   readonly largePastes: ReadonlyArray<LargePasteChip>;
   readonly setLargePastes: (next: ReadonlyArray<LargePasteChip>) => void;
   readonly hasContent: boolean;
@@ -85,40 +79,14 @@ export function useThreadComposerState(input: {
   const historyScopeKey = explicitDraftKey ?? threadId;
   const persisted = useComposerDraft(draftKey);
   const [sidePastes, setSidePastes] = useState<ReadonlyArray<LargePasteChip>>([]);
-  const [sideInteractionMode, setSideInteractionMode] = useState<ComposerInteractionMode>("default");
 
-  // Clear ephemeral side-chat pastes & mode when switching side chat thread.
+  // Clear ephemeral side-chat pastes when switching side chat thread.
   useEffect(() => {
     setSidePastes([]);
-    setSideInteractionMode("default");
   }, [threadId]);
 
   const draft = sideChatDraft ? sideChatDraft.draft : persisted.text;
   const largePastes = sideChatDraft ? sidePastes : persisted.largePastes;
-  const interactionMode: ComposerInteractionMode = sideChatDraft
-    ? sideInteractionMode
-    : persisted.interactionMode;
-
-  const setInteractionMode = (mode: ComposerInteractionMode) => {
-    if (sideChatDraft) {
-      setSideInteractionMode(mode);
-    } else {
-      persisted.setInteractionMode(mode);
-    }
-  };
-
-  const toggleInteractionMode = () => {
-    if (sideChatDraft) {
-      setSideInteractionMode((current) => (current === "plan" ? "default" : "plan"));
-    } else {
-      persisted.toggleInteractionMode();
-    }
-  };
-
-  const transferInteractionModeToThread = (nextThreadId: string) => {
-    if (sideChatDraft || draftKey === null || !nextThreadId) return;
-    transferComposerDraftInteractionMode(draftKey, composerDraftKeyForThread(nextThreadId));
-  };
 
   const setDraft = useCallback(
     (update: string | ((current: string) => string)) => {
@@ -386,10 +354,6 @@ export function useThreadComposerState(input: {
   return {
     draft,
     setDraft,
-    interactionMode,
-    setInteractionMode,
-    toggleInteractionMode,
-    transferInteractionModeToThread,
     largePastes,
     setLargePastes,
     hasContent,

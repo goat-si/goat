@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// Verifies Wave 5-S3 end-to-end through ThreadColumn (ThreadMode.tsx) and BotChat (App.tsx):
-// - Plan mode toggle + Shift+Tab live wiring
-// - Strict @goat2/contracts-rs ClientFrame wire payload compliance (NO unknown/invented `interactionMode` field)
-// - Thread context chip drag-and-drop with self-drop filtering and card title resolution
+// Verifies thread context chip drag-and-drop end-to-end through ThreadColumn (ThreadMode.tsx) and BotChat (App.tsx):
+// - self-drop filtering and card title resolution
+// - strict @goat2/contracts-rs ClientFrame send_input payloads (no invented wire fields)
+// - no Build/Plan interaction mode control in either composer
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +142,15 @@ function mountWithClient(client: HostClient, element: ReactNode): HTMLDivElement
   return host;
 }
 
+/** True when a person would see a Build or Plan mode button in the composer. */
+function hasBuildPlanControl(composer: HTMLElement): boolean {
+  return Array.from(composer.querySelectorAll("button")).some((button) => {
+    const label = (button.getAttribute("aria-label") ?? "").toLowerCase();
+    const textLabel = (button.textContent ?? "").trim();
+    return label.includes("plan mode") || textLabel === "Build" || textLabel === "Plan";
+  });
+}
+
 const ALLOWED_SEND_INPUT_KEYS = new Set([
   "type",
   "reqId",
@@ -153,8 +162,8 @@ const ALLOWED_SEND_INPUT_KEYS = new Set([
   "workspaceStrategy",
 ]);
 
-describe("Wave 5-S3: ThreadColumn & BotChat Wire Compatibility and Context Chip Drop", () => {
-  it("toggles Plan mode in ThreadColumn, drops thread context chips (filtering self-drop), and emits strictly schema-valid send_input frames", async () => {
+describe("ThreadColumn & BotChat thread context chip drop", () => {
+  it("drops thread context chips in ThreadColumn (filtering self-drop) and emits strictly schema-valid send_input frames", async () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const cardA = makeCard("t-active", "Active Thread");
@@ -180,13 +189,15 @@ describe("Wave 5-S3: ThreadColumn & BotChat Wire Compatibility and Context Chip 
     const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
     const textbox = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
 
-    // Toggle Plan mode via Shift+Tab
+    // The composer shows no Build/Plan control, and Shift+Tab does not switch into a plan mode.
+    expect(hasBuildPlanControl(composer)).toBe(false);
     await act(async () => {
       textbox.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }),
       );
     });
-    expect(composer.getAttribute("data-interaction-mode")).toBe("plan");
+    expect(hasBuildPlanControl(composer)).toBe(false);
+    expect(composer.hasAttribute("data-interaction-mode")).toBe(false);
 
     // Drop two threads: self (t-active, should be ignored) + t-other (title omitted -> resolved from host card!)
     const dt = {
@@ -222,14 +233,13 @@ describe("Wave 5-S3: ThreadColumn & BotChat Wire Compatibility and Context Chip 
     expect(frame.threadId).toBe("t-active");
     expect(frame.text).toBe("[Thread: Auth Migration Plan](thread:t-other)");
     expect(frame.text).not.toContain("goat-context://");
-    // Strict @goat2/contracts-rs check: ZERO unknown/invented keys (no interactionMode on SendInput!)
-    expect(Object.hasOwn(frame, "interactionMode")).toBe(false);
+    // Strict @goat2/contracts-rs check: ZERO unknown/invented keys.
     for (const key of Object.keys(frame)) {
       expect(ALLOWED_SEND_INPUT_KEYS.has(key), `Unexpected SendInput key: ${key}`).toBe(true);
     }
   });
 
-  it("wires live Plan mode toggle and thread chip drop in BotChat without coding-only RuntimeMode or invalid wire keys", async () => {
+  it("wires thread chip drop in BotChat without RuntimeMode, Build/Plan control, or invalid wire keys", async () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const botCard = makeCard("t-bot-1", "GOAT", { kind: "bot", botId: "main", followUpMode: "followup" });
@@ -270,15 +280,8 @@ describe("Wave 5-S3: ThreadColumn & BotChat Wire Compatibility and Context Chip 
 
     // No coding-only Runtime mode in BotChat
     expect(composer.querySelector('[aria-label="Runtime mode"]')).toBeNull();
-    // Plan/Build toggle is live and clickable
-    const planToggle = composer.querySelector<HTMLButtonElement>(
-      'button[aria-label="Default mode. Click to enter plan mode"]',
-    )!;
-    expect(planToggle).not.toBeNull();
-    await act(async () => {
-      planToggle.click();
-    });
-    expect(composer.getAttribute("data-interaction-mode")).toBe("plan");
+    // No Build/Plan interaction mode control either
+    expect(hasBuildPlanControl(composer)).toBe(false);
 
     // Drop thread context chip into BotChat composer and submit
     const dt = {
@@ -308,7 +311,6 @@ describe("Wave 5-S3: ThreadColumn & BotChat Wire Compatibility and Context Chip 
     const frame = sendFrames[0]!;
     expect(frame.threadId).toBe("t-bot-1");
     expect(frame.text).toBe("[Thread: Deploy Checklist](thread:t-ref-9)");
-    expect(Object.hasOwn(frame, "interactionMode")).toBe(false);
     for (const key of Object.keys(frame)) {
       expect(ALLOWED_SEND_INPUT_KEYS.has(key), `Unexpected BotChat SendInput key: ${key}`).toBe(true);
     }
