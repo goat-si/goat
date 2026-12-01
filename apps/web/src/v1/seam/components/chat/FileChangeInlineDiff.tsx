@@ -88,8 +88,12 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
   const pathsKey = paths.join("\u0000");
   const hasOwnPatch = wireItem.type === "file_change" && wireItem.patchOmitted === true;
   const inlineWirePatch =
-    wireItem.type === "file_change" && typeof wireItem.patch === "string" && wireItem.patch.trim().length > 0
-      ? wireItem.patch
+    wireItem.type === "file_change"
+      ? typeof wireItem.patch === "string" && wireItem.patch.trim().length > 0
+        ? wireItem.patch
+        : !hasOwnPatch && typeof wireItem.diffStr === "string" && wireItem.diffStr.trim().length > 0
+          ? wireItem.diffStr
+          : undefined
       : undefined;
 
   const sourceItem: DiffPanelSourceItem = {

@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ids::RunId;
+use crate::ids::{RunId, ThreadId};
 
 crate::open_enum! {
     /// The Changes tab scope: v1 selection kinds plus GOAT 2 `thread` (first turn to now) and `pr`.
@@ -142,4 +142,19 @@ pub struct DiffList {
 pub struct DiffPatch {
     pub patch: String,
     pub truncated: bool,
+}
+
+/// Answer to `revert_checkpoint` in `CommandValue.checkpointRevert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointRevertResult {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reverted_to_turn: Option<u32>,
+    pub restored_files: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restored_commit: Option<String>,
+    pub undo_available: bool,
 }

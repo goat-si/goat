@@ -17,7 +17,10 @@ mod branch_base;
 pub mod capture;
 pub mod diff;
 pub mod git;
+pub mod restore;
 pub mod turn_start;
+
+pub use restore::{RestoreCheckpointError, RestoredCheckpoint};
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use capture::{CaptureError, CaptureInput, RUN_TRAILER, START_TRAILER};
 use diff::{
     CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, DiffFormat, TurnDiffFile, batch_file_paths, checkpoint_ref,
-    diff_checkpoints, is_git_import, parse_raw_numstat, thread_refs_prefix,
+    diff_checkpoints, is_git_import, parse_raw_numstat, thread_refs_prefix, undo_ref,
 };
 use git::{Git, GitError};
 
@@ -172,6 +175,43 @@ pub struct CheckpointService {
     patch_permits: tokio::sync::Semaphore,
     /// v1's 5 s; tests shorten it only around a start they hold up on purpose.
     baseline_budget: std::sync::Mutex<Duration>,
+    /// Last live mid-turn snapshot per thread: (tree_oid, commit_oid) so unchanged polls keep `to`
+    /// stable and avoid needless patch refetches.
+    live_snapshots: Mutex<HashMap<ThreadId, (String, String)>>,
+    /// Canonical folders currently executing a `revert_checkpoint` restore; run starts wait on
+    /// these with no timeout budget so an engine never edits files concurrently with git restore
+    /// or `git clean -fd` (R2 P1-1).
+    restoring: Mutex<HashMap<PathBuf, tokio::sync::watch::Receiver<bool>>>,
+    /// Test-only barrier invoked inside `restore_ref` after `RestoringGuard` + `check_idle` and
+    /// before `restore_worktree_to_commit`, to prove run starts block until restore completes.
+    #[cfg(test)]
+    test_restore_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+}
+
+fn canonical_folder_key(cwd: &Path) -> PathBuf {
+    std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf())
+}
+
+struct RestoringGuard<'a> {
+    svc: &'a CheckpointService,
+    key: PathBuf,
+    done: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for RestoringGuard<'_> {
+    fn drop(&mut self) {
+        self.svc
+            .restoring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+        self.done.send_replace(true);
+    }
 }
 
 /// A run's end capture whose seal has not finished.
@@ -238,7 +278,54 @@ impl CheckpointService {
             issued: Mutex::new(HashMap::new()),
             patch_permits: tokio::sync::Semaphore::new(4),
             baseline_budget: std::sync::Mutex::new(INITIAL_BASELINE_BUDGET),
+            live_snapshots: Mutex::new(HashMap::new()),
+            restoring: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            test_restore_pause: Mutex::new(None),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_baseline_budget_for_test(&self, budget: Duration) {
+        self.set_baseline_budget(budget);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_restore_pause(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self
+            .test_restore_pause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    /// Waits with no timeout budget while a `revert_checkpoint` restore is mutating `cwd`, so
+    /// neither the same thread nor another thread in the same folder starts an engine concurrently
+    /// with `git restore` / `git clean -fd`.
+    pub async fn wait_while_restoring(&self, cwd: &str) {
+        if cwd.trim().is_empty() {
+            return;
+        }
+        let key = canonical_folder_key(Path::new(cwd));
+        loop {
+            let rx = self
+                .restoring
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .cloned();
+            let Some(mut rx) = rx else {
+                return;
+            };
+            let _ = rx.wait_for(|done| *done).await;
+        }
     }
 
     #[cfg(test)]
@@ -255,9 +342,8 @@ impl CheckpointService {
         *self.baseline_budget.lock().unwrap() = budget;
     }
 
-    /// Waits until this thread's queued end capture is done (tests).
-    #[cfg(test)]
-    async fn settled(&self, thread: &ThreadId) {
+    /// Waits until this thread's queued end capture is done (does not acquire `thread_lock`).
+    async fn wait_for_pending_seal(&self, thread: &ThreadId) {
         let done = self
             .pending
             .lock()
@@ -267,6 +353,12 @@ impl CheckpointService {
         if let Some(mut done) = done {
             let _ = done.wait_for(|d| *d).await;
         }
+    }
+
+    /// Waits until this thread's queued end capture is done (tests).
+    #[cfg(test)]
+    async fn settled(&self, thread: &ThreadId) {
+        self.wait_for_pending_seal(thread).await;
         // The file lists follow the seal under the thread lock.
         let lock = self.thread_lock(thread);
         drop(lock.lock().await);
@@ -275,7 +367,7 @@ impl CheckpointService {
     /// One capture at a time per working folder (v1 `withWorkspaceLock`).
     fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        locks.entry(cwd.to_path_buf()).or_default().clone()
+        locks.entry(canonical_folder_key(cwd)).or_default().clone()
     }
 
     fn thread_lock(&self, thread: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
@@ -450,6 +542,14 @@ impl CheckpointService {
         run_id: &RunId,
         previous: PreviousRun,
     ) {
+        // Never allow a turn to start concurrently with an in-flight checkpoint restore on the
+        // same folder, even if the restore runs longer than the 5 s baseline budget (R2 P1-1).
+        self.wait_while_restoring(cwd).await;
+        // Invalidate any prior rollback undo ref unconditionally before the budgeted baseline so
+        // even a timed-out seal or baseline cannot leave a stale Undo ref alive across a new turn.
+        if !cwd.trim().is_empty() {
+            restore::delete_undo_ref(Path::new(cwd), &undo_ref(thread.as_str())).await;
+        }
         let start = self.settle_and_baseline(thread, cwd, &previous).await;
         // The run's turn is reserved as it starts (a file write, no git): a run that never reaches
         // its end capture (a host restart settles it, the engine refuses its start) still owns its
@@ -585,6 +685,13 @@ impl CheckpointService {
         let _thread_guard = thread_lock.lock().await;
         let lock = self.lock_for(cwd);
         let _guard = lock.lock().await;
+        // Starting a new run invalidates any prior rollback undo snapshot so clicking Undo later
+        // cannot silently overwrite the new turn's edits (R1 P1-1).
+        restore::delete_undo_ref(cwd, &undo_ref(thread.as_str())).await;
+        self.live_snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread);
         // The refs are written into the file first (under the thread lock, as the seal does), so the
         // reservation this run takes next comes after every turn another run holds: a stale index
         // never gives a new run a number an older run's ref already has (final review r3).
@@ -1207,7 +1314,7 @@ impl CheckpointService {
                 // A run this thread never checkpointed (v1 falls back to the newest summary).
                 None => ended.last().copied(),
             },
-            None if active_run.is_some() => None,
+            None if active_run.is_some() => active_run.and_then(find),
             None => match latest_run.and_then(find) {
                 Some(t) => Some(t),
                 // The newest run by its reservation (durable run order), else by turn (review r5).
@@ -1230,9 +1337,69 @@ impl CheckpointService {
         if (entry.status == "pending" || entry.status == "running") && entry.commit.is_none() {
             // Waiting while its run runs or its seal runs in this host; a reservation whose run and
             // seal are gone (cancelled, refused, or a host that stopped) never gets a checkpoint.
+            let is_active_running =
+                entry.status == "running" && entry.run_id.as_ref() == active_run;
+            let live_timeouts = *self
+                .baseline_timeouts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(cwd)
+                .unwrap_or(&0);
+            if is_active_running
+                && live_timeouts < BASELINE_TIMEOUTS_BEFORE_SKIP
+                && let Some(start) = entry.start
+                && let Ok(Some(from)) =
+                    capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), start)).await
+            {
+                let live_ref = format!("{}/live", thread_refs_prefix(thread.as_str()));
+                let prev = checkpoint_ref(thread.as_str(), start);
+                let budget = *self
+                    .baseline_budget
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let captured = tokio::time::timeout(
+                    budget,
+                    capture::capture(CaptureInput {
+                        cwd,
+                        publish_ref: None,
+                        message_ref: &live_ref,
+                        previous_checkpoint_ref: Some(&prev),
+                        run_id: None,
+                        start_turn: None,
+                    }),
+                )
+                .await;
+                if let Ok(Ok(snapshot)) = captured {
+                    let to =
+                        if let Some(tree) = restore::commit_tree_oid(cwd, &snapshot.commit).await {
+                            let mut cache = self
+                                .live_snapshots
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if let Some((prev_tree, prev_commit)) = cache.get(thread)
+                                && *prev_tree == tree
+                            {
+                                prev_commit.clone()
+                            } else {
+                                cache.insert(thread.clone(), (tree, snapshot.commit.clone()));
+                                snapshot.commit
+                            }
+                        } else {
+                            snapshot.commit
+                        };
+                    if let Ok(files) = turn_files(cwd, &from, &to, ignore_whitespace).await
+                        && !files.is_empty()
+                    {
+                        list.state = DiffListState::Ready;
+                        list.files = files;
+                        list.from = Some(from);
+                        list.to = Some(to);
+                        return Ok(());
+                    }
+                }
+            }
             let live = entry.run_id.is_some()
-                && (self.pending_run(thread) == entry.run_id
-                    || (entry.status == "running" && entry.run_id.as_ref() == active_run));
+                && (self.pending_run(thread) == entry.run_id || is_active_running);
             if live {
                 list.state = DiffListState::WaitingForCheckpoint;
                 list.message = Some("This turn's changes appear here when it finishes.".into());
@@ -1324,6 +1491,201 @@ impl CheckpointService {
         )
         .await?;
         Ok(DiffPatch { patch, truncated })
+    }
+
+    /// Whether a recorded checkpoint exists for `(thread, turn)` in git refs or the thread index.
+    pub async fn has_checkpoint(&self, thread: &ThreadId, cwd: &str, turn: u32) -> bool {
+        self.wait_for_pending_seal(thread).await;
+        if !cwd.trim().is_empty() {
+            let path = Path::new(cwd);
+            if capture::is_work_tree(path).await
+                && matches!(
+                    capture::resolve_commit(path, &checkpoint_ref(thread.as_str(), turn)).await,
+                    Ok(Some(_))
+                )
+            {
+                return true;
+            }
+        }
+        self.read_index_file(thread).is_some_and(|index| {
+            index
+                .turns
+                .iter()
+                .any(|t| t.turn == turn && t.status == "ready" && t.commit.is_some())
+        })
+    }
+
+    /// Whether an undo safety snapshot ref exists for `thread`.
+    pub async fn has_undo(&self, thread: &ThreadId, cwd: &str) -> bool {
+        if cwd.trim().is_empty() {
+            return false;
+        }
+        let path = Path::new(cwd);
+        capture::is_work_tree(path).await
+            && matches!(
+                capture::resolve_commit(path, &undo_ref(thread.as_str())).await,
+                Ok(Some(_))
+            )
+    }
+
+    /// Restore `cwd` to `turn`'s recorded checkpoint, capturing the current working tree into the
+    /// thread's undo ref first so the person can undo the revert cleanly.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn restore_checkpoint(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        turn: u32,
+    ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
+        self.restore_checkpoint_checked(thread, cwd, turn, || Ok(()))
+            .await
+    }
+
+    /// Same as [`Self::restore_checkpoint`], re-checking `check_idle` after acquiring
+    /// `(thread_lock, lock_for(cwd))` so concurrent runs or subagents cannot race the restore.
+    pub async fn restore_checkpoint_checked(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        turn: u32,
+        check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
+    ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
+        let target_ref = checkpoint_ref(thread.as_str(), turn);
+        let missing = || {
+            RestoreCheckpointError::MissingCheckpoint(format!(
+                "No checkpoint found for turn {turn}."
+            ))
+        };
+        self.restore_ref(thread, cwd, &target_ref, missing, check_idle)
+            .await
+    }
+
+    /// Undo the previous checkpoint revert by restoring the pre-revert safety snapshot (and
+    /// capturing the current state as the new undo snapshot so undo-of-undo also works).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn undo_restore(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+    ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
+        self.undo_restore_checked(thread, cwd, || Ok(())).await
+    }
+
+    /// Same as [`Self::undo_restore`], re-checking `check_idle` after acquiring locks.
+    pub async fn undo_restore_checked(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
+    ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
+        let target_ref = undo_ref(thread.as_str());
+        let missing = || {
+            RestoreCheckpointError::MissingUndo(
+                "No revert undo snapshot is available for this thread.".into(),
+            )
+        };
+        self.restore_ref(thread, cwd, &target_ref, missing, check_idle)
+            .await
+    }
+
+    async fn restore_ref(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        target_ref: &str,
+        missing: impl FnOnce() -> RestoreCheckpointError,
+        check_idle: impl Fn() -> Result<(), RestoreCheckpointError>,
+    ) -> Result<RestoredCheckpoint, RestoreCheckpointError> {
+        // Wait for any pending end-of-turn seal before taking locks (lock order: thread, folder).
+        self.wait_for_pending_seal(thread).await;
+        let cwd = PathBuf::from(cwd);
+        let thread_lock = self.thread_lock(thread);
+        let _thread_guard = thread_lock.lock().await;
+        let lock = self.lock_for(&cwd);
+        let _guard = lock.lock().await;
+
+        // Publish the folder-level restoring mark BEFORE `check_idle()` so mutual exclusion with
+        // actor run starts (`RunStarted` -> `wait_while_restoring`) has zero race window (R2 P1-1).
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        let restore_key = canonical_folder_key(&cwd);
+        self.restoring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(restore_key.clone(), done_rx);
+        let _restoring_guard = RestoringGuard {
+            svc: self,
+            key: restore_key,
+            done: done_tx,
+        };
+
+        // Re-check busy state under both locks to close TOCTOU races (R1 P1-2).
+        check_idle()?;
+
+        #[cfg(test)]
+        {
+            let pause = self
+                .test_restore_pause
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some((entered_tx, release_rx)) = pause {
+                let _ = entered_tx.send(());
+                let _ = release_rx.await;
+            }
+        }
+
+        if !capture::is_work_tree(&cwd).await {
+            return Err(RestoreCheckpointError::NotRepository);
+        }
+
+        // Resolve the target commit OID before updating `undo_ref` so undo-of-undo works cleanly.
+        let Some(target_commit) = capture::resolve_commit(&cwd, target_ref).await? else {
+            return Err(missing());
+        };
+
+        // Capture the current working tree into an unpublished safety commit, then update `undo`.
+        let undo_ref_name = undo_ref(thread.as_str());
+        let safety = capture::capture(CaptureInput {
+            cwd: &cwd,
+            publish_ref: None,
+            message_ref: &undo_ref_name,
+            previous_checkpoint_ref: None,
+            run_id: None,
+            start_turn: None,
+        })
+        .await?;
+        restore::update_undo_ref(&cwd, &undo_ref_name, &safety.commit).await?;
+
+        if let Err(err) = restore::restore_worktree_to_commit(&cwd, &target_commit).await {
+            // Best-effort automatic recovery back to the safety snapshot so a halfway error does
+            // not leave a broken tree (R1 P2-1).
+            if let Err(recovery_err) =
+                restore::restore_worktree_to_commit(&cwd, &safety.commit).await
+            {
+                tracing::warn!(
+                    thread = %thread.as_str(),
+                    error = %recovery_err,
+                    "checkpoint restore recovery to safety snapshot also failed"
+                );
+            }
+            return Err(err);
+        }
+
+        self.issued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread);
+        self.live_snapshots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread);
+        self.seal_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+        Ok(RestoredCheckpoint {
+            commit: target_commit,
+            undo_available: true,
+        })
     }
 }
 

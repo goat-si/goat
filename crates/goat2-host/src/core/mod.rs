@@ -4219,4 +4219,189 @@ mod tool_output_seal_tests {
         );
         assert!(output.ends_with("yyy"));
     }
+
+    #[tokio::test]
+    async fn revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_baseline_budget() {
+        use crate::api::WsHost;
+        use goat2_contracts::{FollowUpMode, ThreadCard, ThreadCreated};
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test"][..],
+        ] {
+            let status = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        std::fs::write(repo.join("a.txt"), "v0\n").unwrap();
+        for args in [&["add", "."][..], &["commit", "-q", "-m", "init"][..]] {
+            let status = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+
+        let fake = FakeEngine::new(FakeScript::default());
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let make_created = |title: &str| {
+            let mut card: ThreadCard = serde_json::from_str(include_str!(
+                "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+            ))
+            .unwrap();
+            card.engine.cwd = repo.to_string_lossy().into_owned();
+            ThreadCreated {
+                kind: ThreadKind::User,
+                title: title.into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine,
+                follow_up_mode: FollowUpMode::Steer,
+            }
+        };
+        let t1 = ThreadId::new("thr-restore-1");
+        let t2 = ThreadId::new("thr-restore-2");
+        store.create(&t1, make_created("t1")).unwrap();
+        store.create(&t2, make_created("t2")).unwrap();
+
+        let opts = HostOptions {
+            idle_stop: Duration::from_secs(30),
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
+        };
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store.clone(), Arc::new(fake.clone()), stall).unwrap();
+        host.start(&[]).await.unwrap();
+
+        // Capture turn 0 (v0) and turn 1 (v1), then dirty workspace to v2.
+        let r1 = RunId::new("run-ckpt-1");
+        host.inner
+            .checkpoints
+            .before_run_with(
+                &t1,
+                &repo.to_string_lossy(),
+                &r1,
+                crate::checkpoint::PreviousRun::None,
+            )
+            .await;
+        std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
+        host.inner
+            .checkpoints
+            .after_run(&t1, &repo.to_string_lossy(), &r1);
+        for _ in 0..100 {
+            if host
+                .inner
+                .checkpoints
+                .has_checkpoint(&t1, &repo.to_string_lossy(), 1)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::write(repo.join("a.txt"), "v2\n").unwrap();
+
+        // Shorten baseline budget to 50 ms so any budgeted lock wait would time out rapidly.
+        host.inner
+            .checkpoints
+            .set_baseline_budget_for_test(Duration::from_millis(50));
+        let (entered_rx, release_tx) = host.inner.checkpoints.arm_restore_pause();
+
+        // Start revert_checkpoint on t1 and pause it mid-restore after RestoringGuard is active.
+        let revert_host = host.clone();
+        let revert_t1 = t1.clone();
+        let revert_task = tokio::spawn(async move {
+            let frame: goat2_contracts::ClientFrame = serde_json::from_value(serde_json::json!({
+                "type": "revert_checkpoint",
+                "reqId": "r-rev",
+                "clientRequestId": "rev-hold",
+                "threadId": revert_t1,
+                "turn": 1,
+                "restoreFiles": true
+            }))
+            .unwrap();
+            revert_host.command(frame).await
+        });
+        entered_rx.await.expect("restore entered paused gate");
+
+        // Attempt to start turns on BOTH t1 (same thread) and t2 (sibling thread in same folder).
+        for (idx, tid) in [(&t1, "send-t1"), (&t2, "send-t2")].into_iter().enumerate() {
+            let send: goat2_contracts::ClientFrame = serde_json::from_value(serde_json::json!({
+                "type": "send_input",
+                "reqId": format!("r-s-{idx}"),
+                "clientRequestId": tid.1,
+                "threadId": tid.0,
+                "text": format!("hello {idx}"),
+                "mode": "followup"
+            }))
+            .unwrap();
+            host.command(send).await.expect("send_input queued");
+        }
+
+        // Wait 5x longer than the 50 ms baseline budget: NEITHER engine may start during restore!
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            fake.turn_attempts().is_empty(),
+            "engine started concurrently with in-flight checkpoint restore: {:?}",
+            fake.turn_attempts()
+        );
+
+        // Release restore -> revert finishes restoring a.txt to v1, THEN both turns run.
+        release_tx.send(()).unwrap();
+        let revert_val = revert_task
+            .await
+            .unwrap()
+            .expect("revert_checkpoint succeeded");
+        assert!(revert_val.checkpoint_revert.unwrap().restored_files);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "v1\n");
+
+        for _ in 0..100 {
+            if fake.turn_attempts().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            fake.turn_attempts().len(),
+            2,
+            "both waiting turns should start after restore completes"
+        );
+
+        // Even with the tiny 50 ms baseline budget, t1's new turn invalidated the stale undo ref.
+        for _ in 0..100 {
+            if !host
+                .inner
+                .checkpoints
+                .has_undo(&t1, &repo.to_string_lossy())
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !host
+                .inner
+                .checkpoints
+                .has_undo(&t1, &repo.to_string_lossy())
+                .await,
+            "undo ref must be deleted unconditionally when t1's new turn starts"
+        );
+    }
 }

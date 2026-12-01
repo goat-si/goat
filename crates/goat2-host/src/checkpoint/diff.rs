@@ -62,6 +62,12 @@ pub fn checkpoint_ref(thread_id: &str, turn: u32) -> String {
     format!("{}/turn/{turn}", thread_refs_prefix(thread_id))
 }
 
+/// `refs/goat/checkpoints/<base64url(threadId)>/undo`: pre-revert safety snapshot.
+/// Stored outside `/turn/<n>` so `rebuild_index` never treats it as a turn checkpoint.
+pub fn undo_ref(thread_id: &str) -> String {
+    format!("{}/undo", thread_refs_prefix(thread_id))
+}
+
 /// v1 `TurnDiffFileSummary`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnDiffFile {

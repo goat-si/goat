@@ -1221,6 +1221,7 @@ impl EngineSession for CodexSession {
                 .get("completedAtMs")
                 .and_then(Value::as_i64)
                 .unwrap_or_else(now_ms),
+            root: Some(self.cwd.as_str()),
         };
         let mut item = items::read_item(&native, raw, &ctx, Some(self.cwd.as_str()))
             .ok_or_else(|| EngineError::Unsupported("Codex item cannot be projected".into()))?;
@@ -1250,6 +1251,13 @@ impl EngineSession for CodexSession {
         {
             crate::output::redact_credentials(input);
             *output_meta = meta;
+        } else if let goat2_contracts::TurnItemBody::FileChange {
+            patch: Some(patch), ..
+        } = &mut item.body
+        {
+            *patch = crate::items::scrub_unified_patch_with(patch, |s| {
+                self.output_redaction.scrub_output_text(s)
+            });
         }
         Ok(item)
     }
@@ -2352,6 +2360,7 @@ impl Actor {
                     ordinal: reserved.map_or(owned.ordinal, |(ordinal, _)| ordinal),
                     started_at_ms: n.started_at_ms.or(reserved.and_then(|(_, at)| at)),
                     completed_at_ms: n.completed_at_ms.unwrap_or_else(now_ms),
+                    root: Some(self.cwd.as_str()),
                 };
                 if let Some(item) = items::completed_item(&n.item, &ctx) {
                     if reserved.is_none() {
@@ -2486,6 +2495,7 @@ impl Actor {
             ordinal,
             started_at_ms: n.started_at_ms,
             completed_at_ms: n.started_at_ms.unwrap_or_else(now_ms),
+            root: Some(self.cwd.as_str()),
         };
         if let Some(item) = items::started_item(&n.item, &ctx) {
             self.emit(EngineEvent::ItemStarted {
@@ -2578,6 +2588,7 @@ impl Actor {
                             ordinal: 0,
                             started_at_ms: n.started_at_ms,
                             completed_at_ms: now_ms(),
+                            root: Some(self.cwd.as_str()),
                         };
                         items::started_item(&n.item, &ctx).and_then(|item| {
                             item.title.or(match item.body {

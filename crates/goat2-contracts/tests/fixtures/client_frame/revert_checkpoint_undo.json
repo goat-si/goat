@@ -1,0 +1,8 @@
+{
+  "type": "revert_checkpoint",
+  "reqId": "req-revert-undo",
+  "clientRequestId": "revert-undo-request",
+  "threadId": "thr-1",
+  "restoreFiles": true,
+  "undo": true
+}

@@ -48,6 +48,12 @@ impl OutputRedaction {
         self.inner.replace_all(text)
     }
 
+    /// Scrubs text through session needles (bearer token, private home, external MCP secrets) and
+    /// the shared credential ruleset.
+    pub fn scrub_output_text(&self, text: &str) -> String {
+        self.inner.scrub_output_text(text)
+    }
+
     /// Every string (and object key) of a whole value with the secrets replaced: a tool output
     /// re-read in full (item.readOutput, the host's get_turn_item) obeys the live stream's rule.
     pub fn value_in_place(&self, value: &mut serde_json::Value) {
@@ -156,6 +162,23 @@ pub fn scrub_tool_call(item: &mut goat2_contracts::TurnItem, redaction: &OutputR
                 }
                 if output.is_none() {
                     *output_omitted = Some(true);
+                }
+            }
+        }
+        goat2_contracts::TurnItemBody::FileChange {
+            patch,
+            patch_omitted,
+            ..
+        } => {
+            if let Some(text) = patch.take() {
+                let scrubbed = crate::items::scrub_unified_patch_with(&text, |s| {
+                    redaction.scrub_output_text(s)
+                });
+                if scrubbed.len() <= crate::items::FILE_CHANGE_PATCH_MAX_BYTES {
+                    *patch = Some(scrubbed);
+                    *patch_omitted = None;
+                } else {
+                    *patch_omitted = Some(true);
                 }
             }
         }

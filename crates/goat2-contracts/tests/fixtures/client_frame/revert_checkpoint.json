@@ -1,0 +1,8 @@
+{
+  "type": "revert_checkpoint",
+  "reqId": "req-revert",
+  "clientRequestId": "revert-request",
+  "threadId": "thr-1",
+  "turn": 1,
+  "restoreFiles": true
+}

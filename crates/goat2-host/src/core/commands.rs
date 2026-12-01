@@ -1297,6 +1297,7 @@ async fn handle_merge_back_inner(
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
             | Command::RestoreThreadWorkspace { .. }
+            | Command::RevertCheckpoint { .. }
             // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
             | Command::GitCreateBranch { .. }
@@ -2127,6 +2128,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::RemovePhones { .. }
         | Command::RespondWorktreeCleanupPreview { .. }
         | Command::RestoreThreadWorkspace { .. }
+        | Command::RevertCheckpoint { .. }
         | Command::RunStorageCleanup { .. }
         | Command::TerminalOpenTui { .. } => 2,
         Command::ResumeQueue { .. }
@@ -2849,6 +2851,158 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     } else {
                         Err(wire_error.into())
                     }
+                }
+            }
+        }
+        Command::RevertCheckpoint {
+            thread_id,
+            turn,
+            restore_files,
+            undo,
+            ..
+        } => {
+            use crate::checkpoint::RestoreCheckpointError;
+            use goat2_contracts::{AgentSurfaceErrorCode as Code, CheckpointRevertResult};
+
+            let is_undo = undo == Some(true);
+            let valid_args = (is_undo && turn.is_none()) || (!is_undo && turn.is_some());
+            if !valid_args {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "Specify either a turn number or undo=true.",
+                )
+                .into());
+            }
+
+            let Some(card) = host.inner.store.card(&thread_id) else {
+                return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
+            };
+
+            let cwd = card.engine.cwd.clone();
+            let canonical_cwd =
+                std::fs::canonicalize(&cwd).unwrap_or_else(|_| std::path::PathBuf::from(&cwd));
+            let check_idle = || -> Result<(), RestoreCheckpointError> {
+                let Some(fresh) = host.inner.store.card(&thread_id) else {
+                    return Err(RestoreCheckpointError::Busy(
+                        "Thread is no longer available.".into(),
+                    ));
+                };
+                if crate::worktree::restore::card_is_busy(host, &fresh) {
+                    return Err(RestoreCheckpointError::Busy(
+                        "Interrupt the current turn before reverting checkpoints.".into(),
+                    ));
+                }
+                if restore_files
+                    && !cwd.trim().is_empty()
+                    && host.inner.store.cards().into_iter().any(|other| {
+                        other.id != thread_id
+                            && crate::worktree::restore::card_is_busy(host, &other)
+                            && !other.engine.cwd.trim().is_empty()
+                            && std::fs::canonicalize(&other.engine.cwd)
+                                .unwrap_or_else(|_| std::path::PathBuf::from(&other.engine.cwd))
+                                == canonical_cwd
+                    })
+                {
+                    return Err(RestoreCheckpointError::Busy(
+                        "Another active thread is using this workspace folder.".into(),
+                    ));
+                }
+                Ok(())
+            };
+            if let Err(RestoreCheckpointError::Busy(message)) = check_idle() {
+                return Err(Refused::passing_error(CommandError {
+                    code: Code::Conflict,
+                    reason: "busy".to_string(),
+                    message,
+                    retryable: false,
+                    details: None,
+                }));
+            }
+
+            if !restore_files {
+                if is_undo {
+                    if !host.inner.checkpoints.has_undo(&thread_id, &cwd).await {
+                        return Err(Refused::passing(
+                            Reason::NotAvailable,
+                            "No revert undo snapshot is available for this thread.",
+                        ));
+                    }
+                } else if let Some(target_turn) = turn
+                    && target_turn > 0
+                    && !host
+                        .inner
+                        .checkpoints
+                        .has_checkpoint(&thread_id, &cwd, target_turn)
+                        .await
+                {
+                    return Err(Refused::passing(
+                        Reason::NotAvailable,
+                        format!("No checkpoint found for turn {target_turn}."),
+                    ));
+                }
+                return Ok(CommandValue {
+                    checkpoint_revert: Some(CheckpointRevertResult {
+                        thread_id,
+                        reverted_to_turn: turn,
+                        restored_files: false,
+                        restored_commit: None,
+                        undo_available: false,
+                    }),
+                    ..CommandValue::default()
+                });
+            }
+
+            if cwd.trim().is_empty() {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "This thread has no workspace directory.",
+                ));
+            }
+
+            let restored = if is_undo {
+                host.inner
+                    .checkpoints
+                    .undo_restore_checked(&thread_id, &cwd, check_idle)
+                    .await
+            } else {
+                host.inner
+                    .checkpoints
+                    .restore_checkpoint_checked(
+                        &thread_id,
+                        &cwd,
+                        turn.expect("validated above"),
+                        check_idle,
+                    )
+                    .await
+            };
+            match restored {
+                Ok(restored) => Ok(CommandValue {
+                    checkpoint_revert: Some(CheckpointRevertResult {
+                        thread_id,
+                        reverted_to_turn: turn,
+                        restored_files: true,
+                        restored_commit: Some(restored.commit),
+                        undo_available: restored.undo_available,
+                    }),
+                    ..CommandValue::default()
+                }),
+                Err(RestoreCheckpointError::Busy(message)) => {
+                    Err(Refused::passing_error(CommandError {
+                        code: Code::Conflict,
+                        reason: "busy".to_string(),
+                        message,
+                        retryable: false,
+                        details: None,
+                    }))
+                }
+                Err(
+                    err @ (RestoreCheckpointError::NotRepository
+                    | RestoreCheckpointError::MissingCheckpoint(_)
+                    | RestoreCheckpointError::MissingUndo(_)
+                    | RestoreCheckpointError::Unsupported(_)),
+                ) => Err(Refused::passing(Reason::NotAvailable, err.to_string())),
+                Err(err @ (RestoreCheckpointError::Git(_) | RestoreCheckpointError::Io(_))) => {
+                    Err(command_error(Reason::Internal, err.to_string()).into())
                 }
             }
         }

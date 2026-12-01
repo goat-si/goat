@@ -324,7 +324,8 @@ pub(crate) async fn fork_thread(
     let busy = host.runtime_of(&source_id).is_some_and(|runtime| {
         runtime.busy || runtime.active_run.is_some() || runtime.start_gate.is_some()
     });
-    let mut strategy = source::choose_strategy(&card, &point, busy, false, &caps)?;
+    let target_cwd_changed = fork_workspace.is_some();
+    let mut strategy = source::choose_strategy(&card, &point, busy, target_cwd_changed, &caps)?;
     let mut held = None;
     let mut use_head = point.native_head && !busy;
     if strategy == source::ForkStrategy::Native && point.native_head && !busy {
@@ -338,7 +339,7 @@ pub(crate) async fn fork_thread(
             _ => None,
         };
         if acquired.is_none() {
-            strategy = source::choose_strategy(&card, &point, true, false, &caps)?;
+            strategy = source::choose_strategy(&card, &point, true, target_cwd_changed, &caps)?;
             use_head = false;
         }
         held = acquired;

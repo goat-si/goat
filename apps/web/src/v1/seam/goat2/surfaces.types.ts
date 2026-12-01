@@ -719,6 +719,20 @@ export declare const V1ThreadTimeline: ComponentType<{
   onRunShellCommand?: ((command: string) => void) | undefined;
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
   onOpenTurnDiff?: ((runId: string, filePath?: string) => void) | undefined;
+  /** Wave B-2: override "Fork from this response" action; defaults to host-backed TurnForkMenu + fork_thread. */
+  onForkFromRun?:
+    | ((input: {
+        readonly sourceThreadId: string;
+        readonly runId: string;
+        readonly anchor?: { readonly x: number; readonly y: number };
+      }) => Promise<void>)
+    | undefined;
+  /** Wave B-2: enable host-backed turn fork on completed assistant responses (default: thread variant + connected). */
+  enableTurnFork?: boolean | undefined;
+  /** Wave B-2: enable checkpoint rollback ("Edit from here" & checkpoint item inspector rollback). */
+  enableCheckpointRollback?: boolean | undefined;
+  /** Wave B-2: sets the thread composer draft (used by "Edit from here" restore/copy actions). */
+  onSetComposerDraft?: ((text: string) => void) | undefined;
   /** G25-5: subagent entries projected for this thread so `conversation://<uuid>` links can match & open them. */
   conversationSubagents?: ReadonlyArray<{
     readonly key: string;

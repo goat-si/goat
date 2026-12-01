@@ -515,6 +515,36 @@ pub enum ClientFrame {
         thread_id: ThreadId,
         mode: crate::storage_cleanup::WorkspaceRestoreMode,
     },
+    /// Revert a thread's workspace to a recorded turn checkpoint, or undo the previous revert
+    /// (`undo: true`). Answered by `command_result` with `value.checkpointRevert`.
+    #[serde(deserialize_with = "closed_revert_checkpoint")]
+    #[schemars(extend("additionalProperties" = false))]
+    RevertCheckpoint {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        turn: Option<u32>,
+        restore_files: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        undo: Option<bool>,
+    },
     SubscribeProviders {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3314,6 +3344,9 @@ impl ClientFrame {
             | Self::RestoreThreadWorkspace {
                 client_request_id, ..
             }
+            | Self::RevertCheckpoint {
+                client_request_id, ..
+            }
             | Self::UpdateSettings {
                 client_request_id, ..
             }
@@ -3674,6 +3707,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::storage_cleanup::ThreadWorkspaceRestoreResult")]
     pub thread_workspace_restore: Option<crate::storage_cleanup::ThreadWorkspaceRestoreResult>,
+    /// Result of revert_checkpoint.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::vcs::CheckpointRevertResult")]
+    pub checkpoint_revert: Option<crate::vcs::CheckpointRevertResult>,
     /// Result of handoff_worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -5272,6 +5314,14 @@ closed_frame!(closed_restore_thread_workspace, (String, String, ThreadId, crate:
     thread_id: ThreadId,
     mode: crate::storage_cleanup::WorkspaceRestoreMode
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.mode));
+closed_frame!(closed_revert_checkpoint, (String, String, ThreadId, Option<u32>, bool, Option<bool>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    thread_id: ThreadId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] turn: Option<u32>,
+    restore_files: bool,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] undo: Option<bool>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.turn, r.restore_files, r.undo));
 closed_frame!(closed_subscribe_phones, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_create_phone_invite, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String

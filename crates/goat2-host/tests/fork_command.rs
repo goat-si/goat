@@ -2416,3 +2416,236 @@ async fn a_fork_refused_by_a_cleanup_reruns_on_the_same_key() {
     assert!(id.is_some(), "the same key ran again");
     assert_eq!(started(&t), 1, "exactly one child after the retry");
 }
+
+#[tokio::test]
+async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
+    let t = harness().await;
+    // Simulate a Codex-like engine where native fork-from-turn is unsupported -> must cleanly fall back to Portable.
+    let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
+    ))
+    .unwrap();
+    caps.identity.native_thread_ids = NativeRefStrength::Strong;
+    caps.identity.native_turn_ids = NativeRefStrength::Strong;
+    caps.threads.can_fork_thread = true;
+    caps.threads.can_fork_from_turn = false;
+    caps.context.accepts_synthetic_user_context = true;
+    caps.context.can_consume_handoff_summaries = true;
+    caps.context.supports_full_thread_handoff = true;
+    t.fake.set_fork_capabilities(caps);
+
+    // Append turn 1's assistant answer? Already has UserMessage("distinct source history") in run "run".
+    // Append a second completed turn ("run-2") with distinct messages that MUST NOT leak into a fork of "run".
+    let source_ref = EngineRef {
+        driver: EngineDriver::Codex,
+        id: "native-source".into(),
+    };
+    t.host
+        .store()
+        .append(
+            &t.source,
+            vec![
+                LogEvent::RunStarted(RunStarted {
+                    run_id: RunId::new("run-2"),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: Some(source_ref),
+                }),
+                LogEvent::RunAccepted(RunAccepted {
+                    run_id: RunId::new("run-2"),
+                    engine_turn_ref: EngineTurnRef {
+                        driver: EngineDriver::Codex,
+                        id: "turn-2".into(),
+                    },
+                }),
+                LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
+                    run_id: RunId::new("run-2"),
+                    item: goat2_contracts::TurnItem {
+                        id: goat2_contracts::ItemId::new("turn2-user"),
+                        thread_id: t.source.clone(),
+                        run_id: Some(RunId::new("run-2")),
+                        provider_thread_id: None,
+                        provider_turn_id: None,
+                        native_item_ref: None,
+                        parent_item_id: None,
+                        ordinal: 0,
+                        status: goat2_contracts::TurnItemStatus::Completed,
+                        title: None,
+                        started_at: None,
+                        completed_at: None,
+                        updated_at: "2026-01-01T00:01:00Z".into(),
+                        body: goat2_contracts::TurnItemBody::UserMessage {
+                            created_by: goat2_contracts::Actor::User,
+                            creation_source: goat2_contracts::CreationSource::Web,
+                            message_id: goat2_contracts::MessageId::new("turn2-msg"),
+                            sender_thread_id: None,
+                            input_intent: goat2_contracts::UserMessageInputIntent::TurnStart,
+                            text: "LATER_TURN_SECRET_SHOULD_NOT_LEAK".into(),
+                            attachments: vec![],
+                        },
+                    },
+                    engine_locator: None,
+                    blob: None,
+                })),
+                LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
+                    run_id: RunId::new("run-2"),
+                    item: goat2_contracts::TurnItem {
+                        id: goat2_contracts::ItemId::new("turn2-asst"),
+                        thread_id: t.source.clone(),
+                        run_id: Some(RunId::new("run-2")),
+                        provider_thread_id: None,
+                        provider_turn_id: None,
+                        native_item_ref: None,
+                        parent_item_id: None,
+                        ordinal: 1,
+                        status: goat2_contracts::TurnItemStatus::Completed,
+                        title: None,
+                        started_at: None,
+                        completed_at: None,
+                        updated_at: "2026-01-01T00:01:01Z".into(),
+                        body: goat2_contracts::TurnItemBody::AssistantMessage {
+                            phase: Some(goat2_contracts::AssistantMessagePhase::FinalAnswer),
+                            delivery: None,
+                            message_id: goat2_contracts::MessageId::new("turn2-reply"),
+                            text: "LATER_ASSISTANT_REPLY_SHOULD_NOT_LEAK".into(),
+                            attachments: None,
+                            streaming: false,
+                        },
+                    },
+                    engine_locator: None,
+                    blob: None,
+                })),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: RunId::new("run-2"),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+
+    // Fork specifically from the earlier completed turn ("run").
+    let request: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "fork_thread",
+        "reqId": "r-turn1",
+        "clientRequestId": "fork-turn1-portable",
+        "threadId": t.source,
+        "runId": "run"
+    }))
+    .unwrap();
+    let target = t
+        .host
+        .command(request)
+        .await
+        .expect("historical turn fork falls back to portable cleanly")
+        .thread_id
+        .unwrap();
+    assert!(
+        t.fake.fork_specs().is_empty(),
+        "must choose Portable directly without calling native fork when can_fork_from_turn is false"
+    );
+    let card = t.host.store().card(&target).unwrap();
+    assert!(card.engine_ref.is_none());
+    let forked_from = card.forked_from.expect("forked_from lineage set");
+    assert_eq!(forked_from.thread_id, t.source);
+    assert_eq!(forked_from.run_id, Some(RunId::new("run")));
+
+    // Send a turn on the forked thread and verify the injected portable context stops at "run".
+    send_input(&t, &target, "fork-turn1-input", "explore alternative").await;
+    wait_for("forked thread first turn", || {
+        t.fake.turn_attempts().iter().any(|(id, _)| id == &target)
+    })
+    .await;
+    let attempts = t.fake.turn_attempts();
+    let inputs = &attempts.iter().find(|(id, _)| id == &target).unwrap().1;
+    assert_eq!(inputs.len(), 2);
+    assert!(
+        inputs[0].contains("distinct source history"),
+        "turn 1 history must be present: {}",
+        inputs[0]
+    );
+    assert!(
+        !inputs[0].contains("LATER_TURN_SECRET_SHOULD_NOT_LEAK"),
+        "turn 2 user message leaked into turn 1 fork: {}",
+        inputs[0]
+    );
+    assert!(
+        !inputs[0].contains("LATER_ASSISTANT_REPLY_SHOULD_NOT_LEAK"),
+        "turn 2 assistant reply leaked into turn 1 fork: {}",
+        inputs[0]
+    );
+    assert_eq!(inputs[1], "explore alternative");
+}
+
+#[tokio::test]
+async fn fork_from_earlier_turn_succeeds_while_latest_turn_failed_or_worktree_falls_back_when_cwd_unhonored()
+ {
+    let t = harness_with_git(true).await;
+    // Simulate a Claude-like capability profile: can_fork_from_turn=true, fork_honors_target_cwd=None.
+    let mut caps: ProviderCapabilities = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/provider_capabilities/example.json"
+    ))
+    .unwrap();
+    caps.identity.native_thread_ids = NativeRefStrength::Strong;
+    caps.identity.native_turn_ids = NativeRefStrength::Strong;
+    caps.threads.can_fork_thread = true;
+    caps.threads.can_fork_from_turn = true;
+    caps.threads.fork_honors_target_cwd = None;
+    caps.context.accepts_synthetic_user_context = true;
+    caps.context.can_consume_handoff_summaries = true;
+    caps.context.supports_full_thread_handoff = true;
+    t.fake.set_fork_capabilities(caps);
+
+    // Append a failed turn 2 after turn 1 ("run").
+    t.host
+        .store()
+        .append(
+            &t.source,
+            vec![
+                LogEvent::RunStarted(RunStarted {
+                    run_id: RunId::new("run-failed"),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: RunId::new("run-failed"),
+                    outcome: RunOutcome::Failed,
+                    stopped_by: None,
+                    reason: Some("boom".into()),
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
+
+    // Fork from earlier completed turn "run" WITH a new worktree -> because fork_honors_target_cwd is
+    // None and worktree changes target cwd, coordinator must fall back to Portable instead of calling
+    // native fork in the wrong cwd!
+    let request: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "fork_thread",
+        "reqId": "r-wt-turn1",
+        "clientRequestId": "fork-turn1-worktree-claude",
+        "threadId": t.source,
+        "runId": "run",
+        "worktree": {"includeUncommitted": false}
+    }))
+    .unwrap();
+    let target = t
+        .host
+        .command(request)
+        .await
+        .expect("historical turn worktree fork succeeds")
+        .thread_id
+        .unwrap();
+    assert!(
+        t.fake.fork_specs().is_empty(),
+        "must not invoke native fork when worktree changes cwd and fork_honors_target_cwd != Some(true)"
+    );
+    let card = t.host.store().card(&target).unwrap();
+    assert!(card.engine_ref.is_none());
+    assert_eq!(card.forked_from.unwrap().run_id, Some(RunId::new("run")));
+    assert!(card.workspace.is_some());
+}

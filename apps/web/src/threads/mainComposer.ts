@@ -11,6 +11,8 @@ export interface MainComposerSend {
   readonly send: (text: string) => Promise<boolean>;
   /** Appends text to the composer's draft (after a space when the draft has text) and focuses the composer. */
   readonly insert: (text: string) => void;
+  /** Replaces the composer's draft with text and focuses at end (used by "Edit from here" checkpoint rollback). */
+  readonly replaceDraft?: (text: string) => void;
   /** Reads the composer's current draft markdown (optional; used by quote-reply handle). */
   readonly getDraft?: () => string;
   /** Focuses the composer at the end of its content (optional; used by ComposerHandleContext). */

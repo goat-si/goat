@@ -447,7 +447,9 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         // the mobile app ships a branch picker)
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
-        | ClientFrame::GitDeleteBranch { .. } => false,
+        | ClientFrame::GitDeleteBranch { .. }
+        // Denied: checkpoint file revert/undo (no phone consumer yet; rewrites workspace files)
+        | ClientFrame::RevertCheckpoint { .. } => false,
     }
 }
 

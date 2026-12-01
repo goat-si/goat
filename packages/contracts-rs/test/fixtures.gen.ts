@@ -1426,6 +1426,24 @@ export const client_frame__retry_thread = {
   "type": "retry_thread"
 } satisfies ClientFrame;
 
+export const client_frame__revert_checkpoint = {
+  "clientRequestId": "revert-request",
+  "reqId": "req-revert",
+  "restoreFiles": true,
+  "threadId": "thr-1",
+  "turn": 1,
+  "type": "revert_checkpoint"
+} satisfies ClientFrame;
+
+export const client_frame__revert_checkpoint_undo = {
+  "clientRequestId": "revert-undo-request",
+  "reqId": "req-revert-undo",
+  "restoreFiles": true,
+  "threadId": "thr-1",
+  "type": "revert_checkpoint",
+  "undo": true
+} satisfies ClientFrame;
+
 export const client_frame__revoke_computer_use_app = {
   "app": "Notes",
   "clientRequestId": "c",

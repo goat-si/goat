@@ -182,28 +182,167 @@ pub fn file_change_patch(changes: &[Value], root: Option<&str>) -> Option<String
         let path = change.get("path")?.as_str()?;
         let diff = change.get("diff")?.as_str()?;
         let kind = change.get("kind")?;
-        match kind.get("type")?.as_str()? {
-            "add" => sections.push(whole_file_section(path, diff, true, root)),
-            "delete" => sections.push(whole_file_section(path, diff, false, root)),
+        if let Some(section) = file_change_section(path, diff, kind, root)? {
+            sections.push(section);
+        }
+    }
+    (!sections.is_empty()).then(|| format!("{}\n", sections.join("\n")))
+}
+
+/// Typed version of [file_change_patch] for `ThreadItem::FileChange.changes`.
+pub fn file_change_patch_from_updates(
+    changes: &[crate::protocol::server::FileUpdateChange],
+    root: Option<&str>,
+) -> Option<String> {
+    let mut sections = Vec::new();
+    for change in changes {
+        let diff = change.diff.as_deref()?;
+        if let Some(section) = file_change_section(&change.path, diff, &change.kind, root)? {
+            sections.push(section);
+        }
+    }
+    (!sections.is_empty()).then(|| format!("{}\n", sections.join("\n")))
+}
+
+fn file_change_section(
+    path: &str,
+    diff: &str,
+    kind: &Value,
+    root: Option<&str>,
+) -> Option<Option<String>> {
+    match kind.get("type")?.as_str()? {
+        "add" => Some(Some(whole_file_section(path, diff, true, root))),
+        "delete" => Some(Some(whole_file_section(path, diff, false, root))),
+        "update" => {
+            let moved = kind
+                .get("move_path")
+                .or_else(|| kind.get("movePath"))
+                .and_then(Value::as_str);
+            let hunks = if diff.trim().is_empty() {
+                String::new()
+            } else {
+                hunks_of(diff)?
+            };
+            if hunks.is_empty() && moved.is_none() {
+                return Some(None);
+            }
+            Some(Some(update_section(
+                moved.unwrap_or(path),
+                &hunks,
+                path,
+                root,
+            )))
+        }
+        _ => None,
+    }
+}
+
+/// Parses `@@ -<start>[,<old_count>] +<start>[,<new_count>] @@` and returns
+/// `(old_lines, new_lines)`, defaulting an omitted count to 1 (v1 `fileChangeLineCounts.ts:27-31`).
+fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let parse_range = |s: &str| -> Option<(usize, usize)> {
+        let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        if let Some(after_comma) = s[digits..].strip_prefix(',') {
+            let count_digits = after_comma.bytes().take_while(u8::is_ascii_digit).count();
+            if count_digits == 0 {
+                return None;
+            }
+            let count = after_comma[..count_digits].parse::<usize>().ok()?;
+            Some((digits + 1 + count_digits, count))
+        } else {
+            Some((digits, 1))
+        }
+    };
+    let (a_len, old_count) = parse_range(rest)?;
+    let rest = rest[a_len..].strip_prefix(" +")?;
+    let (b_len, new_count) = parse_range(rest)?;
+    if !rest[b_len..].starts_with(" @@") {
+        return None;
+    }
+    Some((old_count, new_count))
+}
+
+/// Counts added and removed lines in unified diff text, returning `None` when the text has no
+/// hunk header (port of v1 `countUnifiedDiffLines`, `fileChangeLineCounts.ts:20-62`).
+pub fn count_unified_diff_lines(diff: &str) -> Option<(u32, u32)> {
+    let mut additions = 0u32;
+    let mut deletions = 0u32;
+    let mut saw_hunk = false;
+    let mut old_lines_remaining = 0usize;
+    let mut new_lines_remaining = 0usize;
+    let lines: Vec<&str> = diff.split('\n').collect();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = lines[idx];
+        if line.starts_with("@@") {
+            saw_hunk = true;
+            let (old_count, new_count) = parse_hunk_counts(line).unwrap_or((0, 0));
+            old_lines_remaining = old_count;
+            new_lines_remaining = new_count;
+        } else if saw_hunk && line.starts_with('-') {
+            let is_file_header = old_lines_remaining == 0
+                && new_lines_remaining == 0
+                && line.starts_with("--- ")
+                && lines
+                    .get(idx + 1)
+                    .is_some_and(|next| next.starts_with("+++ "));
+            if is_file_header {
+                idx += 2;
+                continue;
+            }
+            deletions = deletions.saturating_add(1);
+            old_lines_remaining = old_lines_remaining.saturating_sub(1);
+        } else if saw_hunk && line.starts_with('+') {
+            additions = additions.saturating_add(1);
+            new_lines_remaining = new_lines_remaining.saturating_sub(1);
+        } else if saw_hunk && line.starts_with(' ') {
+            old_lines_remaining = old_lines_remaining.saturating_sub(1);
+            new_lines_remaining = new_lines_remaining.saturating_sub(1);
+        }
+        idx += 1;
+    }
+    saw_hunk.then_some((additions, deletions))
+}
+
+/// Totals for a Codex `fileChange` item (port of v1 `codexFileChangeLineCounts`,
+/// `fileChangeLineCounts.ts:68-95`). Codex sends whole file content for `add`/`delete` and a
+/// unified diff for `update`.
+pub fn file_change_line_counts(
+    changes: &[crate::protocol::server::FileUpdateChange],
+) -> Option<(u32, u32)> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut additions = 0u32;
+    let mut deletions = 0u32;
+    for change in changes {
+        let diff = change.diff.as_deref()?;
+        match change.kind.get("type")?.as_str()? {
+            "add" => {
+                additions =
+                    additions.saturating_add(u32::try_from(line_count(diff)).unwrap_or(u32::MAX));
+            }
+            "delete" => {
+                deletions =
+                    deletions.saturating_add(u32::try_from(line_count(diff)).unwrap_or(u32::MAX));
+            }
             "update" => {
-                let moved = kind
-                    .get("move_path")
-                    .or_else(|| kind.get("movePath"))
-                    .and_then(Value::as_str);
-                let hunks = if diff.trim().is_empty() {
-                    String::new()
-                } else {
-                    hunks_of(diff)?
-                };
-                if hunks.is_empty() && moved.is_none() {
+                // A pure rename has no hunks.
+                if diff.trim().is_empty() {
                     continue;
                 }
-                sections.push(update_section(moved.unwrap_or(path), &hunks, path, root));
+                let (a, d) = count_unified_diff_lines(diff)?;
+                additions = additions.saturating_add(a);
+                deletions = deletions.saturating_add(d);
             }
             _ => return None,
         }
     }
-    (!sections.is_empty()).then(|| format!("{}\n", sections.join("\n")))
+    Some((additions, deletions))
 }
 
 // ---- tool output ----

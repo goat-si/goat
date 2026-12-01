@@ -8,6 +8,10 @@ use goat2_engine_codex::{
 use serde_json::{Value, json};
 
 fn project(value: Value) -> Value {
+    project_in_root(value, None)
+}
+
+fn project_in_root(value: Value, root: Option<&str>) -> Value {
     let item: ThreadItem = serde_json::from_value(value).unwrap();
     let thread = ThreadId::from("thread");
     let context = ItemContext {
@@ -17,6 +21,7 @@ fn project(value: Value) -> Value {
         ordinal: 4,
         started_at_ms: Some(0),
         completed_at_ms: 1000,
+        root,
     };
     serde_json::to_value(completed_item(&item, &context).unwrap()).unwrap()
 }
@@ -232,6 +237,7 @@ fn ignored_and_started() {
         ordinal: 0,
         started_at_ms: None,
         completed_at_ms: 0,
+        root: None,
     };
     for value in [
         json!({"type":"userMessage","id":"u","content":[]}),
@@ -323,6 +329,7 @@ fn nested_goat_calls_survive_screen_redaction_only_when_route_is_known_non_scree
             ordinal: 0,
             started_at_ms: None,
             completed_at_ms: 0,
+            root: None,
         };
         let mut projected = completed_item(&item, &context).unwrap();
         projected.redact_screen_tool();
@@ -443,6 +450,7 @@ fn a_running_goat_call_shows_its_target_without_metadata() {
         ordinal: 0,
         started_at_ms: None,
         completed_at_ms: 0,
+        root: None,
     };
     let item: ThreadItem = serde_json::from_value(
         json!({"type": "mcpToolCall", "id": "m", "server": "goat", "tool": "goat_call",
@@ -481,6 +489,7 @@ fn goat_direct_goat_call_extracts_target_and_preserves_screen_and_secret_redacti
             ordinal: 0,
             started_at_ms: None,
             completed_at_ms: 1000,
+            root: None,
         };
         let mut projected = completed_item(&item, &context).unwrap();
         projected.redact_screen_tool();
@@ -533,4 +542,166 @@ fn goat_direct_goat_call_extracts_target_and_preserves_screen_and_secret_redacti
     assert_eq!(describe["toolName"], "goat-direct.goat_describe");
     assert_eq!(describe["input"], Value::Null);
     assert!(!describe.to_string().contains("secret-query"));
+}
+
+#[test]
+fn file_change_emits_inline_patch_and_line_counts_relative_to_root() {
+    let root = "/repo/project";
+    let v = project_in_root(
+        json!({
+            "type": "fileChange",
+            "id": "fc-inline",
+            "status": "completed",
+            "changes": [
+                {
+                    "path": format!("{root}/src/app.rs"),
+                    "kind": {"type": "update"},
+                    "diff": "--- a/src/app.rs\n+++ b/src/app.rs\n@@ -1,2 +1,3 @@\n line1\n-old\n+new1\n+new2\n"
+                },
+                {
+                    "path": format!("{root}/src/added.rs"),
+                    "kind": {"type": "add"},
+                    "diff": "one\ntwo\n"
+                },
+                {
+                    "path": format!("{root}/src/removed.rs"),
+                    "kind": {"type": "delete"},
+                    "diff": "gone1\ngone2\ngone3\n"
+                },
+                {
+                    "path": format!("{root}/src/old_name.rs"),
+                    "kind": {"type": "update", "move_path": format!("{root}/src/new_name.rs")},
+                    "diff": ""
+                }
+            ]
+        }),
+        Some(root),
+    );
+    assert_eq!(v["additions"], 4);
+    assert_eq!(v["deletions"], 4);
+    assert!(v.get("patchOmitted").is_none());
+    let patch = v["patch"].as_str().expect("inline patch");
+    assert!(
+        patch.contains("diff --git a/src/app.rs b/src/app.rs"),
+        "{patch}"
+    );
+    assert!(
+        patch.contains("diff --git a/src/added.rs b/src/added.rs"),
+        "{patch}"
+    );
+    assert!(
+        patch.contains("diff --git a/src/removed.rs b/src/removed.rs"),
+        "{patch}"
+    );
+    assert!(
+        patch.contains("rename from src/old_name.rs\nrename to src/new_name.rs"),
+        "{patch}"
+    );
+}
+
+#[test]
+fn file_change_inline_patch_redacts_secrets_and_enforces_64kib_cap() {
+    use goat2_engine_codex::items::FILE_CHANGE_PATCH_MAX_BYTES;
+    use goat2_engine_codex::output::{OutputRedaction, scrub_tool_call};
+
+    // 1. Credential ruleset redacts column-0 deleted secrets and multi-line secrets.
+    let v = project_in_root(
+        json!({
+            "type": "fileChange",
+            "id": "fc-sec",
+            "status": "completed",
+            "changes": [{
+                "path": "/repo/.env",
+                "kind": {"type": "update"},
+                "diff": "@@ -1,2 +1,2 @@\n-sk-live-0123456789abcdef0123456789\n+Authorization: Bearer abcdefghijklmnop0123456789\n"
+            }]
+        }),
+        Some("/repo"),
+    );
+    let patch = v["patch"].as_str().expect("redacted inline patch");
+    assert!(
+        !patch.contains("sk-live-0123456789abcdef0123456789"),
+        "{patch}"
+    );
+    assert!(!patch.contains("abcdefghijklmnop0123456789"), "{patch}");
+    assert!(v.get("patchOmitted").is_none());
+
+    // 2. Session redaction scrubs session bearer token & extra needles and re-checks the 64 KiB cap.
+    let session_tok = "goat-session-secret-tok-999";
+    let extra = "q7Zx91LmPp44CodexNeedle";
+    let redaction = OutputRedaction::new(session_tok, &[]).with_extra_secrets([extra]);
+    let item_val = json!({
+        "type": "fileChange",
+        "id": "fc-sess",
+        "status": "completed",
+        "changes": [{
+            "path": "/repo/cfg.txt",
+            "kind": {"type": "update"},
+            "diff": format!("@@ -1,1 +1,1 @@\n-OLD={session_tok}\n+NEW={extra}\n")
+        }]
+    });
+    let native: ThreadItem = serde_json::from_value(item_val).unwrap();
+    let thread = ThreadId::from("t");
+    let ctx = ItemContext {
+        thread_id: &thread,
+        codex_thread_id: "codex-thread",
+        turn_id: "u",
+        ordinal: 0,
+        started_at_ms: None,
+        completed_at_ms: 0,
+        root: Some("/repo"),
+    };
+    let mut item = completed_item(&native, &ctx).unwrap();
+    scrub_tool_call(&mut item, &redaction);
+    let scrubbed_val = serde_json::to_value(&item).unwrap();
+    let scrubbed_patch = scrubbed_val["patch"].as_str().expect("scrubbed patch");
+    assert!(!scrubbed_patch.contains(session_tok), "{scrubbed_patch}");
+    assert!(!scrubbed_patch.contains(extra), "{scrubbed_patch}");
+    assert!(
+        scrubbed_patch.contains("-OLD=[redacted]"),
+        "{scrubbed_patch}"
+    );
+    assert!(
+        scrubbed_patch.contains("+NEW=[redacted]"),
+        "{scrubbed_patch}"
+    );
+
+    // 3. Oversized (> 64 KiB) patch is omitted cleanly while line counts stay intact.
+    let big_content = format!("{}\n", "a".repeat(FILE_CHANGE_PATCH_MAX_BYTES + 1024));
+    let oversized = project_in_root(
+        json!({
+            "type": "fileChange",
+            "id": "fc-big",
+            "status": "completed",
+            "changes": [{
+                "path": "/repo/big.txt",
+                "kind": {"type": "add"},
+                "diff": big_content
+            }]
+        }),
+        Some("/repo"),
+    );
+    assert!(oversized.get("patch").is_none());
+    assert_eq!(oversized["patchOmitted"], true);
+    assert_eq!(oversized["additions"], 1);
+    assert_eq!(oversized["deletions"], 0);
+
+    // 4. Failed / declined file change omits inline patch and counts.
+    let failed = project_in_root(
+        json!({
+            "type": "fileChange",
+            "id": "fc-fail",
+            "status": "failed",
+            "changes": [{
+                "path": "/repo/x.txt",
+                "kind": {"type": "add"},
+                "diff": "hello\n"
+            }]
+        }),
+        Some("/repo"),
+    );
+    assert!(failed.get("patch").is_none());
+    assert_eq!(failed["patchOmitted"], true);
+    assert!(failed.get("additions").is_none());
+    assert!(failed.get("deletions").is_none());
 }

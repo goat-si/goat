@@ -460,6 +460,8 @@ pub struct FileUpdateChange {
     pub path: String,
     #[serde(default)]
     pub kind: Value,
+    #[serde(default)]
+    pub diff: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

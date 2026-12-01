@@ -7,7 +7,7 @@ export type {
   ContentStreamKind, ThreadTokenUsageSnapshot, HostSettings, HostPressureLevel, HostPressureSignal, HostPressureReasonLevel, HostPressure, HostPressureReason, HostDiskPressure, HostAdmission, TerminalCursor, TerminalSummary,
   AgentToolListing, BuiltInSkillName, GlobalSkillEntry, GlobalSkillsInventory, McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig, McpServerInput, SkillSource,
   WorkspaceEntry, WorkspaceEntryKind, WorkspaceListing,
-  DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, TurnCheckpoint,
+  DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, TurnCheckpoint, CheckpointRevertResult,
 } from "@goat2/contracts-rs";
 import type { ClientFrame, HostFrame, LogLine } from "@goat2/contracts-rs";
 

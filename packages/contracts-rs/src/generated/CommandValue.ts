@@ -6,6 +6,7 @@ import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
+import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
@@ -66,6 +67,10 @@ import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
  * `command_result.value`: ids the command created or touched.
  */
 export type CommandValue = { worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
+/**
+ * Result of revert_checkpoint.
+ */
+checkpointRevert?: CheckpointRevertResult,
 /**
  * Result of handoff_worktree.
  */

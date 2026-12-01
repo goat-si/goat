@@ -108,6 +108,9 @@ pub(crate) fn resolve_source_point(
     let mut engine_ref = None;
     for line in run_lines {
         match &line.event {
+            LogEvent::ThreadCreated(created) if created.engine_ref.is_some() => {
+                current_ref.clone_from(&created.engine_ref);
+            }
             LogEvent::Checkpoint(checkpoint) if checkpoint.card.engine_ref.is_some() => {
                 current_ref.clone_from(&checkpoint.card.engine_ref);
             }

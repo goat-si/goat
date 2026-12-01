@@ -2650,6 +2650,49 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Revert a thread's workspace to a recorded turn checkpoint, or undo the previous revert\n(`undo: true`). Answered by `command_result` with `value.checkpointRevert`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "restoreFiles": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "turn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "revert_checkpoint",
+          "type": "string"
+        },
+        "undo": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "restoreFiles"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "subId": {
           "maxLength": 256,

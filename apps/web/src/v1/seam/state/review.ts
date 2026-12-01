@@ -214,20 +214,24 @@ async function readPatch(input: PatchInput): Promise<ReviewDiffPreviewSource> {
   } as ReviewDiffPreviewSource;
 }
 
-/** A loaded patch reads again when its list moves to another commit range (a refreshed This turn, Thread or
- * Uncommitted list): v1 refreshes loaded patches on a new preview revision (review r1 P1). */
+/** A loaded patch reads again when its list moves to another commit range or its file stat changes
+ * (a refreshed This turn, Thread or Uncommitted list): v1 refreshes loaded patches on a new preview revision (review r1 P1). */
 function refreshPatchOnNewRange(input: PatchInput, rerun: () => void) {
   if (!input.preview) return () => {};
   const key = listKey(input.preview);
-  const rangeOf = () => {
+  const filePath = input.request.file.path;
+  const signatureOf = () => {
     const list = lists.get(key);
-    return list ? (list.from ?? "") + ".." + (list.to ?? "") : null;
+    if (!list) return null;
+    const stat = list.files.find((candidate) => candidate.path === filePath);
+    const statSig = stat ? `:${stat.changeType ?? ""}:${stat.additions}:${stat.deletions}` : ":missing";
+    return (list.from ?? "") + ".." + (list.to ?? "") + statSig;
   };
-  let range = rangeOf();
+  let signature = signatureOf();
   const onList = () => {
-    const next = rangeOf();
-    if (next === range) return;
-    range = next;
+    const next = signatureOf();
+    if (next === signature) return;
+    signature = next;
     rerun();
   };
   listListeners.add(onList);

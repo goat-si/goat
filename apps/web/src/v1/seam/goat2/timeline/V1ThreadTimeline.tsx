@@ -1,11 +1,13 @@
-// GOAT 2 seam (lane F, wp7 / Wave 2C; owner 2026-11-29 decision: the thread view renders from v1 components):
+// GOAT 2 seam (lane F, wp7 / Wave 2C / Wave B-2; owner 2026-11-29 decision: the thread view renders from v1 components):
 // a GOAT 2 thread drawn by v1's own MessagesTimeline (lifted unchanged, with its LegendList, rows, ChatMarkdown
 // and folds). Wires local/tool-output image expansion (ExpandedImageDialog), inline file-change & turn diffs
-// (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), scroll-to-bottom pill (ScrollToEndButton), and
-// optional calm bot presentation (`variant="bot"` for BotChat).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+// (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
+// Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
+// scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2RunStatus } from "@goat/contracts";
+import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2ProjectedTurnItem, type OrchestrationV2RunStatus } from "@goat/contracts";
+import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import type { InlineSkill } from "../../../packages/shared/src/inlineSkills.ts";
 import type { ChatMessage } from "../../../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
@@ -27,6 +29,7 @@ import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePr
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { useProviderEntries } from "../../../../providers/context.tsx";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread } from "./childSubagentRows.ts";
@@ -37,6 +40,7 @@ import {
 } from "./conversationLinks.ts";
 import {
   TimelineConversationLinkContext,
+  TimelineProjectedItemsContext,
   TimelineThreadContext,
   TimelineWorkspaceContext,
   type TimelineConversationLinkContextValue,
@@ -46,6 +50,19 @@ import { deriveTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
+import { TurnForkMenu, type TurnForkMenuState } from "./TurnForkMenu.tsx";
+import {
+  CheckpointRollbackDialog,
+  type CheckpointRollbackDialogRequest,
+} from "./CheckpointRollbackDialog.tsx";
+import { isThreadCardForkable } from "../../state/v2ItemSupport.ts";
+import {
+  currentThreadUndoMarker,
+  executeCheckpointRollback,
+  isUndoStateValidForThread,
+  useCheckpointRollbackStore,
+  useThreadCheckpoints,
+} from "../../state/checkpointRollback.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -75,6 +92,20 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onRunShellCommand?: ((command: string) => void) | undefined;
   /** Override turn diff opener (defaults to opening the right-panel Diff surface when cwd is present). */
   readonly onOpenTurnDiff?: ((runId: string, filePath?: string) => void) | undefined;
+  /** Wave B-2: override "Fork from this response" action; defaults to host-backed TurnForkMenu + fork_thread. */
+  readonly onForkFromRun?:
+    | ((input: {
+        readonly sourceThreadId: string;
+        readonly runId: string;
+        readonly anchor?: { readonly x: number; readonly y: number };
+      }) => Promise<void>)
+    | undefined;
+  /** Wave B-2: enable host-backed turn fork on completed assistant responses (default: thread variant + connected). */
+  readonly enableTurnFork?: boolean | undefined;
+  /** Wave B-2: enable checkpoint rollback ("Edit from here" & checkpoint item inspector rollback). */
+  readonly enableCheckpointRollback?: boolean | undefined;
+  /** Wave B-2: sets the thread composer draft (used by "Edit from here" restore/copy actions). */
+  readonly onSetComposerDraft?: ((text: string) => void) | undefined;
   /** G25-5: subagent entries projected for this thread so `conversation://<uuid>` links can match & open them. */
   readonly conversationSubagents?: ReadonlyArray<ConversationSubagentCandidate> | undefined;
   /** G25-5: opens this thread's right-panel Agents tab (optionally selecting a specific subagent key). */
@@ -120,6 +151,9 @@ function cachedScreenCellImagesByToolItem(lines: Goat2ThreadInput["lines"]): Ret
 }
 
 const noop = () => {};
+const NO_SUBSCRIBE = () => () => {};
+const READ_NULL_CARD = (): ThreadCard | null => null;
+const READ_FALSE = (): boolean => false;
 const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
@@ -144,6 +178,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     onRetryWorkspacePreparation,
     onRunShellCommand,
     onOpenTurnDiff: onOpenTurnDiffProp,
+    onForkFromRun: onForkFromRunProp,
+    enableTurnFork,
+    enableCheckpointRollback,
+    onSetComposerDraft,
     conversationSubagents,
     onOpenAgentsPanel,
     rowsFilter,
@@ -154,6 +192,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const composerFormRef = useRef<HTMLFormElement | null>(null);
   const composerHandleRef = useThreadComposerHandleRef(threadId);
+  const mainComposer = useMainComposer(threadId);
   const attachComposerReplyTarget = useComposerReplyTarget(composerFormRef, composerHandleRef);
   const hasActiveComposer = composerHandleRef.current !== null;
   const [uiState, setUiState] = useState<{
@@ -188,6 +227,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           },
     ),
   );
+  const [forkMenu, setForkMenu] = useState<TurnForkMenuState | null>(null);
+  const [forking, setForking] = useState(false);
+  const forkInFlightRef = useRef(false);
+  const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const resolvedTheme = useRenderedAppearance();
 
@@ -209,6 +252,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     [composerHandleRef],
   );
 
+  // Close the fork popover and rollback dialog when switching threads.
+  useEffect(() => {
+    setForkMenu(null);
+    setRollbackDialog(null);
+  }, [threadId]);
+
   // The expanded inspector & workspace file actions read/write through this host (get_turn_item, workspace_write_file).
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
   const client = useOptionalHostClient();
@@ -216,6 +265,17 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const hostChildCards = useChildCardsForThread(client, threadId, providers);
   const childCards = childCardsProp ?? hostChildCards;
   useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
+
+  const card = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? () => client.getSnapshot().state.cards[threadId] ?? null : READ_NULL_CARD,
+    READ_NULL_CARD,
+  );
+  const connected = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
+    READ_FALSE,
+  );
 
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
   const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
@@ -259,11 +319,61 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
   const threadKey = scopedThreadKey(threadRef);
 
-  // Wire turn diff summaries and click-to-open right-panel Diff surface.
+  const projectedItemsById = new Map<string, OrchestrationV2ProjectedTurnItem>();
+  for (const item of projected.visibleTurnItems) {
+    projectedItemsById.set(item.sourceItemId, item);
+  }
+
+  const isWorking = !stopped && (projected.activeRunId !== null || starting);
+  const completedRunCount = projectedLines.runs.filter((run) => run.finishedAt !== null).length;
+
+  // Wave B-2: Checkpoint rollback store & host turn discovery.
+  const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
+  const isRevertingCheckpoint = useCheckpointRollbackStore((state) => state.revertingByThread[threadId] === true);
+  const undoState = useCheckpointRollbackStore((state) => state.undoByThread[threadId] ?? null);
+  const currentUndoMarker = currentThreadUndoMarker(card);
+  const visibleUndoState =
+    !isWorking && isUndoStateValidForThread(undoState, currentUndoMarker, completedRunCount)
+      ? undoState
+      : null;
+
+  const cardAllowsRollback = card === null || (card.kind !== "bot" && !card.sideChatOf && !card.fenced);
+  const supportsConversationRollback =
+    (enableCheckpointRollback ?? (variant === "thread" && !stopped && Boolean(cwd))) &&
+    cardAllowsRollback &&
+    client !== null;
+
+  const hostCheckpoints = useThreadCheckpoints({
+    client,
+    threadId,
+    cwd,
+    enabled: supportsConversationRollback && connected,
+    completedRunCount,
+    rollbackEpoch,
+  });
+
+  // Wire turn diff summaries (aligned with real host turn numbers when known) and click-to-open right-panel Diff surface.
   const turnDiffSummaries = useMemo(
-    () => deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd),
-    [projectedLines.visibleTurnItems, projectedLines.runs, cwd],
+    () => deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns),
+    [projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns],
   );
+
+  let availableRevertTurnCounts: ReadonlySet<number> | undefined;
+  if (supportsConversationRollback) {
+    const readyHostTurns = hostCheckpoints.turns.filter((t) => t.status === "ready");
+    if (readyHostTurns.length > 0) {
+      availableRevertTurnCounts = new Set(readyHostTurns.map((t) => t.turn));
+    } else {
+      const counts = new Set<number>([0]);
+      for (const summary of turnDiffSummaries) {
+        if (summary.status === "ready") counts.add(summary.checkpointTurnCount);
+      }
+      availableRevertTurnCounts = counts;
+    }
+  }
+
+  const threadStartCheckpointAvailable =
+    supportsConversationRollback && (availableRevertTurnCounts?.has(0) ?? true);
 
   const openTurnDiff = useCallback<OpenTurnDiff>(
     (runId, filePath, sourceItem) => {
@@ -298,6 +408,217 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     pending,
   });
 
+  // Wave B-2: Turn Fork (`onForkFromRun`).
+  const canForkIntoWorktree = Boolean(
+    card?.workspace?.branch || card?.workspace?.worktreePath || (card !== null && card.projectId !== null),
+  );
+  const inWorktree = Boolean(card?.workspace?.worktreePath);
+
+  const executeFork = async (sourceThreadId: string, runId: string, worktree?: ForkWorktreeOptions) => {
+    if (forkInFlightRef.current) return;
+    if (!client) {
+      toastManager.add({
+        type: "error",
+        title: "Could not fork thread",
+        description: "Not connected to GOAT host.",
+      });
+      return;
+    }
+    forkInFlightRef.current = true;
+    setForking(true);
+    try {
+      const result = await client.command({
+        type: "fork_thread",
+        threadId: sourceThreadId,
+        runId,
+        ...(worktree ? { worktree } : {}),
+      });
+      if (!result.ok) {
+        toastManager.add({
+          type: "error",
+          title: "Could not fork thread",
+          description: result.error?.message || "Failed to fork thread.",
+        });
+        return;
+      }
+      setForkMenu(null);
+      const forkedId = result.value?.threadId;
+      if (forkedId) {
+        onOpenThread(forkedId);
+      }
+    } finally {
+      forkInFlightRef.current = false;
+      setForking(false);
+    }
+  };
+
+  const defaultForkEnabled =
+    (enableTurnFork ?? (variant === "thread" && !stopped && client !== null)) &&
+    (client === null || isThreadCardForkable(card, connected));
+
+  const handleDefaultForkFromRun = async (input: {
+    readonly sourceThreadId: ThreadId;
+    readonly runId: RunId;
+    readonly anchor?: { readonly x: number; readonly y: number };
+  }) => {
+    if (canForkIntoWorktree) {
+      setForkMenu({
+        sourceThreadId: input.sourceThreadId,
+        runId: input.runId,
+        anchor: input.anchor ?? { x: 160, y: 160 },
+        inWorktree,
+      });
+      return;
+    }
+    await executeFork(input.sourceThreadId, input.runId);
+  };
+
+  const effectiveOnForkFromRun = onForkFromRunProp
+    ? (input: {
+        readonly sourceThreadId: ThreadId;
+        readonly runId: RunId;
+        readonly anchor?: { readonly x: number; readonly y: number };
+      }) => onForkFromRunProp(input)
+    : defaultForkEnabled
+      ? handleDefaultForkFromRun
+      : undefined;
+
+  // Wave B-2: Checkpoint Rollback handlers (timeline "Edit from here" + V2ItemInspector "Roll back").
+  const applyMessageToComposer = (text: string) => {
+    if (onSetComposerDraft) {
+      onSetComposerDraft(text);
+      return;
+    }
+    if (mainComposer?.replaceDraft) {
+      mainComposer.replaceDraft(text);
+      return;
+    }
+    composerHandleRef.current?.insertTextAtEnd(text);
+    composerHandleRef.current?.focusAtEnd();
+  };
+
+  const handleRevertToTurnCount = (targetTurnCount: number, messageId: MessageId) => {
+    if (!supportsConversationRollback) return;
+    let messageText = "";
+    for (const projectedItem of projected.visibleTurnItems) {
+      const item = projectedItem.item;
+      if (item.type === "user_message" && (item.messageId === messageId || String(item.id) === String(messageId))) {
+        messageText = item.text;
+        break;
+      }
+    }
+    const summary =
+      targetTurnCount > 0
+        ? turnDiffSummaries.find((s) => s.checkpointTurnCount === targetTurnCount)
+        : undefined;
+    const hostTurn = hostCheckpoints.turns.find((t) => t.turn === targetTurnCount);
+    const filesSummary =
+      hostTurn?.files ??
+      (summary?.filesTotal && summary.filesTotal.count > 0 ? summary.filesTotal : null);
+    setRollbackDialog({
+      threadId,
+      turn: targetTurnCount,
+      runId: summary?.runId ?? hostTurn?.runId ?? null,
+      source: "user-message",
+      messageText,
+      filesSummary,
+    });
+  };
+
+  const handleRollbackCheckpoint = (input: { readonly checkpointId: string; readonly scopeId: string }) => {
+    if (!supportsConversationRollback) return;
+    let matchedTurn: number | null = null;
+    let matchedRunId: string | null = null;
+    let filesSummary: CheckpointRollbackDialogRequest["filesSummary"] = null;
+    for (const projectedItem of projected.visibleTurnItems) {
+      const item = projectedItem.item;
+      if (item.type === "checkpoint" && item.checkpointId === input.checkpointId) {
+        matchedRunId = item.runId;
+        if (item.filesTotal) {
+          filesSummary = item.filesTotal;
+        } else if (item.files.length > 0) {
+          filesSummary = {
+            count: item.files.length,
+            additions: item.files.reduce((sum, f) => sum + f.additions, 0),
+            deletions: item.files.reduce((sum, f) => sum + f.deletions, 0),
+          };
+        }
+        if (item.runId === null) {
+          matchedTurn = 0;
+        } else {
+          const hostTurn = hostCheckpoints.turns.find((t) => t.runId === item.runId);
+          const summary = turnDiffSummaries.find((s) => s.runId === item.runId);
+          matchedTurn = hostTurn?.turn ?? summary?.checkpointTurnCount ?? null;
+        }
+        break;
+      }
+    }
+    if (matchedTurn === null) {
+      toastManager.add({
+        type: "error",
+        title: "Could not roll back checkpoint",
+        description: "The target turn for this checkpoint could not be identified.",
+      });
+      return;
+    }
+    setRollbackDialog({
+      threadId,
+      turn: matchedTurn,
+      runId: matchedRunId,
+      source: "checkpoint-item",
+      filesSummary,
+    });
+  };
+
+  const handleConfirmRollbackRestore = () => {
+    if (!rollbackDialog || !client) return;
+    const req = rollbackDialog;
+    void executeCheckpointRollback({
+      client,
+      threadId: req.threadId,
+      turn: req.turn,
+      restoreFiles: true,
+      isWorking,
+      completedRunCount,
+    }).then((outcome) => {
+      if (outcome.ok) {
+        setRollbackDialog(null);
+        if (req.source === "user-message" && req.messageText !== undefined) {
+          applyMessageToComposer(req.messageText);
+        }
+      }
+    });
+  };
+
+  const handleCopyToComposerOnly = () => {
+    if (!rollbackDialog || rollbackDialog.messageText === undefined) return;
+    const text = rollbackDialog.messageText;
+    setRollbackDialog(null);
+    applyMessageToComposer(text);
+  };
+
+  const handleInspectRollbackDiff = () => {
+    if (!rollbackDialog) return;
+    const runId = rollbackDialog.runId;
+    setRollbackDialog(null);
+    if (runId && effectiveOpenTurnDiff) {
+      effectiveOpenTurnDiff(RunId.make(runId));
+      return;
+    }
+    useRightPanelStore.getState().open(threadRef, "diff");
+  };
+
+  const handleUndoRollback = () => {
+    if (!client) return;
+    void executeCheckpointRollback({
+      client,
+      threadId,
+      restoreFiles: true,
+      undo: true,
+      isWorking,
+    });
+  };
+
   // v1 shows a message the server has not confirmed as an optimistic user message (session-logic optimisticMessages).
   const optimisticMessages = useMemo<ReadonlyArray<ChatMessage>>(
     () =>
@@ -311,7 +632,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     optimisticMessages,
   });
   const latestRun = latestRunOf(projected.runs);
-  const isWorking = !stopped && (projected.activeRunId !== null || starting);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
     ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: history.onLoadOlder }
     : undefined;
@@ -331,9 +651,10 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   );
 
   return (
-    // P3-R / Wave 2C / G25-5: rows that load a thread's kept files, workspace assets, or conversation:// links read context here.
+    // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
     <TimelineThreadContext.Provider value={threadId}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
+        <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
         <ScreenCellImagesContext value={screenCellImages}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
@@ -343,7 +664,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={client?.getSnapshot().connection === "open"}>
+          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
           <MessagesTimeline
             isWorking={isWorking}
             activeTurnInProgress={isWorking}
@@ -360,14 +681,17 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => onRetryWorkspacePreparation(runId) } : {})}
             {...(canRunShell ? { onRunShellCommand: runShellCommand } : {})}
             {...(effectiveOpenTurnDiff ? { onOpenTurnDiff: effectiveOpenTurnDiff } : {})}
+            {...(effectiveOnForkFromRun ? { onForkFromRun: effectiveOnForkFromRun } : {})}
             // v1 MessagesTimeline.tsx:1119-1132 @ 916b5ccc1b2 renders the parent divider.
             parentThreadLink={parentThreadLink ? { threadId: ThreadId.make(parentThreadLink.threadId), title: parentThreadLink.title } : null}
             routeThreadKey={threadKey}
             onOpenThread={onOpenThread}
-            onRollbackCheckpoint={noop}
-            supportsConversationRollback={false}
-            onRevertToTurnCount={noop}
-            isRevertingCheckpoint={false}
+            onRollbackCheckpoint={handleRollbackCheckpoint}
+            supportsConversationRollback={supportsConversationRollback}
+            threadStartCheckpointAvailable={threadStartCheckpointAvailable}
+            availableRevertTurnCounts={availableRevertTurnCounts}
+            onRevertToTurnCount={handleRevertToTurnCount}
+            isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
             markdownCwd={cwd}
@@ -388,8 +712,36 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             historyControls={historyControls}
             {...(rowsFilter ? { rowsFilter } : {})}
             footer={
-              footer || undecodable > 0 ? (
+              footer || undecodable > 0 || visibleUndoState !== null ? (
                 <>
+                  {visibleUndoState !== null ? (
+                    <div
+                      role="status"
+                      data-checkpoint-undo-banner=""
+                      className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-foreground"
+                    >
+                      <span>{`Workspace restored to ${visibleUndoState.label}.`}</span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          data-checkpoint-undo-action=""
+                          disabled={isRevertingCheckpoint || isWorking}
+                          onClick={handleUndoRollback}
+                          className="cursor-pointer rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isRevertingCheckpoint ? "Undoing…" : "Undo"}
+                        </button>
+                        <button
+                          type="button"
+                          data-checkpoint-undo-dismiss=""
+                          onClick={() => useCheckpointRollbackStore.getState().clearUndoAvailable(threadId)}
+                          className="cursor-pointer text-muted-foreground hover:text-foreground"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                   {footer}
                   {undecodable > 0 ? (
                     <div role="alert" data-v1-undecodable={undecodable} className="px-1 pb-2 text-destructive text-xs">
@@ -407,10 +759,37 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           {expandedImage ? (
             <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
           ) : null}
+          {forkMenu ? (
+            <TurnForkMenu
+              state={forkMenu}
+              busy={forking}
+              onForkCurrent={() => void executeFork(forkMenu.sourceThreadId, forkMenu.runId)}
+              onForkNewWorktree={() =>
+                void executeFork(forkMenu.sourceThreadId, forkMenu.runId, { includeUncommitted: true })
+              }
+              onClose={() => {
+                if (!forking) setForkMenu(null);
+              }}
+            />
+          ) : null}
+          <CheckpointRollbackDialog
+            request={rollbackDialog}
+            isWorking={isWorking}
+            busy={isRevertingCheckpoint}
+            onClose={() => setRollbackDialog(null)}
+            onConfirmRestore={handleConfirmRollbackRestore}
+            onCopyToComposerOnly={
+              rollbackDialog?.source === "user-message" ? handleCopyToComposerOnly : undefined
+            }
+            onInspectDiff={
+              effectiveOpenTurnDiff !== undefined ? handleInspectRollbackDiff : undefined
+            }
+          />
         </div>
         </ComposerHandleContext.Provider>
         </ScreenCellImagesContext>
         </TimelineConversationLinkContext.Provider>
+        </TimelineProjectedItemsContext.Provider>
       </TimelineWorkspaceContext.Provider>
     </TimelineThreadContext.Provider>
   );

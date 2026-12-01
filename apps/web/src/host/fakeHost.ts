@@ -20,8 +20,10 @@ import { composerSkillToWire, DEFAULT_FAKE_COMPOSER_SKILLS, DEFAULT_FAKE_DESKTOP
 import type { ComposerSkillEntry } from "../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
+  BotProfile, CheckpointRevertResult, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem, UsageLedgerAggregate, UsageLedgerBucket, UsageLedgerSnapshot,
 } from "./wire.ts";
+
+type FakeCommandFrame = Extract<ClientFrame, { reqId: string; clientRequestId: string }>;
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
 type StopAgentTarget = Extract<ClientFrame, { type: "stop_agents" }>["targets"][number];
@@ -203,6 +205,7 @@ export class FakeHost implements Transport {
   });
   // rerun: a state-free command (handoff_take_over) reserves its key for conflict checks but is never replayed.
   private results = new Map<string, { args: string; result: Omit<CommandResult, "reqId">; rerun?: boolean }>();
+  private checkpointUndo = new Map<string, { readonly turn: number }>();
   private terminalOpens = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
   /** P3-T TUI hand-off: the TUI terminal holding each thread's session (released when it ends or is closed). */
   private tuiTerminals = new Map<string, string>();
@@ -892,7 +895,7 @@ export class FakeHost implements Transport {
   }
 
   // ------------------------------------------------------------ commands
-  private command(frame: Extract<ClientFrame, { reqId: string; clientRequestId: string }>) {
+  private command(frame: FakeCommandFrame) {
     if (frame.type === "terminal_open") {
       this.openTerminal(frame);
       return;
@@ -1085,11 +1088,116 @@ export class FakeHost implements Transport {
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
-      case "fork_thread":
-        return this.fail("not_available", "Thread fork is not available in this demo.");
+      case "fork_thread": {
+        const source = this.world.threads[frame.threadId];
+        if (!source) return this.fail("thread_not_found", "No such thread.");
+        if (source.card.sideChatOf) return this.fail("not_allowed", "A side chat cannot be forked.");
+        let sliceLines: LogLine[];
+        let sourceSeq: number;
+        if (frame.runId !== undefined) {
+          const endIdx = source.lines.findIndex((l) => l.type === "run.finished" && l.runId === frame.runId);
+          if (endIdx < 0) {
+            const started = source.lines.some((l) => l.type === "run.started" && l.runId === frame.runId);
+            if (started) return this.fail("not_allowed", "Cannot fork from an in-progress run.");
+            return this.fail("invalid_request", `No completed run ${frame.runId} found in thread.`);
+          }
+          const prefix = source.lines.slice(0, endIdx + 1);
+          const deliveredInputIds = new Set<string>();
+          for (const l of prefix) {
+            if (l.type === "run.started") for (const id of l.inputIds) deliveredInputIds.add(id);
+            else if (l.type === "input.delivered" && l.outcome === "accepted") deliveredInputIds.add(l.inputId);
+          }
+          sliceLines = prefix.filter((l) => l.type !== "input.accepted" || deliveredInputIds.has(l.inputId));
+          sourceSeq = source.lines[endIdx]!.seq;
+        } else {
+          sliceLines = [...source.lines];
+          sourceSeq = source.lines.at(-1)?.seq ?? 0;
+        }
+        const forkId = `fork-${++cardSeqCounter}`;
+        const copiedLines: LogLine[] = sliceLines.map((l, idx) => {
+          if (l.type === "item.completed") {
+            return { ...l, seq: idx + 1, item: { ...l.item, threadId: forkId } };
+          }
+          return { ...l, seq: idx + 1 };
+        });
+        const title = frame.title?.trim() || source.card.title;
+        const baseRoot = source.card.workspace?.root ?? source.card.engine.cwd;
+        const workspace = frame.worktree
+          ? demoWorkspace(baseRoot, { type: "worktree", baseRef: source.card.workspace?.branch ?? "main" }, forkId)
+          : source.card.workspace ?? null;
+        const cwd = workspace?.worktreePath ?? source.card.engine.cwd;
+        const lastAssistant = [...copiedLines]
+          .reverse()
+          .find((l) => l.type === "item.completed" && isKnownTurnItem(l.item) && l.item.type === "assistant_message");
+        const latestAnswerExcerpt =
+          lastAssistant && lastAssistant.type === "item.completed" && isKnownTurnItem(lastAssistant.item) && lastAssistant.item.type === "assistant_message"
+            ? lastAssistant.item.text.slice(0, 140)
+            : source.card.latestAnswerExcerpt;
+        const forkedCard: ThreadCard = {
+          ...source.card,
+          id: forkId,
+          title,
+          parent: frame.parent ? { threadId: frame.parent, byItemId: "fork" } : null,
+          engine: { ...source.card.engine, cwd },
+          engineRef: null,
+          status: "idle",
+          needsYou: null,
+          latestAnswerExcerpt,
+          archivedAt: null,
+          workspace,
+          forkedFrom: {
+            threadId: source.card.id,
+            epoch: this.world.epoch,
+            seq: sourceSeq,
+            runId: frame.runId ?? null,
+          },
+          createdAt: now,
+          updatedAt: now,
+          epoch: this.world.epoch,
+          appliedSeq: copiedLines.at(-1)?.seq ?? 0,
+          cardSeq: ++cardSeqCounter,
+        };
+        delete forkedCard.activeRunId;
+        delete forkedCard.activeRunStartedAt;
+        delete forkedCard.pinnedAt;
+        delete forkedCard.pinOrderKey;
+        this.world.threads[forkId] = { card: forkedCard, lines: copiedLines };
+        for (const subId of this.cardSubs) this.emit({ type: "card_changed", subId, card: forkedCard });
+        return this.ok({ threadId: forkId });
+      }
+      case "revert_checkpoint": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (this.activeRun(t)) return this.fail("not_allowed", "Stop the current turn before rolling back.");
+        if (frame.undo === true) {
+          if (frame.turn !== undefined) return this.fail("invalid_request", "Cannot specify turn when undo is true.");
+          const saved = this.checkpointUndo.get(frame.threadId);
+          if (!saved) return this.fail("invalid_request", "No rollback snapshot available to undo.");
+          this.checkpointUndo.delete(frame.threadId);
+          const checkpointRevert: CheckpointRevertResult = {
+            threadId: frame.threadId,
+            restoredFiles: frame.restoreFiles,
+            ...(frame.restoreFiles ? { restoredCommit: `undo-from-turn-${saved.turn}` } : {}),
+            undoAvailable: false,
+          };
+          return this.ok({ checkpointRevert });
+        }
+        if (typeof frame.turn !== "number" || !Number.isInteger(frame.turn) || frame.turn < 0) {
+          return this.fail("invalid_request", "turn must be a non-negative integer.");
+        }
+        if (frame.restoreFiles) this.checkpointUndo.set(frame.threadId, { turn: frame.turn });
+        const checkpointRevert: CheckpointRevertResult = {
+          threadId: frame.threadId,
+          revertedToTurn: frame.turn,
+          restoredFiles: frame.restoreFiles,
+          ...(frame.restoreFiles ? { restoredCommit: `ckpt-turn-${frame.turn}` } : {}),
+          undoAvailable: frame.restoreFiles,
+        };
+        return this.ok({ checkpointRevert });
+      }
       case "merge_back":
         return this.fail("not_available", "Merge back is not available in this demo.");
       case "forget_machine":

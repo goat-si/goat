@@ -128,16 +128,16 @@ async fn a_turn_is_checkpointed_and_its_changes_are_served() {
     std::fs::remove_file(repo.join("b.txt")).unwrap();
     std::fs::write(repo.join("d.txt"), "new\n").unwrap();
 
-    let waiting = ask(
+    // Wave B-2 mid-turn live diff: once the running turn changed files, Turn scope serves them live.
+    let live = ask(
         &mut ws,
         json!({"type":"vcs_diff","reqId":"d1","threadId":thread_id,"scope":"turn"}),
     )
     .await;
-    assert_eq!(waiting["type"], "vcs_diff", "{waiting}");
-    assert_eq!(
-        waiting["diff"]["state"], "waiting_for_checkpoint",
-        "{waiting}"
-    );
+    assert_eq!(live["type"], "vcs_diff", "{live}");
+    assert_eq!(live["diff"]["state"], "ready", "{live}");
+    assert_eq!(live["diff"]["turns"][1]["status"], "running", "{live}");
+    assert_eq!(live["diff"]["totals"]["count"], 3, "{live}");
     // Uncommitted reads the folder now, while the turn runs.
     let unc = ask(
         &mut ws,
@@ -155,7 +155,8 @@ async fn a_turn_is_checkpointed_and_its_changes_are_served() {
             json!({"type":"vcs_diff","reqId":format!("p{n}"),"threadId":thread_id,"scope":"turn"}),
         )
         .await;
-        if list["diff"]["state"] == "ready" {
+        // Wait for the sealed checkpoint, not the live mid-turn diff.
+        if list["diff"]["state"] == "ready" && list["diff"]["turns"][1]["status"] == "ready" {
             break list;
         }
         assert!(n < 200, "no checkpoint: {list}");
@@ -323,7 +324,8 @@ async fn a_run_cut_off_by_a_host_restart_never_reads_as_the_previous_turn() {
             json!({"type":"vcs_diff","reqId":format!("p{n}"),"threadId":thread_id,"scope":"turn"}),
         )
         .await;
-        if list["diff"]["state"] == "ready" {
+        // Wait for run 1's sealed checkpoint, not its live mid-turn diff.
+        if list["diff"]["state"] == "ready" && list["diff"]["turns"][1]["status"] == "ready" {
             break list["diff"]["runId"].clone();
         }
         assert!(n < 400, "{list}");
@@ -334,16 +336,16 @@ async fn a_run_cut_off_by_a_host_restart_never_reads_as_the_previous_turn() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     std::fs::write(repo.join("b.txt"), "b\n").unwrap();
-    let waiting = ask(
+    // Run 2 changed b.txt: Turn scope serves run 2's live diff, never run 1's checkpoint.
+    let live = ask(
         &mut ws,
         json!({"type":"vcs_diff","reqId":"w","threadId":thread_id,"scope":"turn"}),
     )
     .await;
-    assert_eq!(
-        waiting["diff"]["state"], "waiting_for_checkpoint",
-        "{waiting}"
-    );
-    let second_run = waiting["diff"]["runId"].clone();
+    assert_eq!(live["diff"]["state"], "ready", "{live}");
+    assert_eq!(live["diff"]["turn"], 2, "{live}");
+    assert_eq!(live["diff"]["turns"][2]["status"], "running", "{live}");
+    let second_run = live["diff"]["runId"].clone();
     assert_ne!(second_run, first_run);
     drop(ws);
     running.shutdown().await;

@@ -47,6 +47,7 @@ export type * from "./CheckpointCapabilities.ts";
 export type * from "./CheckpointFileSummary.ts";
 export type * from "./CheckpointFileTotals.ts";
 export type * from "./CheckpointId.ts";
+export type * from "./CheckpointRevertResult.ts";
 export type * from "./CheckpointScopeId.ts";
 export type * from "./ChildCounts.ts";
 export type * from "./ChildReported.ts";

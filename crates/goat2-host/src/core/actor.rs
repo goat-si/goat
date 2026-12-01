@@ -3690,6 +3690,13 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
+        // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
+        self.host
+            .inner
+            .checkpoints
+            .wait_while_restoring(&card.engine.cwd)
+            .await;
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         // The run before this one by the durable log, read before this run's run.started: only its

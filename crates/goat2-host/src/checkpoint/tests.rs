@@ -1641,3 +1641,186 @@ async fn branch_scope_finds_the_base_when_a_tag_shares_the_branch_name() {
     assert_eq!(list.base_ref.as_deref(), Some("main"));
     assert_eq!(paths(&list), vec![("c.txt".into(), "new".into())]);
 }
+
+#[tokio::test]
+async fn restore_checkpoint_reverts_files_saves_undo_and_supports_undo_of_undo() {
+    let fx = Fixture::new();
+    // Turn 1: modify a.txt, delete b.txt, create new1.txt.
+    fx.run_turn("run-1", |repo| {
+        write(repo, "a.txt", "turn1\n");
+        std::fs::remove_file(repo.join("b.txt")).unwrap();
+        write(repo, "new1.txt", "created-in-turn1\n");
+    })
+    .await;
+    // Turn 2: modify a.txt again, create untracked2.txt.
+    fx.run_turn("run-2", |repo| {
+        write(repo, "a.txt", "turn2\n");
+        write(repo, "untracked2.txt", "created-in-turn2\n");
+    })
+    .await;
+    // Also make an extra uncommitted edit after turn 2.
+    write(&fx.repo, "extra.txt", "post-turn2\n");
+
+    // Issue a range before revert to verify revert invalidates issued ranges.
+    let before_list = fx.list(DiffScope::Turn).await;
+    let (old_from, old_to) = (
+        before_list.from.clone().unwrap(),
+        before_list.to.clone().unwrap(),
+    );
+
+    // 1. Revert to turn 1: a.txt -> turn1, b.txt still deleted, new1.txt present, untracked2/extra removed.
+    let restored1 = fx
+        .svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 1)
+        .await
+        .expect("restore turn 1");
+    assert!(restored1.undo_available);
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "turn1\n"
+    );
+    assert!(!fx.repo.join("b.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("new1.txt")).unwrap(),
+        "created-in-turn1\n"
+    );
+    assert!(!fx.repo.join("untracked2.txt").exists());
+    assert!(!fx.repo.join("extra.txt").exists());
+
+    // Issued range from before revert was invalidated.
+    assert!(
+        fx.svc
+            .patch(
+                &fx.thread,
+                fx.cwd(),
+                &old_from,
+                &old_to,
+                &["a.txt".to_owned()],
+                false,
+            )
+            .await
+            .is_err()
+    );
+
+    // Undo ref must NOT pollute rebuild_index (only /turn/<n> refs belong to the index).
+    let rebuilt = rebuild_index(&fx.thread, &fx.repo).await;
+    assert_eq!(
+        rebuilt.turns.iter().map(|t| t.turn).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+
+    // 2. Undo restore brings back the exact pre-revert state (including post-turn2 extra.txt).
+    let undone = fx
+        .svc
+        .undo_restore(&fx.thread, fx.cwd())
+        .await
+        .expect("undo restore");
+    assert!(undone.undo_available);
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "turn2\n"
+    );
+    assert!(!fx.repo.join("b.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("untracked2.txt")).unwrap(),
+        "created-in-turn2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("extra.txt")).unwrap(),
+        "post-turn2\n"
+    );
+
+    // 3. Undo-of-undo returns cleanly to turn 1 state!
+    let redone = fx
+        .svc
+        .undo_restore(&fx.thread, fx.cwd())
+        .await
+        .expect("undo of undo");
+    assert!(redone.undo_available);
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "turn1\n"
+    );
+    assert!(!fx.repo.join("extra.txt").exists());
+
+    // 4. Revert to turn 0 restores the initial repository state (including deleted b.txt).
+    let restored0 = fx
+        .svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 0)
+        .await
+        .expect("restore turn 0");
+    assert!(restored0.undo_available);
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.repo.join("b.txt")).unwrap(),
+        "bee\n"
+    );
+    assert!(!fx.repo.join("new1.txt").exists());
+}
+
+#[tokio::test]
+async fn active_running_turn_serves_live_diff_and_patch_once_files_change() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    let active = RunId::new("run-2");
+    fx.svc.before_run(&fx.thread, fx.cwd(), &active).await;
+
+    // Before run-2 modifies anything on disk, Turn scope stays WaitingForCheckpoint.
+    let before_edits = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            None,
+            false,
+            Some(&active),
+        )
+        .await;
+    assert_eq!(before_edits.state, DiffListState::WaitingForCheckpoint);
+    assert_eq!(before_edits.run_id, Some(active.clone()));
+
+    // Once run-2 edits files on disk mid-turn, Turn scope serves Ready with live files & patch!
+    write(&fx.repo, "b.txt", "mid-turn-edit\n");
+    write(&fx.repo, "live.txt", "brand-new\n");
+    for asked in [None, Some(&active)] {
+        let live = fx
+            .svc
+            .diff_list(
+                &fx.thread,
+                fx.cwd(),
+                &DiffScope::Turn,
+                asked,
+                false,
+                Some(&active),
+            )
+            .await;
+        assert_eq!(live.state, DiffListState::Ready, "{live:?}");
+        assert_eq!(live.run_id, Some(active.clone()));
+        assert_eq!(live.turn, Some(2));
+        assert_eq!(
+            paths(&live),
+            vec![
+                ("b.txt".into(), "change".into()),
+                ("live.txt".into(), "new".into()),
+            ]
+        );
+        let patch = fx
+            .svc
+            .patch(
+                &fx.thread,
+                fx.cwd(),
+                live.from.as_deref().unwrap(),
+                live.to.as_deref().unwrap(),
+                &["live.txt".to_owned()],
+                false,
+            )
+            .await
+            .expect("live mid-turn vcs_patch must be issued and readable");
+        assert!(patch.patch.contains("+brand-new"), "{}", patch.patch);
+    }
+}

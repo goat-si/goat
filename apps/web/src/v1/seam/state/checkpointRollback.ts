@@ -1,0 +1,325 @@
+// GOAT 2 seam (Wave B-2): Checkpoint rollback state, diff-panel revision epoch, thread turn-checkpoint
+// discovery, and revert_checkpoint / undo RPC orchestration with toast + inline undo safety.
+import { useEffect } from "react";
+import { create } from "zustand";
+import type { HostClient } from "../../../host/client.ts";
+import type {
+  CheckpointRevertResult,
+  TurnCheckpoint,
+} from "../../../host/wire.ts";
+import { toastManager } from "../../components/ui/toast.tsx";
+
+export interface ThreadUndoState {
+  readonly targetTurn?: number;
+  readonly label: string;
+  /** Snapshot of the thread card's run marker at rollback time; any newer turn expires this undo. */
+  readonly runMarker: string;
+  /** Completed run count at rollback time when known by the caller. */
+  readonly completedRunCount?: number;
+}
+
+/**
+ * Computes a stable run-progress marker from a thread card so rollback Undo expires the moment a
+ * new turn starts or finishes across both timeline and Changes panel surfaces (R1 P1-1).
+ */
+export function currentThreadUndoMarker(
+  card: {
+    readonly activeRunId?: string | null;
+    readonly lastRun?: { readonly runId?: string | null; readonly finishedAt?: string | null } | null;
+  } | null,
+): string {
+  const active = card?.activeRunId ?? "";
+  const lastRunId = card?.lastRun?.runId ?? "";
+  const lastFinished = card?.lastRun?.finishedAt ?? "";
+  return `${active}|${lastRunId}|${lastFinished}`;
+}
+
+export function isUndoStateValidForThread(
+  undoState: ThreadUndoState | null,
+  cardMarker: string,
+  completedRunCount?: number,
+): undoState is ThreadUndoState {
+  if (undoState === null) return false;
+  if (undoState.runMarker !== cardMarker) return false;
+  if (
+    undoState.completedRunCount !== undefined &&
+    completedRunCount !== undefined &&
+    undoState.completedRunCount !== completedRunCount
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function readClientThreadRunMarker(client: HostClient, threadId: string): string {
+  const card = client.getSnapshot().state.cards[threadId] ?? null;
+  return currentThreadUndoMarker(card);
+}
+
+interface ThreadCheckpointsCache {
+  readonly turns: ReadonlyArray<TurnCheckpoint>;
+  readonly isGitRepo: boolean;
+}
+
+interface CheckpointRollbackStoreState {
+  /** Monotonic per-thread counter bumped on rollback or undo so DiffPanel refreshes immediately. */
+  readonly diffEpochByThread: Readonly<Record<string, number>>;
+  /** True while a revert_checkpoint (or undo) command is in flight for a thread. */
+  readonly revertingByThread: Readonly<Record<string, boolean>>;
+  /** Available pre-revert safety snapshot per thread for inline / toast undo. */
+  readonly undoByThread: Readonly<Record<string, ThreadUndoState>>;
+  /** Latest host vcs_diff turn checkpoints per thread (for accurate turn-number mapping). */
+  readonly checkpointsByThread: Readonly<Record<string, ThreadCheckpointsCache>>;
+  bumpDiffEpoch: (threadId: string) => void;
+  setReverting: (threadId: string, reverting: boolean) => void;
+  setUndoAvailable: (threadId: string, undo: ThreadUndoState) => void;
+  clearUndoAvailable: (threadId: string) => void;
+  setThreadCheckpoints: (threadId: string, cache: ThreadCheckpointsCache) => void;
+  resetForTests: () => void;
+}
+
+export const useCheckpointRollbackStore = create<CheckpointRollbackStoreState>((set) => ({
+  diffEpochByThread: {},
+  revertingByThread: {},
+  undoByThread: {},
+  checkpointsByThread: {},
+  bumpDiffEpoch: (threadId) =>
+    set((state) => ({
+      diffEpochByThread: {
+        ...state.diffEpochByThread,
+        [threadId]: (state.diffEpochByThread[threadId] ?? 0) + 1,
+      },
+    })),
+  setReverting: (threadId, reverting) =>
+    set((state) => ({
+      revertingByThread: {
+        ...state.revertingByThread,
+        [threadId]: reverting,
+      },
+    })),
+  setUndoAvailable: (threadId, undo) =>
+    set((state) => ({
+      undoByThread: {
+        ...state.undoByThread,
+        [threadId]: undo,
+      },
+    })),
+  clearUndoAvailable: (threadId) =>
+    set((state) => {
+      if (!(threadId in state.undoByThread)) return state;
+      const { [threadId]: _gone, ...rest } = state.undoByThread;
+      return { undoByThread: rest };
+    }),
+  setThreadCheckpoints: (threadId, cache) =>
+    set((state) => ({
+      checkpointsByThread: {
+        ...state.checkpointsByThread,
+        [threadId]: cache,
+      },
+    })),
+  resetForTests: () =>
+    set({
+      diffEpochByThread: {},
+      revertingByThread: {},
+      undoByThread: {},
+      checkpointsByThread: {},
+    }),
+}));
+
+export function formatCheckpointTargetLabel(turn: number): string {
+  return turn === 0 ? "thread start" : `Turn ${turn}`;
+}
+
+export interface ExecuteCheckpointRollbackInput {
+  readonly client: HostClient;
+  readonly threadId: string;
+  /** Target turn number (0 = thread start, 1..N = turn N). Must be omitted when undo === true. */
+  readonly turn?: number;
+  readonly restoreFiles: boolean;
+  readonly undo?: boolean;
+  /** True while a run is actively executing; blocks rollback cleanly with user-facing feedback. */
+  readonly isWorking?: boolean;
+  /** Optional completed run count at rollback time for extra Undo expiry precision. */
+  readonly completedRunCount?: number;
+}
+
+export interface ExecuteCheckpointRollbackOutcome {
+  readonly ok: boolean;
+  readonly result?: CheckpointRevertResult;
+  readonly errorMessage?: string;
+}
+
+/**
+ * Sends `revert_checkpoint` cleanly (never emitting null/undefined optional keys under deny_unknown_fields),
+ * bumps the thread's DiffPanel revision epoch on success, and surfaces a success toast with one-click Undo.
+ */
+export async function executeCheckpointRollback(
+  input: ExecuteCheckpointRollbackInput,
+): Promise<ExecuteCheckpointRollbackOutcome> {
+  const { client, threadId, turn, restoreFiles, undo = false, isWorking = false, completedRunCount } = input;
+  const store = useCheckpointRollbackStore.getState();
+
+  if (isWorking) {
+    const message = "Stop the current turn before rolling back.";
+    toastManager.add({
+      type: "warning",
+      title: undo ? "Cannot undo while a turn is running" : "Cannot roll back while a turn is running",
+      description: message,
+    });
+    return { ok: false, errorMessage: message };
+  }
+
+  if (store.revertingByThread[threadId]) {
+    return { ok: false, errorMessage: "A rollback is already in progress." };
+  }
+
+  store.setReverting(threadId, true);
+  try {
+    const commandBody = undo
+      ? ({
+          type: "revert_checkpoint",
+          threadId,
+          restoreFiles,
+          undo: true,
+        } as const)
+      : ({
+          type: "revert_checkpoint",
+          threadId,
+          ...(turn !== undefined ? { turn } : {}),
+          restoreFiles,
+        } as const);
+
+    const response = await client.command(commandBody);
+    if (!response.ok) {
+      const errorMessage = response.error?.message || "Failed to roll back checkpoint.";
+      toastManager.add({
+        type: "error",
+        title: undo ? "Could not undo rollback" : "Could not roll back checkpoint",
+        description: errorMessage,
+      });
+      return { ok: false, errorMessage };
+    }
+
+    const revert = response.value?.checkpointRevert;
+    const effectiveTurn = revert?.revertedToTurn ?? turn;
+    const restoredFiles = revert?.restoredFiles ?? restoreFiles;
+    const undoAvailable = revert?.undoAvailable ?? (!undo && restoredFiles);
+
+    store.bumpDiffEpoch(threadId);
+
+    if (undo) {
+      store.clearUndoAvailable(threadId);
+      toastManager.add({
+        type: "success",
+        title: "Rollback undone",
+        description: "Workspace files were restored to their pre-rollback state.",
+      });
+    } else if (restoredFiles) {
+      const targetLabel =
+        effectiveTurn !== undefined ? formatCheckpointTargetLabel(effectiveTurn) : "checkpoint";
+      const capturedMarker = readClientThreadRunMarker(client, threadId);
+      if (undoAvailable) {
+        store.setUndoAvailable(threadId, {
+          ...(effectiveTurn !== undefined ? { targetTurn: effectiveTurn } : {}),
+          label: targetLabel,
+          runMarker: capturedMarker,
+          ...(completedRunCount !== undefined ? { completedRunCount } : {}),
+        });
+      }
+      let toastId: ReturnType<typeof toastManager.add> | undefined;
+      toastId = toastManager.add({
+        type: "success",
+        title: `Workspace restored to ${targetLabel}`,
+        description: undoAvailable ? "A safety snapshot was saved." : undefined,
+        ...(undoAvailable
+          ? {
+              actionProps: {
+                children: "Undo",
+                onClick: () => {
+                  if (toastId !== undefined) toastManager.close(toastId);
+                  const latestMarker = readClientThreadRunMarker(client, threadId);
+                  const cardBusy = Boolean(client.getSnapshot().state.cards[threadId]?.activeRunId);
+                  if (cardBusy || latestMarker !== capturedMarker) {
+                    useCheckpointRollbackStore.getState().clearUndoAvailable(threadId);
+                    toastManager.add({
+                      type: "warning",
+                      title: "Undo is no longer available",
+                      description: "A newer turn has already started on this thread.",
+                    });
+                    return;
+                  }
+                  void executeCheckpointRollback({
+                    client,
+                    threadId,
+                    restoreFiles: true,
+                    undo: true,
+                  });
+                },
+              },
+            }
+          : {}),
+      });
+    }
+
+    return {
+      ok: true,
+      ...(revert ? { result: revert } : {}),
+    };
+  } finally {
+    useCheckpointRollbackStore.getState().setReverting(threadId, false);
+  }
+}
+
+const EMPTY_TURNS: ReadonlyArray<TurnCheckpoint> = [];
+
+/**
+ * Fetches and caches the thread's host `vcs_diff` turn checkpoints whenever a run finishes or a rollback completes,
+ * so the timeline knows exact turn numbers and availability even before the user opens the Changes panel.
+ */
+export function useThreadCheckpoints(input: {
+  readonly client: HostClient | null;
+  readonly threadId: string;
+  readonly cwd: string | undefined;
+  readonly enabled: boolean;
+  readonly completedRunCount: number;
+  readonly rollbackEpoch: number;
+}): {
+  readonly turns: ReadonlyArray<TurnCheckpoint>;
+  readonly isGitRepo: boolean;
+} {
+  const { client, threadId, cwd, enabled, completedRunCount, rollbackEpoch } = input;
+  const cached = useCheckpointRollbackStore((state) => state.checkpointsByThread[threadId]);
+
+  // ratchet-allow react-effect-hooks -- fetches host checkpoint turn list over WebSocket when thread or run count changes
+  useEffect(() => {
+    if (!enabled || !client || !cwd || completedRunCount === 0) return;
+    if (client.getSnapshot().connection !== "open") return;
+    let cancelled = false;
+    void client
+      .vcsDiff({
+        threadId,
+        scope: "turn",
+        ignoreWhitespace: true,
+      })
+      .then(
+        (list) => {
+          if (cancelled) return;
+          useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
+            turns: list.turns ?? EMPTY_TURNS,
+            isGitRepo: list.state !== "not_repository",
+          });
+        },
+        () => {
+          // Ignore transient read errors; fallback turns remain usable.
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch]);
+
+  return {
+    turns: cached?.turns ?? EMPTY_TURNS,
+    isGitRepo: cached?.isGitRepo ?? false,
+  };
+}

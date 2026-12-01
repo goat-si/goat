@@ -1,22 +1,31 @@
-// GOAT 2 (lane P3-D + U-24): the right panel's Changes tab. v1 RightPanelSurfaceContent.tsx:105-116 renders the lifted
+// GOAT 2 (lane P3-D + U-24 + Wave B-2): the right panel's Changes tab. v1 RightPanelSurfaceContent.tsx:105-116 renders the lifted
 // DiffPanel (embedded, keyed by thread); GOAT 2 passes the thread, its folder and its running run, which v1 read from its
-// route and thread shell, installs the host client the review seam reads (seam state/review.ts), and provides a changed
+// route and thread shell, installs the host client the review seam reads (seam state/review.ts), provides a changed
 // file finder strip (path search, status pills, hide generated, synced with DiffPanel's hide-test-files toggle, with
-// click-to-reveal file chips).
+// click-to-reveal file chips), live mid-turn mutation tracking so DiffPanel refreshes as edits land mid-turn, and
+// one-click checkpoint rollback + undo safety for ready turn checkpoints.
 import { ThreadId, type RunId } from "@goat/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { isTestChangedFile } from "@goat/shared/changedFileKind";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useClient, useThread } from "../../../../host/HostProvider.tsx";
-import type { DiffFileStat } from "../../../../host/wire.ts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useClient, useThread, useThreadView } from "../../../../host/HostProvider.tsx";
+import type { DiffFileStat, LogLine } from "../../../../host/wire.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { useHideTestFiles } from "../../../components/diffs/useHideTestFiles";
+import { RotateCcwIcon } from "../../../components/solar";
 import {
   selectThreadDiffPanelSelection,
   useDiffPanelSessionStore,
   useDiffPanelStore,
 } from "../../../diffPanelStore";
 import { useClientSettings } from "../../hooks/useSettings";
+import {
+  currentThreadUndoMarker,
+  executeCheckpointRollback,
+  isUndoStateValidForThread,
+  useCheckpointRollbackStore,
+} from "../../state/checkpointRollback.ts";
 import {
   goat2DiffPreviewInput,
   installReviewHost,
@@ -26,6 +35,10 @@ import {
 } from "../../state/review";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useWorkspaceMutationRevision } from "../files/hostFiles";
+import {
+  CheckpointRollbackDialog,
+  type CheckpointRollbackDialogRequest,
+} from "../timeline/CheckpointRollbackDialog.tsx";
 import {
   countChangesByStatus,
   filterChangeFiles,
@@ -61,11 +74,49 @@ const STATUS_BADGE: Record<NormalizedChangeStatus, { readonly code: string; read
   deleted: { code: "D", className: "text-rose-600 dark:text-rose-400" },
 };
 
+/**
+ * Derives a workspace mutation token for `<DiffPanel workspaceMutationId={...} />` that advances whenever:
+ * 1. A run starts or finishes (`activeRunId` / `lastRunFinishedAt`),
+ * 2. A `file_change` or `command_execution` turn item completes mid-turn (even while `activeRunId` stays constant),
+ * 3. A checkpoint rollback or undo succeeds (`rollbackEpoch`), or
+ * 4. External workspace mutations occur (`workspaceMutationRevision`: git actions, Files tab saves, `workspace_changed`).
+ */
+export function deriveWorkspaceMutationRevision(input: {
+  readonly activeRunId: string | null;
+  readonly lastRunFinishedAt: string | null;
+  readonly lines: ReadonlyArray<LogLine> | undefined;
+  readonly rollbackEpoch: number;
+  readonly workspaceMutationRevision?: number;
+}): string | null {
+  const base = input.activeRunId ?? input.lastRunFinishedAt ?? null;
+  const externalRev = input.workspaceMutationRevision ?? 0;
+  let lastMutationSeq = 0;
+  if (input.lines) {
+    for (let i = input.lines.length - 1; i >= 0; i--) {
+      const line = input.lines[i];
+      if (
+        line &&
+        line.type === "item.completed" &&
+        isKnownTurnItem(line.item) &&
+        (line.item.type === "file_change" || line.item.type === "command_execution")
+      ) {
+        lastMutationSeq = line.seq;
+        break;
+      }
+    }
+  }
+  if (base === null && lastMutationSeq === 0 && input.rollbackEpoch === 0 && externalRev === 0) return null;
+  return externalRev > 0
+    ? `${base ?? "idle"}:m${lastMutationSeq}:r${input.rollbackEpoch}:w${externalRev}`
+    : `${base ?? "idle"}:m${lastMutationSeq}:r${input.rollbackEpoch}`;
+}
+
 export interface ChangesFilterToolbarProps {
   readonly threadId: string;
   readonly files: readonly DiffFileStat[];
   readonly hideTestFiles?: boolean;
   readonly onSelectFile: (filePath: string) => void;
+  readonly trailingAction?: ReactNode;
 }
 
 export function ChangesFilterToolbar({
@@ -73,6 +124,7 @@ export function ChangesFilterToolbar({
   files,
   hideTestFiles = false,
   onSelectFile,
+  trailingAction,
 }: ChangesFilterToolbarProps) {
   const filter = useChangesFilterStore((state) => selectChangesFilter(state.byThreadId, threadId));
   const setQuery = useChangesFilterStore((state) => state.setQuery);
@@ -167,6 +219,11 @@ export function ChangesFilterToolbar({
             </button>
           </div>
         ) : null}
+        {trailingAction ? (
+          <div className={filterActive ? "flex items-center" : "ml-auto flex items-center"}>
+            {trailingAction}
+          </div>
+        ) : null}
       </div>
       {filterActive ? (
         matchingFiles.length === 0 ? (
@@ -217,6 +274,7 @@ export function ChangesFilterToolbar({
 
 export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string; cwd: string | null; visible: boolean }) {
   const client = useClient();
+  const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
   useLayoutEffect(() => installReviewHost(client), [client]);
   // Each time the connection opens again, reads that failed while it was down are read again (review r1 P2).
   const connection = useSyncExternalStore(client.subscribe, () => client.getSnapshot().connection);
@@ -226,18 +284,38 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     if (open && !wasOpen.current) retryFailedReviewReads();
     wasOpen.current = open;
   }, [connection]);
+  const activeRollbackDialog = rollbackDialog?.threadId === threadId ? rollbackDialog : null;
+
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
   const threadKey = scopedThreadKey(threadRef);
   const thread = useThread(threadId);
+  const view = useThreadView(threadId);
+  const card = useSyncExternalStore(
+    client.subscribe,
+    () => client.getSnapshot().state.cards[threadId] ?? null,
+  );
   const activeRunId = (thread.activeRunId ?? null) as RunId | null;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, cwd);
-  // A run starting/ending, git action (commit/push/PR), Files tab save, or debounced workspace_changed
-  // is a new workspace revision: the list reads again (v1 workspaceMutationId).
-  const runRevision = activeRunId ?? thread.lastRun?.finishedAt ?? null;
-  const revision =
-    workspaceMutationRevision > 0
-      ? `${runRevision ?? ""}:m${workspaceMutationRevision}`
-      : runRevision;
+  const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
+  const isReverting = useCheckpointRollbackStore((state) => state.revertingByThread[threadId] === true);
+  const undoState = useCheckpointRollbackStore((state) => state.undoByThread[threadId] ?? null);
+  const completedRunCount = view?.lines
+    ? view.lines.filter((line) => line.type === "run.finished").length
+    : undefined;
+  const currentUndoMarker = currentThreadUndoMarker(card);
+  const visibleUndoState =
+    activeRunId === null && isUndoStateValidForThread(undoState, currentUndoMarker, completedRunCount)
+      ? undoState
+      : null;
+
+  // Advances on run start/end, mid-turn file_change/command_execution completions, rollback/undo, and workspace mutations.
+  const revision = deriveWorkspaceMutationRevision({
+    activeRunId,
+    lastRunFinishedAt: thread.lastRun?.finishedAt ?? null,
+    lines: view?.lines,
+    rollbackEpoch,
+    workspaceMutationRevision,
+  });
 
   const storedSelection = useDiffPanelStore((state) =>
     selectThreadDiffPanelSelection(state.byThreadKey, threadRef),
@@ -295,18 +373,121 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     }));
   };
 
+  const canRollbackViewedTurn =
+    hostList !== null &&
+    hostList.scope === "turn" &&
+    hostList.state === "ready" &&
+    hostList.turn !== undefined &&
+    activeRunId === null;
+
+  const viewedTurn = canRollbackViewedTurn && hostList.turn !== undefined ? hostList.turn : null;
+  const rollbackButtonLabel =
+    viewedTurn === 0 ? "Restore thread start" : `Restore end of Turn ${viewedTurn}`;
+
+  const openRollbackDialog = () => {
+    if (!canRollbackViewedTurn || hostList === null || hostList.turn === undefined) return;
+    setRollbackDialog({
+      threadId,
+      turn: hostList.turn,
+      runId: hostList.runId ?? null,
+      source: "changes-panel",
+      filesSummary: hostList.totals,
+    });
+  };
+
+  const confirmRollback = () => {
+    if (!activeRollbackDialog) return;
+    void executeCheckpointRollback({
+      client,
+      threadId: activeRollbackDialog.threadId,
+      turn: activeRollbackDialog.turn,
+      restoreFiles: true,
+      isWorking: activeRunId !== null,
+    }).then((outcome) => {
+      if (outcome.ok) setRollbackDialog(null);
+    });
+  };
+
+  const handleUndo = () => {
+    void executeCheckpointRollback({
+      client,
+      threadId,
+      restoreFiles: true,
+      undo: true,
+      isWorking: activeRunId !== null,
+    });
+  };
+
+  const rollbackButton = canRollbackViewedTurn ? (
+    <button
+      type="button"
+      data-changes-rollback-turn={String(viewedTurn)}
+      disabled={isReverting}
+      onClick={openRollbackDialog}
+      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <RotateCcwIcon className="size-3 shrink-0" />
+      <span>{isReverting ? "Rolling back…" : rollbackButtonLabel}</span>
+    </button>
+  ) : null;
+
+  const visibleFilterFiles =
+    hostList !== null
+      ? hideTestFiles
+        ? hostList.files.filter((file) => !isTestChangedFile(file.path))
+        : hostList.files
+      : [];
+  const showsFilterToolbar = visibleFilterFiles.length > 0;
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
       data-changes-filter-active={filterActive ? "true" : "false"}
+      data-changes-mutation-revision={revision ?? ""}
     >
-      {hostList !== null && hostList.files.length > 0 ? (
+      {showsFilterToolbar && hostList !== null ? (
         <ChangesFilterToolbar
           threadId={threadId}
           files={hostList.files}
           hideTestFiles={hideTestFiles}
           onSelectFile={handleSelectFile}
+          trailingAction={rollbackButton}
         />
+      ) : rollbackButton ? (
+        <div
+          data-changes-checkpoint-bar=""
+          className="flex shrink-0 items-center justify-end border-b border-border/60 bg-background px-2.5 py-1.5 text-xs"
+        >
+          {rollbackButton}
+        </div>
+      ) : null}
+      {visibleUndoState !== null ? (
+        <div
+          role="status"
+          data-changes-undo-banner=""
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-2.5 py-1.5 text-xs text-foreground"
+        >
+          <span className="truncate">{`Restored to ${visibleUndoState.label}.`}</span>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              data-changes-undo-action=""
+              disabled={isReverting || activeRunId !== null}
+              onClick={handleUndo}
+              className="cursor-pointer rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isReverting ? "Undoing…" : "Undo"}
+            </button>
+            <button
+              type="button"
+              data-changes-undo-dismiss=""
+              onClick={() => useCheckpointRollbackStore.getState().clearUndoAvailable(threadId)}
+              className="cursor-pointer text-muted-foreground hover:text-foreground"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col">
         <Suspense fallback={null}>
@@ -323,6 +504,13 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
           />
         </Suspense>
       </div>
+      <CheckpointRollbackDialog
+        request={activeRollbackDialog}
+        isWorking={activeRunId !== null}
+        busy={isReverting}
+        onClose={() => setRollbackDialog(null)}
+        onConfirmRestore={confirmRollback}
+      />
     </div>
   );
 }

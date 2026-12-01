@@ -139,7 +139,7 @@ fn is_fenced(host: &crate::core::Host, thread_id: &ThreadId) -> bool {
         .is_some_and(|rt| rt.fenced.is_some())
 }
 
-fn card_is_busy(host: &crate::core::Host, card: &ThreadCard) -> bool {
+pub(crate) fn card_is_busy(host: &crate::core::Host, card: &ThreadCard) -> bool {
     let preparing = card.workspace.as_ref().is_some_and(|w| {
         matches!(
             w.preparation,
@@ -160,12 +160,22 @@ fn card_is_busy(host: &crate::core::Host, card: &ThreadCard) -> bool {
     {
         return true;
     }
+    if host
+        .inner
+        .store
+        .fold(&card.id)
+        .is_some_and(|fold| fold.active_run_id.is_some())
+    {
+        return true;
+    }
     host.inner
         .runtime
         .lock()
         .expect("runtime")
         .get(&card.id)
-        .is_some_and(|rt| rt.busy || rt.active_run.is_some() || rt.live_subagents > 0)
+        .is_some_and(|rt| {
+            rt.busy || rt.active_run.is_some() || rt.start_gate.is_some() || rt.live_subagents > 0
+        })
 }
 
 fn is_valid_oid(s: &str) -> bool {

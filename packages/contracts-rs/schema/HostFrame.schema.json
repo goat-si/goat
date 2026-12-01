@@ -983,6 +983,41 @@
       "description": "A turn checkpoint (v1 `CheckpointId`).",
       "type": "string"
     },
+    "CheckpointRevertResult": {
+      "description": "Answer to `revert_checkpoint` in `CommandValue.checkpointRevert`.",
+      "properties": {
+        "restoredCommit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restoredFiles": {
+          "type": "boolean"
+        },
+        "revertedToTurn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "undoAvailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "restoredFiles",
+        "undoAvailable"
+      ],
+      "type": "object"
+    },
     "CheckpointScopeId": {
       "description": "The scope a checkpoint chain belongs to (v1 `CheckpointScopeId`).",
       "type": "string"
@@ -1268,6 +1303,10 @@
               "type": "null"
             }
           ]
+        },
+        "checkpointRevert": {
+          "$ref": "#/$defs/CheckpointRevertResult",
+          "description": "Result of revert_checkpoint."
         },
         "computerUseApps": {
           "$ref": "#/$defs/ComputerUseApps",

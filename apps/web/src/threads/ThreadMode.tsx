@@ -1019,6 +1019,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
           inputRef.current?.focusAtEnd();
         });
       },
+      // Wave B-2 "Edit from here": replaces the draft with the chosen message and focuses the composer.
+      replaceDraft: (text) => {
+        typeRef.current.onInput(text);
+        requestAnimationFrame(() => {
+          inputRef.current?.focusAtEnd();
+        });
+      },
     });
   }, [publishes, card?.id, followUpBlocked]);
   // "Send to main thread" (owner, P3-T wp5b; v1 has none): the typed text goes to the main thread as one input, prefixed,
@@ -1106,6 +1113,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
           <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: card.parent.threadId, title: parentCard?.title ?? "Parent thread" } : null} enableFind threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+            enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
+            enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(card.engine.cwd)}
+            onSetComposerDraft={(text) => {
+              dock.onInput(text);
+              requestAnimationFrame(() => {
+                inputRef.current?.focusAtEnd();
+              });
+            }}
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}

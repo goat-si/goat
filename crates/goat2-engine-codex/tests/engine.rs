@@ -919,6 +919,92 @@ async fn a_file_change_shows_only_when_done_and_other_turns_show_nothing() {
 }
 
 #[tokio::test]
+async fn file_change_completed_emits_redacted_inline_patch_and_line_counts_mid_turn() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let cwd_trimmed = cwd.trim_end_matches('/');
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    entries.push(emit(json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": thread,
+            "turnId": turn,
+            "completedAtMs": 1_795_953_002_000_i64,
+            "item": {
+                "type": "fileChange",
+                "id": "fc-live",
+                "status": "completed",
+                "changes": [
+                    {
+                        "path": format!("{cwd_trimmed}/src/config.rs"),
+                        "kind": {"type": "update"},
+                        "diff": "@@ -1,2 +1,2 @@\n-OLD=test-token-0123456789abcdef\n+NEW=sk-live-0123456789abcdef0123456789\n"
+                    },
+                    {
+                        "path": format!("{cwd_trimmed}/src/extra.rs"),
+                        "kind": {"type": "add"},
+                        "diff": "pub fn ok() {}\n"
+                    }
+                ]
+            }
+        }
+    })));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("file-change-inline-diff", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let file = events
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "fc-live" => {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .expect("fileChange completed item");
+    let TurnItemBody::FileChange {
+        additions,
+        deletions,
+        patch: Some(patch),
+        patch_omitted: None,
+        ..
+    } = file.body
+    else {
+        panic!("expected inline FileChange patch, got {:?}", file.body);
+    };
+    assert_eq!(additions, Some(2));
+    assert_eq!(deletions, Some(1));
+    assert!(
+        patch.contains("diff --git a/src/config.rs b/src/config.rs"),
+        "{patch}"
+    );
+    assert!(
+        patch.contains("diff --git a/src/extra.rs b/src/extra.rs"),
+        "{patch}"
+    );
+    assert!(
+        !patch.contains("test-token-0123456789abcdef"),
+        "session token leaked: {patch}"
+    );
+    assert!(
+        !patch.contains("sk-live-0123456789abcdef0123456789"),
+        "credential leaked: {patch}"
+    );
+    assert!(patch.contains("-OLD=[redacted]"), "{patch}");
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn a_running_command_streams_its_output_under_its_item_id() {
     let t = load("codex-0.167.0/basic.json");
     let thread = recorded_thread(&t);

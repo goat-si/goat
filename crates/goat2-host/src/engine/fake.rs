@@ -937,11 +937,11 @@ impl EngineFactory for FakeEngine {
 
     /// The fake stands in for Codex, so it reports v1's Codex capabilities.
     fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
-        self.shared
-            .lock()
-            .expect("fake")
-            .capabilities
+        let shared = self.shared.lock().expect("fake");
+        shared
+            .fork_capabilities
             .clone()
+            .or_else(|| shared.capabilities.clone())
             .unwrap_or_else(super::codex::codex_capabilities)
     }
 
