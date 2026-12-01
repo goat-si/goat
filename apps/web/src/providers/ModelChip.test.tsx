@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
+import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelChip, ModelPicker, type Selection } from "./ModelChip.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -29,11 +30,12 @@ function render(node: ReturnType<typeof createElement>) {
 
 function keyDownEvent(
   key: string,
-  options: { isComposing?: boolean; keyCode?: number; bubbles?: boolean; cancelable?: boolean } = {},
+  options: { isComposing?: boolean; keyCode?: number; bubbles?: boolean; cancelable?: boolean; shiftKey?: boolean } = {},
 ): KeyboardEvent {
   const event = new KeyboardEvent("keydown", {
     key,
     isComposing: options.isComposing ?? false,
+    shiftKey: options.shiftKey ?? false,
     bubbles: options.bubbles ?? true,
     cancelable: options.cancelable ?? true,
   });
@@ -57,12 +59,16 @@ function makePort(entries: ServerProviderEntry[], callImpl?: HostProviderPort["c
 
 beforeEach(() => {
   document.body.innerHTML = "";
+  localStorage.removeItem("goat2.favoriteModels");
+  __resetFavoritesCacheForTests();
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
 
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  localStorage.removeItem("goat2.favoriteModels");
+  __resetFavoritesCacheForTests();
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   vi.restoreAllMocks();
 });
@@ -251,8 +257,13 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     expect(switchThumb).not.toBeNull();
     expect(switchThumb?.style.boxShadow).toBe("var(--goat2-shadow-switch-thumb)");
 
-    // NeedsYouPanel failure alert uses --goat2-danger token.
-    const signInBtn = document.querySelector<HTMLButtonElement>('[data-needs-you] button');
+    // NeedsYouPanel failure alert uses --goat2-danger token (open Claude's needs-you tab first under single-tab view).
+    const claudeTab = document.querySelector<HTMLButtonElement>('button[aria-label="Claude (needs you)"]');
+    expect(claudeTab).not.toBeNull();
+    act(() => {
+      claudeTab?.click();
+    });
+    const signInBtn = document.querySelector<HTMLButtonElement>('[data-needs-you="claudeAgent"] button');
     expect(signInBtn).not.toBeNull();
     await act(async () => {
       signInBtn?.click();
@@ -328,5 +339,394 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     expect(statusDot?.style.boxShadow).toContain("var(--goat2-popover, #FFFFFF)");
     const iconWrapper = statusDot?.previousElementSibling as HTMLElement | null;
     expect(iconWrapper?.style.opacity).toBe("0.55");
+  });
+});
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
+  const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
+
+  it("does not auto-focus Search models on open and still supports arrow-key navigation without focusing search", () => {
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelChip selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} onChange={vi.fn()} label="Thread" />
+      </ProvidersProvider>,
+    );
+
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
+    expect(trigger).not.toBeNull();
+    act(() => {
+      trigger?.focus();
+      trigger?.click();
+    });
+
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
+    expect(search).not.toBeNull();
+    expect(search?.autofocus).toBe(false);
+    expect(document.activeElement).not.toBe(search);
+
+    // ArrowDown from the open trigger moves focus cleanly into the first pickable model row.
+    const rows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)")];
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    const downFromTrigger = keyDownEvent("ArrowDown");
+    act(() => {
+      trigger?.dispatchEvent(downFromTrigger);
+    });
+    expect(downFromTrigger.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows[0]);
+
+    // ArrowDown from a rail button also moves focus cleanly to the active tab's first pickable model row.
+    const cursorRail = document.querySelector<HTMLButtonElement>('button[aria-label="Cursor"]');
+    expect(cursorRail).not.toBeNull();
+    act(() => {
+      cursorRail?.click();
+      cursorRail?.focus();
+    });
+    const cursorRows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)")];
+    expect(cursorRows.length).toBeGreaterThanOrEqual(1);
+    const downFromRail = keyDownEvent("ArrowDown");
+    act(() => {
+      cursorRail?.dispatchEvent(downFromRail);
+    });
+    expect(downFromRail.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(cursorRows[0]);
+  });
+
+  it("ignores Shift+ArrowUp and Shift+ArrowDown in Search models and on the trigger so text selection is not hijacked", () => {
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelChip selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} onChange={vi.fn()} label="Thread" />
+      </ProvidersProvider>,
+    );
+
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
+    expect(trigger).not.toBeNull();
+    act(() => {
+      trigger?.focus();
+      trigger?.click();
+    });
+
+    // Shift+ArrowDown / Shift+ArrowUp from trigger must not hijack focus into model rows.
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      const event = keyDownEvent(key, { shiftKey: true });
+      act(() => {
+        trigger?.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+    }
+
+    // Shift+ArrowDown / Shift+ArrowUp inside Search models must not hijack native text selection.
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
+    expect(search).not.toBeNull();
+    search?.focus();
+    expect(document.activeElement).toBe(search);
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      const event = keyDownEvent(key, { shiftKey: true });
+      act(() => {
+        search?.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(search);
+    }
+  });
+
+  it("does not hijack ArrowUp/ArrowDown when focus is on the Effort slider", () => {
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ProvidersProvider>,
+    );
+
+    const effortSlider = document.querySelector<HTMLElement>('[data-effort-column] input[type="range"], [data-effort-column] [role="slider"]');
+    expect(effortSlider).not.toBeNull();
+    effortSlider?.focus();
+    const firstRow = document.querySelector<HTMLButtonElement>("button[data-model-row]:not(:disabled)");
+    const arrowUp = keyDownEvent("ArrowUp");
+    act(() => {
+      effortSlider?.dispatchEvent(arrowUp);
+    });
+    expect(document.activeElement).not.toBe(firstRow);
+  });
+
+  it("opens on selection.instanceId and renders ONLY that single provider tab (never concatenating other providers)", () => {
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "cursor", model: "auto" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ProvidersProvider>,
+    );
+
+    const sections = [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+      el.getAttribute("data-model-section"),
+    );
+    expect(sections).toEqual(["cursor"]);
+    expect(document.querySelector('button[aria-label="Cursor"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector("[data-needs-you]")).toBeNull();
+
+    // Switching to a needs-you provider renders ONLY that provider's section + NeedsYouPanel (no Pi/Codex below it).
+    const agyRail = document.querySelector<HTMLButtonElement>('button[aria-label="Antigravity (needs you)"]');
+    expect(agyRail).not.toBeNull();
+    act(() => {
+      agyRail?.click();
+    });
+
+    const agySections = [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+      el.getAttribute("data-model-section"),
+    );
+    expect(agySections).toEqual(["antigravity"]);
+    expect(document.querySelector('[data-needs-you="antigravity"]')).not.toBeNull();
+    expect(document.querySelector('[data-model-section="pi"]')).toBeNull();
+  });
+
+  it("falls back to first unlocked provider when selection.instanceId is unavailable, or Favorites when none are unlocked", () => {
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "missing-provider", model: "missing-model" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ProvidersProvider>,
+    );
+
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+        el.getAttribute("data-model-section"),
+      ),
+    ).toEqual(["codex"]);
+
+    cleanup?.();
+    cleanup = null;
+
+    // When all providers are disabled, falls back cleanly to Favorites empty state.
+    const disabledEntries = entries.map((e) => ({ ...e, enabled: false }));
+    render(
+      <ProvidersProvider port={makePort(disabledEntries)}>
+        <ModelPicker
+          entries={disabledEntries}
+          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ProvidersProvider>,
+    );
+
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+        el.getAttribute("data-model-section"),
+      ),
+    ).toEqual(["favorites"]);
+    expect(document.querySelector('[data-model-section="favorites"]')?.textContent).toContain(
+      "Star a model to keep it here.",
+    );
+  });
+
+  it("searches across all unlocked providers when query is non-empty, and returns to active tab on clear or rail click", () => {
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "cursor", model: "auto" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ProvidersProvider>,
+    );
+
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
+    expect(search).not.toBeNull();
+
+    // Cross-provider search matches multiple unlocked providers (e.g. "default" matches Pi, Kimi Code, Antigravity, Kilo).
+    act(() => {
+      setInputValue(search!, "default");
+    });
+    const matchedSections = [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+      el.getAttribute("data-model-section"),
+    );
+    expect(matchedSections).toContain("pi");
+    expect(matchedSections).toContain("acp-kimi-code");
+    expect(matchedSections).not.toContain("cursor");
+    expect(matchedSections).not.toContain("codex");
+
+    // Clearing search returns cleanly to the previously active single-provider tab (Cursor).
+    act(() => {
+      setInputValue(search!, "");
+    });
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+        el.getAttribute("data-model-section"),
+      ),
+    ).toEqual(["cursor"]);
+
+    // Clicking a provider rail icon while searching clears search and switches cleanly to that provider tab.
+    act(() => {
+      setInputValue(search!, "default");
+    });
+    const codexRail = document.querySelector<HTMLButtonElement>('button[aria-label="Codex · Personal"]');
+    expect(codexRail).not.toBeNull();
+    act(() => {
+      codexRail?.click();
+    });
+    expect(search?.value).toBe("");
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+        el.getAttribute("data-model-section"),
+      ),
+    ).toEqual(["codex"]);
+  });
+
+  it("opens dedicated Favorites tab even when empty, lists only starred models when populated, and updates immediately + persistently", () => {
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ProvidersProvider>,
+    );
+
+    const favRail = document.querySelector<HTMLButtonElement>('button[aria-label="Favorites"]');
+    expect(favRail).not.toBeNull();
+
+    // 0 favorites -> clicking ★ switches to dedicated Favorites tab with empty-state message.
+    act(() => {
+      favRail?.click();
+    });
+    expect(favRail?.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+        el.getAttribute("data-model-section"),
+      ),
+    ).toEqual(["favorites"]);
+    expect(document.querySelector('[data-model-section="favorites"]')?.textContent).toContain(
+      "Star a model to keep it here.",
+    );
+
+    // Switch to Cursor, star "Composer 2", switch to Codex, star "GPT-6.1 Terra".
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Cursor"]')?.click();
+    });
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Add Composer 2 to favorites"]')?.click();
+    });
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Codex · Personal"]')?.click();
+    });
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Add GPT-6.1 Terra to favorites"]')?.click();
+    });
+
+    const persisted = JSON.parse(localStorage.getItem("goat2.favoriteModels") ?? "[]") as string[];
+    expect(persisted).toContain(favoriteKey("cursor", "composer-2"));
+    expect(persisted).toContain(favoriteKey("codex", "gpt-6.1-terra"));
+
+    // Click ★ Favorites -> renders ONLY starred models with their provider names.
+    act(() => {
+      favRail?.click();
+    });
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+        el.getAttribute("data-model-section"),
+      ),
+    ).toEqual(["favorites"]);
+    const favRows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(favRows).toEqual(["GPT-6.1 Terra · Codex · Personal", "Composer 2 · Cursor"]);
+
+    // Unstarring right inside Favorites removes the row immediately and persists.
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Remove Composer 2 from favorites"]')?.click();
+    });
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].map((b) =>
+        b.textContent?.trim(),
+      ),
+    ).toEqual(["GPT-6.1 Terra · Codex · Personal"]);
+    expect(JSON.parse(localStorage.getItem("goat2.favoriteModels") ?? "[]")).toEqual([
+      favoriteKey("codex", "gpt-6.1-terra"),
+    ]);
+
+    // Unstarring the last favorite immediately transitions to the empty-state message (without bouncing tabs).
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Remove GPT-6.1 Terra from favorites"]')?.click();
+    });
+    expect(favRail?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[data-model-section="favorites"]')?.textContent).toContain(
+      "Star a model to keep it here.",
+    );
+  });
+
+  it("filters locked-out providers out of Favorites and cross-provider search", () => {
+    localStorage.setItem(
+      "goat2.favoriteModels",
+      JSON.stringify([favoriteKey("codex", "gpt-6.1-terra"), favoriteKey("cursor", "composer-2")]),
+    );
+    __resetFavoritesCacheForTests();
+
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+          locked={{ driver: "codex", acpAgentId: null }}
+        />
+      </ProvidersProvider>,
+    );
+
+    // Favorites shows only unlocked Codex favorite, never locked-out Cursor favorite.
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Favorites"]')?.click();
+    });
+    const favRows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(favRows).toEqual(["GPT-6.1 Terra · Codex · Personal"]);
+
+    // Cross-provider search never returns locked-out Cursor models.
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
+    act(() => {
+      setInputValue(search!, "Composer");
+    });
+    expect(document.querySelectorAll("[data-model-section]").length).toBe(0);
+    expect(document.querySelector("[data-model-list]")?.textContent).toContain("No model matches.");
+
+    // Clicking Favorites while searching clears query and switches back to Favorites.
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Favorites"]')?.click();
+    });
+    expect(search?.value).toBe("");
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+        el.getAttribute("data-model-section"),
+      ),
+    ).toEqual(["favorites"]);
   });
 });

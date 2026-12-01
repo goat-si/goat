@@ -297,40 +297,43 @@ test("composer picker v2: the effort column and speed row show only what the mod
   await expect(picker.locator("[data-speed-row]")).toHaveCount(0);
 });
 
-test("model list: the whole catalog in one list, a section per provider; the rail jumps and follows; search and arrow keys cover all of it (owner 2026-11-30)", async ({ page }) => {
+test("model list: single-provider tab view, no search autofocus, dedicated Favorites tab, cross-provider search, and arrow-key navigation (GOAT 1 parity)", async ({ page }) => {
   await page.goto("/?fake=1NEM-1");
   await page.getByRole("button", { name: "New thread" }).first().click();
   await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
   const picker = page.getByRole("dialog", { name: "Choose a model" });
-  const list = picker.locator("[data-model-list]");
-  // With an empty search every enabled provider is listed, each under its own header, in rail order.
-  const sections = await picker.locator("[data-model-section]").evaluateAll((els) => els.map((e) => e.getAttribute("data-model-section")));
+  const search = picker.getByRole("textbox", { name: "Search models" });
+  // Opening the picker does not auto-focus the search box.
+  await expect(search).not.toBeFocused();
+  // With an empty search, ONLY the selected model's provider tab is rendered (never concatenated with other providers).
+  const initialSections = await picker.locator("[data-model-section]").evaluateAll((els) => els.map((e) => e.getAttribute("data-model-section")));
   const rail = await picker.getByRole("group", { name: "Providers" }).getByRole("button").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
-  expect(sections.length).toBeGreaterThan(4);
-  expect(sections).toEqual(expect.arrayContaining(["codex", "codex-2", "cursor", "acp-kimi-code"]));
+  expect(initialSections).toEqual(["codex"]);
   expect(rail.indexOf("Cursor")).toBeLessThan(rail.indexOf("Kimi Code"));
-  expect(sections.indexOf("cursor")).toBeLessThan(sections.indexOf("acp-kimi-code"));
-  await expect(picker.getByRole("group", { name: "Cursor" }).getByRole("button", { name: "Composer 2", exact: true })).toBeAttached();
+  await expect(picker.getByRole("group", { name: "Cursor" })).toHaveCount(0);
   // The current model keeps its check; the rail starts on its provider.
   await expect(picker.getByRole("group", { name: "Codex · Personal" }).getByRole("button", { name: "GPT-6.1 Sol", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(picker.getByRole("button", { name: "Codex · Personal", exact: true })).toHaveAttribute("aria-pressed", "true");
-  // A rail icon jumps to its section and highlights it.
+  // Clicking Favorites opens the dedicated Favorites tab with an empty-state message when 0 models are starred.
+  await picker.getByRole("button", { name: "Favorites", exact: true }).click();
+  await expect(picker.getByRole("button", { name: "Favorites", exact: true })).toHaveAttribute("aria-pressed", "true");
+  expect(await picker.locator("[data-model-section]").evaluateAll((els) => els.map((e) => e.getAttribute("data-model-section")))).toEqual(["favorites"]);
+  await expect(picker.getByRole("group", { name: "Favorites" })).toContainText("Star a model to keep it here.");
+  // Clicking a provider rail icon switches cleanly to ONLY that provider's tab.
   await picker.getByRole("button", { name: "Kimi Code", exact: true }).click();
   await expect(picker.getByRole("button", { name: "Kimi Code", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(picker.getByRole("group", { name: "Kimi Code" }).getByRole("button", { name: "Kimi default", exact: true })).toBeInViewport();
-  // Scrolling moves the rail selection with it.
-  await list.evaluate((el) => { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
-  await expect(picker.getByRole("button", { name: "Kimi Code", exact: true })).toHaveAttribute("aria-pressed", "false");
-  const cursorTop = await picker.locator('[data-model-section="cursor"]').evaluate((el) => (el as HTMLElement).offsetTop);
-  await list.evaluate((el, top) => { el.scrollTop = top; el.dispatchEvent(new Event("scroll")); }, cursorTop);
-  await expect(picker.getByRole("button", { name: "Cursor", exact: true })).toHaveAttribute("aria-pressed", "true");
-  // Search filters across every provider, a header per provider.
-  await picker.getByRole("textbox", { name: "Search models" }).fill("default");
+  expect(await picker.locator("[data-model-section]").evaluateAll((els) => els.map((e) => e.getAttribute("data-model-section")))).toEqual(["acp-kimi-code"]);
   await expect(picker.getByRole("group", { name: "Kimi Code" }).getByRole("button", { name: "Kimi default", exact: true })).toBeVisible();
+  // Search filters across unlocked providers, grouped by provider.
+  await search.fill("default");
+  await expect(picker.getByRole("group", { name: "Kimi Code" }).getByRole("button", { name: "Kimi default", exact: true })).toBeVisible();
+  await expect(picker.getByRole("group", { name: "Pi" })).toBeVisible();
   await expect(picker.getByRole("group", { name: "Codex · Personal" })).toHaveCount(0);
-  // Arrow keys walk the whole list from the search field.
-  await picker.getByRole("textbox", { name: "Search models" }).fill("");
-  await picker.getByRole("textbox", { name: "Search models" }).focus();
+  // Clearing search returns to the active single-provider tab; switching back to Codex lets arrow keys walk its list.
+  await search.fill("");
+  expect(await picker.locator("[data-model-section]").evaluateAll((els) => els.map((e) => e.getAttribute("data-model-section")))).toEqual(["acp-kimi-code"]);
+  await picker.getByRole("button", { name: "Codex · Personal", exact: true }).click();
+  await search.focus();
   await page.keyboard.press("ArrowDown");
   const first = await page.evaluate(() => document.activeElement?.textContent);
   await page.keyboard.press("ArrowDown");
