@@ -100,9 +100,14 @@ const CLIENT_BOUNDED_OPT_INS = {
   dedupeBodies: "1",
   compactIds: "1",
   deferWork: "1",
-} satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
+} satisfies Required<
+  Omit<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type, "compactWindow">
+>;
 const CLIENT_HISTORY_OPT_INS = { compactIds: "1", deferWork: "1" } satisfies Required<
-  Omit<typeof EnvironmentOrchestrationThreadHistoryQuery.Type, "cursor" | "throughEntryId" | "view">
+  Omit<
+    typeof EnvironmentOrchestrationThreadHistoryQuery.Type,
+    "cursor" | "throughEntryId" | "view" | "compactWindow"
+  >
 >;
 const CLIENT_SHELL_OPT_INS = {
   omitIdleSubagents: "1",
@@ -110,6 +115,7 @@ const CLIENT_SHELL_OPT_INS = {
 } satisfies Required<Omit<typeof EnvironmentOrchestrationShellSnapshotQuery.Type, "resumeFrom">>;
 const CLIENT_THREAD_SUBSCRIPTION = {
   acceptLiveOverlays: false,
+  acceptCompactWindow: false,
   requestCompletionMarker: true,
   acceptBoundedSnapshot: true,
   acceptDeferredWork: true,

@@ -26,6 +26,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
   readonly remoteAuthorization?: Option.Option<
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]
   >;
+  readonly compactWindow?: boolean;
   readonly timeoutMs?: number;
 }) {
   const endpoint = {
@@ -35,6 +36,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
       dedupeBodies: "1",
       compactIds: "1",
       deferWork: "1",
+      ...(input.compactWindow === true ? { compactWindow: "1" } : {}),
     },
   };
   return yield* executeAuthenticatedEnvironmentHttpRequest({
@@ -61,113 +63,120 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
  * the existing full HTTP thread snapshot. Structured
  * EnvironmentResourceNotFoundError from either endpoint still means missing.
  */
+export function layerWithOptions(options?: {
+  readonly compactWindow?: boolean;
+}): Layer.Layer<ThreadSnapshotLoader.ThreadSnapshotLoader, never, HttpClient.HttpClient> {
+  return Layer.effect(
+    ThreadSnapshotLoader.ThreadSnapshotLoader,
+    Effect.gen(function* () {
+      const httpClient = yield* HttpClient.HttpClient;
+      const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+      const remoteAuthorization = yield* Effect.serviceOption(
+        RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+      );
+      return ThreadSnapshotLoader.ThreadSnapshotLoader.of({
+        load: Effect.fn("ThreadSnapshotLoader.load")(function (
+          prepared: PreparedConnection,
+          threadId: ThreadId,
+        ) {
+          const loadFullFallback = ThreadSnapshotLoader.fetchEnvironmentThreadSnapshot({
+            prepared,
+            threadId,
+            signer,
+            remoteAuthorization,
+          }).pipe(
+            Effect.map((snapshot): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({
+              _tag: "present",
+              snapshot,
+            })),
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.catchTags({
+              EnvironmentResourceNotFoundError: () =>
+                Effect.logDebug(
+                  "Full thread snapshot not found over HTTP after bounded fallback; treating the thread as deleted.",
+                ).pipe(
+                  Effect.annotateLogs({ threadId }),
+                  Effect.as({
+                    _tag: "missing",
+                  } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult),
+                ),
+            }),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "Could not load the full thread snapshot over HTTP after bounded fallback; using the socket snapshot instead.",
+              ).pipe(
+                Effect.annotateLogs({ threadId, cause: Cause.pretty(cause) }),
+                Effect.as({
+                  _tag: "unavailable",
+                } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult),
+              ),
+            ),
+          );
+
+          return fetchEnvironmentBoundedThreadSnapshot({
+            prepared,
+            threadId,
+            signer,
+            remoteAuthorization,
+            ...(options?.compactWindow === true ? { compactWindow: true } : {}),
+          }).pipe(
+            Effect.map((bounded): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({
+              _tag: "present",
+              snapshot: {
+                snapshotSequence: bounded.snapshotSequence,
+                projection: bounded.projection,
+                latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
+              },
+              history: {
+                historyCursor: bounded.historyCursor,
+                hasMoreHistory: bounded.hasMoreHistory,
+                latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
+              },
+            })),
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.catchTags({
+              EnvironmentResourceNotFoundError: () =>
+                Effect.logDebug(
+                  "Bounded thread snapshot not found over HTTP; treating the thread as deleted.",
+                ).pipe(
+                  Effect.annotateLogs({ threadId }),
+                  Effect.as({
+                    _tag: "missing",
+                  } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult),
+                ),
+              RemoteEnvironmentAuthInvalidJsonError: (error) =>
+                Effect.logDebug(
+                  "Bounded thread snapshot returned an invalid response; trying the full HTTP thread snapshot for an older server.",
+                ).pipe(
+                  Effect.annotateLogs({ threadId, cause: error.message }),
+                  Effect.andThen(loadFullFallback),
+                ),
+              RemoteEnvironmentAuthUndeclaredStatusError: (error) =>
+                error.status === 404
+                  ? Effect.logDebug(
+                      "Bounded thread snapshot route was not found; trying the full HTTP thread snapshot for an older server.",
+                    ).pipe(Effect.annotateLogs({ threadId }), Effect.andThen(loadFullFallback))
+                  : Effect.fail(error),
+            }),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "Could not load the bounded thread snapshot over HTTP; using the socket snapshot instead.",
+              ).pipe(
+                Effect.annotateLogs({ threadId, cause: Cause.pretty(cause) }),
+                Effect.as({
+                  _tag: "unavailable",
+                } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult),
+              ),
+            ),
+          );
+        }),
+      });
+    }),
+  );
+}
+
 export const layer: Layer.Layer<
   ThreadSnapshotLoader.ThreadSnapshotLoader,
   never,
   HttpClient.HttpClient
-> = Layer.effect(
-  ThreadSnapshotLoader.ThreadSnapshotLoader,
-  Effect.gen(function* () {
-    const httpClient = yield* HttpClient.HttpClient;
-    const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
-    const remoteAuthorization = yield* Effect.serviceOption(
-      RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
-    );
-    return ThreadSnapshotLoader.ThreadSnapshotLoader.of({
-      load: Effect.fn("ThreadSnapshotLoader.load")(function (
-        prepared: PreparedConnection,
-        threadId: ThreadId,
-      ) {
-        const loadFullFallback = ThreadSnapshotLoader.fetchEnvironmentThreadSnapshot({
-          prepared,
-          threadId,
-          signer,
-          remoteAuthorization,
-        }).pipe(
-          Effect.map((snapshot): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({
-            _tag: "present",
-            snapshot,
-          })),
-          Effect.provideService(HttpClient.HttpClient, httpClient),
-          Effect.catchTags({
-            EnvironmentResourceNotFoundError: () =>
-              Effect.logDebug(
-                "Full thread snapshot not found over HTTP after bounded fallback; treating the thread as deleted.",
-              ).pipe(
-                Effect.annotateLogs({ threadId }),
-                Effect.as({
-                  _tag: "missing",
-                } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult),
-              ),
-          }),
-          Effect.catchCause((cause) =>
-            Effect.logWarning(
-              "Could not load the full thread snapshot over HTTP after bounded fallback; using the socket snapshot instead.",
-            ).pipe(
-              Effect.annotateLogs({ threadId, cause: Cause.pretty(cause) }),
-              Effect.as({
-                _tag: "unavailable",
-              } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult),
-            ),
-          ),
-        );
-
-        return fetchEnvironmentBoundedThreadSnapshot({
-          prepared,
-          threadId,
-          signer,
-          remoteAuthorization,
-        }).pipe(
-          Effect.map((bounded): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({
-            _tag: "present",
-            snapshot: {
-              snapshotSequence: bounded.snapshotSequence,
-              projection: bounded.projection,
-              latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
-            },
-            history: {
-              historyCursor: bounded.historyCursor,
-              hasMoreHistory: bounded.hasMoreHistory,
-              latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
-            },
-          })),
-          Effect.provideService(HttpClient.HttpClient, httpClient),
-          Effect.catchTags({
-            EnvironmentResourceNotFoundError: () =>
-              Effect.logDebug(
-                "Bounded thread snapshot not found over HTTP; treating the thread as deleted.",
-              ).pipe(
-                Effect.annotateLogs({ threadId }),
-                Effect.as({
-                  _tag: "missing",
-                } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult),
-              ),
-            RemoteEnvironmentAuthInvalidJsonError: (error) =>
-              Effect.logDebug(
-                "Bounded thread snapshot returned an invalid response; trying the full HTTP thread snapshot for an older server.",
-              ).pipe(
-                Effect.annotateLogs({ threadId, cause: error.message }),
-                Effect.andThen(loadFullFallback),
-              ),
-            RemoteEnvironmentAuthUndeclaredStatusError: (error) =>
-              error.status === 404
-                ? Effect.logDebug(
-                    "Bounded thread snapshot route was not found; trying the full HTTP thread snapshot for an older server.",
-                  ).pipe(Effect.annotateLogs({ threadId }), Effect.andThen(loadFullFallback))
-                : Effect.fail(error),
-          }),
-          Effect.catchCause((cause) =>
-            Effect.logWarning(
-              "Could not load the bounded thread snapshot over HTTP; using the socket snapshot instead.",
-            ).pipe(
-              Effect.annotateLogs({ threadId, cause: Cause.pretty(cause) }),
-              Effect.as({
-                _tag: "unavailable",
-              } satisfies ThreadSnapshotLoader.ThreadSnapshotLoadResult),
-            ),
-          ),
-        );
-      }),
-    });
-  }),
-);
+> = layerWithOptions();

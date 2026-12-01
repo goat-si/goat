@@ -278,7 +278,7 @@ export function useComposerCommandMenu({
   /** The composer's thread, with the draft's unsent settings such as plan mode applied. */
   readonly thread?:
     | (Pick<EnvironmentThreadShell, "id" | "projectId" | "pullRequests" | "interactionMode"> &
-        Partial<Pick<EnvironmentThreadShell, "sideChatOf" | "lineage">>)
+        Partial<Pick<EnvironmentThreadShell, "sideChatOf" | "lineage" | "source">>)
     | null;
   readonly projectCwd: string | null;
   readonly pullRequestProjectId?: ProjectId | null;
@@ -377,6 +377,7 @@ export function useComposerCommandMenu({
     return detectComposerTrigger(draftMessage, selection.end);
   })();
   const currentShell = threadShells.find((shell) => shell.id === currentThreadId);
+  const currentThreadSource = thread?.source ?? currentShell?.source;
   const verifiedThreadHosts = useThreadContextHosts(environmentId);
   const capabilityContext = useComposerCapabilityContext({
     environmentId,
@@ -384,7 +385,7 @@ export function useComposerCommandMenu({
     turn: {
       interactionMode: thread?.interactionMode ?? "default",
       providerDrivers: selectedProviderStatus === null ? [] : [selectedProviderStatus.driver],
-      mayRunUnattended: composerThreadMayRunUnattended(currentThreadId, currentShell?.source),
+      mayRunUnattended: composerThreadMayRunUnattended(currentThreadId, currentThreadSource),
     },
   });
   // The host's running apps for `@Finder` entries, asked for only while the @ list is open.

@@ -8,6 +8,7 @@ import { dedupeSnapshotBodies } from "@goat/shared/orchestrationV2DedupedBodies"
 
 import {
   buildBoundedThreadProjection,
+  threadHistoryPagePolicy,
   type BoundedProjectionResult,
 } from "./threadHistoryPaging.ts";
 import {
@@ -65,16 +66,31 @@ export function boundedSnapshotResponseFields(input: {
   };
 }
 
+export function threadSnapshotWindowOptions(input: {
+  readonly acceptCompactWindow?: boolean;
+  readonly acceptDeferredWork?: boolean;
+}) {
+  const policy = threadHistoryPagePolicy(input.acceptCompactWindow === true);
+  return {
+    rowLimit: policy.maxItems + 2,
+    deferWork: input.acceptDeferredWork === true,
+    userTurnLimit: policy.maxUserTurns,
+    maxTurnItems: policy.maxTurnItems,
+  };
+}
+
 export function buildBoundedThreadStreamSnapshot(input: {
   readonly snapshotSequence: number;
   readonly projection: OrchestrationV2ThreadProjection;
   readonly compactTurnItems?: boolean;
   readonly dedupeBodies?: boolean;
   readonly compactIds?: boolean;
+  readonly compactWindow?: boolean;
 }): ThreadSnapshotStreamItem {
   const bounded = buildBoundedThreadProjection({
     snapshotSequence: input.snapshotSequence,
     projection: projectThreadProjectionForWire(input.projection),
+    policy: threadHistoryPagePolicy(input.compactWindow === true),
   });
   return {
     kind: "snapshot",

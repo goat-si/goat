@@ -586,9 +586,9 @@ function ThreadDetailBody(
       environmentLabel: props.environmentLabel,
       onReconnect: props.onReconnectEnvironment,
     });
-    if (connectionStatus !== null && !props.draftMode) {
-      return connectionStatus;
-    }
+    if (connectionStatus !== null && !props.draftMode) return connectionStatus;
+    if (contentPresentationKind === "loading" && !props.draftMode)
+      return { kind: "syncing", label: props.syncStatusLabel ?? "Loading messages…" };
     // Before the request check: an agent stuck on an approval may also ignore Stop.
     if (runStop !== null && contentPresentationKind === "ready") {
       const unresponsive = runStop.state === "unresponsive";
@@ -623,9 +623,7 @@ function ThreadDetailBody(
       if (props.worktreeSetup || props.creationState.preparingWorktree) return null;
       return { kind: "preparing", label: "Starting…" };
     }
-    if (props.creationState?.kind === "failed") {
-      return null;
-    }
+    if (props.creationState?.kind === "failed") return null;
     const childInput = childThreadInputs[0];
     if (childInput && contentPresentationKind === "ready") {
       return {
@@ -638,13 +636,13 @@ function ThreadDetailBody(
         },
       };
     }
-    if (props.selectedThread.goal !== null && contentPresentationKind === "ready") {
+    if (props.selectedThread.goal !== null && contentPresentationKind === "ready")
       return goalFloatingStatus(props.selectedThread.goal);
-    }
-    if (extensionStatus !== null && contentPresentationKind === "ready") {
+    if (extensionStatus !== null && contentPresentationKind === "ready")
       return { kind: "extension", ...extensionStatus };
-    }
-    return null;
+    return props.syncStatusLabel && !props.draftMode
+      ? { kind: "syncing", label: props.syncStatusLabel }
+      : null;
   })();
   const showWorkingControl = floatingStatus !== null;
   const showFloatingStatus =

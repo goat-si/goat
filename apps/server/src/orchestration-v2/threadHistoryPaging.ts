@@ -20,9 +20,34 @@ export const THREAD_HISTORY_PAGE_POLICY = {
   maxEncodedBytes: 1_048_576,
 } as const;
 
+/** Tighter tail window for bandwidth- and memory-constrained mobile clients. */
+export const COMPACT_THREAD_HISTORY_PAGE_POLICY = {
+  maxUserTurns: 4,
+  maxItems: 35,
+  maxTurnItems: 120,
+  maxEncodedBytes: 262_144,
+} as const;
+
 export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 150;
 
 export const OLDER_THREAD_USER_TURN_LIMIT = 20;
+export const COMPACT_OLDER_THREAD_USER_TURN_LIMIT = 8;
+
+export function threadHistoryPagePolicy(compactWindow = false): ThreadHistoryPagePolicy {
+  return compactWindow ? COMPACT_THREAD_HISTORY_PAGE_POLICY : THREAD_HISTORY_PAGE_POLICY;
+}
+
+export function olderThreadHistoryBasePolicy(compactWindow = false): ThreadHistoryPagePolicy {
+  return compactWindow
+    ? {
+        ...COMPACT_THREAD_HISTORY_PAGE_POLICY,
+        maxUserTurns: COMPACT_OLDER_THREAD_USER_TURN_LIMIT,
+      }
+    : {
+        ...THREAD_HISTORY_PAGE_POLICY,
+        maxUserTurns: OLDER_THREAD_USER_TURN_LIMIT,
+      };
+}
 
 export function isConversationHistoryItem(item: Pick<OrchestrationV2TurnItem, "type">): boolean {
   return !["command_execution", "reasoning", "file_change", "dynamic_tool"].includes(item.type);

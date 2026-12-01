@@ -236,6 +236,7 @@ import {
   selectDeferredWorkPage,
   encodeThreadHistoryCursor,
   olderHistoryPagePolicy,
+  olderThreadHistoryBasePolicy,
   selectHistoryPageFromCursor,
   selectRecentTimelineWindow,
   THREAD_HISTORY_PAGE_POLICY,
@@ -605,6 +606,7 @@ export interface ProjectionStoreV2Shape
     throughEntryId?: string,
     conversationOnly?: boolean,
     workMode?: "deferred" | "work",
+    compactWindow?: boolean,
   ) => Effect.Effect<OrchestrationV2ThreadHistoryPage, ProjectionStoreV2Error>;
   readonly getTimelinePage: (
     threadId: ThreadId,
@@ -895,6 +897,7 @@ export interface ProjectionStoreV2Shape
     options: {
       readonly rowLimit: number;
       readonly userTurnLimit?: number | undefined;
+      readonly maxTurnItems?: number | undefined;
       readonly deferWork?: boolean | undefined;
       readonly anchorItemId?: TurnItemId | undefined;
       readonly anchorThreadId?: ThreadId | undefined;
@@ -2197,7 +2200,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       // It stays above the newest `tailRows` rows that are sure to keep their own row. Start at
       // the latest segment start of each run that reaches that point, clamped to it so runless
       // rows below stay in the scan.
-      const tailRows = Math.max(window.rowLimit, THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
+      const maxTurnItems = window.maxTurnItems ?? THREAD_HISTORY_PAGE_POLICY.maxTurnItems;
+      const turnRowLimit = maxTurnItems + 2;
+      const tailRows = Math.max(window.rowLimit, turnRowLimit);
       // The newest rows sure to keep their own row: conversation rows, and every row of the
       // running run, which folds nothing. More of them than a whole turn may hold means the
       // window pages from inside the newest turn with the row limit, so the tail shrinks to
@@ -2252,7 +2257,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ), turn AS (
                   SELECT (
                     SELECT COUNT(*) FROM visible_tail WHERE ordinal >= ${boundary.latest}
-                  ) > ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems} AS long_turn
+                  ) > ${maxTurnItems} AS long_turn
                 ), tail AS (
                   SELECT visible_tail.ordinal FROM visible_tail
                   ORDER BY visible_tail.ordinal DESC
@@ -2353,7 +2358,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     SELECT 1
                     FROM window_items
                     WHERE ordinal >= ${boundary.latest}
-                    LIMIT ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems + 1}
+                    LIMIT ${maxTurnItems + 1}
                   )
                 ), selected AS (
                   -- Choose and sort rows by ID, then fetch payloads in that
@@ -2368,8 +2373,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                     WHEN ${window.rowLimit} = 0 THEN 0
                     WHEN ${longTurn ? 1 : 0} = 1 THEN ${window.rowLimit}
                     WHEN (SELECT row_count FROM latest_user_turn)
-                      BETWEEN 1 AND ${THREAD_HISTORY_PAGE_POLICY.maxTurnItems}
-                      THEN ${THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT}
+                      BETWEEN 1 AND ${maxTurnItems}
+                      THEN ${turnRowLimit}
                     ELSE ${window.rowLimit}
                   END
                 ), retained AS MATERIALIZED (
@@ -3374,6 +3379,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 return {
                   rowLimit: window.rowLimit,
                   userTurnLimit: window.userTurnLimit,
+                  maxTurnItems: window.maxTurnItems,
                   deferWork: window.deferWork,
                   requiredRunId: forkedFrom.runId,
                   forkCreatedAt: projection.thread.createdAt,
@@ -3396,7 +3402,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           sourceWindow !== undefined &&
           activeLocalTurnItems(projection, selectedTurnItemIds).filter((row) =>
             isThreadHistoryUserTurn(row.item),
-          ).length >= Math.max(window.userTurnLimit, THREAD_HISTORY_PAGE_POLICY.maxUserTurns)
+          ).length >= window.userTurnLimit
         ) {
           const counted = yield* sql<{ readonly inherited_rows: number | null }>`
             ${yield* retainedWindowRows(forkedFrom.threadId, {
@@ -5880,6 +5886,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       throughEntryId,
       conversationOnly,
       workMode,
+      compactWindow,
     ) =>
       sql
         .withTransaction(
@@ -5908,7 +5915,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 try: () => {
                   const historyItems =
                     workMode === "deferred" ? deferWorkHistoryRows(indexed) : indexed;
-                  const policy = olderHistoryPagePolicy({ items: indexed, cursor, throughEntryId });
+                  const policy = olderHistoryPagePolicy({
+                    items: indexed,
+                    cursor,
+                    throughEntryId,
+                    ...(compactWindow ? { policy: olderThreadHistoryBasePolicy(true) } : {}),
+                  });
                   // Folding can hide the cursor's row: a snapshot folds no work in a thread with no
                   // user turn. The page then ends at the first row kept from the cursor on.
                   const cursorRow =
@@ -6364,6 +6376,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             const { projection } = yield* readProjection(threadId, new Set(), {
               rowLimit: options.rowLimit,
               userTurnLimit: options.userTurnLimit,
+              maxTurnItems: options.maxTurnItems,
               deferWork: options.deferWork,
               ...(historyAnchor?.threadId === threadId
                 ? { anchorItemId: historyAnchor.itemId }
@@ -8596,7 +8609,14 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                   ),
             ),
           ),
-      getThreadHistoryPage: (threadId, cursor, throughEntryId, conversationOnly) =>
+      getThreadHistoryPage: (
+        threadId,
+        cursor,
+        throughEntryId,
+        conversationOnly,
+        _workMode,
+        compactWindow,
+      ) =>
         service.getThreadSnapshot(threadId).pipe(
           Effect.flatMap(({ projection, snapshotSequence }) =>
             Effect.gen(function* () {
@@ -8613,6 +8633,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                     cursor,
                     throughEntryId,
                     snapshotSequence,
+                    ...(compactWindow ? { policy: olderThreadHistoryBasePolicy(true) } : {}),
                   });
                   const items = [
                     ...missingInterruptRequests(visible, page.items),
@@ -8662,11 +8683,10 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                   : anchors.at(-anchorLimit)!
                 : Math.max(0, anchorIndex - options.rowLimit);
             const latestTurnRows = anchors.length > 0 ? anchorIndex - anchors.at(-1)! : 0;
+            const maxTurnItems = options.maxTurnItems ?? THREAD_HISTORY_PAGE_POLICY.maxTurnItems;
             const rowLimit =
-              options.rowLimit > 0 &&
-              latestTurnRows > 0 &&
-              latestTurnRows <= THREAD_HISTORY_PAGE_POLICY.maxTurnItems
-                ? THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT
+              options.rowLimit > 0 && latestTurnRows > 0 && latestTurnRows <= maxTurnItems
+                ? maxTurnItems + 2
                 : options.rowLimit;
             const visibleTurnItems = candidates.slice(
               Math.max(start, anchorIndex - Math.max(0, rowLimit)),

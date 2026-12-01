@@ -72,6 +72,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
   readonly httpSnapshots?: readonly ThreadSnapshotLoadResult[];
   readonly completionMarker?: boolean;
   readonly threadSnapshotPagination?: boolean;
+  readonly compactWindow?: boolean;
   readonly resumeCache?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]>;
   readonly onThreadDeleted?: (environmentId: EnvironmentId, threadId: ThreadId) => void;
   readonly loadCached?: ReturnType<Persistence.EnvironmentCacheStore["Service"]["loadThread"]>;
@@ -91,6 +92,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
   const lastSubscribeAfterSequence = yield* Ref.make<number | undefined>(undefined);
   const lastRequestCompletionMarker = yield* Ref.make(false);
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
+  const lastAcceptCompactWindow = yield* Ref.make<true | undefined>(undefined);
   const lastAcceptCompactTurnItems = yield* Ref.make<true | undefined>(undefined);
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
   const savedThreads = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
@@ -109,6 +111,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
       readonly afterSequence?: number;
       readonly requestCompletionMarker?: true;
       readonly acceptBoundedSnapshot?: true;
+      readonly acceptCompactWindow?: true;
       readonly acceptCompactTurnItems?: true;
     }) =>
       Stream.unwrap(
@@ -117,6 +120,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
             Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
           ),
           Effect.andThen(Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot)),
+          Effect.andThen(Ref.set(lastAcceptCompactWindow, input.acceptCompactWindow)),
           Effect.andThen(Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems)),
           Effect.andThen(SubscriptionRef.update(subscriptionCount, (count) => count + 1)),
           Effect.as(streamFrom(inputs)),
@@ -196,6 +200,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
     THREAD_ID,
     options?.resumeCache,
     options?.onThreadDeleted,
+    options?.compactWindow === true ? { compactWindow: true } : undefined,
   ).pipe(
     Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     Effect.provideService(Persistence.EnvironmentCacheStore, cache),
@@ -246,6 +251,7 @@ export const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(funct
     lastSubscribeAfterSequence,
     lastRequestCompletionMarker,
     lastAcceptBoundedSnapshot,
+    lastAcceptCompactWindow,
     lastAcceptCompactTurnItems,
     supervisorState,
     supervisorSession,

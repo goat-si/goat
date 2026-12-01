@@ -60,3 +60,16 @@ it.effect("does not retry a cold socket authorization denial over HTTP", () =>
     expect(yield* SubscriptionRef.get(h.subscriptionCount)).toBe(1);
   }),
 );
+
+it.effect("sends acceptCompactWindow when configured for mobile tail pagination", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness({
+      threadSnapshotPagination: true,
+      compactWindow: true,
+      httpSnapshot: preparedThread,
+    });
+    yield* waitForSubscription(h, 1);
+    expect(yield* Ref.get(h.lastAcceptBoundedSnapshot)).toBe(true);
+    expect(yield* Ref.get(h.lastAcceptCompactWindow)).toBe(true);
+  }),
+);

@@ -39,7 +39,7 @@ import { request, subscribeThreadItems } from "../rpc/client.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { createThreadResumeRetention } from "./threadRetention.ts";
-import { notifyThreadDeleted, threadStateChanges } from "./threadStateAtoms.ts";
+import * as ThreadStateAtoms from "./threadStateAtoms.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
 import {
@@ -74,6 +74,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   threadId: ThreadIdType,
   resumeCache?: ThreadResumeCache,
   onThreadDeleted?: (environmentId: EnvironmentIdType, threadId: ThreadIdType) => void,
+  options?: ThreadStateAtoms.ThreadStateOptions,
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
@@ -511,7 +512,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* noteEvents(fresh, unknown, sequence);
 
     if (result._tag === "delete") {
-      yield* notifyThreadDeleted(onThreadDeleted, environmentId, threadId);
+      yield* ThreadStateAtoms.notifyThreadDeleted(onThreadDeleted, environmentId, threadId);
       yield* setDeleted();
       return;
     }
@@ -694,6 +695,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             view,
             signer: dpopSigner,
             remoteAuthorization,
+            compactWindow: options?.compactWindow === true,
           }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.result);
           if (Result.isFailure(pageResult))
             return yield* failLoad(formatHistoryError(pageResult.failure));
@@ -990,14 +992,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           threadId,
           ...(canResume ? { afterSequence: sequence } : {}),
           ...(supportsCompletionMarker ? { requestCompletionMarker: true as const } : {}),
-          ...(acceptBoundedSnapshot
-            ? {
-                acceptBoundedSnapshot: true as const,
-                acceptDeferredWork: true as const,
-                acceptCompactTurnItems: true as const,
-                acceptCompactIds: true as const,
-              }
-            : {}),
+          ...ThreadStateAtoms.boundedSubscribeOptions(
+            acceptBoundedSnapshot,
+            options?.compactWindow === true,
+          ),
           acceptCompactVisits: true as const,
           acceptDedupedBodies: true as const,
         };
@@ -1026,6 +1024,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
     E
   >,
   onThreadDeleted?: (environmentId: EnvironmentIdType, threadId: ThreadIdType) => void,
+  options?: ThreadStateAtoms.ThreadStateOptions,
 ) {
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
@@ -1039,12 +1038,13 @@ export function createEnvironmentThreadStateAtoms<R, E>(
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
           get.addFinalizer(retention.activate(get.registry, resume));
-          const live = threadStateChanges(
+          const live = ThreadStateAtoms.threadStateChanges(
             makeEnvironmentThreadState,
             environmentId,
             threadId,
             resume,
             onThreadDeleted,
+            options,
           );
           return resume.snapshot === undefined
             ? live
