@@ -2675,6 +2675,8 @@ pub enum ClientFrame {
     /// any number is read so the host can say so; a client writes exactly 2). The frame is
     /// never echoed and never kept in the idempotency cache. One attachment per host: a newer
     /// one replaces the older, whose in-flight requests end unknown lost_channel.
+    /// Only when host_status advertises computerUsePermissionGuide, the desktop may send the
+    /// open capabilities set including "permission_guide". Null is invalid.
     #[serde(deserialize_with = "closed_desktop_screen_attach")]
     #[schemars(extend("additionalProperties" = false))]
     DesktopScreenAttach {
@@ -2689,6 +2691,14 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::screen_relay::ScreenRelayMachine")]
         machine: Option<crate::screen_relay::ScreenRelayMachine>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayCapabilities")]
+        capabilities: Option<crate::screen_relay::ScreenRelayCapabilities>,
     },
     /// The desktop relay's answer to a [HostFrame::ScreenTabRequest] with the same id. Live
     /// only. outcome refused = nothing sent; unknown or a newer kind = possibly landed, never
@@ -2698,6 +2708,17 @@ pub enum ClientFrame {
     ScreenTabReply {
         id: crate::screen_relay::ScreenRelayRequestId,
         outcome: crate::screen_relay::ScreenTabOutcome,
+    },
+    /// Live only, never logged or replayed. Repeated ids after a reply receive the same reply.
+    /// Shown says the prompt ran and the guide is open, never that the grant exists.
+    /// already_granted is not sent today: the desktop cannot read the helper's grant.
+    /// Refused proves nothing
+    /// was sent; a newer outcome kind makes no such claim.
+    #[serde(deserialize_with = "closed_permission_guide_reply")]
+    #[schemars(extend("additionalProperties" = false))]
+    PermissionGuideReply {
+        id: crate::screen_relay::ScreenRelayRequestId,
+        outcome: crate::screen_relay::PermissionGuideOutcome,
     },
     /// A desktop tab's state changed (P3-B's port state events), for the thread named by
     /// threadKey. Live only. The host drops an event whose tabRef.threadId is not threadKey's
@@ -3413,6 +3434,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         computer_use_permissions: bool,
+        /// True when this host implements the permission guide relay. Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        computer_use_permission_guide: bool,
         /// True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on
         /// and relay protocol 2). The desktop attaches only when this is true. Omitted when false,
         /// as a host before this field sends.
@@ -4105,6 +4130,47 @@ pub enum HostFrame {
         deadline_at_ms: u64,
         request: crate::screen_relay::ScreenTabRequest,
     },
+    /// Ask the attached desktop relay, never a UI subscription, to show one macOS guide.
+    /// Live only, never logged or replayed. Sent only when the current attachment listed
+    /// "permission_guide"; without a desktop or capability the host sends no frame and the
+    /// agent call answers computer_use_permission_missing, nothing sent, with its existing next
+    /// step. The needs-you card names both switches and advises removing and re-adding a stale grant.
+    /// The host requests accessibility first, then screen_recording after its own recheck sees
+    /// accessibility granted. The host calls the helper's permissions method with prompt=true
+    /// before or together with the guide; the helper raises the macOS prompt. The desktop only
+    /// shows the guide. A new guide replaces
+    /// the open one, and the replaced id counts as closed.
+    ///
+    /// target names the helper app, never a renderer-supplied path. In Dev it is in
+    /// <desktop's running bundle>/Contents/Helpers/<helper name>.app. The desktop checks its
+    /// resolved real path lies inside its own running bundle without symlink escape and ends in
+    /// .app. Later, when the desktop knows it, the fixed Developer ID install path
+    /// <desktop state dir>/computer-use-helper/<helper name>.app is also accepted; nothing sends
+    /// that path yet. Anything else is refused not_authorized.
+    /// budgetMs and deadlineAtMs follow ScreenTabRequest: arrival plus the smaller of budgetMs
+    /// and wall-clock time left, measured thereafter on the desktop's monotonic clock. A clock
+    /// disagreement beyond the budget fails closed; check again immediately before acting.
+    #[serde(deserialize_with = "closed_show_permission_guide")]
+    #[schemars(extend("additionalProperties" = false))]
+    ShowPermissionGuide {
+        id: crate::screen_relay::ScreenRelayRequestId,
+        budget_ms: u32,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64", range(max = 9007199254740991u64))]
+        deadline_at_ms: u64,
+        permission: crate::screen_relay::PermissionGuidePermission,
+        target: crate::screen_relay::PermissionGuideTarget,
+    },
+    /// Live only. The host sends this when check_permissions sees the grant or the needs-you
+    /// request ends (declined, expired, answered). The desktop closes only if id is still open;
+    /// idempotent, no reply. The desktop cannot read the helper's grant, so the host closes it. Sent only
+    /// to the current attachment with "permission_guide".
+    #[serde(deserialize_with = "closed_close_permission_guide")]
+    #[schemars(extend("additionalProperties" = false))]
+    ClosePermissionGuide {
+        id: crate::screen_relay::ScreenRelayRequestId,
+    },
 }
 
 fn cleanup_patch_present<'de, D: serde::Deserializer<'de>>(
@@ -4227,12 +4293,21 @@ fn screen_relay_version_out<S: serde::Serializer>(version: &u8, s: S) -> Result<
     }
     s.serialize_u8(*version)
 }
-closed_frame!(closed_desktop_screen_attach, (String, u8, crate::screen_relay::ScreenRelayEpoch, crate::screen_relay::ScreenRelayCredential, Option<crate::screen_relay::ScreenRelayMachine>), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, version: u8, epoch: crate::screen_relay::ScreenRelayEpoch, relay_credential: crate::screen_relay::ScreenRelayCredential, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] machine: Option<crate::screen_relay::ScreenRelayMachine>
-}, |r: Raw| (r.req_id, r.version, r.epoch, r.relay_credential, r.machine));
+closed_frame!(closed_desktop_screen_attach, (String, u8, crate::screen_relay::ScreenRelayEpoch, crate::screen_relay::ScreenRelayCredential, Option<crate::screen_relay::ScreenRelayMachine>, Option<crate::screen_relay::ScreenRelayCapabilities>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, version: u8, epoch: crate::screen_relay::ScreenRelayEpoch, relay_credential: crate::screen_relay::ScreenRelayCredential, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] machine: Option<crate::screen_relay::ScreenRelayMachine>, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] capabilities: Option<crate::screen_relay::ScreenRelayCapabilities>
+}, |r: Raw| (r.req_id, r.version, r.epoch, r.relay_credential, r.machine, r.capabilities));
 closed_frame!(closed_screen_tab_reply, (crate::screen_relay::ScreenRelayRequestId, crate::screen_relay::ScreenTabOutcome), {
     id: crate::screen_relay::ScreenRelayRequestId, outcome: crate::screen_relay::ScreenTabOutcome
 }, |r: Raw| (r.id, r.outcome));
+closed_frame!(closed_permission_guide_reply, (crate::screen_relay::ScreenRelayRequestId, crate::screen_relay::PermissionGuideOutcome), {
+    id: crate::screen_relay::ScreenRelayRequestId, outcome: crate::screen_relay::PermissionGuideOutcome
+}, |r: Raw| (r.id, r.outcome));
+closed_frame!(closed_show_permission_guide, (crate::screen_relay::ScreenRelayRequestId, u32, u64, crate::screen_relay::PermissionGuidePermission, crate::screen_relay::PermissionGuideTarget), {
+    id: crate::screen_relay::ScreenRelayRequestId, budget_ms: u32, #[serde(with = "crate::serde_util::safe_u64")] deadline_at_ms: u64, permission: crate::screen_relay::PermissionGuidePermission, target: crate::screen_relay::PermissionGuideTarget
+}, |r: Raw| (r.id, r.budget_ms, r.deadline_at_ms, r.permission, r.target));
+closed_frame!(closed_close_permission_guide, crate::screen_relay::ScreenRelayRequestId, {
+    id: crate::screen_relay::ScreenRelayRequestId
+}, |r: Raw| r.id);
 #[allow(clippy::type_complexity)]
 fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
     d: D,

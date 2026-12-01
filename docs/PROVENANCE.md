@@ -3290,6 +3290,27 @@ files had been adapted from another project's transport document; no source code
 
 ## P3-S tab relay, stage 3 (desktop adapter and request budget)
 
+### C5-44 / G36 permission guide relay
+
+`crates/goat2-contracts/src/{screen_relay,subscribe}.rs`, generated contracts and fixtures adapt
+GOAT 1 `apps/desktop/src/cua/DesktopCuaDriver.ts:316-325`,
+`apps/desktop/src/permissions/MacPermissionHelper.ts:1-276`,
+`apps/desktop/src/permissions/MacSettingsWindow.ts:1-143`,
+`apps/desktop/src/ipc/methods/window.ts:330-346` and `cua.ts:42-64`,
+`apps/desktop/src/cua/ComputerUseHelperInstall.ts:34,315,335` and
+`apps/desktop/native/computer-use-helper/main.swift:421` at `916b5ccc1b2`.
+The host calls the helper's permissions method with prompt=true; the helper raises the prompt as
+in v1. The desktop shows the guide through a new live relay instead of v1's IPC, and cannot read
+the helper's grant, so the host closes the guide. GOAT 2 retains a separate helper bundle. P3-U's
+rule: Dev accepts the resolved real helper path inside the desktop's running bundle, without
+symlink escape, ending in .app; later the fixed Developer ID state-dir install path is accepted
+once the desktop knows it. Never accept a renderer-supplied path; anything else is not_authorized.
+The optional grantee names the app holding the grants. Until host and desktop wiring
+lands, the host advertises no guide and `apps/desktop/src/screen/ScreenRelay.ts:326-375` ignores
+the new frames: its switch handles host_status, ping, command_result and screen_tab_request only.
+JSON Schema counts Unicode code points; serde additionally enforces the target's and grantee
+name's UTF-16 length limits, covered by `tests/c544_permission_guide.rs`.
+
 | GOAT 2 | GOAT 1 | Treatment |
 |---|---|---|
 | `apps/desktop/src/screen/ScreenRelay.ts`, `ScreenRelay.test.ts`; `crates/goat2-contracts/src/subscribe.rs` `ScreenTabRequest.budget_ms`; `crates/goat2-host/src/screen/relay.rs` `WriteGate`; `apps/desktop/src/preview/TabLife.ts`, `automation/AutomationPort(s).ts` deadlineAt | `apps/server/src/screenCode/PreviewTargetHost.ts:763-773`, `tabActionGate.ts:30-50` @ `916b5ccc1b2` | Adapted the rule that a browser operation carries the screen cell's remaining budget and deadline into the action itself (`apps/desktop/src/preview/TabLife.ts` checks it after waiting for a busy page, right before the browser acts; `AutomationPort` answers refused `expired`): the host stamps budgetMs when it writes the request and bounds the write by the cell's deadline, and the desktop refuses (`expired`, nothing sent) a request it cannot start within that budget. v1's in-process broker call has no relay socket; the WebSocket client, attach, per-thread automation ports and the reply mapping are GOAT 2-specific: the desktop attaches only after `host_status.screenRelay` (GOAT 2 capability flag, no v1 equivalent), its deadlines run on one monotonic clock (`deadlineClock`) with the host's wall-clock deadline only shortening them, and open / close carry the deadline to the renderer (main stamps it, `preload.cts` drops a late delivery). Tests are new. |

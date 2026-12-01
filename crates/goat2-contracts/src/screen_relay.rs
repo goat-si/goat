@@ -164,6 +164,156 @@ relay_text!(
     length(min = 1, max = 256)
 );
 
+relay_text!(
+    /// Absolute path to the computer-use helper application bundle.
+    #[derive(Debug)]
+    PermissionGuideBundlePath,
+    |t| (1..=4096).contains(&t.encode_utf16().count()) && t.starts_with('/') && t.ends_with(".app"),
+    length(min = 1, max = 4096), regex(pattern = r"^/[\s\S]*\.app$(?![\s\S])")
+);
+
+relay_text!(
+    /// A trimmed, nonblank, single-line display name.
+    #[derive(Debug)]
+    PermissionGuideName,
+    |t| (1..=128).contains(&t.encode_utf16().count()) && t.trim() == t && !t.is_empty() && no_controls(t) && !t.contains(['\u{2028}', '\u{2029}']),
+    length(min = 1, max = 128), regex(pattern = r"^[^\s\x00-\x1f\x7f-\x9f\u2028\u2029](?:[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029])?$")
+);
+
+/// The helper app the user can add in macOS System Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PermissionGuideTarget {
+    pub bundle_path: PermissionGuideBundlePath,
+    pub name: PermissionGuideName,
+}
+
+crate::open_enum! {
+    /// One permission per guide; unknown permissions are refused as unsupported.
+    pub enum PermissionGuidePermission {
+        Accessibility => "accessibility",
+        ScreenRecording => "screen_recording",
+    }
+}
+
+crate::open_enum! {
+    /// Why no guide was sent. Unknown reasons remain readable.
+    pub enum PermissionGuideRefusalReason {
+        Expired => "expired",
+        Unsupported => "unsupported",
+        NotAuthorized => "not_authorized",
+        Unavailable => "unavailable",
+    }
+}
+
+/// The literal true, required on a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS, JsonSchema)]
+#[ts(type = "true")]
+#[schemars(with = "bool", extend("const" = true))]
+pub struct NothingSent;
+impl Serialize for NothingSent {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bool(true)
+    }
+}
+impl<'de> Deserialize<'de> for NothingSent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if bool::deserialize(d)? {
+            Ok(Self)
+        } else {
+            Err(serde::de::Error::custom(FAIL))
+        }
+    }
+}
+
+/// Desktop's answer; shown means the guide is open, never that a grant exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PermissionGuideOutcome {
+    Shown {},
+    AlreadyGranted {},
+    Refused {
+        reason: PermissionGuideRefusalReason,
+        nothing_sent: NothingSent,
+    },
+    #[serde(untagged)]
+    Other(PermissionGuideOutcomeOther),
+}
+
+const GUIDE_OUTCOMES: [&str; 3] = ["shown", "already_granted", "refused"];
+/// An unrecognised outcome, preserved without claiming nothing was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[schemars(transform = unknown_guide_outcome_schema)]
+pub struct PermissionGuideOutcomeOther {
+    #[ts(type = "string & { readonly __unknownPermissionGuideOutcome: unique symbol }")]
+    pub kind: String,
+    #[serde(flatten)]
+    pub fields: std::collections::BTreeMap<String, serde_json::Value>,
+}
+fn unknown_guide_outcome_schema(schema: &mut schemars::Schema) {
+    if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        properties.insert("kind".into(), serde_json::json!({"type":"string", "minLength":1, "maxLength":64, "not":{"enum": GUIDE_OUTCOMES}}));
+    }
+    if let Some(object) = schema.as_object_mut() {
+        object.insert(
+            "not".into(),
+            serde_json::json!({"required":["nothingSent"]}),
+        );
+    }
+}
+impl<'de> Deserialize<'de> for PermissionGuideOutcomeOther {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut value = serde_json::Map::<String, serde_json::Value>::deserialize(d)
+            .map_err(|_| serde::de::Error::custom(FAIL))?;
+        if value.contains_key("nothingSent") {
+            return Err(serde::de::Error::custom(FAIL));
+        }
+        let kind = value
+            .remove("kind")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|k| (1..=64).contains(&k.len()) && !GUIDE_OUTCOMES.contains(&k.as_str()))
+            .ok_or_else(|| serde::de::Error::custom(FAIL))?;
+        Ok(Self {
+            kind,
+            fields: value.into_iter().collect(),
+        })
+    }
+}
+
+/// Open set of relay capabilities, with unique printable ASCII tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(transparent)]
+#[ts(type = "Array<string>")]
+pub struct ScreenRelayCapabilities(
+    #[schemars(extend("maxItems" = 16, "uniqueItems" = true, "items" = {"type":"string", "minLength":1, "maxLength":64, "pattern":"^[!-~]+$"}))]
+     Vec<String>,
+);
+impl ScreenRelayCapabilities {
+    pub fn new(values: Vec<String>) -> Option<Self> {
+        let mut seen = std::collections::HashSet::new();
+        (values.len() <= 16
+            && values.iter().all(|s| {
+                (1..=64).contains(&s.len())
+                    && s.bytes().all(|b| (b'!'..=b'~').contains(&b))
+                    && seen.insert(s.clone())
+            }))
+        .then_some(Self(values))
+    }
+    pub fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+}
+impl<'de> Deserialize<'de> for ScreenRelayCapabilities {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::new(Vec::<String>::deserialize(d)?).ok_or_else(|| serde::de::Error::custom(FAIL))
+    }
+}
+
 fn is_credential(text: &str) -> bool {
     text.len() == 43
         && text

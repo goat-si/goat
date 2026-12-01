@@ -1658,6 +1658,29 @@
         }
       ]
     },
+    "ComputerUseGrantee": {
+      "additionalProperties": false,
+      "description": "The app whose macOS grants are reported in Settings > Permissions.",
+      "properties": {
+        "bundleId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9]+(?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9]+(?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bundleId",
+        "name"
+      ],
+      "type": "object"
+    },
     "ComputerUsePane": {
       "description": "A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no\nwhitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name\n(1..=128 characters, trimmed).",
       "properties": {
@@ -1707,6 +1730,10 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "grantee": {
+          "$ref": "#/$defs/ComputerUseGrantee",
+          "description": "Absent until the host can name the app whose grants are reported; null is invalid."
         },
         "nextStep": {
           "maxLength": 1024,
@@ -5234,6 +5261,51 @@
         "toProviderInstanceId",
         "strategy",
         "at"
+      ],
+      "type": "object"
+    },
+    "PermissionGuideBundlePath": {
+      "description": "Absolute path to the computer-use helper application bundle.",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^/[\\s\\S]*\\.app$(?![\\s\\S])",
+      "type": "string"
+    },
+    "PermissionGuideName": {
+      "description": "A trimmed, nonblank, single-line display name.",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029](?:[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029])?$",
+      "type": "string"
+    },
+    "PermissionGuidePermission": {
+      "anyOf": [
+        {
+          "enum": [
+            "accessibility",
+            "screen_recording"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PermissionGuideTarget": {
+      "additionalProperties": false,
+      "description": "The helper app the user can add in macOS System Settings.",
+      "properties": {
+        "bundlePath": {
+          "$ref": "#/$defs/PermissionGuideBundlePath"
+        },
+        "name": {
+          "$ref": "#/$defs/PermissionGuideName"
+        }
+      },
+      "required": [
+        "bundlePath",
+        "name"
       ],
       "type": "object"
     },
@@ -12819,6 +12891,10 @@
         "admission": {
           "$ref": "#/$defs/HostAdmission"
         },
+        "computerUsePermissionGuide": {
+          "description": "True when this host implements the permission guide relay. Absent when false.",
+          "type": "boolean"
+        },
         "computerUsePermissions": {
           "description": "True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the\ncomputer-use driver can report its grants, macOS first). The UI shows Settings >\nPermissions' live grants only then. Omitted when false, as a host before this field sends.",
           "type": "boolean"
@@ -13938,6 +14014,64 @@
         "budgetMs",
         "deadlineAtMs",
         "request"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Ask the attached desktop relay, never a UI subscription, to show one macOS guide.\nLive only, never logged or replayed. Sent only when the current attachment listed\n\"permission_guide\"; without a desktop or capability the host sends no frame and the\nagent call answers computer_use_permission_missing, nothing sent, with its existing next\nstep. The needs-you card names both switches and advises removing and re-adding a stale grant.\nThe host requests accessibility first, then screen_recording after its own recheck sees\naccessibility granted. The host calls the helper's permissions method with prompt=true\nbefore or together with the guide; the helper raises the macOS prompt. The desktop only\nshows the guide. A new guide replaces\nthe open one, and the replaced id counts as closed.\n\ntarget names the helper app, never a renderer-supplied path. In Dev it is in\n<desktop's running bundle>/Contents/Helpers/<helper name>.app. The desktop checks its\nresolved real path lies inside its own running bundle without symlink escape and ends in\n.app. Later, when the desktop knows it, the fixed Developer ID install path\n<desktop state dir>/computer-use-helper/<helper name>.app is also accepted; nothing sends\nthat path yet. Anything else is refused not_authorized.\nbudgetMs and deadlineAtMs follow ScreenTabRequest: arrival plus the smaller of budgetMs\nand wall-clock time left, measured thereafter on the desktop's monotonic clock. A clock\ndisagreement beyond the budget fails closed; check again immediately before acting.",
+      "properties": {
+        "budgetMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deadlineAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/ScreenRelayRequestId"
+        },
+        "permission": {
+          "$ref": "#/$defs/PermissionGuidePermission"
+        },
+        "target": {
+          "$ref": "#/$defs/PermissionGuideTarget"
+        },
+        "type": {
+          "const": "show_permission_guide",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "budgetMs",
+        "deadlineAtMs",
+        "permission",
+        "target"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Live only. The host sends this when check_permissions sees the grant or the needs-you\nrequest ends (declined, expired, answered). The desktop closes only if id is still open;\nidempotent, no reply. The desktop cannot read the helper's grant, so the host closes it. Sent only\nto the current attachment with \"permission_guide\".",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScreenRelayRequestId"
+        },
+        "type": {
+          "const": "close_permission_guide",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id"
       ],
       "type": "object"
     }

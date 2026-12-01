@@ -1,0 +1,19 @@
+{
+  "root": "client_frame",
+  "input": {
+    "type": "permission_guide_reply",
+    "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+    "outcome": {
+      "kind": "future_outcome",
+      "detail": 1
+    }
+  },
+  "output": {
+    "type": "permission_guide_reply",
+    "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+    "outcome": {
+      "kind": "future_outcome",
+      "detail": 1
+    }
+  }
+}

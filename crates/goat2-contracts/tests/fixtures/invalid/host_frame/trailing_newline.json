@@ -1,0 +1,11 @@
+{
+  "type": "show_permission_guide",
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "budgetMs": 5000,
+  "deadlineAtMs": 1800000000000,
+  "permission": "accessibility",
+  "target": {
+    "bundlePath": "/Applications/GOAT.app/Contents/Helpers/Computer Use.app",
+    "name": "Computer Use\n"
+  }
+}

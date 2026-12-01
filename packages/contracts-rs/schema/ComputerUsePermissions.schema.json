@@ -15,6 +15,29 @@
         }
       ]
     },
+    "ComputerUseGrantee": {
+      "additionalProperties": false,
+      "description": "The app whose macOS grants are reported in Settings > Permissions.",
+      "properties": {
+        "bundleId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9]+(?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9]+(?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bundleId",
+        "name"
+      ],
+      "type": "object"
+    },
     "ComputerUsePane": {
       "description": "A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no\nwhitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name\n(1..=128 characters, trimmed).",
       "properties": {
@@ -96,6 +119,10 @@
       "maximum": 9007199254740991,
       "minimum": 0,
       "type": "integer"
+    },
+    "grantee": {
+      "$ref": "#/$defs/ComputerUseGrantee",
+      "description": "Absent until the host can name the app whose grants are reported; null is invalid."
     },
     "nextStep": {
       "maxLength": 1024,

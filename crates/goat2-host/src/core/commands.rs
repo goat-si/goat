@@ -1925,6 +1925,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::HandoffTakeOver { .. }
         | Command::DesktopScreenAttach { .. }
         | Command::ScreenTabReply { .. }
+        | Command::PermissionGuideReply { .. }
         | Command::ScreenTabEvent { .. } => 10,
     }
 }

@@ -796,6 +796,18 @@ export const client_frame__desktop_screen_attach = {
   "version": 2
 } satisfies ClientFrame;
 
+export const client_frame__desktop_screen_attach_capabilities = {
+  "capabilities": [
+    "permission_guide",
+    "future"
+  ],
+  "epoch": "0123456789abcdef0123456789abcdef",
+  "relayCredential": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "reqId": "r1",
+  "type": "desktop_screen_attach",
+  "version": 2
+} satisfies ClientFrame;
+
 export const client_frame__edit_queued = {
   "clientRequestId": "example",
   "inputId": "example",
@@ -1001,6 +1013,32 @@ export const client_frame__open_project_folder = {
   "reqId": "example",
   "type": "open_project_folder",
   "workspaceRoot": "/Users/me/Developer/goat"
+} satisfies ClientFrame;
+
+export const client_frame__permission_guide_already_granted = {
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "outcome": {
+    "kind": "already_granted"
+  },
+  "type": "permission_guide_reply"
+} satisfies ClientFrame;
+
+export const client_frame__permission_guide_refused = {
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "outcome": {
+    "kind": "refused",
+    "nothingSent": true,
+    "reason": "expired"
+  },
+  "type": "permission_guide_reply"
+} satisfies ClientFrame;
+
+export const client_frame__permission_guide_shown = {
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "outcome": {
+    "kind": "shown"
+  },
+  "type": "permission_guide_reply"
 } satisfies ClientFrame;
 
 export const client_frame__pin_thread = {
@@ -1900,6 +1938,29 @@ export const computer_use_permissions__unknown_values = {
   "platform": "freebsd",
   "screenRecording": "missing",
   "state": "reboot_needed"
+} satisfies ComputerUsePermissions;
+
+export const computer_use_permissions__with_grantee = {
+  "accessibility": "granted",
+  "checkedAt": 1764560400000,
+  "grantee": {
+    "bundleId": "si.goat.goat2.computer-use",
+    "name": "GOAT 2 Computer Use"
+  },
+  "nextStep": null,
+  "panes": {
+    "accessibility": {
+      "name": "Accessibility",
+      "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    },
+    "screenRecording": {
+      "name": "Screen Recording",
+      "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    }
+  },
+  "platform": "macos",
+  "screenRecording": "granted",
+  "state": "ready"
 } satisfies ComputerUsePermissions;
 
 export const decision_answer_input__approval = {
@@ -2821,6 +2882,11 @@ export const host_frame__cards_reset_machine = {
   "type": "cards_reset"
 } satisfies HostFrame;
 
+export const host_frame__close_permission_guide = {
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "type": "close_permission_guide"
+} satisfies HostFrame;
+
 export const host_frame__command_result = {
   "ok": true,
   "reqId": "example",
@@ -3563,6 +3629,39 @@ export const host_frame__host_status_keep_awake = {
     "totalBytes": 200
   },
   "keepAwakeWhileAgentsWork": true,
+  "pressure": {
+    "eventLoopDelayMs": null,
+    "level": "elevated",
+    "loadPerCore": 1.5,
+    "reasons": [
+      {
+        "level": "elevated",
+        "message": "CPU busy",
+        "signal": "cpu"
+      }
+    ],
+    "since": "2026-11-29T00:00:00Z"
+  },
+  "subId": "status",
+  "type": "host_status"
+} satisfies HostFrame;
+
+export const host_frame__host_status_permission_guide = {
+  "admission": {
+    "maxRuns": null,
+    "running": 2,
+    "waiting": 3,
+    "waitingThreadIds": [
+      "thread-1"
+    ]
+  },
+  "computerUsePermissionGuide": true,
+  "disk": {
+    "availableBytes": 100,
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "totalBytes": 200
+  },
   "pressure": {
     "eventLoopDelayMs": null,
     "level": "elevated",
@@ -4346,6 +4445,18 @@ export const host_frame__settings = {
   },
   "subId": "s",
   "type": "settings"
+} satisfies HostFrame;
+
+export const host_frame__show_permission_guide = {
+  "budgetMs": 5000,
+  "deadlineAtMs": 1800000000000,
+  "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
+  "permission": "accessibility",
+  "target": {
+    "bundlePath": "/Applications/GOAT.app/Contents/Helpers/Computer Use.app",
+    "name": "Computer Use"
+  },
+  "type": "show_permission_guide"
 } satisfies HostFrame;
 
 export const host_frame__terminal_exited = {

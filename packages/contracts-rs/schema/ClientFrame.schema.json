@@ -807,6 +807,109 @@
       ],
       "type": "object"
     },
+    "NothingSent": {
+      "const": true,
+      "description": "The literal true, required on a refusal.",
+      "type": "boolean"
+    },
+    "PermissionGuideOutcome": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "shown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "already_granted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            },
+            "nothingSent": {
+              "$ref": "#/$defs/NothingSent"
+            },
+            "reason": {
+              "$ref": "#/$defs/PermissionGuideRefusalReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason",
+            "nothingSent"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/PermissionGuideOutcomeOther"
+        }
+      ],
+      "description": "Desktop's answer; shown means the guide is open, never that a grant exists."
+    },
+    "PermissionGuideOutcomeOther": {
+      "additionalProperties": true,
+      "description": "An unrecognised outcome, preserved without claiming nothing was sent.",
+      "not": {
+        "required": [
+          "nothingSent"
+        ]
+      },
+      "properties": {
+        "kind": {
+          "maxLength": 64,
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "shown",
+              "already_granted",
+              "refused"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PermissionGuideRefusalReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "expired",
+            "unsupported",
+            "not_authorized",
+            "unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProjectIconColor": {
       "anyOf": [
         {
@@ -1096,6 +1199,18 @@
         "full-access"
       ],
       "type": "string"
+    },
+    "ScreenRelayCapabilities": {
+      "description": "Open set of relay capabilities, with unique printable ASCII tokens.",
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[!-~]+$",
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array",
+      "uniqueItems": true
     },
     "ScreenRelayCredential": {
       "description": "The relay credential the host minted and wrote only to host.json (base64url of 32 random\nbytes, no padding). Secret: Debug prints a redaction; never log or persist it. It has no Hash\nand no ordering, and its equality (needed by the frame's derived PartialEq) compares in\nconstant time; the host checks it with [ScreenRelayCredential::verify].",
@@ -6162,8 +6277,11 @@
     },
     {
       "additionalProperties": false,
-      "description": "Contains secrets: never log or persist this frame, including goat.jsonl and tracing.\nElectron main attaches as this host's desktop screen relay (P3-S; see\n[crate::screen_relay]). Live only. relayCredential is the separate credential the host\nminted and wrote only to host.json. The host answers with a command_result for reqId:\nok, or an error whose reason is not_authorized (no or wrong credential, including a\nconnection that only holds the UI token) or version_unsupported (version other than 2;\nany number is read so the host can say so; a client writes exactly 2). The frame is\nnever echoed and never kept in the idempotency cache. One attachment per host: a newer\none replaces the older, whose in-flight requests end unknown lost_channel.",
+      "description": "Contains secrets: never log or persist this frame, including goat.jsonl and tracing.\nElectron main attaches as this host's desktop screen relay (P3-S; see\n[crate::screen_relay]). Live only. relayCredential is the separate credential the host\nminted and wrote only to host.json. The host answers with a command_result for reqId:\nok, or an error whose reason is not_authorized (no or wrong credential, including a\nconnection that only holds the UI token) or version_unsupported (version other than 2;\nany number is read so the host can say so; a client writes exactly 2). The frame is\nnever echoed and never kept in the idempotency cache. One attachment per host: a newer\none replaces the older, whose in-flight requests end unknown lost_channel.\nOnly when host_status advertises computerUsePermissionGuide, the desktop may send the\nopen capabilities set including \"permission_guide\". Null is invalid.",
       "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/ScreenRelayCapabilities"
+        },
         "epoch": {
           "$ref": "#/$defs/ScreenRelayEpoch"
         },
@@ -6210,6 +6328,28 @@
         },
         "type": {
           "const": "screen_tab_reply",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Live only, never logged or replayed. Repeated ids after a reply receive the same reply.\nShown says the prompt ran and the guide is open, never that the grant exists.\nalready_granted is not sent today: the desktop cannot read the helper's grant.\nRefused proves nothing\nwas sent; a newer outcome kind makes no such claim.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScreenRelayRequestId"
+        },
+        "outcome": {
+          "$ref": "#/$defs/PermissionGuideOutcome"
+        },
+        "type": {
+          "const": "permission_guide_reply",
           "type": "string"
         }
       },

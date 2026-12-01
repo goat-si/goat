@@ -24,6 +24,8 @@ import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { MeshHello } from "./MeshHello.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
+import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
+import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
@@ -68,6 +70,10 @@ keepAwakeWhileAgentsWork?: boolean,
  * Permissions' live grants only then. Omitted when false, as a host before this field sends.
  */
 computerUsePermissions?: boolean,
+/**
+ * True when this host implements the permission guide relay. Absent when false.
+ */
+computerUsePermissionGuide?: boolean,
 /**
  * True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on
  * and relay protocol 2). The desktop attaches only when this is true. Omitted when false,
@@ -179,4 +185,4 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, diff: DiffList, } | { "
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, };
+machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, };

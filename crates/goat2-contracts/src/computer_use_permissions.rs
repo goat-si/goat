@@ -57,6 +57,24 @@ pub struct ComputerUsePanes {
     pub screen_recording: ComputerUsePane,
 }
 
+/// The app whose macOS grants are reported in Settings > Permissions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerUseGrantee {
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(
+            pattern = r"^[A-Za-z0-9]+(?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9]+(?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$"
+        )
+    )]
+    pub bundle_id: String,
+    #[schemars(
+        length(min = 1, max = 128),
+        regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+    )]
+    pub name: String,
+}
+
 /// The answer to `computer_use_permissions`. `nextStep` is one sentence telling the person what to
 /// do next (1..=1024 characters, as v1 screenCode.ts `nextStep`), or `null` when nothing is needed.
 /// `checkedAt` is when the host asked the driver, in Unix milliseconds. Checked on read and on
@@ -75,6 +93,10 @@ pub struct ComputerUsePermissions {
     #[ts(as = "u64")]
     #[schemars(with = "u64")]
     pub checked_at: u64,
+    /// Absent until the host can name the app whose grants are reported; null is invalid.
+    #[ts(optional)]
+    #[schemars(with = "ComputerUseGrantee")]
+    pub grantee: Option<ComputerUseGrantee>,
 }
 
 fn present_nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -109,6 +131,21 @@ impl ComputerUsePermissions {
                 .as_deref()
                 .is_none_or(|s| (1..=1024).contains(&chars(s)))
             && self.checked_at <= crate::limits::MAX_SAFE_WIRE_INTEGER
+            && self.grantee.as_ref().is_none_or(|g| {
+                let id = &g.bundle_id;
+                let mut segments = id.split('.');
+                let valid_segment = |s: &str| {
+                    !s.is_empty()
+                        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                        && s.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                };
+                id.len() <= 256
+                    && segments.clone().count() >= 2
+                    && segments.all(valid_segment)
+                    && (1..=128).contains(&g.name.encode_utf16().count())
+                    && plain_line(&g.name)
+            })
     }
 }
 
@@ -124,6 +161,12 @@ struct Wire {
     next_step: Option<String>,
     panes: ComputerUsePanes,
     checked_at: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    grantee: Option<ComputerUseGrantee>,
 }
 
 impl Serialize for ComputerUsePermissions {
@@ -141,6 +184,7 @@ impl Serialize for ComputerUsePermissions {
             next_step: self.next_step.clone(),
             panes: self.panes.clone(),
             checked_at: self.checked_at,
+            grantee: self.grantee.clone(),
         }
         .serialize(s)
     }
@@ -158,6 +202,7 @@ impl<'de> Deserialize<'de> for ComputerUsePermissions {
             next_step: w.next_step,
             panes: w.panes,
             checked_at: w.checked_at,
+            grantee: w.grantee,
         };
         if v.valid() { Ok(v) } else { Err(bad()) }
     }

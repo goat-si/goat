@@ -567,6 +567,7 @@ export class FakeHost implements Transport {
       // The desktop tab relay (P3-S) is Electron main's connection, never the renderer's.
       case "desktop_screen_attach":
       case "screen_tab_reply":
+      case "permission_guide_reply":
       case "screen_tab_event":
         return;
       default:

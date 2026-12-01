@@ -1,0 +1,10 @@
+{
+  "type": "desktop_screen_attach",
+  "reqId": "r1",
+  "version": 2,
+  "epoch": "0123456789abcdef0123456789abcdef",
+  "relayCredential": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "capabilities": [
+    "permission guide"
+  ]
+}

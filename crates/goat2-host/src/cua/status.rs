@@ -200,6 +200,7 @@ pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePerm
         }
     };
     ComputerUsePermissions {
+        grantee: None,
         platform: platform(),
         state,
         accessibility,
