@@ -296,6 +296,28 @@ impl AppLeases {
             })
             .collect()
     }
+
+    /// v1 appHolders: each live lease another thread holds, with its app id when known and its
+    /// processes, for marking discover's rows.
+    pub fn app_holders(&self, asker: &ThreadId, now: i64) -> Vec<AppHolder> {
+        self.leases
+            .iter()
+            .filter(|l| &l.thread != asker && l.live(now))
+            .map(|l| AppHolder {
+                holder: l.thread.clone(),
+                app: l.app.clone(),
+                pids: l.pids.iter().copied().collect(),
+            })
+            .collect()
+    }
+}
+
+/// v1 AppHolder: a thread's live lease as discover marks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppHolder {
+    pub holder: ThreadId,
+    pub app: Option<String>,
+    pub pids: Vec<u32>,
 }
 
 /// How a batch of observed input events was judged.

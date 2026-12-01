@@ -1,0 +1,432 @@
+//! The per-target state of v1 DesktopTargetHost.ts BoundWindow @ 916b5ccc1b2 that the read path
+//! keeps, and the pure helpers of v1 DesktopObserveLatency.ts: the driver read's arguments, a
+//! read's timing, the driver's diff rows as the model reads them, whether a diff moved numbers,
+//! pairing titles a diff keeps, the screenshot that keeps a tree's observation, and the read
+//! receipt. The read itself (runDesktopObserve) is cua::desktop::observe.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::{Map, Value, json};
+
+use super::frames::{ElementFrames, Rect};
+use super::guards::GuardElement;
+use super::observe_read::{DesktopPages, DesktopReadReason, DesktopRow};
+use super::target_points::{PointsStale, ScreenshotBasis};
+use super::tree_text::number;
+use super::windows::WindowEntry;
+use crate::cua::action_outcome::{
+    ActionOutcomeInput, ActionOutcomeSafety, EffectKind, OutcomeStatus, classify_action_outcome,
+};
+
+/// v1 DesktopKeptTree: the latest whole read's raw tree, for observe({within}).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptTree {
+    pub base: String,
+    pub state: Map<String, Value>,
+    pub cut: bool,
+    pub reason: Option<DesktopReadReason>,
+}
+
+/// v1 BoundWindow, the fields the read path uses. The input path's fields (sheet triggers, table
+/// cell clicks, browser surface, cell window lists) come with the input slice.
+#[derive(Debug, Clone)]
+pub struct BoundWindow {
+    /// The cell's targetRef as the host accepted it (ctx.target_ref); a followed sheet raises its
+    /// generation.
+    pub target_ref: Value,
+    pub target_id: String,
+    pub pid: u64,
+    pub window_id: u64,
+    pub app_id: String,
+    pub bundle_id: Option<String>,
+    pub epoch: u64,
+    /// The driver instance the window was bound under; a driver restart retires its reads.
+    pub connection_generation: u64,
+    pub observation_id: Option<String>,
+    pub pages: Option<DesktopPages>,
+    pub rows: Option<Vec<DesktopRow>>,
+    pub full_rows: Option<Vec<DesktopRow>>,
+    pub last_tree: Option<KeptTree>,
+    pub within_pages: Option<(String, HashSet<String>)>,
+    pub bound_windows: Option<Vec<WindowEntry>>,
+    pub snapshot_id: Option<String>,
+    pub diff_baseline: bool,
+    pub full_observation_id: Option<String>,
+    pub structural_diff: bool,
+    pub last_read_cut: bool,
+    pub points_stale: Option<PointsStale>,
+    pub needs_settle_before_capture: bool,
+    pub input_driven_at: Option<i64>,
+    pub frames: Option<ElementFrames>,
+    pub elements_by_token: Option<HashMap<String, GuardElement>>,
+    pub sheet_origin_window_id: Option<u64>,
+    pub frames_basis: Option<Rect>,
+    pub screenshots: HashMap<String, ScreenshotBasis>,
+    pub latest_screenshot: Option<ScreenshotBasis>,
+    pub window_bounds: Option<Rect>,
+}
+
+impl BoundWindow {
+    pub fn new(target_ref: Value, pid: u64, window_id: u64, app_id: String) -> Self {
+        let target_id = target_ref
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let epoch = target_ref
+            .get("generation")
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        Self {
+            target_ref,
+            target_id,
+            pid,
+            window_id,
+            app_id,
+            bundle_id: None,
+            epoch,
+            connection_generation: 0,
+            observation_id: None,
+            pages: None,
+            rows: None,
+            full_rows: None,
+            last_tree: None,
+            within_pages: None,
+            bound_windows: None,
+            snapshot_id: None,
+            diff_baseline: false,
+            full_observation_id: None,
+            structural_diff: false,
+            last_read_cut: false,
+            points_stale: None,
+            needs_settle_before_capture: false,
+            input_driven_at: None,
+            frames: None,
+            elements_by_token: None,
+            sheet_origin_window_id: None,
+            frames_basis: None,
+            screenshots: HashMap::new(),
+            latest_screenshot: None,
+            window_bounds: None,
+        }
+    }
+}
+
+/// v1 ObserveTiming: ms is the host's elapsed time; bridgeMs is what it spent outside the steps.
+pub fn build_observe_timing(
+    started_at: i64,
+    ended_at: i64,
+    driver_ms: i64,
+    parse_ms: i64,
+    render_ms: i64,
+) -> Value {
+    let ms = (ended_at - started_at).max(0);
+    let (driver_ms, parse_ms, render_ms) = (driver_ms.max(0), parse_ms.max(0), render_ms.max(0));
+    json!({
+        "ms": ms,
+        "phases": {
+            "driverMs": driver_ms,
+            "parseMs": parse_ms,
+            "renderMs": render_ms,
+            "bridgeMs": (ms - driver_ms - parse_ms - render_ms).max(0),
+        },
+    })
+}
+
+fn json_len(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |b| b.len())
+}
+
+/// The value with its timing when that still fits the given bytes; otherwise unchanged (v1
+/// withObserveTiming with min(rawBudget, 128 KiB), withScreenshotTiming with returnBytes).
+pub fn with_timing(value: Value, timing: &Value, budget: usize) -> Value {
+    let Value::Object(map) = &value else {
+        return value;
+    };
+    let mut timed = map.clone();
+    timed.insert("ms".into(), timing["ms"].clone());
+    timed.insert("phases".into(), timing["phases"].clone());
+    let timed = Value::Object(timed);
+    if json_len(&timed) <= budget {
+        timed
+    } else {
+        value
+    }
+}
+
+/// v1 buildDesktopReadArgs.
+#[allow(clippy::too_many_arguments)]
+pub fn build_desktop_read_args(
+    pid: u64,
+    window_id: u64,
+    capture: bool,
+    jpeg: bool,
+    model_fit: bool,
+    limit: usize,
+    filter: Option<&str>,
+    since: Option<&str>,
+) -> Value {
+    let mut args = Map::new();
+    args.insert("pid".into(), json!(pid));
+    args.insert("window_id".into(), json!(window_id));
+    args.insert("include_accessibility_tree".into(), json!(!capture));
+    args.insert("include_screenshot".into(), json!(capture));
+    if capture && jpeg && !model_fit {
+        args.insert("screenshot_format".into(), json!("jpeg"));
+    }
+    if capture && model_fit {
+        args.insert("screenshot_fit".into(), json!("model"));
+    }
+    args.insert("max_elements".into(), json!(limit));
+    if !capture {
+        args.insert("tree_format".into(), json!("both"));
+    }
+    if let Some(filter) = filter {
+        args.insert("query".into(), json!(filter));
+    }
+    if let Some(since) = since {
+        args.insert("since".into(), json!(since));
+    }
+    Value::Object(args)
+}
+
+/// The tree's observation a screenshot keeps: one that kept the tree's driver snapshot keeps its
+/// tokens, so the tree's refs stay and the screenshot only adds its region.
+pub fn kept_screenshot_observation_id(
+    capture: bool,
+    bound: &BoundWindow,
+    state: &Map<String, Value>,
+) -> Option<String> {
+    let snapshot = bound.snapshot_id.as_deref()?;
+    let same = state.get("snapshot_id").and_then(Value::as_str) == Some(snapshot);
+    let invalidated = state
+        .get("invalidated_snapshot_ids")
+        .and_then(Value::as_array)
+        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(snapshot)));
+    (capture && same && !invalidated)
+        .then(|| bound.observation_id.clone())
+        .flatten()
+}
+
+/// The read's elements whose index the shown numbers name.
+pub fn kept_elements(state: &Map<String, Value>, numbers: &[usize]) -> Vec<Value> {
+    state
+        .get("elements")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|entry| {
+            entry
+                .get("element_index")
+                .and_then(Value::as_f64)
+                .filter(|n| n.fract() == 0.0 && *n >= 0.0)
+                .is_some_and(|n| numbers.contains(&(n as usize)))
+        })
+        .cloned()
+        .collect()
+}
+
+/// A read's receipt: confirmed, or unverifiable with why the read was partial.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadReceipt {
+    pub confirmed: bool,
+    pub safety: ActionOutcomeSafety,
+    pub evidence: Vec<String>,
+}
+
+pub fn read_receipt(reason: Option<DesktopReadReason>) -> ReadReceipt {
+    let status = if reason.is_some() {
+        OutcomeStatus::Partial
+    } else {
+        OutcomeStatus::Completed
+    };
+    ReadReceipt {
+        confirmed: reason.is_none(),
+        // v1 screenActionSafety(call, ..., true) for a read method.
+        safety: classify_action_outcome(
+            ActionOutcomeInput::new(EffectKind::Read, status).dispatched(true),
+        ),
+        evidence: vec![match reason {
+            None => "read:completed".to_owned(),
+            Some(reason) => format!(
+                "read:{}",
+                match reason {
+                    DesktopReadReason::Cut => "cut",
+                    DesktopReadReason::Filtered => "filtered",
+                    DesktopReadReason::IncompleteSearch => "incomplete_search",
+                    DesktopReadReason::Degraded => "degraded",
+                }
+            ),
+        }],
+    }
+}
+
+static DIFF_HEADER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^since \S+: [0-9]+ added").expect("valid regex"));
+
+fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    std::iter::once(0).chain(
+        text.char_indices()
+            .filter(|(_, c)| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+            .map(|(at, c)| at + c.len_utf8()),
+    )
+}
+
+/// /^~ \[(\d+)\]/gm: tried at each JavaScript line start.
+fn changed_indexes(diff: &str) -> Vec<usize> {
+    line_starts(diff)
+        .filter_map(|at| {
+            let rest = diff[at..].strip_prefix("~ [")?;
+            let end = rest.find(|c: char| !c.is_ascii_digit())?;
+            (end > 0 && rest[end..].starts_with(']')).then(|| number(&rest[..end]))
+        })
+        .collect()
+}
+
+/// /^(?:[+-] |reindexed:)/m.
+fn has_structural_line(diff: &str) -> bool {
+    line_starts(diff).any(|at| {
+        let rest = &diff[at..];
+        rest.starts_with("+ ") || rest.starts_with("- ") || rest.starts_with("reindexed:")
+    })
+}
+
+/// The driver's diff rows as the model reads them: its header and hints name tokens it never sees.
+pub fn model_diff_rows(diff_text: &str) -> String {
+    let mut lines: Vec<&str> = diff_text.split('\n').collect();
+    if lines.first().is_some_and(|l| DIFF_HEADER.is_match(l)) {
+        lines.remove(0);
+    }
+    if lines
+        .last()
+        .is_some_and(|l| l.starts_with("Rows and indices are as before; use snapshot_id"))
+    {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn identity(row: &DesktopRow) -> Option<String> {
+    if let Some(id) = row.id.as_deref().filter(|i| !i.is_empty()) {
+        return Some(json!([row.role, "id", id]).to_string());
+    }
+    row.pairing_title
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .map(|title| json!([row.role, "title", title]).to_string())
+}
+
+/// Whether a diff moved numbers: rows added, removed or reindexed, or a changed row the earlier
+/// read cannot name the same way.
+pub fn structural_diff(
+    diff: &str,
+    previous: Option<&[DesktopRow]>,
+    current: &[DesktopRow],
+) -> bool {
+    if has_structural_line(diff) {
+        return true;
+    }
+    for index in changed_indexes(diff) {
+        let at_index: Vec<&DesktopRow> =
+            current.iter().filter(|r| r.index == Some(index)).collect();
+        let key = if at_index.len() == 1 {
+            identity(at_index[0])
+        } else {
+            None
+        };
+        let (Some(key), Some(previous)) = (key, previous) else {
+            return true;
+        };
+        let old: Vec<&DesktopRow> = previous
+            .iter()
+            .filter(|r| identity(r).as_deref() == Some(key.as_str()))
+            .collect();
+        if old.len() != 1 || old[0].index != Some(index) {
+            return true;
+        }
+        if current
+            .iter()
+            .filter(|r| identity(r).as_deref() == Some(key.as_str()))
+            .count()
+            != 1
+        {
+            return true;
+        }
+        let selected = at_index[0];
+        if selected.id.as_deref().is_none_or(str::is_empty)
+            && [previous, current].iter().any(|rows| {
+                rows.iter()
+                    .filter(|r| {
+                        r.id.as_deref().is_none_or(str::is_empty)
+                            && r.role == selected.role
+                            && r.name == selected.name
+                    })
+                    .count()
+                    != 1
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Pairing titles an unchanged row kept across a diff that did not move numbers.
+pub fn retain_pairing_titles(
+    previous: &[DesktopRow],
+    current: &[DesktopRow],
+    diff: &str,
+) -> Vec<DesktopRow> {
+    let changed: HashSet<usize> = changed_indexes(diff).into_iter().collect();
+    let by_index = |rows: &[DesktopRow]| {
+        let mut result: HashMap<usize, Option<usize>> = HashMap::new();
+        for (at, row) in rows.iter().enumerate() {
+            if let Some(index) = row.index {
+                result
+                    .entry(index)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(at));
+            }
+        }
+        result
+    };
+    let old = by_index(previous);
+    let next = by_index(current);
+    current
+        .iter()
+        .enumerate()
+        .map(|(at, row)| {
+            let Some(index) = row.index else {
+                return row.clone();
+            };
+            if row.pairing_title.as_deref().is_some_and(|t| !t.is_empty())
+                || changed.contains(&index)
+                || next.get(&index).copied().flatten() != Some(at)
+            {
+                return row.clone();
+            }
+            let before = old.get(&index).copied().flatten().map(|i| &previous[i]);
+            match before {
+                Some(before)
+                    if before
+                        .pairing_title
+                        .as_deref()
+                        .is_some_and(|t| !t.is_empty())
+                        && before.role == row.role
+                        && before.name == row.name
+                        && before.text == row.text
+                        && before.id == row.id =>
+                {
+                    DesktopRow {
+                        pairing_title: before.pairing_title.clone(),
+                        ..row.clone()
+                    }
+                }
+                _ => row.clone(),
+            }
+        })
+        .collect()
+}

@@ -9,14 +9,24 @@
 //! driver carries the input guards (security prompts, Save/Open dialogs, key hand-back, screen
 //! lock, held-input journal); this module wires them to the host and never re-implements them.
 
+pub mod action_outcome;
 pub mod approvals;
+pub mod desktop;
 pub mod driver;
+pub mod driver_outcome;
 pub mod input_log;
+pub mod js;
+pub mod lease_messages;
 pub mod leases;
 pub mod manifest;
 pub mod permissions;
 pub mod pin;
+pub mod screen_error;
 pub mod status;
+pub mod terminal;
 
 pub use driver::{CuaDriver, CuaError, DriverLaunch, ToolReply};
 pub use permissions::{HostTcc, Permission, PermissionStatus};
+
+#[cfg(test)]
+mod v1_reply_tests;

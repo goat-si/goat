@@ -370,6 +370,153 @@ impl CuaDriver {
     }
 }
 
+/// A picture in a driver answer with the pixel size its header gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizedImage {
+    pub mime_type: String,
+    pub data_base64: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The pixel size a PNG or JPEG header gives; None for anything else or a header cut short.
+pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        let be = |at: usize| {
+            u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        };
+        return Some((be(16), be(20)));
+    }
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut at = 2;
+        while at + 4 <= bytes.len() {
+            if bytes[at] != 0xFF {
+                return None;
+            }
+            let marker = bytes[at + 1];
+            if marker == 0xFF {
+                at += 1;
+                continue;
+            }
+            let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
+            let frame = (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker);
+            if frame && at + 9 <= bytes.len() {
+                let height = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]);
+                let width = u16::from_be_bytes([bytes[at + 7], bytes[at + 8]]);
+                return Some((u32::from(width), u32::from(height)));
+            }
+            at += 2 + length;
+        }
+    }
+    None
+}
+
+/// A driver answer in the shape v1's primitive channel gave the desktop engine
+/// (ComputerUsePrimitiveReply): the envelope { status, result?: { content, structuredContent?,
+/// isError }, error? } read by cua::driver_outcome and cua::desktop::driver_replies, and the
+/// answer's pictures with their pixel sizes. status is "settled" for an answer, "not_started"
+/// when GOAT refused before sending (manifest, arguments) and "unknown_outcome" when the call left
+/// and no usable answer came back by its deadline.
+#[derive(Debug, Clone)]
+pub struct EnvelopeReply {
+    pub envelope: Value,
+    pub images: Vec<SizedImage>,
+}
+
+impl CuaDriver {
+    /// One call answered as v1's primitive channel answered it; never an Err: every outcome is an
+    /// envelope the engine classifies the way v1 does.
+    pub async fn call_envelope(
+        &self,
+        tool: &str,
+        args: Value,
+        deadline: tokio::time::Instant,
+    ) -> EnvelopeReply {
+        use base64::Engine as _;
+        let refused = |detail: &str, message: String| EnvelopeReply {
+            envelope: serde_json::json!({
+                "status": "not_started",
+                "result": {
+                    "isError": true,
+                    "content": [{"type": "text", "text": message}],
+                    "structuredContent": {"refused": "unsupported", "detail": detail, "message": message},
+                },
+            }),
+            images: Vec::new(),
+        };
+        if !manifest::manifest_allows_tool(&self.manifest, tool) {
+            return refused(
+                "outside_manifest",
+                format!("{tool} is not in GOAT's capability manifest; nothing was sent."),
+            );
+        }
+        let sent_args = args.clone();
+        let Value::Object(arguments) = args else {
+            return refused(
+                "invalid_target",
+                format!("{tool} arguments must be a JSON object; nothing was sent."),
+            );
+        };
+        let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+        let lost = |reason: String| EnvelopeReply {
+            envelope: serde_json::json!({
+                "status": "unknown_outcome",
+                "error": {"code": -32000, "message": reason},
+            }),
+            images: Vec::new(),
+        };
+        let result = match tokio::time::timeout_at(deadline, self.client.call_tool(params)).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(e)) => return lost(format!("{tool}: no answer from the driver ({e})")),
+            Err(_) => return lost(format!("{tool}: no answer before the call's deadline")),
+        };
+        let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
+        let mut texts = Vec::new();
+        let mut images = Vec::new();
+        for item in content.as_array().into_iter().flatten() {
+            match item.get("type").and_then(Value::as_str) {
+                Some("image") => {
+                    let (Some(mime), Some(data)) = (
+                        item.get("mimeType").and_then(Value::as_str),
+                        item.get("data").and_then(Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    let size = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .ok()
+                        .and_then(|bytes| image_size(&bytes));
+                    if let Some((width, height)) = size {
+                        images.push(SizedImage {
+                            mime_type: mime.to_owned(),
+                            data_base64: data.to_owned(),
+                            width,
+                            height,
+                        });
+                    }
+                }
+                _ => texts.push(item.clone()),
+            }
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("content".into(), Value::Array(texts));
+        if let Some(structured) = result.structured_content {
+            body.insert("structuredContent".into(), structured);
+        }
+        body.insert("isError".into(), Value::Bool(result.is_error == Some(true)));
+        // v1 markUnverified (the lease proxy marked every driver reply): an input error that may
+        // have acted becomes effect "unverifiable", so it reads back as unknown_outcome.
+        EnvelopeReply {
+            envelope: super::driver_outcome::mark_unverified(
+                Some(tool),
+                serde_json::json!({"status": "settled", "result": body}),
+                Some(&sent_args),
+            ),
+            images,
+        }
+    }
+}
+
 /// Split an MCP tool result into a reply or the driver's own error (cua-driver-sdk
 /// normalize_result / refusal_message: `code` or `refusal.code`, `message` or
 /// `refusal.message`, else the text).
@@ -524,6 +671,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn image_sizes_come_from_png_and_jpeg_headers() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&800u32.to_be_bytes());
+        png.extend_from_slice(&600u32.to_be_bytes());
+        assert_eq!(image_size(&png), Some((800, 600)));
+        assert_eq!(image_size(&png[..20]), None);
+        // SOI, an APP0 segment of 16 bytes, then SOF0 with height 300 and width 400.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        jpeg.extend_from_slice(&[0; 14]);
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08, 0x01, 0x2C, 0x01, 0x90]);
+        assert_eq!(image_size(&jpeg), Some((400, 300)));
+        // A DHT segment (C4) is not a frame header.
+        let dht = [
+            0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x02, 0xFF, 0xC2, 0x00, 0x11, 0x08, 0x00, 0x02, 0x00,
+            0x03,
+        ];
+        assert_eq!(image_size(&dht), Some((3, 2)));
+        assert_eq!(image_size(b"GIF89a"), None);
+    }
 
     fn launch() -> DriverLaunch {
         DriverLaunch {

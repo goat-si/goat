@@ -1,0 +1,761 @@
+//! Port of v1 apps/server/src/screenCode/DesktopDriverReplies.ts @ 916b5ccc1b2: driver replies
+//! read as host results.
+//!
+//! A reply is the envelope v1's ComputerUsePrimitiveReply holds: { result?, error?, status?,
+//! hops? }, with result the MCP tools/call result (content, structuredContent, isError).
+//! JavaScript semantics kept on purpose: lengths and cuts count UTF-16 units, \s is JavaScript's
+//! set, a JSON null is a present value (only a missing key is undefined), and fail() falls back
+//! to its default next step when the driver said nothing.
+
+use serde_json::{Map, Value};
+
+use crate::cua::action_outcome::ActionOutcomeSafety;
+use crate::cua::driver_outcome::{driver_outcome_safety, driver_reply_evidence, refusal_detail};
+use crate::cua::js::{collapse_js_space, is_js_space, js_trim, utf16_len, utf16_prefix};
+use crate::cua::screen_error::{OBSERVE_AND_RETRY, ScreenRunError, fail};
+use crate::cua::terminal::{TerminalState, terminal_failure};
+
+/// v1 ComputerUseRefusalReason (contracts/computerUseProtocol.ts).
+pub const REFUSAL_REASONS: &[&str] = &[
+    "userStoppedSession",
+    "userIntervened",
+    "screenLocked",
+    "permissionsNotGranted",
+    "permissionsPending",
+    "appNotAllowed",
+    "blockedURL",
+    "incompatibleClientVersion",
+    "targetRefused",
+    "staleElement",
+    "epochChanged",
+    "windowNotFound",
+    "ownerMismatch",
+    "targetGone",
+    "privateMode",
+    "leaseRequired",
+    "foregroundNotAllowed",
+    "backgroundUnavailable",
+    "unsupported",
+    "invalidRequest",
+    "frameTooLarge",
+    "busy",
+    "helperUnavailable",
+];
+
+fn object(value: Option<&Value>) -> Option<&Map<String, Value>> {
+    value.and_then(Value::as_object)
+}
+fn array(value: Option<&Value>) -> &[Value] {
+    value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+/// v1 string(): a non-empty string.
+fn string(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+fn get<'a>(map: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a Value> {
+    map.and_then(|m| m.get(key))
+}
+/// v1 "structured?.effect === undefined": no structured record, or no effect key.
+fn effect_undefined(structured: Option<&Map<String, Value>>) -> bool {
+    get(structured, "effect").is_none()
+}
+fn effect_is(structured: Option<&Map<String, Value>>, effect: &str) -> bool {
+    get(structured, "effect").and_then(Value::as_str) == Some(effect)
+}
+
+/// v1 driverValue: the tool result's structuredContent, else the result itself.
+pub fn driver_value(reply: &Value) -> Option<&Value> {
+    let result = reply.get("result").filter(|r| r.is_object())?;
+    match result.get("structuredContent") {
+        Some(v) if !v.is_null() => Some(v),
+        _ => Some(result),
+    }
+}
+
+fn is_refusal_reason(value: Option<&Value>) -> Option<&'static str> {
+    let value = value.and_then(Value::as_str)?;
+    REFUSAL_REASONS.iter().copied().find(|r| *r == value)
+}
+
+/// v1 refusalOf, spread onto an error after its base fields.
+fn with_refusal(
+    mut error: ScreenRunError,
+    structured: Option<&Map<String, Value>>,
+) -> ScreenRunError {
+    if let Some(refused) = is_refusal_reason(get(structured, "refused")) {
+        error.refused = Some(refused);
+    }
+    if let Some(detail) = refusal_detail(get(structured, "detail")) {
+        error.detail = Some(detail.to_owned());
+    }
+    if let Some(app) = string(get(structured, "app")).filter(|a| utf16_len(a) <= 200) {
+        error.app = Some(app.to_owned());
+    }
+    if let Some(holder) = string(get(structured, "holderThreadId")).filter(|h| utf16_len(h) <= 200)
+    {
+        error.holder_thread_id = Some(holder.to_owned());
+    }
+    error
+}
+
+/// The text parts of a tool result, one entry per content block (None for a non-text block).
+fn texts(result: Option<&Map<String, Value>>) -> Vec<Option<&str>> {
+    array(get(result, "content"))
+        .iter()
+        .map(|part| {
+            let part = part.as_object();
+            if get(part, "type").and_then(Value::as_str) == Some("text") {
+                string(get(part, "text"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// What the refusal told the agent: why the call did not run and what to do instead.
+fn refusal_text(
+    result: Option<&Map<String, Value>>,
+    structured: Option<&Map<String, Value>>,
+) -> Option<String> {
+    let said = string(get(object(get(structured, "refusal")), "message"))
+        .or_else(|| string(get(structured, "message")))
+        .or_else(|| texts(result).into_iter().flatten().next())?;
+    Some(if utf16_len(said) <= 1000 {
+        said.to_owned()
+    } else {
+        format!("{}…", utf16_prefix(said, 999))
+    })
+}
+
+/// The proxy's own test for a manifest denial it did not type: the driver's words name the manifest.
+fn names_manifest(
+    result: Option<&Map<String, Value>>,
+    structured: Option<&Map<String, Value>>,
+) -> bool {
+    texts(result)
+        .into_iter()
+        .chain([
+            string(get(object(get(structured, "refusal")), "message")),
+            string(get(structured, "message")),
+        ])
+        .any(|text| text.is_some_and(|t| t.contains("capability manifest")))
+}
+
+fn refusal_code(structured: Option<&Map<String, Value>>) -> Option<&str> {
+    string(get(object(get(structured, "refusal")), "code"))
+        .or_else(|| string(get(structured, "code")))
+}
+
+/// The driver's own effect and code, kept on a failed call's receipt beside GOAT's error code.
+fn driver_evidence(structured: Option<&Map<String, Value>>) -> Vec<String> {
+    let mut evidence = Vec::new();
+    if let Some(effect) = string(get(structured, "effect")) {
+        evidence.push(format!("driver:effect={}", utf16_prefix(effect, 80)));
+    }
+    if let Some(code) = refusal_code(structured) {
+        evidence.push(format!("driver:code={}", utf16_prefix(code, 80)));
+    }
+    evidence
+}
+
+/// The driver's structured answer: a tool result's content, else a JSON-RPC error's data or the error.
+fn driver_payload(reply: &Value) -> Option<&Map<String, Value>> {
+    object(get(object(reply.get("result")), "structuredContent"))
+        .or_else(|| object(get(object(reply.get("error")), "data")))
+        .or_else(|| object(reply.get("error")))
+}
+
+pub fn driver_error(
+    reply: &Value,
+    tool: Option<&str>,
+    args: Option<&Value>,
+) -> Option<ScreenRunError> {
+    let mut error = classify_driver_error(reply, tool, args)?;
+    let evidence = driver_evidence(driver_payload(reply));
+    if !evidence.is_empty() {
+        error.evidence = evidence;
+    }
+    Some(error)
+}
+
+pub fn driver_failure_next_step(
+    reply: &Value,
+    error: &ScreenRunError,
+    possible_commit: bool,
+) -> String {
+    let code = refusal_code(driver_payload(reply));
+    // replaceWithTerminal(error).reason: an error whose code is a terminal reason.
+    let terminal = matches!(error.code, "stopped_by_person" | "screen_locked");
+    if possible_commit
+        && !terminal
+        && matches!(code, Some("desktop_busy" | "desktop_lease_unavailable"))
+    {
+        "Earlier input may have landed. Observe before acting; never resend it.".to_owned()
+    } else {
+        error.next_step.clone()
+    }
+}
+
+const BACKGROUND_CONTAINMENT_CODES: &[&str] = &[
+    "sheet_or_modal_on_target_window",
+    "foreign_overlay_above_granted",
+    "hit_test_foreign_pid",
+    "focused_window_mismatch",
+    "focused_element_foreign_pid",
+    "focused_element_not_at_point",
+    "mouse_containment_unverifiable",
+    "keyboard_containment_unverifiable",
+    "off_space_containment_unverifiable",
+];
+const IDENTITY_REFUSAL_CODES: &[&str] = &[
+    "identity_not_unique",
+    "identity_unproven",
+    "ambiguous_target",
+];
+const SECURE_INPUT_REFUSAL_CODES: &[&str] = &["secure_input_active", "secure_field"];
+const USER_TYPING_REFUSAL_CODES: &[&str] = &[
+    "user_interacting",
+    "user_actively_typing",
+    "recent_hid_keydown_would_misdirect",
+];
+
+fn said_or(said: &Option<String>, default: &str) -> String {
+    said.clone().unwrap_or_else(|| default.to_owned())
+}
+/// fail(code, said): v1's default parameter takes over when said is undefined.
+fn fail_said(code: &'static str, said: &Option<String>) -> ScreenRunError {
+    fail(code, said_or(said, OBSERVE_AND_RETRY))
+}
+
+fn classify_pre_dispatch_refusal_code(
+    code: Option<&str>,
+    said: &Option<String>,
+    structured: Option<&Map<String, Value>>,
+) -> Option<ScreenRunError> {
+    let code = code?;
+    let refused = |error: ScreenRunError, refused: &'static str| {
+        let mut error = with_refusal(error, structured);
+        error.refused = Some(refused);
+        error
+    };
+    if SECURE_INPUT_REFUSAL_CODES.contains(&code) {
+        return Some(refused(
+            fail(
+                "private",
+                said_or(
+                    said,
+                    "A secure field or secure input mode is active; nothing was sent. Wait until secure input ends before continuing.",
+                ),
+            ),
+            "privateMode",
+        ));
+    }
+    if code == "titlebar_would_raise_window" {
+        return Some(refused(
+            fail(
+                "unsupported",
+                said_or(
+                    said,
+                    "Clicking the title bar in background mode would raise the window; nothing was sent. Use another control or request foreground control.",
+                ),
+            ),
+            "backgroundUnavailable",
+        ));
+    }
+    if BACKGROUND_CONTAINMENT_CODES.contains(&code) {
+        return Some(refused(
+            fail(
+                "unsupported",
+                said_or(
+                    said,
+                    "Background containment or target focus could not be verified; nothing was sent. Observe again, target an unobstructed control, or request foreground control.",
+                ),
+            ),
+            "backgroundUnavailable",
+        ));
+    }
+    if IDENTITY_REFUSAL_CODES.contains(&code) {
+        return Some(refused(
+            fail(
+                "stale_reference",
+                said_or(
+                    said,
+                    "Target identity could not be uniquely verified; nothing was sent. Observe again and pick an unambiguous element.",
+                ),
+            ),
+            "staleElement",
+        ));
+    }
+    if code == "lock_timeout" {
+        return Some(refused(
+            fail(
+                "unavailable",
+                said_or(
+                    said,
+                    "The desktop driver lock timed out before sending input; nothing was sent. Wait a moment and retry.",
+                ),
+            ),
+            "helperUnavailable",
+        ));
+    }
+    None
+}
+
+/// A JavaScript number as a template literal prints it, for the safe integers v1 prints.
+fn js_integer(value: f64) -> String {
+    format!("{}", value as i64)
+}
+fn safe_integer(value: Option<&Value>) -> Option<f64> {
+    let n = value?.as_f64()?;
+    (n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0).then_some(n)
+}
+
+fn classify_driver_error(
+    reply: &Value,
+    tool: Option<&str>,
+    args: Option<&Value>,
+) -> Option<ScreenRunError> {
+    let result = object(reply.get("result"));
+    let structured = driver_payload(reply);
+    let nested = string(get(object(get(structured, "refusal")), "code"));
+    let outer = string(get(structured, "code"));
+    let evidence = driver_reply_evidence(tool, reply, args);
+    if evidence.successful_read {
+        return None;
+    }
+    let terminal_code = evidence.terminal.map(|t| t.code());
+    let driver_code = terminal_code.or(nested).or(outer);
+    let safety = if evidence.effect_started && evidence.terminal.is_some() {
+        terminal_failure(
+            TerminalState {
+                reason: evidence.terminal,
+                possible_commit: true,
+            },
+            "list_apps",
+            Some(&Value::Object(Map::new())),
+            true,
+        )
+        .and_then(|e| e.safety)
+    } else {
+        None
+    };
+    let said = if terminal_code.is_some() && terminal_code != nested.or(outer) {
+        None
+    } else {
+        refusal_text(result, structured)
+    };
+    if let Some(terminal) = terminal_code {
+        let default = if terminal == "screen_locked" {
+            "The screen is locked; stop until the person unlocks it."
+        } else {
+            "The person stopped computer use; do not retry this turn."
+        };
+        let mut error = fail(terminal, said_or(&said, default));
+        error.effect_started = evidence.effect_started;
+        error.safety = safety;
+        return Some(with_refusal(error, structured));
+    }
+    let status = reply.get("status").and_then(Value::as_str);
+    if status == Some("unknown_outcome") {
+        let mut error = fail("unknown_outcome", OBSERVE_AND_RETRY);
+        error.effect_started = true;
+        return Some(error);
+    }
+    // A call outside GOAT's manifest, refused by GOAT's proxy or by the driver (typed outside_manifest,
+    // naming the manifest, or a bounded resource): its words say what to do, never a permission to ask
+    // for. The driver's own denial must not have run.
+    let may_have_run = || -> bool { driver_outcome_safety(tool, reply, args).possible_commit };
+    let detail_outside =
+        get(structured, "detail").and_then(Value::as_str) == Some("outside_manifest");
+    let driver_manifest_denial = (driver_code == Some("bounded_resource_outside_manifest")
+        || (driver_code == Some("permission_denied")
+            && (detail_outside || names_manifest(result, structured))))
+        && (effect_undefined(structured) || effect_is(structured, "refused"));
+    if (detail_outside && effect_undefined(structured) && driver_code.is_none())
+        || (driver_manifest_denial && !may_have_run())
+    {
+        return Some(with_refusal(fail_said("unsupported", &said), structured));
+    }
+    if driver_code.is_some_and(|c| USER_TYPING_REFUSAL_CODES.contains(&c))
+        && (effect_undefined(structured) || effect_is(structured, "refused"))
+    {
+        let retry = match get(object(get(structured, "refusal")), "retry_after_ms") {
+            Some(v) if !v.is_null() => Some(v),
+            _ => get(structured, "retry_after_ms"),
+        };
+        let delay = match safe_integer(retry).filter(|n| *n >= 0.0) {
+            Some(n) => format!("{} ms", js_integer(n)),
+            None => "the suggested delay".to_owned(),
+        };
+        let mut error = with_refusal(
+            fail(
+                "user_interacting",
+                format!("Wait {delay} then observe before acting."),
+            ),
+            structured,
+        );
+        error.refused = Some("targetRefused");
+        return Some(error);
+    }
+    // GOAT refused before the driver: keep its reason so the receipt says why.
+    if status == Some("not_started") {
+        return Some(with_refusal(fail_said("unavailable", &said), structured));
+    }
+    // The bound window closed before the call ran: binding again is the way on. An input the
+    // driver says may already have acted keeps that below.
+    if !effect_is(structured, "unverifiable")
+        && refusal_code(structured) == Some("window_id_not_found")
+    {
+        let mut error = fail(
+            "target_missing",
+            "That window is closed; pick one from screen.discover().",
+        );
+        error.detail = Some("window_gone".to_owned());
+        return Some(error);
+    }
+    // The lease proxy's rule: the driver's own refusal; an explicit other effect wins over a status.
+    if let Some(record) = structured
+        && (if record.get("effect").is_none() {
+            record.get("status").and_then(Value::as_str) == Some("refused")
+        } else {
+            record.get("effect").and_then(Value::as_str) == Some("refused")
+        })
+    {
+        let code = refusal_code(structured);
+        if matches!(code, Some("desktop_busy" | "desktop_lease_unavailable")) {
+            let next = if code == Some("desktop_busy") {
+                "Another driver session is using the desktop input; nothing was sent. Wait a moment, observe again, then act.".to_owned()
+            } else {
+                format!(
+                    "{}; nothing was sent. Wait a moment, observe again, then act.",
+                    said.as_deref()
+                        .unwrap_or("The desktop input lease could not be checked")
+                )
+            };
+            return Some(with_refusal(fail("unavailable", next), structured));
+        }
+        if matches!(
+            code,
+            Some(
+                "window_geometry_changed"
+                    | "capture_frame_mismatch"
+                    | "capture_not_found"
+                    | "capture_expired"
+                    | "capture_generation_mismatch"
+                    | "capture_target_mismatch"
+                    | "capture_action_refused"
+            )
+        ) {
+            return Some(with_refusal(
+                fail(
+                    "stale_reference",
+                    "The window moved or resized since it was read; observe again and use the new { window: [x, y] } window points (or [x, y] pixels from a new screenshot).",
+                ),
+                structured,
+            ));
+        }
+        if code == Some("stale_basis") {
+            let reason = string(get(object(get(structured, "refusal")), "reason"))
+                .or_else(|| string(get(structured, "reason")))
+                .unwrap_or("unknown");
+            if reason == "no_proven_origin" {
+                return Some(with_refusal(
+                    fail(
+                        "unsupported",
+                        "This desktop cannot prove where the window is, so screenshot pixels cannot be clicked; pass an element number from observe(). Nothing was sent.",
+                    ),
+                    structured,
+                ));
+            }
+            return Some(with_refusal(
+                fail(
+                    "stale_reference",
+                    format!(
+                        "The window moved, resized or changed scale since that screenshot ({}); take a new screenshot and click its [x, y] pixels. Nothing was sent.",
+                        utf16_prefix(reason, 80)
+                    ),
+                ),
+                structured,
+            ));
+        }
+        if code == Some("background_unavailable") {
+            let mut error = with_refusal(
+                fail(
+                    "unsupported",
+                    said_or(
+                        &said,
+                        "This window does not take background input; use another element or the keyboard.",
+                    ),
+                ),
+                structured,
+            );
+            error.refused = Some("backgroundUnavailable");
+            return Some(error);
+        }
+        if code == Some("foreground_unavailable") {
+            return Some(with_refusal(
+                fail(
+                    "unavailable",
+                    said_or(&said, "The window could not be brought to the front."),
+                ),
+                structured,
+            ));
+        }
+        if let Some(typed) = classify_pre_dispatch_refusal_code(code, &said, structured) {
+            return Some(typed);
+        }
+        let invalid_coord = matches!(
+            code,
+            Some(
+                "invalid_arguments"
+                    | "point_outside_window"
+                    | "capture_coordinate_invalid"
+                    | "capture_id_invalid"
+            )
+        );
+        let failure = if invalid_coord {
+            "invalid_argument"
+        } else if code == Some("stale_element_token") {
+            "stale_reference"
+        } else {
+            "permission_denied"
+        };
+        return Some(with_refusal(fail_said(failure, &said), structured));
+    }
+    if get(result, "isError") == Some(&Value::Bool(true)) || reply.get("error").is_some() {
+        if effect_is(structured, "unverifiable") {
+            let mut error = fail("unknown_outcome", OBSERVE_AND_RETRY);
+            error.effect_started = true;
+            return Some(error);
+        }
+        if effect_undefined(structured)
+            && !may_have_run()
+            && let Some(typed) = classify_pre_dispatch_refusal_code(driver_code, &said, structured)
+        {
+            return Some(typed);
+        }
+        // An effect of "refused" never gets here: the refused branch above answers it.
+        if effect_undefined(structured)
+            && driver_code == Some("permission_denied")
+            && !may_have_run()
+        {
+            return Some(with_refusal(
+                fail(
+                    "permission_denied",
+                    said_or(
+                        &said,
+                        "The driver refused permission; read the receipt and request the required admission.",
+                    ),
+                ),
+                structured,
+            ));
+        }
+        return Some(with_refusal(
+            fail_said("downstream_failure", &said),
+            structured,
+        ));
+    }
+    None
+}
+
+fn focus_restoration_warning(value: Option<&Value>) -> Option<String> {
+    let focus = object(value)?;
+    let pid = safe_integer(focus.get("prior_pid"))
+        .filter(|p| *p > 0.0)
+        .map(js_integer);
+    let reason =
+        string(focus.get("reason")).map(|r| utf16_prefix(&collapse_js_space(r), 100).to_owned());
+    let of_pid = |prefix: &str| {
+        pid.as_ref()
+            .map(|p| format!("{prefix}{p})"))
+            .unwrap_or_default()
+    };
+    match focus.get("status").and_then(Value::as_str) {
+        Some("abandoned") => Some(match reason.as_deref() {
+            Some("panic") => format!(
+                "focus restoration failed (panic): the prior app{} may not have been restored",
+                of_pid(" (pid ")
+            ),
+            Some("unconfirmed") => format!(
+                "focus restoration unconfirmed: the prior app{} may not be in front",
+                of_pid(" (pid ")
+            ),
+            _ => format!(
+                "focus restoration abandoned{}{}",
+                reason
+                    .as_deref()
+                    .filter(|r| !r.is_empty())
+                    .map(|r| format!(": {r}"))
+                    .unwrap_or_default(),
+                of_pid(" (prior app pid ")
+            ),
+        }),
+        Some("restored") => Some(format!(
+            "focus restored to the prior app{}",
+            of_pid(" (pid ")
+        )),
+        _ => None,
+    }
+}
+
+/// text.split(/(?<=[.!?])\s+/u): split at each run of JavaScript whitespace that follows ., ! or ?.
+fn split_sentences(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut previous: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if is_js_space(c) && matches!(previous, Some('.' | '!' | '?')) {
+            parts.push(&text[start..at]);
+            let mut end = at + c.len_utf8();
+            while let Some(&(next_at, next)) = chars.peek() {
+                if !is_js_space(next) {
+                    break;
+                }
+                end = next_at + next.len_utf8();
+                chars.next();
+            }
+            start = end;
+            previous = None;
+            continue;
+        }
+        previous = Some(c);
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarningSource {
+    Input,
+    Read,
+}
+
+/// Driver notes the model must see; only an input's own text can carry a disabled-action note.
+pub fn driver_warnings(reply: &Value, source: WarningSource) -> Vec<String> {
+    let fields = object(driver_value(reply));
+    let texts = texts(object(reply.get("result")));
+    let mut focus = get(fields, "focus_restoration").cloned();
+    if !fields.is_some_and(|f| f.contains_key("focus_restoration")) {
+        const PREFIX: &str = "focus_restoration: ";
+        for text in texts.iter().flatten() {
+            let Some(rest) = text.strip_prefix(PREFIX) else {
+                continue;
+            };
+            if let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(rest) {
+                focus = Some(parsed);
+                break;
+            }
+        }
+    }
+    let focus_warning = focus_restoration_warning(focus.as_ref());
+    let is_string = |key: &str| get(fields, key).is_some_and(Value::is_string);
+    let input_texts: &[Option<&str>] =
+        if source == WarningSource::Input && !is_string("warning") && !is_string("note") {
+            &texts
+        } else {
+            &[]
+        };
+    const UNVERIFIED: &str = "Its effect is unverified.";
+    let marked = input_texts
+        .iter()
+        .flatten()
+        .find(|t| t.contains(UNVERIFIED));
+    // marked.split(UNVERIFIED, 2)[1]: the text between the first and any second mark.
+    let after = marked.map(|m| {
+        let rest = &m[m.find(UNVERIFIED).expect("contains") + UNVERIFIED.len()..];
+        rest.find(UNVERIFIED).map_or(rest, |end| &rest[..end])
+    });
+    let fallback = if get(fields, "effect").and_then(Value::as_str) == Some("suspected_noop") {
+        input_texts
+            .iter()
+            .flatten()
+            .find(|t| t.contains("disabled"))
+            .copied()
+    } else {
+        None
+    };
+    let disabled = after
+        .or(fallback)
+        .and_then(|text| {
+            split_sentences(text)
+                .into_iter()
+                .find(|s| s.to_ascii_lowercase().contains("disabled"))
+        })
+        .map(str::to_owned);
+    let focus_unconfirmed = (source == WarningSource::Input
+        && get(fields, "focus_confirmed") == Some(&Value::Bool(false)))
+    .then(|| "target focus was not confirmed after input; verify focus before typing".to_owned());
+    let mut warnings: Vec<String> = Vec::new();
+    for item in [
+        focus_warning,
+        focus_unconfirmed,
+        disabled,
+        string(get(fields, "note")).map(str::to_owned),
+        string(get(fields, "warning")).map(str::to_owned),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let item = utf16_prefix(js_trim(&collapse_js_space(&item)), 200).to_owned();
+        if !item.is_empty() && !warnings.contains(&item) {
+            warnings.push(item);
+        }
+    }
+    warnings.truncate(4);
+    warnings
+}
+
+/// v1 ScreenHostDispatchResult's receipt category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchCategory {
+    Confirmed,
+    Partial,
+    Refused,
+    SuspectedNoop,
+    Unverifiable,
+}
+
+/// v1 ScreenHostDispatchResult as driverResult fills it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DispatchResult {
+    pub value: Option<Value>,
+    pub category: DispatchCategory,
+    pub warnings: Vec<String>,
+    pub evidence: Vec<String>,
+    pub safety: ActionOutcomeSafety,
+}
+
+/// An input tool's answer as a receipt category, read the way computer use reads it.
+pub fn driver_result(tool: &str, reply: &Value) -> DispatchResult {
+    let value = driver_value(reply);
+    let fields = object(value);
+    let effect = get(fields, "effect").and_then(Value::as_str);
+    let focus_unconfirmed = get(fields, "focus_confirmed") == Some(&Value::Bool(false));
+    let category = match effect {
+        Some("confirmed") if !focus_unconfirmed => DispatchCategory::Confirmed,
+        Some("partial") => DispatchCategory::Partial,
+        Some("refused") => DispatchCategory::Refused,
+        Some("suspected_noop" | "no_drop" | "not_applied") => DispatchCategory::SuspectedNoop,
+        _ => DispatchCategory::Unverifiable,
+    };
+    let warnings = driver_warnings(reply, WarningSource::Input);
+    let mut evidence = if effect == Some("confirmed") && !focus_unconfirmed {
+        vec!["driver:effect=confirmed".to_owned()]
+    } else if category == DispatchCategory::Unverifiable {
+        Vec::new()
+    } else {
+        driver_evidence(fields)
+    };
+    if focus_unconfirmed {
+        evidence.push("driver:focus_confirmed=false".to_owned());
+    }
+    DispatchResult {
+        value: value.cloned(),
+        category,
+        warnings,
+        evidence,
+        safety: driver_outcome_safety(Some(tool), reply, None),
+    }
+}

@@ -1,0 +1,615 @@
+//! Port of v1 apps/server/src/cua/ComputerUseDriverOutcome.ts @ 916b5ccc1b2: what a driver reply
+//! says about whether input went out.
+//!
+//! markUnverified runs on each driver reply in CuaDriver::call_envelope (v1 ran it in its lease
+//! proxy). Left out, with why: endForDriverExit is a re-export of ComputerUseDriverExit, outside
+//! this slice. The unappliedInput diagnostic is
+//! dropped as in action_outcome.rs.
+//!
+//! The message is the JSON-RPC envelope v1 reads: { result?, error?, status? }, where status is
+//! "not_started" or "unknown_outcome" when GOAT itself refused or lost the call.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::{Map, Value};
+
+use super::action_outcome::{
+    ActionOutcomeInput, ActionOutcomeSafety, DriverToolResult, EffectKind, OutcomeStatus,
+    PRE_DISPATCH_CODES, RefusalCategory, RetryClass, action_result_from_driver,
+    classify_action_outcome, classify_computer_use_action_outcome,
+};
+use super::lease_messages::is_read_only_call;
+pub use super::terminal::TerminalReason as Terminal;
+
+const STALL_CODE: &str = "capture_backend_stalled";
+// The driver's refusal once native capture is off (cua-driver platform-macos capture.rs).
+static STALL_MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"capture_backend_stalled: [0-9]+ earlier native captures never completed")
+        .expect("valid regex")
+});
+
+/// Whether a driver reply says its native screen capture is stuck until the driver restarts. Only
+/// an error's code, reason or message counts: a window can show the word in its own text.
+pub fn capture_stalled(line: &str) -> bool {
+    if !line.contains(STALL_CODE) {
+        return false;
+    }
+    let Ok(message) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    let error = message.get("error").filter(|v| v.is_object());
+    let result = message.get("result").filter(|v| v.is_object());
+    if error.is_none() && result.and_then(|v| v.get("isError")) != Some(&Value::Bool(true)) {
+        return false;
+    }
+    let structured = error
+        .and_then(|v| v.get("data"))
+        .filter(|v| !v.is_null())
+        .or_else(|| result.and_then(|v| v.get("structuredContent")))
+        .filter(|v| v.is_object());
+    if structured
+        .and_then(|v| v.get("code"))
+        .and_then(Value::as_str)
+        == Some(STALL_CODE)
+    {
+        return true;
+    }
+    let matches = |v: &Value| v.as_str().is_some_and(|s| STALL_MESSAGE.is_match(s));
+    structured
+        .and_then(|v| v.get("reason"))
+        .is_some_and(matches)
+        || error.and_then(|v| v.get("message")).is_some_and(matches)
+        || result
+            .and_then(|v| v.get("content"))
+            .and_then(Value::as_array)
+            .is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|v| v.is_object() && v.get("text").is_some_and(matches))
+            })
+}
+
+pub fn driver_screen_locked(message: &Value) -> bool {
+    let error = message.get("error").filter(|v| v.is_object());
+    let result = message.get("result").filter(|v| v.is_object());
+    let raw = if let Some(error) = error {
+        error.get("data")
+    } else {
+        result.and_then(|v| v.get("structuredContent"))
+    };
+    let Some(raw) = raw.filter(|v| v.is_object()) else {
+        return false;
+    };
+    let code = if let Some(refusal) = raw.get("refusal").filter(|v| v.is_object()) {
+        refusal.get("code")
+    } else {
+        raw.get("code")
+    };
+    code.and_then(Value::as_str) == Some("screen_locked")
+        && (raw.get("effect").is_none() || str_of(raw.get("effect")) == Some("refused"))
+        && (error.is_some()
+            || result.and_then(|v| v.get("isError")) == Some(&Value::Bool(true))
+            || str_of(raw.get("effect")) == Some("refused")
+            || str_of(raw.get("status")) == Some("refused"))
+}
+
+fn str_of(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str)
+}
+fn record(value: Option<&Value>) -> Option<&Map<String, Value>> {
+    value.and_then(Value::as_object)
+}
+/// v1 "x == null": absent or JSON null.
+fn nullish(value: Option<&Value>) -> bool {
+    value.is_none_or(Value::is_null)
+}
+fn is_true(value: Option<&Value>) -> bool {
+    value == Some(&Value::Bool(true))
+}
+
+/// The driver's own word that nothing went out, on refusals that carry no effect: bring_to_front's
+/// pre-checks (activated and request_accepted false) and a paste kept out of browser chrome.
+fn says_not_sent(structured: &Map<String, Value>) -> bool {
+    let is_false = |key: &str| structured.get(key) == Some(&Value::Bool(false));
+    is_false("dispatched")
+        || is_false("delivered")
+        || (is_false("activated") && is_false("request_accepted"))
+}
+
+/// v1 ComputerUseRefusalDetail (contracts/cua.ts), with ComputerUseControlEnd's literals.
+pub const REFUSAL_DETAILS: &[&str] = &[
+    "target_busy",
+    "invalid_target",
+    "control_idle",
+    "app_not_approved",
+    "app_not_allowed",
+    "desktop_not_approved",
+    "foreground_not_approved",
+    "desktop_capture_off",
+    "waiting_for_human",
+    "private_mode",
+    "screen_locked",
+    "expired",
+    "revoked",
+    "replaced",
+    "disabled",
+    "unauthorized",
+    "stopped",
+    "stopped_all",
+    "lost",
+    "reconnecting",
+    "transport_lost",
+    "helper_restarted",
+    "helper_refused",
+    "helper_unsupported",
+    "wrong_display",
+    "screen_shared",
+    "app_busy",
+    "token_first",
+    "pointer_locked",
+    "capture_hide_unconfirmed",
+    "automation_not_allowed",
+    "automation_pending",
+    "outside_manifest",
+    "blocked_url",
+];
+
+pub fn refusal_detail(value: Option<&Value>) -> Option<&'static str> {
+    let value = str_of(value)?;
+    REFUSAL_DETAILS.iter().copied().find(|d| *d == value)
+}
+
+/// JSON-RPC errors a server raises before it runs anything: parse, request, method, params.
+const PRE_DISPATCH_RPC_ERRORS: &[f64] = &[-32700.0, -32600.0, -32601.0, -32602.0];
+const POSSIBLE_COMMIT_DRIVER_CODES: &[&str] = &[
+    "tool_call_cancelled",
+    "tool_call_abandoned",
+    "tool_call_timeout",
+];
+
+// A script's call log names tools without their arguments, so menu_bar_extras there may have acted.
+fn read_tool(tool: Option<&Value>) -> bool {
+    is_read_only_call(str_of(tool), None)
+}
+
+/// Whether a run_script reply's call log shows it sent no input: every driver call it lists is a
+/// read. A call cut off by the script's wall time ("timeout") or a log that left calls out may
+/// have sent some, and a reply without a log says nothing.
+fn script_sent_nothing(structured: &Map<String, Value>) -> bool {
+    let Some(calls) = structured.get("calls").and_then(Value::as_array) else {
+        return false;
+    };
+    calls.iter().all(|call| {
+        let Some(call) = call.as_object() else {
+            return false;
+        };
+        str_of(call.get("code")) != Some("timeout")
+            && nullish(call.get("driver_calls_omitted"))
+            && (nullish(call.get("tool")) || read_tool(call.get("tool")))
+            && call
+                .get("driver_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|each| {
+                    each.iter()
+                        .all(|e| e.is_object() && read_tool(e.get("tool")))
+                })
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverReplyEvidence {
+    pub terminal: Option<Terminal>,
+    pub read: bool,
+    pub empty_script_log: bool,
+    pub script_may_have_input: bool,
+    pub successful_read: bool,
+    pub prior_commit: bool,
+    pub refused_before_dispatch: bool,
+    pub effect_started: bool,
+}
+
+fn calls_len(value: &Map<String, Value>) -> Option<usize> {
+    value.get("calls").and_then(Value::as_array).map(Vec::len)
+}
+
+pub fn driver_reply_evidence(
+    tool: Option<&str>,
+    message: &Value,
+    args: Option<&Value>,
+) -> DriverReplyEvidence {
+    let result = record(message.get("result"));
+    let error = record(message.get("error"));
+    let status = str_of(message.get("status"));
+    let fields: Vec<&Map<String, Value>> = [
+        record(result.and_then(|r| r.get("structuredContent"))),
+        error,
+        record(error.and_then(|e| e.get("data"))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let logs: Vec<&Map<String, Value>> = fields
+        .iter()
+        .copied()
+        .filter(|v| v.contains_key("calls"))
+        .collect();
+    let read = is_read_only_call(tool, args)
+        || (tool == Some("run_script")
+            && status != Some("unknown_outcome")
+            && logs.iter().any(|v| calls_len(v).is_some_and(|n| n > 0))
+            && logs.iter().all(|v| script_sent_nothing(v)));
+    let has_code = |code: &str| {
+        fields.iter().any(|v| {
+            str_of(v.get("code")) == Some(code)
+                || str_of(record(v.get("refusal")).and_then(|r| r.get("code"))) == Some(code)
+        })
+    };
+    let failure = error.is_some()
+        || is_true(result.and_then(|r| r.get("isError")))
+        || status == Some("unknown_outcome")
+        || status == Some("not_started");
+    let successful_read = read && !failure;
+    let started = fields
+        .iter()
+        .any(|v| v.get("effect").is_some() && str_of(v.get("effect")) != Some("refused"));
+    let marked = fields
+        .iter()
+        .any(|v| is_true(record(v.get("safety")).and_then(|s| s.get("possibleCommit"))));
+    let refused = fields.iter().any(|v| {
+        str_of(v.get("effect")) == Some("refused") || str_of(v.get("status")) == Some("refused")
+    });
+    let terminal = if successful_read {
+        None
+    } else if has_code("stopped_by_person") {
+        Some(Terminal::StoppedByPerson)
+    } else if has_code("screen_locked") {
+        Some(Terminal::ScreenLocked)
+    } else {
+        None
+    };
+    let refused_before_dispatch = !started
+        && !marked
+        && status != Some("unknown_outcome")
+        && (status == Some("not_started") || refused || failure);
+    DriverReplyEvidence {
+        terminal,
+        read,
+        empty_script_log: tool == Some("run_script")
+            && !logs.is_empty()
+            && logs.iter().all(|v| calls_len(v) == Some(0)),
+        script_may_have_input: tool == Some("run_script")
+            && logs.iter().any(|v| !script_sent_nothing(v)),
+        successful_read,
+        prior_commit: marked && !successful_read,
+        refused_before_dispatch,
+        effect_started: (marked && !successful_read)
+            || (!read
+                && (started
+                    || status == Some("unknown_outcome")
+                    || (terminal.is_some() && !refused_before_dispatch))),
+    }
+}
+
+/// The safety a reply already carries, as GOAT marked it on an earlier pass.
+fn marked_safety(message: &Value) -> Option<&Value> {
+    if let Some(error) = record(message.get("error")) {
+        return record(error.get("data")).and_then(|d| d.get("safety"));
+    }
+    record(message.get("result"))
+        .and_then(|r| record(r.get("structuredContent")))
+        .and_then(|s| s.get("safety"))
+}
+
+/// A write's outcome safety; a reply already marked as possibly committed keeps that mark.
+pub fn driver_outcome_safety(
+    tool: Option<&str>,
+    message: &Value,
+    args: Option<&Value>,
+) -> ActionOutcomeSafety {
+    let evidence = driver_reply_evidence(tool, message, args);
+    let safety = classified_safety(tool, message, args, &evidence);
+    if evidence.terminal.is_some() {
+        return ActionOutcomeSafety {
+            retry_class: RetryClass::Never,
+            ..safety
+        };
+    }
+    let marked = record(marked_safety(message));
+    if !safety.possible_commit
+        && !evidence.read
+        && marked.is_some_and(|m| is_true(m.get("possibleCommit")))
+    {
+        classify_action_outcome(
+            ActionOutcomeInput::new(EffectKind::Write, OutcomeStatus::Indeterminate)
+                .dispatched(true),
+        )
+    } else {
+        safety
+    }
+}
+
+fn classify(
+    effect: EffectKind,
+    status: OutcomeStatus,
+    dispatched: Option<bool>,
+    category: Option<RefusalCategory>,
+) -> ActionOutcomeSafety {
+    classify_action_outcome(ActionOutcomeInput {
+        effect,
+        status,
+        dispatched,
+        refusal_category: category,
+    })
+}
+
+fn classified_safety(
+    tool: Option<&str>,
+    message: &Value,
+    args: Option<&Value>,
+    evidence: &DriverReplyEvidence,
+) -> ActionOutcomeSafety {
+    let status = str_of(message.get("status"));
+    let result = record(message.get("result"));
+    let error = record(message.get("error"));
+    let empty = Map::new();
+    let raw = match error {
+        Some(error) => record(error.get("data")).unwrap_or(&empty),
+        None => record(result.and_then(|r| r.get("structuredContent"))).unwrap_or(&empty),
+    };
+    // The lease proxy's rule: an explicit effect outranks a refused status.
+    let mut structured = raw.clone();
+    if raw.get("effect").is_some() && str_of(raw.get("status")) == Some("refused") {
+        structured.remove("status");
+    }
+    if evidence.terminal.is_some() {
+        let effect = if evidence.read && !evidence.prior_commit {
+            EffectKind::Read
+        } else {
+            EffectKind::Write
+        };
+        let status = if evidence.effect_started {
+            OutcomeStatus::Indeterminate
+        } else {
+            OutcomeStatus::Refused
+        };
+        return ActionOutcomeSafety {
+            retry_class: RetryClass::Never,
+            ..classify(
+                effect,
+                status,
+                Some(evidence.effect_started),
+                Some(RefusalCategory::Terminal),
+            )
+        };
+    }
+    let effect =
+        if evidence.read || (evidence.empty_script_log && status != Some("unknown_outcome")) {
+            EffectKind::Read
+        } else {
+            EffectKind::Write
+        };
+    if status == Some("unknown_outcome") && effect == EffectKind::Write {
+        return classify(effect, OutcomeStatus::Indeterminate, Some(true), None);
+    }
+    if evidence.script_may_have_input {
+        return classify(
+            EffectKind::Write,
+            OutcomeStatus::Indeterminate,
+            Some(true),
+            None,
+        );
+    }
+    let effect_absent = structured.get("effect").is_none();
+    let absent_or_refused = effect_absent || str_of(structured.get("effect")) == Some("refused");
+    let rpc_failed = error.is_some() || is_true(result.and_then(|r| r.get("isError")));
+    // GOAT's own refusal (ComputerUseLeaseResponses refusal) names its detail and sent nothing.
+    if let Some(detail) = refusal_detail(structured.get("detail"))
+        && structured.contains_key("refused")
+        && absent_or_refused
+        && (status == Some("not_started") || rpc_failed)
+    {
+        return refusal_safety(detail, tool, args);
+    }
+    if status == Some("not_started") {
+        return classify(effect, OutcomeStatus::Refused, Some(false), None);
+    }
+    let failed = rpc_failed || status == Some("unknown_outcome");
+    let refusal_code = match record(structured.get("refusal")) {
+        Some(refusal) => refusal.get("code"),
+        None => structured.get("code"),
+    };
+    if matches!(
+        str_of(refusal_code),
+        Some(
+            "user_interacting"
+                | "user_actively_typing"
+                | "recent_hid_keydown_would_misdirect"
+                | "desktop_busy"
+                | "desktop_lease_unavailable"
+        )
+    ) && absent_or_refused
+        && (failed
+            || str_of(structured.get("effect")) == Some("refused")
+            || str_of(structured.get("status")) == Some("refused"))
+    {
+        return classify(
+            effect,
+            OutcomeStatus::Refused,
+            Some(false),
+            Some(RefusalCategory::Reobserve),
+        );
+    }
+    if effect == EffectKind::Read && !failed {
+        return classify(effect, OutcomeStatus::Completed, None, None);
+    }
+    let code = str_of(structured.get("code"));
+    if str_of(structured.get("effect")) == Some("unknown")
+        || code.is_some_and(|c| POSSIBLE_COMMIT_DRIVER_CODES.contains(&c))
+    {
+        let status = if code == Some("tool_call_timeout") {
+            OutcomeStatus::TimedOut
+        } else {
+            OutcomeStatus::Indeterminate
+        };
+        return classify(effect, status, Some(true), None);
+    }
+    // The driver's own word that nothing went out, without an effect to outrank it.
+    if effect_absent && says_not_sent(&structured) {
+        return classify(
+            effect,
+            OutcomeStatus::Refused,
+            Some(false),
+            Some(RefusalCategory::Reobserve),
+        );
+    }
+    if let Some(error) = error
+        && effect_absent
+        && error
+            .get("code")
+            .and_then(Value::as_f64)
+            .is_some_and(|c| PRE_DISPATCH_RPC_ERRORS.contains(&c))
+    {
+        return classify(
+            effect,
+            OutcomeStatus::Refused,
+            Some(false),
+            Some(RefusalCategory::FixInput),
+        );
+    }
+    let structured = Value::Object(structured);
+    classify_computer_use_action_outcome(
+        &action_result_from_driver(&DriverToolResult {
+            is_error: failed,
+            text: "",
+            structured: &structured,
+        }),
+        Some(effect),
+    )
+}
+
+/// Whether the driver refused a write before sending any of it, so it never reached the app.
+pub fn driver_refused(tool: Option<&str>, message: &Value, args: Option<&Value>) -> bool {
+    driver_outcome_safety(tool, message, args)
+        .code
+        .starts_with("write_refused_")
+}
+
+/// What a GOAT refusal asks the agent to do next; unlisted details wait for a person or GOAT.
+fn refusal_category(detail: &str) -> RefusalCategory {
+    match detail {
+        "target_busy" | "app_busy" | "invalid_target" | "wrong_display" | "app_not_approved" => {
+            RefusalCategory::Reobserve
+        }
+        "capture_hide_unconfirmed" => RefusalCategory::Transient,
+        "foreground_not_approved"
+        | "desktop_capture_off"
+        | "screen_shared"
+        | "token_first"
+        | "pointer_locked" => RefusalCategory::FixInput,
+        _ => RefusalCategory::Terminal,
+    }
+}
+
+/// A call GOAT refused before it reached the driver: nothing was sent.
+pub fn refusal_safety(
+    detail: &str,
+    tool: Option<&str>,
+    args: Option<&Value>,
+) -> ActionOutcomeSafety {
+    let effect = if is_read_only_call(tool, args) {
+        EffectKind::Read
+    } else {
+        EffectKind::Write
+    };
+    classify(
+        effect,
+        OutcomeStatus::Refused,
+        Some(false),
+        Some(refusal_category(detail)),
+    )
+}
+
+/// v1 UNVERIFIED_INPUT_NOTE (ComputerUseDriverOutcome.ts:51-52).
+pub const UNVERIFIED_INPUT_NOTE: &str = "GOAT: this input was already sent when the driver reported the error, so it may have acted. Do not resend it unchanged; observe the window before retrying.";
+
+fn safety_value(safety: &ActionOutcomeSafety) -> Value {
+    serde_json::to_value(safety).unwrap_or(Value::Null)
+}
+
+/// Port of v1 markUnverified (ComputerUseDriverOutcome.ts:313-375): the driver's reply with GOAT's
+/// outcome safety, and with effect "unverifiable" added when an input error may have acted. v1
+/// ran it in its lease proxy on every driver reply line; GOAT 2 runs it on the reply message in
+/// CuaDriver::call_envelope (the desktop engine's only driver path), so a driver error after
+/// dispatch reaches DesktopDriverReplies as unknown_outcome with effectStarted, never as a plain
+/// failure. A success without structuredContent gets the safety as a text block (v1: Codex shows
+/// a non-null structuredContent in place of every content block).
+pub fn mark_unverified(tool: Option<&str>, message: Value, args: Option<&Value>) -> Value {
+    let Some(tool) = tool else {
+        return message;
+    };
+    let Value::Object(mut message) = message else {
+        return message;
+    };
+    let read = is_read_only_call(Some(tool), args);
+    let safety = driver_outcome_safety(Some(tool), &Value::Object(message.clone()), args);
+    if let Some(Value::Object(error)) = message.get_mut("error") {
+        let data = match error.remove("data") {
+            None => Map::new(),
+            Some(Value::Object(data)) => data,
+            Some(raw) => Map::from_iter([("driverData".to_owned(), raw)]),
+        };
+        let note = !read && safety.possible_commit;
+        if note && let Some(Value::String(text)) = error.get_mut("message") {
+            text.push(' ');
+            text.push_str(UNVERIFIED_INPUT_NOTE);
+        }
+        let mut data = data;
+        data.insert("safety".into(), safety_value(&safety));
+        error.insert("data".into(), Value::Object(data));
+        return Value::Object(message);
+    }
+    let Some(Value::Object(result)) = message.get_mut("result") else {
+        return Value::Object(message);
+    };
+    let is_error = result.get("isError") == Some(&Value::Bool(true));
+    let mut content = match result.get("content") {
+        Some(Value::Array(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let structured_is_record = matches!(result.get("structuredContent"), Some(Value::Object(_)));
+    if !structured_is_record && (read || !is_error) {
+        if read {
+            return Value::Object(message);
+        }
+        content.push(serde_json::json!({
+            "type": "text",
+            "text": format!("GOAT outcome: {}", serde_json::json!({"safety": safety_value(&safety)})),
+        }));
+        result.insert("content".into(), Value::Array(content));
+        return Value::Object(message);
+    }
+    let mut structured = match result.get("structuredContent") {
+        Some(Value::Object(s)) => s.clone(),
+        _ => Map::new(),
+    };
+    let warn = !read && is_error && safety.possible_commit;
+    let pre_dispatch = structured
+        .get("code")
+        .and_then(Value::as_str)
+        .is_some_and(|code| PRE_DISPATCH_CODES.contains(&code));
+    let mark = warn
+        && !structured.contains_key("effect")
+        && structured.get("status").and_then(Value::as_str) != Some("refused")
+        && !pre_dispatch;
+    if warn {
+        content.push(serde_json::json!({"type": "text", "text": UNVERIFIED_INPUT_NOTE}));
+        result.insert("content".into(), Value::Array(content));
+    }
+    if mark {
+        structured.insert("effect".into(), Value::String("unverifiable".into()));
+    }
+    structured.insert("safety".into(), safety_value(&safety));
+    result.insert("structuredContent".into(), Value::Object(structured));
+    Value::Object(message)
+}
