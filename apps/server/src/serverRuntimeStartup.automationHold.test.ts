@@ -33,7 +33,7 @@ it.effect("held startup pulls do no git work; release pulls the eligible checkou
     }).pipe(
       Effect.provide(
         Layer.mock(Git.GitVcsDriver)({
-          statusDetails: () =>
+          statusDetailsRemote: () =>
             Effect.sync(() => {
               statuses++;
               return {
@@ -42,13 +42,20 @@ it.effect("held startup pulls do no git work; release pulls the eligible checkou
                 isDefaultBranch: true,
                 branch: "dev",
                 upstreamRef: "origin/dev",
-                hasWorkingTreeChanges: false,
-                workingTree: { files: [], insertions: 0, deletions: 0 },
                 hasUpstream: true,
                 aheadCount: 0,
                 behindCount: 1,
                 aheadOfDefaultCount: 0,
               };
+            }),
+          statusDetailsLocal: () =>
+            Effect.succeed({
+              isRepo: true,
+              branch: "dev",
+              hasWorkingTreeChanges: false,
+              workingTree: { files: [], insertions: 0, deletions: 0 },
+              aheadCount: 0,
+              behindCount: 1,
             }),
           pullCurrentBranch: () =>
             Effect.sync(() => {
