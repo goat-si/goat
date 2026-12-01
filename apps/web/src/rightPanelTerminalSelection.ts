@@ -1,4 +1,4 @@
-export function nextActiveSplitTerminalId(
+function nextActiveSplitTerminalId(
   previousTerminalIds: ReadonlyArray<string>,
   remainingTerminalIds: ReadonlyArray<string>,
   closedTerminalId: string,

@@ -190,7 +190,7 @@ export function createSidebarListMotion(parent: HTMLUListElement) {
           ]),
       );
       if (positions !== null) positions = adoptRevealedRows(positions, next);
-      if (released !== null) released = adoptRevealedRows(released, next);
+      if (released !== null) released.tops = adoptRevealedRows(released.tops, next);
       let fadeCount = 0;
       if (positions !== null) {
         for (const [node, position] of positions) {

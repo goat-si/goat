@@ -2,7 +2,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { isMacPlatform } from "~/lib/utils";
 
-export function isScopedSelectAllEvent(event: ReactKeyboardEvent<HTMLElement>) {
+function isScopedSelectAllEvent(event: ReactKeyboardEvent<HTMLElement>) {
   if (event.defaultPrevented || event.nativeEvent.isComposing) return false;
   const mac = isMacPlatform(navigator.platform);
   // React bubbles keys from portaled children (the image dialog) through this surface.

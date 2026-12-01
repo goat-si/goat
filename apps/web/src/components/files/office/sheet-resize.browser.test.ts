@@ -394,7 +394,7 @@ it("Shift+Click on a hyperlinked cell does not follow the link", async () => {
   await using screen = await render(
     createElement(Spreadsheet, {
       bytes,
-      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
       onDetails: vi.fn(),
       onError: vi.fn(),
     }),

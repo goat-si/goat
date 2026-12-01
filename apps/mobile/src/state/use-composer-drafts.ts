@@ -811,7 +811,7 @@ export function findLocalComposerClipboardAttachment(
       .filter((message) => message.environmentId === environmentId)
       .flatMap((message) => message.attachments)
       .find((attachment) => attachment.id === id) ??
-    HistoryFiles.findHistoryAttachment<ComposerAttachment>(environmentId, id)
+    HistoryFiles.findHistoryAttachment<DraftComposerAttachment>(environmentId, id)
   );
 }
 

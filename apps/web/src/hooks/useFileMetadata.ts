@@ -1,5 +1,5 @@
 import { AuthFilesystemReadScope, type EnvironmentId, type ScopedThreadRef } from "@goat/contracts";
-import { joinPath, resolvePathLinkTarget, splitFilePathPosition } from "@goat/shared/fileLinks";
+import { resolvePathLinkTarget, splitFilePathPosition } from "@goat/shared/fileLinks";
 import {
   isAbsolutePath,
   isNetworkPath,
@@ -12,6 +12,10 @@ import { useEnvironmentScope } from "../state/session";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { FileMetadataThreadContext } from "./FileMetadataThreadProvider";
+
+function joinPosixPath(base: string, next: string): string {
+  return `${base.replace(/\/+$/, "")}/${next.replace(/^\/+/, "")}`;
+}
 
 export function getFileMetadataQueryAtom(
   environmentId: EnvironmentId,
@@ -28,7 +32,7 @@ export function getFileMetadataQueryAtom(
         literal && !isWindowsAbsolutePath(cwd)
         ? isAbsolutePath(hostPath)
           ? hostPath
-          : joinPath(cwd, hostPath.replace(/^(?:\.\/)+/, ""), "/")
+          : joinPosixPath(cwd, hostPath.replace(/^(?:\.\/)+/, ""))
         : resolvePathLinkTarget(hostPath, cwd),
   );
   const absolute = isAbsolutePath(targetPath) || targetPath.startsWith("~/");

@@ -324,7 +324,7 @@ export function mapRemoteDpopEnvironmentError(
       detail: dpopFailureMessage("The environment credential is invalid.", error.dpopFailureReason),
       traceId: error.traceId,
       hop: "server",
-      via: connectionMethod,
+      via: connectionMethod === "relay" ? "relay" : "direct",
       ...(error.dpopFailureReason === "time_window" ? { failureCause: "clock_skew" } : {}),
     });
   }

@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { isInSideChatPane } from "../../lib/sideChatPane";
 import type { AssistantCitationRequest, AssistantCitationTarget } from "./AssistantCitationSource";
 import type { CitationPhase } from "./citationProcedure";
+
+function isInSideChatPane(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-side-chat-surface]") !== null;
+}
 
 export interface CitationHistoryPage {
   readonly loading: boolean;
