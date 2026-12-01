@@ -7,7 +7,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, isKnownTurnItem } from "@goat2/contracts-rs";
-import type { AttachmentUploadRequest, ChatAttachment, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AttachmentUploadRequest, ChatAttachment, ComputerUsePermissions, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -284,11 +284,21 @@ export class FakeHost implements Transport {
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
+      ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}) });
   }
   private keepAwakeSupported = false;
   setKeepAwakeSupported(supported: boolean) {
     this.keepAwakeSupported = supported;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  private computerUsePermissionsFixture: ComputerUsePermissions | null = null;
+  enableComputerUsePermissionsScene(permissions: ComputerUsePermissions) {
+    this.computerUsePermissionsFixture = permissions;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  disableComputerUsePermissionsScene() {
+    this.computerUsePermissionsFixture = null;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private computerUseAppsByThread: Map<string, string[]> | null = null;
@@ -647,7 +657,7 @@ export class FakeHost implements Transport {
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S) and
     // workspace search (P3-F).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "list_computer_use_apps" || frame.type === "list_worktrees" || frame.type === "search_threads"
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_worktrees" || frame.type === "search_threads"
       || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
@@ -904,6 +914,9 @@ export class FakeHost implements Transport {
         return this.ok({ computerUseApps: { threadId: frame.threadId, apps: remaining.map((app) => ({ app })) } });
       }
       case "computer_use_permissions":
+        if (this.computerUsePermissionsFixture !== null) {
+          return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });
+        }
         return this.fail("not_available", "Computer use permissions are not available in this demo.");
       case "cancel_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");

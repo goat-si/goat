@@ -35,6 +35,7 @@ import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
+import { ComputerUseSettingsMain, SETTINGS_COMPUTER_USE_PATH } from "./settings/ComputerUseSettingsPage.tsx";
 import { DeveloperSettingsMain, SETTINGS_DEVELOPER_PATH } from "./settings/DeveloperSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
 import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/ShortcutsSettingsPage.tsx";
@@ -711,13 +712,20 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
             </V1Boundary>} />
         : ui.settingsPath === SETTINGS_APPEARANCE_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AppearanceSettingsMain />} />
+        : ui.settingsPath === SETTINGS_COMPUTER_USE_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ComputerUseSettingsMain onOpenPermissions={() => setUi({ settingsPath: SETTINGS_PERMISSIONS_PATH, settingsSearch: {} })} onOpenThread={(threadId) => {
+              const bot = rows.find((r) => r.threadId === threadId);
+              const card = hostState.cards[threadId];
+              const botId = bot?.botId ?? (card?.kind === "bot" ? card.botId : null);
+              setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
+            }} />} />
         : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
         ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
             <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
               <SkillsMcpSettingsScreen />
             </V1Boundary>} />
         : ui.settingsPath === SETTINGS_PERMISSIONS_PATH && permissionsAvailable()
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PermissionsSettingsMain />} />
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<PermissionsSettingsMain onOpenComputerUse={() => setUi({ settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} />
         : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<NotificationsSettingsMain />} />
         : ui.settingsPath === SETTINGS_KEYBINDINGS_PATH

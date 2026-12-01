@@ -4,11 +4,11 @@
 // Notifications, General (tool-call visibility) and About are live; the other sections open a Planned page until GOAT 2 builds them.
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import {
-  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, HardDriveIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, PaletteIcon,
+  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, HardDriveIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, MonitorIcon, PaletteIcon,
   ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -18,6 +18,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
   { label: "General", sections: [
     { path: SETTINGS_GENERAL_PATH, label: "General", icon: Settings2Icon, live: true },
     { path: SETTINGS_APPEARANCE_PATH, label: "Appearance", icon: PaletteIcon, live: true },
+    { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", icon: MonitorIcon, live: true },
     { path: SETTINGS_PERMISSIONS_PATH, label: "Permissions", icon: Settings2Icon, live: true },
     { path: "/settings/notifications", label: "Notifications", icon: BellIcon, live: true },
     { path: SETTINGS_KEYBINDINGS_PATH, label: "Shortcuts", icon: KeyboardIcon, live: true },

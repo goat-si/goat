@@ -36,7 +36,7 @@ const rows: ReadonlyArray<{ pane: Pane; title: string; description?: string }> =
   { pane: "full-disk-access", title: "Full Disk Access" },
   { pane: "microphone", title: "Microphone" },
 ];
-export function PermissionsSettingsMain() {
+export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpenComputerUse?: () => void } = {}) {
   const client = useClient();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
@@ -74,6 +74,10 @@ export function PermissionsSettingsMain() {
   return <div data-settings-page="permissions" style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px" }}>
       <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>Permissions</h1>
+      {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, background: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 10 }}>
+        <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>Computer use helper &amp; allowed apps</div><div style={text(12, MUTED)}>Check helper sharing status, troubleshooting steps, and per-conversation app grants.</div></div>
+        <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>Open Computer use</button>
+      </div>}
       {error && <p role="alert" style={text(13, MUTED)}>{error}</p>}
       {grants?.nextStep?.trim() && <p style={text(13, MUTED)}>{grants.nextStep}</p>}
       {rows.map(({ pane, title, description }) => {
