@@ -1,5 +1,6 @@
 // Send-first outbox (structure/30_wire.md "UI outbox", owner 2026-11-28; plan 020 Revision 1 + 5).
 // Entries are keyed by clientRequestId and persisted before anything is sent. Never resent automatically.
+import type { ChatAttachmentInput } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandResult, InputModeKnown } from "./wire.ts";
 
 export type OutboxStatus = "queued" | "sending" | "confirmed" | "unconfirmed" | "failed";
@@ -9,6 +10,7 @@ export interface OutboxEntry {
   target: OutboxTarget;
   text: string;
   mode: InputModeKnown;
+  attachments?: ChatAttachmentInput[];
   /** Every reqId used for this entry; a result carrying any of them settles it. */
   reqIds: string[];
   status: OutboxStatus;
@@ -69,8 +71,18 @@ export class Outbox {
     this.persist();
   }
 
-  add(target: OutboxTarget, text: string, mode: InputModeKnown): OutboxEntry {
-    const entry: OutboxEntry = { clientRequestId: this.newId(), target, text, mode, reqIds: [], status: "queued", error: null, createdAt: this.now() };
+  add(target: OutboxTarget, text: string, mode: InputModeKnown, attachments?: ReadonlyArray<ChatAttachmentInput>): OutboxEntry {
+    const entry: OutboxEntry = {
+      clientRequestId: this.newId(),
+      target,
+      text,
+      mode,
+      ...(attachments?.length ? { attachments: [...attachments] } : {}),
+      reqIds: [],
+      status: "queued",
+      error: null,
+      createdAt: this.now(),
+    };
     this.entries = [...this.entries, entry];
     this.persist();
     return entry;
@@ -89,7 +101,15 @@ export class Outbox {
   private sendEntry(e: OutboxEntry, threadId: string, send: (f: ClientFrame) => void) {
     const reqId = this.newId();
     this.update(e.clientRequestId, (x) => ({ ...x, target: { ...x.target, threadId }, reqIds: [...x.reqIds, reqId], status: "sending", error: null }));
-    send({ type: "send_input", reqId, clientRequestId: e.clientRequestId, threadId, text: e.text, mode: e.mode });
+    send({
+      type: "send_input",
+      reqId,
+      clientRequestId: e.clientRequestId,
+      threadId,
+      text: e.text,
+      mode: e.mode,
+      ...(e.attachments?.length ? { attachments: e.attachments } : {}),
+    });
   }
 
   /** command_result for any reqId of an entry. Results for unknown reqIds are ignored. */

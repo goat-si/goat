@@ -191,7 +191,6 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       return createElement(V1ThreadComposer, {
         runtimeMode: "full-access",
         onRuntimeModeChange: null,
-        attachments: { title: "Attachments" },
         picker: createElement("div"),
         send: createElement("button", { type: "button" }, "Send"),
         triggerMenu: createElement(ComposerTriggerMenu, {
@@ -383,7 +382,6 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       return createElement(V1ThreadComposer, {
         runtimeMode: "full-access",
         onRuntimeModeChange: null,
-        attachments: { title: "Attachments" },
         picker: createElement(ModelChip, {
           selection: { instanceId: "codex", model: "gpt-5.4" },
           onChange: () => {},
@@ -496,7 +494,6 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       return createElement(V1ThreadComposer, {
         runtimeMode: "full-access",
         onRuntimeModeChange: null,
-        attachments: { title: "Attachments" },
         picker: createElement("div"),
         send: createElement("button", { type: "button" }, "Send"),
         // Keep stashMenu mounted simultaneously to verify capture-phase guard in ComposerStashControls.tsx
@@ -701,7 +698,6 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       return createElement(V1ThreadComposer, {
         runtimeMode: "full-access",
         onRuntimeModeChange: null,
-        attachments: { title: "Attachments" },
         picker: createElement("div"),
         send: createElement("button", { type: "button" }, "Send"),
         triggerMenu: createElement(ComposerTriggerMenu, {
@@ -836,7 +832,6 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       return createElement(V1ThreadComposer, {
         runtimeMode: "full-access",
         onRuntimeModeChange: null,
-        attachments: { title: "Attachments" },
         picker: createElement("div"),
         send: createElement("button", { type: "button" }, "Send"),
         triggerMenu: createElement(ComposerTriggerMenu, {

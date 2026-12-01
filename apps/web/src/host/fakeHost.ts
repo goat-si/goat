@@ -1164,9 +1164,9 @@ export class FakeHost implements Transport {
         this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: project?.id ?? null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
         const unbound = this.bindUploads(id, frame.attachments);
         if (unbound) { delete this.world.threads[id]; return unbound; }
-        if (frame.text) {
+        if (frame.text || frame.attachments?.length) {
           const inputId = `in-${frame.clientRequestId}`;
-          this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments?.length ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}) });
+          this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text ?? "", clientRequestId: frame.clientRequestId, ...(frame.attachments?.length ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}) });
           this.startDemoRun(t, [inputId]);
         } else this.touch(t, {});
         return this.ok({ threadId: id });

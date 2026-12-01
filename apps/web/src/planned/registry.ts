@@ -11,9 +11,6 @@ export const PLANNED = {
   routines: { state: "planned", what: "Schedules and triggers that start bots" },
   notifications: { state: "planned", what: "Notifications and the activity view" },
   share: { state: "planned", what: "Share a bot or thread" },
-  attachments: { state: "planned", what: "Attach files and images" },
-  // Thread header button (P3-W, PRD part3/sidebar.md R0) until its slice lands.
-  "thread-notes": { state: "planned", what: "Notes for this thread" },
   "bot-settings": { state: "planned", what: "Change a bot's name, face, job and runtime" },
   // File viewers that come with later P3-F slices (office documents; archives and SQLite need jszip and sql.js).
   "files-office": { state: "planned", what: "Preview Word, Excel and PowerPoint files (P3-F)" },

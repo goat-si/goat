@@ -15,12 +15,10 @@ import type { El } from "../paper/parts.tsx";
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
 // G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
 // the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, collapsedInset, notes, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined;
-  /** P3-T wp5b: the side chat toggle, before the details toggle in the PRD's fixed order (part3/sidebar.md: notes, side chat, menu,
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, collapsedInset, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined;
+  /** P3-T wp5b: the side chat toggle, before the details toggle in the header controls order (side chat, menu,
    * terminal, panel); v1 ChatHeader.tsx:506-522. */
   sideChat?: ReactNode;
-  /** P3-W: the notes button, first of the PRD's five (part3/sidebar.md R0: notes, side chat, menu, terminal, panel). */
-  notes?: ReactNode;
   /** Live thread panel control (V1ThreadDetailsPopover or NewThreadDetailsToggle). */
   threadPanel?: ReactNode;
   /** P3-W: v1's right panel (seam goat2/rightPanel), the row's last column. */
@@ -59,7 +57,6 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, botto
               </div>
               <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
                 {stamp}
-                {notes}
                 {sideChat}
                 {threadPanel}
                 <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>

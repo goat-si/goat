@@ -7,6 +7,7 @@ import { demoWorld } from "../../../host/demoWorld.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "./useComposerAttachmentUploads.ts";
+import { V1ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); history.replaceState({}, "", location.pathname); });
@@ -117,4 +118,98 @@ it("enforces the combined image-byte limit across a batch", async () => {
   });
   get().add(files);
   await expect.poll(() => get().items.find((item) => item.name === "8.png")?.reason).toBe("Images can total at most 80 MB per message.");
+});
+
+it("wires V1ThreadComposer picker, previews, removal, sendMessage outbox attachments, and clearSent", async () => {
+  history.replaceState({}, "", "?fake=composer-attachments");
+  const host = new FakeHost(demoWorld(), { now: () => new Date().toISOString() });
+  host.enableComposerAttachments();
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "composer-attachments" });
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  let latest: ComposerUploads | undefined;
+
+  function ComposerHarness() {
+    const uploads = useComposerAttachmentUploads({ threadId: "t-copy" });
+    latest = uploads;
+    return (
+      <V1ThreadComposer
+        variant="thread"
+        attachments={uploads}
+        input={<div data-testid="composer-editor" tabIndex={0} />}
+        picker={<span>Model</span>}
+        send={
+          <button
+            type="button"
+            data-test-send="true"
+            disabled={uploads.pending || uploads.hasFailed || uploads.attachments.length === 0}
+            onClick={() => {
+              if (uploads.pending || uploads.hasFailed) return;
+              const sent = uploads.attachments;
+              client.sendMessage({ threadId: "t-copy" }, "with upload", "followup", sent);
+              uploads.clearSent(sent.map((a) => a.id));
+            }}
+          >
+            Send
+          </button>
+        }
+      />
+    );
+  }
+
+  root.render(
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <ComposerHarness />
+    </HostProvider>,
+  );
+  cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
+
+  await expect.poll(() => latest?.available).toBe(true);
+  expect(div.querySelector('[data-planned="attachments"]')).toBeNull();
+  const fileInput = div.querySelector<HTMLInputElement>('[data-composer-attach="true"] input[type="file"]')!;
+  expect(fileInput).not.toBeNull();
+
+  const dt = new DataTransfer();
+  dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], "pic.png", { type: "image/png" }));
+  dt.items.add(new File(["drop me"], "drop.txt", { type: "text/plain" }));
+  fileInput.files = dt.files;
+  fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+  await expect.poll(() => latest?.attachments.length).toBe(2);
+  expect(div.querySelector('[data-attachment-type="image"] img')?.getAttribute("src")).toMatch(/^blob:/);
+  expect(div.querySelector('[data-attachment-type="file"]')?.textContent).toContain("drop.txt");
+
+  // Remove the text file before sending
+  div.querySelector<HTMLButtonElement>('button[aria-label="Remove drop.txt"]')!.click();
+  await expect.poll(() => latest?.attachments.length).toBe(1);
+  expect(div.querySelector('[data-attachment-type="file"]')).toBeNull();
+
+  const expectedAttachments = latest!.attachments;
+  div.querySelector<HTMLButtonElement>('[data-test-send="true"]')!.click();
+  await expect.poll(() => latest?.items.length).toBe(0);
+  await expect.poll(() =>
+    host.world.threads["t-copy"]!.lines.some(
+      (line) => line.type === "input.accepted" && line.text === "with upload" && line.attachments?.length === 1 && line.attachments[0]?.id === expectedAttachments[0]?.id,
+    ),
+  ).toBe(true);
+});
+
+it("blocks sending while a failed attachment is staged until removed", async () => {
+  const { get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([
+    new File(["good"], "good.txt", { type: "text/plain" }),
+    new File(["bad"], "bad.avif", { type: "image/avif" }),
+  ]);
+  await expect.poll(() => get().attachments.length).toBe(1);
+  expect(get().pending).toBe(false);
+  expect(get().hasFailed).toBe(true);
+  const failedItem = get().items.find((item) => item.status === "failed")!;
+  expect(failedItem.name).toBe("bad.avif");
+
+  // Removing the failed item clears hasFailed so sending is unblocked with the ready attachment intact.
+  get().remove(failedItem.id);
+  await expect.poll(() => get().hasFailed).toBe(false);
+  expect(get().attachments.length).toBe(1);
 });

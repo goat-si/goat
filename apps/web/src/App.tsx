@@ -12,7 +12,7 @@ import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import type { ThreadCard, TurnItem } from "./host/wire.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
-import { plannedTooltip } from "./planned/registry.ts";
+import { useComposerAttachmentUploads } from "./composer/useComposerAttachmentUploads.ts";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
@@ -906,6 +906,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
     () => snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId)),
     [snap.outbox, bot.botId, bot.threadId],
   );
+  const uploads = useComposerAttachmentUploads({ threadId: bot.threadId });
   // Needs-you dock (structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
@@ -976,11 +977,13 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
     }
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(); return; }
+    if (uploads.pending || uploads.hasFailed) return;
     const snapshot = composer.snapshotForSend();
     const expanded = composer.buildSubmitPayload(snapshot.text).trim();
+    const sentAttachments = uploads.attachments;
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
-    if (!expanded || modelChangePending(bot.threadId)) return;
+    if ((!expanded && sentAttachments.length === 0) || modelChangePending(bot.threadId)) return;
     if (!(await dock.beforeSend())) return;
     if (modelChangePending(bot.threadId)) return;
     client.sendMessage(
@@ -991,10 +994,12 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
         running,
         alternateModifier: options?.alternateModifier,
       }),
+      sentAttachments.length > 0 ? sentAttachments : undefined,
     );
     // Text typed while the approval was being declined stays.
-    composer.recordSent(expanded);
+    if (expanded) composer.recordSent(expanded);
     composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+    if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
   };
 
   // Fallback Paper transcript only when the bot has no thread/view yet (e.g. cold offline before first bot thread).
@@ -1013,8 +1018,9 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
     }
     for (const o of outbox) {
       const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
+      const label = o.text || (o.attachments?.map((a) => a.name).join(", ") ?? "");
       items.push(
-        <P.SentMessage key={o.clientRequestId} text={o.text} status={status}
+        <P.SentMessage key={o.clientRequestId} text={label} status={status}
           face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
           actions={o.status === "unconfirmed" || o.status === "failed" ? <>
             <TextButton label="Resend" onClick={() => client.resend(o.clientRequestId)} />
@@ -1031,9 +1037,10 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
       <div className="mx-auto flex w-full max-w-[43.75rem] flex-col gap-1.5 px-6 pb-3">
         {outbox.map((o) => {
           const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
+          const label = o.text || (o.attachments?.map((a) => a.name).join(", ") ?? "");
           return (
             <div key={o.clientRequestId} data-outbox={o.status} className="flex min-w-0 justify-end gap-2 text-muted-foreground text-xs">
-              <span className="min-w-8 max-w-60 shrink truncate" title={o.text}>{o.text}</span>
+              <span className="min-w-8 max-w-60 shrink truncate" title={label}>{label}</span>
               <span className="min-w-0 truncate" title={status}>{status}</span>
               {(o.status === "unconfirmed" || o.status === "failed") && <>
                 <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
@@ -1113,7 +1120,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
   ) : null;
 
   const activeDraft = editing !== null ? editingDraft : draft;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : composer.hasContent) && !fenced;
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !fenced;
   const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
   const sendLabels = followUpSendButtonLabels({
     editing: editing !== null,
@@ -1157,7 +1164,7 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
   const stopAndSend =
     running && bot.threadId ? (
       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        {(composer.hasContent || editing !== null) && sendBtn}
+        {(composer.hasContent || editing !== null || uploads.attachments.length > 0) && sendBtn}
         <P.ComposerStop
           button={btn("Stop", () => bot.threadId && void runCommand({ type: "stop_thread", threadId: bot.threadId }), { "data-bot-stop": "" })}
         />
@@ -1199,10 +1206,11 @@ export function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id:
               onEditorKeyDown={triggers.onEditorKeyDown}
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
+              {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
               {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})}
             />
           }
-          attachments={{ title: plannedTooltip("attachments") }}
+          attachments={editing === null && dock.active !== "question" ? uploads : null}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} openRequestNonce={modelPickerNonce} /></div>}
           send={dock.primary ?? stopAndSend}
         />

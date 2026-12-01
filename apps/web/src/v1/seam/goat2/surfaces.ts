@@ -46,7 +46,6 @@ import { SkillsMcpSettingsScreen as SkillsMcpScreen } from "./SkillsMcpSettingsS
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 export { openThreadFindForId } from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { V1ThreadNotesButton as ThreadNotesButton } from "./notes/V1ThreadNotesButton.tsx";
 import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { Goat2BrowserHost as BrowserHost } from "./browser/Goat2BrowserHost.tsx";
@@ -229,7 +228,6 @@ export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
 export const V1ThreadProjectScripts: typeof Api.V1ThreadProjectScripts = ThreadProjectScripts;
 export const useThreadTerminalDrawer: typeof Api.useThreadTerminalDrawer = useTerminalDrawer;
-export const V1ThreadNotesButton: typeof Api.V1ThreadNotesButton = ThreadNotesButton;
 export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
 export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
 export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;

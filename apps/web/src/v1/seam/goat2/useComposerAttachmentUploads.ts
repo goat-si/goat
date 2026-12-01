@@ -4,15 +4,15 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENTS_PER_INPUT_MAX, ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX, type ChatAttachmentInput } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import { newId } from "../../../host/client.ts";
-import { readAttachmentUpload, releaseAttachmentUpload, startAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
+import { readAttachmentUpload, releaseAttachmentUpload, retryAttachmentUpload, startAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "../state/attachments";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installTimelineHost } from "./timeline/hostItems";
 
 type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; error?: string };
-export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string };
-export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean };
+export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean };
+export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 
 const imageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const imageExtensions: Record<string, string> = { gif: "image/gif", jpeg: "image/jpeg", jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
@@ -82,12 +82,40 @@ export function useComposerAttachmentUploads({ threadId }: { threadId: string | 
     entriesRef.current = entriesRef.current.filter(({ attachment }) => attachment.id !== id);
     setEntries(entriesRef.current);
   }, []);
+  const retry = (id: string) => {
+    const found = entriesRef.current.find(({ attachment }) => attachment.id === id);
+    if (!found || found.error) return;
+    retryAttachmentUpload({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      image: found.attachment,
+      ...(threadId ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {}),
+    });
+  };
+  const clearSent = (sentAttachmentIds?: ReadonlyArray<string>) => {
+    const sentSet = sentAttachmentIds ? new Set(sentAttachmentIds) : null;
+    const remaining: FileEntry[] = [];
+    for (const entry of entriesRef.current) {
+      const state = uploadStates[entry.attachment.id] ?? readAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID);
+      const isSent = sentSet === null
+        ? !entry.error && state?.status === "ready"
+        : !entry.error && state?.status === "ready" && sentSet.has(state.attachmentId);
+      if (isSent) {
+        if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
+      } else {
+        remaining.push(entry);
+      }
+    }
+    if (remaining.length === entriesRef.current.length) return;
+    entriesRef.current = remaining;
+    setEntries(remaining);
+  };
   const items: ComposerUploadItem[] = visibleEntries.map(({ attachment, error }) => {
     const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
-    return { id: attachment.id, type: attachment.type, name: attachment.name, mimeType: attachment.mimeType,
+    const status = error ? "failed" : state?.status ?? "uploading";
+    return { id: attachment.id, type: attachment.type, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes,
       ...(attachment.type === "image" ? { previewUrl: attachment.previewUrl } : {}),
-      status: error ? "failed" : state?.status ?? "uploading",
-      ...(error ? { reason: error } : state?.status === "failed" ? { reason: state.reason } : {}),
+      status,
+      ...(error ? { reason: error } : state?.status === "failed" ? { reason: state.reason, retryable: true } : {}),
       ...(state?.status === "uploading" ? { progress: state.progress } : {}) };
   });
   const seen = new Set<string>();
@@ -97,5 +125,5 @@ export function useComposerAttachmentUploads({ threadId }: { threadId: string | 
     seen.add(state.attachmentId);
     return [{ type: attachment.type, id: state.attachmentId, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes }];
   });
-  return { available, add, remove, items, attachments, pending: items.some((item) => item.status === "uploading") };
+  return { available, add, remove, retry, clearSent, items, attachments, pending: items.some((item) => item.status === "uploading"), hasFailed: items.some((item) => item.status === "failed") };
 }

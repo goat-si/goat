@@ -1,6 +1,5 @@
-// P3-W: the thread header's five fixed buttons (PRD part3/sidebar.md R0 and section 4: notes · side chat · ≡ · terminal ·
-// panel). Notes (no notes service in GOAT 2) is a Planned shell
-// (structure/60_planned.md): disabled, described by their Planned tooltip.
+// P3-W + D-2026-12-01-M: the thread header's fixed buttons (side chat · ≡ · terminal · panel;
+// thread-notes was retired per D-2026-12-01-M).
 import { expect, test, type Page } from "@playwright/test";
 
 test("thread details opens the Agents panel", async ({ page }, testInfo) => {
@@ -23,7 +22,7 @@ test("thread details opens the Agents panel", async ({ page }, testInfo) => {
   }
 });
 
-test("an open thread's header shows notes, side chat, details, terminal and panel in that order", async ({ page }) => {
+test("an open thread's header shows side chat, details, terminal and panel in that order (no retired thread-notes)", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1");
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
@@ -34,14 +33,12 @@ test("an open thread's header shows notes, side chat, details, terminal and pane
     elements.map((element) => element.getAttribute("aria-label") ?? ""),
   );
   expect(labels).toEqual([
-    "Notes for this thread · not built yet",
     "Toggle side chat",
     "Toggle thread details panel",
     "Toggle terminal drawer",
     "Toggle right panel",
   ]);
-  await expect(controls.getByRole("button", { name: "Notes for this thread · not built yet" })).toBeDisabled();
-  await expect(controls.locator('[data-planned="thread-notes"]')).toHaveCount(1);
+  await expect(controls.locator('[data-planned="thread-notes"]')).toHaveCount(0);
   await expect(controls.getByRole("button", { name: "Toggle thread details panel" })).toBeEnabled();
 });
 

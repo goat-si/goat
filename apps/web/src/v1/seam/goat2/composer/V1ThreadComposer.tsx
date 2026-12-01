@@ -4,13 +4,17 @@
 // resting TipTap editor (`min-h-[22px] leading-[22px] max-h-52`) that grows naturally with content, and row 2 footer
 // controls (:3747-3790) in v1's exact order: +, runtime mode (variant="thread"), flexible spacer, ModelChip +
 // ContextUsageRing, and Send / Stop. No single-row pill mode; no visible stash/bookmark button (42a33f90694).
-import { useCallback, useRef, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import type { RuntimeMode } from "@goat/contracts";
 import { ComposerSurface } from "../../../components/chat/ComposerSurface";
-import { ComposerAttachButton } from "../../../components/chat/ComposerAttachAction";
+import { ComposerAttachAction, ComposerAttachButton } from "../../../components/chat/ComposerAttachAction";
 import { ComposerFooterModeControls, type RuntimeModeOption } from "../../../components/chat/ComposerFooterControls";
 import { resolveCompatibleRuntimeMode } from "../../../components/chat/runtimeModeConfig";
+import { makeWorkspaceFileDropHandlers } from "../../../components/chat/workspaceFileDrop";
+import { cn } from "../../../lib/utils";
 import { V1Boundary } from "../../V1Boundary.tsx";
+import type { ComposerUploads } from "../useComposerAttachmentUploads.ts";
+import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip.tsx";
 
 const noop = () => {};
 
@@ -30,7 +34,7 @@ export function V1ThreadComposer(props: {
   readonly footerExtra?: ReactNode;
   readonly runtimeMode?: string | undefined;
   readonly onRuntimeModeChange?: ((mode: RuntimeMode) => void) | null | undefined;
-  readonly attachments: { readonly title: string };
+  readonly attachments?: ComposerUploads | null | undefined;
   /** The new thread's v1 BranchToolbar (context strip under the composer, ChatView.tsx:3907-3973). */
   readonly contextStrip?: ReactNode;
 }) {
@@ -42,6 +46,13 @@ export function V1ThreadComposer(props: {
   const modeOptions: ReadonlyArray<RuntimeModeOption> = options;
 
   const formRef = useRef<HTMLDivElement | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  const focusEditor = () => {
+    const editor = formRef.current?.querySelector<HTMLElement>('[data-testid="composer-editor"]');
+    if (!editor || editor.getAttribute("aria-disabled") === "true") return;
+    editor.focus();
+  };
 
   // Clicking empty padding on the composer surface focuses the inline TipTap editor without disturbing controls.
   const handleSurfaceMouseDown = useCallback((event: MouseEvent<HTMLDivElement>) => {
@@ -55,6 +66,25 @@ export function V1ThreadComposer(props: {
     event.preventDefault();
     editor.focus();
   }, []);
+
+  const uploads = props.attachments ?? null;
+  const canAttach = uploads !== null && uploads.available;
+  const dragOver = canAttach && isDragOver;
+  const dropHandlers = canAttach
+    ? makeWorkspaceFileDropHandlers({
+        setDragActive: setIsDragOver,
+        addFiles: (files) => {
+          uploads.add(files);
+          focusEditor();
+        },
+        addFolders: noop,
+      })
+    : null;
+  const addComposerAttachments = async (files: File[]) => {
+    if (!canAttach || files.length === 0) return false;
+    uploads.add(files);
+    return false;
+  };
 
   const boundaryStyle: CSSProperties =
     variant === "bot"
@@ -99,14 +129,29 @@ export function V1ThreadComposer(props: {
                   <ComposerSurface.Main>
                     <div
                       data-chat-composer-surface="true"
+                      data-drag-over={dragOver ? "true" : undefined}
                       onMouseDown={handleSurfaceMouseDown}
-                      className="rounded-2xl transition-[background-color] duration-200"
+                      onDragEnter={dropHandlers?.onDragEnter}
+                      onDragOver={dropHandlers?.onDragOver}
+                      onDragLeave={dropHandlers?.onDragLeave}
+                      onDrop={dropHandlers?.onDrop}
+                      className={cn(
+                        "rounded-2xl transition-[background-color] duration-200",
+                        dragOver && "bg-accent/45 ring-1 ring-inset ring-primary/70",
+                      )}
                     >
                       {props.drawer}
                       <div
                         data-chat-composer-body="true"
                         className="relative cursor-text px-3 pb-2 sm:px-4 pt-3.5 sm:pt-4"
                       >
+                        {uploads && uploads.items.length > 0 ? (
+                          <ComposerAttachmentStrip
+                            items={uploads.items}
+                            onRemove={uploads.remove}
+                            onRetry={uploads.retry}
+                          />
+                        ) : null}
                         <div className="relative">{props.input}</div>
                       </div>
                       <div
@@ -114,14 +159,20 @@ export function V1ThreadComposer(props: {
                         className="flex min-w-0 flex-nowrap items-center justify-between gap-0 overflow-visible ps-1.25 pe-3 pb-2 [--composer-control-text-scale:0.8] sm:ps-2.5 sm:pe-4"
                       >
                         <span
-                          data-planned="attachments"
-                          title={props.attachments.title}
-                          aria-disabled="true"
-                          className="inline-flex opacity-60"
+                          data-composer-attach="true"
+                          aria-disabled={!canAttach || undefined}
+                          className={cn("inline-flex", !canAttach && "opacity-60")}
                         >
-                          <span inert className="inline-flex">
-                            <ComposerAttachButton onOpenPicker={noop} />
-                          </span>
+                          {canAttach ? (
+                            <ComposerAttachAction
+                              addComposerAttachments={addComposerAttachments}
+                              focusComposer={focusEditor}
+                            />
+                          ) : (
+                            <span inert className="inline-flex">
+                              <ComposerAttachButton onOpenPicker={noop} />
+                            </span>
+                          )}
                         </span>
                         <div
                           data-chat-composer-controls="left"

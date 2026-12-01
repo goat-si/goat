@@ -766,8 +766,8 @@ export class HostClient {
   }
 
   /** Send a message: shows at once (outbox), goes out once the socket is up. */
-  sendMessage(target: OutboxTarget, text: string, mode: InputModeKnown) {
-    this.outbox.add(target, text, mode);
+  sendMessage(target: OutboxTarget, text: string, mode: InputModeKnown, attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>) {
+    this.outbox.add(target, text, mode, attachments);
     this.flushOutbox();
   }
   resend(clientRequestId: string) {

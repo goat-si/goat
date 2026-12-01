@@ -1084,14 +1084,15 @@ test("a snoozed thread goes to v1's Snoozed shelf, collapsed by default, its two
   await expect(row.first()).toBeVisible();
 });
 
-test("thread composer is v1's footer: one model control (picker v2), attachments Planned, runtime mode changes the thread", async ({ page }) => {
+test("thread composer is v1's footer: one model control (picker v2), live attach button, runtime mode changes the thread", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");
   // Gap G5 + picker v2 (Jun 2026-11-30): one model control that also carries the effort; no separate effort control.
   await expect(composer.getByRole("button", { name: / model: / })).toHaveCount(1);
   await expect(composer.getByRole("button", { name: / reasoning:/ })).toHaveCount(0);
   await expect(composer.locator('[data-planned="runtime-picker-change"]')).toHaveCount(0);
-  await expect(composer.locator('[data-planned="attachments"] button[aria-label="Attach files"]')).toHaveCount(1);
+  await expect(composer.locator('[data-planned="attachments"]')).toHaveCount(0);
+  await expect(composer.locator('[data-composer-attach="true"] button[aria-label="Attach files"]')).toHaveCount(1);
   // v1 ComposerFooterModeControls: the open thread shows its own mode; a change goes to the host for its next turn.
   const mode = composer.getByLabel("Runtime mode");
   await expect(mode).toContainText("Full access");

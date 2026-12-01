@@ -6,6 +6,7 @@ import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromp
 import { ComposerStashBadge } from "./ComposerStashControls.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
 import { useThreadComposerState } from "./useThreadComposerState.ts";
+import type { ComposerUploadItem, ComposerUploads } from "../useComposerAttachmentUploads.ts";
 import { __resetComposerDraftStoreForTests } from "./composerDraftStore.ts";
 import { __resetPromptHistoryForTests } from "./composerPromptHistory.ts";
 import { __resetPromptStashForTests } from "./promptStashStore.ts";
@@ -71,7 +72,6 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
         variant: "thread",
         runtimeMode: "full-access",
         onRuntimeModeChange: () => {},
-        attachments: { title: "Attach files" },
         stashBadge:
           state.stashEntries.length > 0
             ? createElement(ComposerStashBadge, {
@@ -130,10 +130,11 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(textbox.className).toContain("overflow-y-auto");
 
     // 3. Row 2 controls in v1's exact order:
-    //    Left: + attach button, RuntimeMode (order-first)
+    //    Left: + attach button (live, no data-planned), RuntimeMode (order-first)
     //    Spacer: -order-1 flex-1
     //    Right: ModelChip, ContextUsageRing, Send button
-    const attach = footer.querySelector<HTMLElement>('[data-planned="attachments"]')!;
+    expect(footer.querySelector('[data-planned="attachments"]')).toBeNull();
+    const attach = footer.querySelector<HTMLElement>('[data-composer-attach="true"]')!;
     const controlsLeft = footer.querySelector<HTMLElement>('[data-chat-composer-controls="left"]')!;
     const modeBlock = controlsLeft.querySelector<HTMLElement>('[data-resting-block="mode"]')!;
     const spacer = controlsLeft.querySelector<HTMLElement>("[data-resting-controls-spacer]")!;
@@ -186,7 +187,6 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
       return createElement(V1ThreadComposer, {
         variant: "bot",
         drawer: createElement("div", { "data-chat-composer-top-drawer": "true" }, "Approval drawer"),
-        attachments: { title: "Attach files" },
         picker: createElement("button", { type: "button", "data-test-picker-btn": "" }, "Model"),
         send: createElement("button", { type: "button", "data-test-send-btn": "" }, "Send"),
         input: createElement(ComposerPromptEditor, {
@@ -261,7 +261,6 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
 
       return createElement(V1ThreadComposer, {
         variant: "bot",
-        attachments: { title: "Attach files" },
         picker: createElement("span", { "data-bot-picker": "true" }, "BotModel"),
         send: createElement("button", { type: "button", "data-send": "", onClick: onSubmit }, "Send"),
         input: createElement(ComposerPromptEditor, {
@@ -317,5 +316,153 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     });
     expect(sent).toEqual(["main:Draft for main bot"]);
     expect(handle!.getValue()).toBe("");
+  });
+
+  it("wires live attach picker, drag-and-drop, attachment previews, retry, and removal without data-planned", () => {
+    const added: File[][] = [];
+    const removed: string[] = [];
+    const retried: string[] = [];
+
+    let setAvailable!: (next: boolean) => void;
+
+    function AttachHarness({ initialItems }: { readonly initialItems: ComposerUploadItem[] }) {
+      const [items, setItems] = useState<ComposerUploadItem[]>(initialItems);
+      const [available, setAvail] = useState(true);
+      setAvailable = setAvail;
+      const uploads: ComposerUploads = {
+        available,
+        add: (files) => {
+          added.push(files);
+        },
+        remove: (id) => {
+          removed.push(id);
+          setItems((prev) => prev.filter((item) => item.id !== id));
+        },
+        retry: (id) => {
+          retried.push(id);
+        },
+        clearSent: () => setItems([]),
+        items,
+        attachments: [],
+        pending: items.some((item) => item.status === "uploading"),
+        hasFailed: items.some((item) => item.status === "failed"),
+      };
+      return createElement(V1ThreadComposer, {
+        variant: "thread",
+        attachments: uploads,
+        picker: createElement("span", null, "Model"),
+        send: createElement("button", { type: "button" }, "Send"),
+        input: createElement(ComposerPromptEditor, {
+          value: "",
+          placeholder: "Message",
+          onChange: () => {},
+          onSubmit: () => {},
+        }),
+      });
+    }
+
+    act(() =>
+      root.render(
+        createElement(AttachHarness, {
+          initialItems: [
+            {
+              id: "img-1",
+              type: "image",
+              name: "shot.png",
+              mimeType: "image/png",
+              sizeBytes: 2048,
+              previewUrl: "blob:https://localhost/shot",
+              status: "uploading",
+              progress: 0.45,
+            },
+            {
+              id: "img-bad-url",
+              type: "image",
+              name: "unsafe.png",
+              mimeType: "image/png",
+              sizeBytes: 128,
+              previewUrl: "javascript:alert(1)",
+              status: "ready",
+            },
+            {
+              id: "file-1",
+              type: "file",
+              name: "notes.txt",
+              mimeType: "text/plain",
+              sizeBytes: 1536,
+              status: "failed",
+              reason: "Upload failed",
+              retryable: true,
+            },
+          ],
+        }),
+      ),
+    );
+
+    expect(host.querySelector('[data-planned="attachments"]')).toBeNull();
+    const attachBtn = host.querySelector<HTMLButtonElement>('[data-composer-attach="true"] button[aria-label="Attach files"]')!;
+    const fileInput = host.querySelector<HTMLInputElement>('[data-composer-attach="true"] input[type="file"]')!;
+    expect(attachBtn).not.toBeNull();
+    expect(fileInput).not.toBeNull();
+    expect(fileInput.multiple).toBe(true);
+
+    // Clicking + triggers the hidden file input
+    const clickSpy = vi.spyOn(fileInput, "click");
+    act(() => attachBtn.click());
+    expect(clickSpy).toHaveBeenCalledOnce();
+
+    // Selecting files calls uploads.add
+    const picked = new File(["hello"], "picked.txt", { type: "text/plain" });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [picked] });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(added).toHaveLength(1);
+    expect(added[0]?.[0]?.name).toBe("picked.txt");
+
+    // Drag-and-drop highlights composer surface and adds dropped files
+    const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
+    const dropped = new File(["img"], "drop.png", { type: "image/png" });
+    const dt = { types: ["Files"], files: [dropped], dropEffect: "" };
+    const dragOver = new Event("dragover", { bubbles: true, cancelable: true });
+    Object.defineProperty(dragOver, "dataTransfer", { value: dt });
+    act(() => {
+      surface.dispatchEvent(dragOver);
+    });
+    expect(surface.getAttribute("data-drag-over")).toBe("true");
+    const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(dropEvent, "dataTransfer", { value: dt });
+    act(() => {
+      surface.dispatchEvent(dropEvent);
+    });
+    expect(surface.hasAttribute("data-drag-over")).toBe(false);
+    expect(added).toHaveLength(2);
+    expect(added[1]?.[0]?.name).toBe("drop.png");
+
+    // Previews, sanitizeMediaUrl, progress, retry, and removal match v1 ComposerAttachmentStrip
+    expect(host.querySelector('[data-composer-attachment="img-1"] img')?.getAttribute("src")).toBe("blob:https://localhost/shot");
+    expect(host.querySelector('[data-composer-attachment="img-bad-url"] img')).toBeNull();
+    expect(host.querySelector('[data-composer-attachment="img-1"]')?.textContent).toContain("45%");
+    expect(host.querySelector('[data-composer-attachment="file-1"]')?.textContent).toContain("notes.txt");
+    expect(host.querySelector('[data-composer-attachment="file-1"]')?.textContent).toContain("Upload failed");
+
+    // Drag highlight clears if canAttach flips false mid-drag
+    const dragOver2 = new Event("dragover", { bubbles: true, cancelable: true });
+    Object.defineProperty(dragOver2, "dataTransfer", { value: dt });
+    act(() => {
+      surface.dispatchEvent(dragOver2);
+    });
+    expect(surface.getAttribute("data-drag-over")).toBe("true");
+    act(() => setAvailable(false));
+    expect(surface.hasAttribute("data-drag-over")).toBe(false);
+
+    const retryBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Retry upload for notes.txt"]')!;
+    act(() => retryBtn.click());
+    expect(retried).toEqual(["file-1"]);
+
+    const removeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Remove shot.png"]')!;
+    act(() => removeBtn.click());
+    expect(removed).toEqual(["img-1"]);
+    expect(host.querySelector('[data-composer-attachment="img-1"]')).toBeNull();
   });
 });

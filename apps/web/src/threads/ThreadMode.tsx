@@ -10,15 +10,15 @@ import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
-import type { RuntimeModeKnown } from "@goat2/contracts-rs";
+import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
+import type { ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
+import { useComposerAttachmentUploads } from "../composer/useComposerAttachmentUploads.ts";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { threadProjectLabel } from "./threadProject.ts";
 import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
-import { plannedTooltip } from "../planned/registry.ts";
 import { SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
@@ -566,7 +566,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           probe={sidebarWidthProp ? undefined : fallbackSidebarWidth.probe}
         />
       }
-      notes={<V1ThreadNotesButton />}
       bottom={btn("Toggle terminal drawer", terminalDrawer.toggle, {
         "aria-pressed": terminalDrawer.open, "aria-disabled": !terminalDrawer.available, "data-terminal-drawer-toggle": "",
         title: terminalDrawer.available ? `Toggle terminal drawer${terminalDrawer.shortcutLabel ? ` (${terminalDrawer.shortcutLabel})` : ""}` : "Terminal drawer is unavailable",
@@ -785,6 +784,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const [submitting, setSubmitting] = useState(false);
   // P3-D: a main thread's diff line comments (Changes tab) wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
+  const uploads = useComposerAttachmentUploads({ threadId: card?.id ?? null });
   // Needs-you dock (structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
   const dock = useComposerDock({ threadId: card?.id ?? null, openRequests: card ? thread.openRequests : [], requestItems: thread.requestItems,
     hasOlder: thread.hasOlder, draft, setDraft, suspended: editing !== null });
@@ -795,7 +795,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   const followUp = async (
     target: ThreadCard,
     text: string,
-    options?: { readonly alternateModifier?: boolean },
+    options?: { readonly alternateModifier?: boolean; readonly attachments?: ReadonlyArray<ChatAttachmentInput> },
   ): Promise<boolean> => {
     // Lane C C5-3: the host takes nothing for a fenced thread; the text stays in the composer.
     if (target.fenced !== undefined && target.fenced !== null) { setError(FENCED_TEXT); return false; }
@@ -810,6 +810,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
         running,
         alternateModifier: options?.alternateModifier,
       }),
+      options?.attachments,
     );
     return true;
   };
@@ -817,22 +818,25 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     if (busy.current) return;
     // `/side …` in a main thread opens its side chat with the question instead of sending (v1 useComposerSend.ts:800-818;
     // over an open question it leaves the question pending, v1 sideChatFromComposer.ts:33-67). A side chat has none.
-    if (!editing && card && !card.sideChatOf && composer.largePastes.length === 0) {
+    if (!editing && card && !card.sideChatOf && composer.largePastes.length === 0 && uploads.items.length === 0) {
       const command = onSideCommand ? sideChat.sideChatCommand(draft) : null;
       if (command) { if (onSideCommand?.(command.prompt)) setDraft(""); return; }
     }
     // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
     if (!editing && dock.active === "question") { await dock.beforeSend(); return; }
+    if (!editing && (uploads.pending || uploads.hasFailed)) return;
     const snapshot = composer.snapshotForSend();
     const expanded = editing !== null ? editingDraft.trim() : composer.buildSubmitPayload(snapshot.text).trim();
-    if (!expanded && (editing !== null || reviewComments.length === 0)) return;
+    const sentAttachments = editing !== null ? [] : uploads.attachments;
+    if (!expanded && (editing !== null || (reviewComments.length === 0 && sentAttachments.length === 0))) return;
     if (!editing && card && modelChangePending(card.id)) return;
     busy.current = true; setSubmitting(true);
-    try { await submitText(expanded, snapshot, options); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
+    try { await submitText(expanded, snapshot, sentAttachments, options); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
   };
   const submitText = async (
     text: string,
     snapshot: { readonly text: string; readonly largePastes: typeof composer.largePastes },
+    sentAttachments: ReadonlyArray<ChatAttachmentInput>,
     options?: { readonly alternateModifier?: boolean },
   ) => {
     if (editing && card) {
@@ -845,9 +849,10 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
       // P3-D: the thread's line comments ride after the text (v1 legacy send); only those sent are cleared.
       const sentComments = reviewComments;
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
-      if (await followUp(card, lineComments.messageWith(text, sentComments), options)) {
-        composer.recordSent(text);
+      if (await followUp(card, lineComments.messageWith(text, sentComments), { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}) })) {
+        if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+        if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
         lineComments.remove(card.id, sentComments.map((comment) => comment.id));
       } else {
         composer.restoreAfterFailedSend(snapshot);
@@ -858,11 +863,13 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
-    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
+    const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
+    const r = await run({ type: "start_thread", kind: "user", title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
-      composer.recordSent(text);
+      if (text) composer.recordSent(text);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
       resetNewThreadWorkspace();
       if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
@@ -888,7 +895,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
           remove={btn("Delete queued message", () => card && void run({ type: "cancel_queued", threadId: card.id, inputId: q.inputId }))} />
       )) : null} />
   ) : null;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : composer.hasContent || reviewComments.length > 0) && !submitting;
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting;
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
@@ -1010,7 +1017,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
   );
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(composer.hasContent || editing || reviewComments.length > 0 || uploads.attachments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", width: "100%" }}>
@@ -1035,7 +1042,10 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
               // One line at any width (P3-T, right panel open): the message and the status give way (truncated, full text on
               // hover); Resend and Delete never wrap.
               <div key={o.clientRequestId} data-outbox={o.status} className="flex min-w-0 justify-end gap-2 text-muted-foreground text-xs">
-                <span className="min-w-8 max-w-60 shrink truncate" title={o.text}>{lineComments.summary(o.text)}</span>
+                {(() => {
+                  const label = o.text ? lineComments.summary(o.text) : (o.attachments?.map((a) => a.name).join(", ") ?? "");
+                  return <span className="min-w-8 max-w-60 shrink truncate" title={o.text || label}>{label}</span>;
+                })()}
                 {(() => {
                   const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects";
                   return <span className="min-w-0 truncate" title={status}>{status}</span>;
@@ -1077,9 +1087,11 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
+            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => uploads.add([...files]) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
           picker={<>{card ? <ContextUsageRing usage={contextUsage} modelName={displayedSelection.model} /> : null}<ModelChip selection={displayedSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} openRequestNonce={modelPickerNonce} /></>}
-          runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
+          runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode}
+          attachments={editing === null && dock.active !== "question" ? uploads : null}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />
       </div>

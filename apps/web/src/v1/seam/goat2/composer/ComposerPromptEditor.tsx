@@ -89,6 +89,39 @@ export interface ComposerPromptEditorProps {
   readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
 }
 
+function isOnlyFileNames(text: string, files: ReadonlyArray<File>): boolean {
+  const names = new Set(files.map((file) => file.name));
+  const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
+  return lines.length > 0 && lines.every((line) => names.has(line));
+}
+
+function clipboardHtmlImageContent(html: string): "only-image" | "image-and-text" | "none" {
+  if (!html) return "none";
+  if (typeof DOMParser === "undefined") return "none";
+  const body = new DOMParser().parseFromString(html, "text/html").body;
+  if (!body.querySelector("img")) return "none";
+  return (body.textContent ?? "").trim().length === 0 ? "only-image" : "image-and-text";
+}
+
+function isDngOrSvgFile(file: Pick<File, "name" | "type">): boolean {
+  const mime = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const lower = file.name.toLowerCase();
+  return (
+    mime === "image/svg+xml" ||
+    lower.endsWith(".svg") ||
+    lower.endsWith(".dng") ||
+    mime === "image/dng" ||
+    mime === "image/x-dng" ||
+    mime === "image/x-adobe-dng"
+  );
+}
+
+function isPastedImageFile(file: Pick<File, "name" | "type">): boolean {
+  if (isDngOrSvgFile(file)) return false;
+  const mime = file.type.toLowerCase();
+  return mime.startsWith("image/") || /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(file.name);
+}
+
 function buildExtensions(
   richText: boolean,
   enableInlineChips: boolean,
@@ -315,14 +348,30 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             if (!clipboardData) return false;
 
             const plainText = clipboardData.getData("text/plain");
+            const html = clipboardData.getData("text/html");
             const files = Array.from(clipboardData.files ?? []);
             const pasteAsPlainText = pasteAsTextArmRef.current.consume();
 
-            // Preserve file/image paste delegation (S24 attachment flow) when not forcing plain-text paste.
-            if (files.length > 0 && !pasteAsPlainText && plainText.length === 0 && cb.onPasteFiles) {
-              event.preventDefault();
-              cb.onPasteFiles(files);
-              return true;
+            // Match v1 shouldHandleComposerAttachmentPaste & imagesToAttachBesidePastedText
+            // (composerAttachmentFiles.ts:204-262, ChatComposer.tsx:2751-2757):
+            // rich-text copies (Word/Pages/Excel/web) put a bitmap alongside text; never swallow prose text.
+            if (files.length > 0 && cb.onPasteFiles && !(pasteAsPlainText && plainText.length > 0)) {
+              const imageFiles = files.filter(isPastedImageFile);
+              const hasSpecialAttachFile = files.some(isDngOrSvgFile);
+              const htmlImageContent = html ? clipboardHtmlImageContent(html) : "none";
+              const attachOnly =
+                hasSpecialAttachFile ||
+                plainText.length === 0 ||
+                (imageFiles.length > 0 &&
+                  (htmlImageContent === "only-image" || isOnlyFileNames(plainText, files)));
+              if (attachOnly) {
+                event.preventDefault();
+                cb.onPasteFiles(files);
+                return true;
+              }
+              if (!pasteAsPlainText && plainText.length > 0 && htmlImageContent === "image-and-text" && imageFiles.length > 0) {
+                cb.onPasteFiles(imageFiles);
+              }
             }
 
             if (plainText.length > 0) {

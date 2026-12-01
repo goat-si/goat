@@ -3,8 +3,8 @@
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
 import type { ComponentType, HTMLAttributes, ReactNode, SVGProps } from "react";
-export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string };
-export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean };
+export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean };
+export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 export declare function useComposerAttachmentUploads(input: { threadId: string | null }): ComposerUploads;
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
@@ -516,8 +516,6 @@ export declare const sideChat: {
 /** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
  * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
  * inside a V1Boundary as the workspace row's last column. */
-/** P3-W: the thread header's notes button (v1 ThreadNotesButton look) as a Planned shell: GOAT 2 has no notes service. */
-export declare const V1ThreadNotesButton: ComponentType;
 export declare const V1ThreadRightPanel: ComponentType<{
   readonly threadId: string | null;
   /** The thread's workspace folder (terminal and files need one, as v1's active project). */
@@ -664,7 +662,7 @@ export declare function useV1RequestDock(input: {
 
 /**
  * The unified two-row composer from v1 (docs/DECISIONS.md 3ac19063e90; lane F, gap G5 / G24): v1 ChatComposer's
- * two-row frame, 1-line auto-growing editor body, and footer with v1's attach button (Planned) and optional runtime
+ * two-row frame, 1-line auto-growing editor body, and footer with v1's attach button (P5-U2 S24) and optional runtime
  * mode control (hidden in variant="bot"); the GOAT 2 model + effort control and the send/dock action are passed in.
  */
 export declare const V1ThreadComposer: ComponentType<{
@@ -682,7 +680,7 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly runtimeMode?: string | undefined;
   /** null: the control is shown but disabled. Optional/hidden in variant="bot". */
   readonly onRuntimeModeChange?: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null | undefined;
-  readonly attachments: { readonly title: string };
+  readonly attachments?: ComposerUploads | null | undefined;
   /** The new thread's toolbar under the composer (v1 context strip). */
   readonly contextStrip?: ReactNode;
 }>;

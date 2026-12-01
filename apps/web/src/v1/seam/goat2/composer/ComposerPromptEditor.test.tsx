@@ -189,7 +189,6 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
       return createElement(V1ThreadComposer, {
         runtimeMode: "full-access",
         onRuntimeModeChange: () => {},
-        attachments: { title: "Attach files" },
         picker: createElement("span", { "data-test-picker": "true" }, "Model"),
         send: createElement(
           "button",
@@ -241,8 +240,9 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
 
     act(() => root.render(createElement(ThreadComposerHarness, { initialThread: "thread-A" })));
 
-    // S24 + attachment button preserved intact, no provider quota ring
-    expect(host.querySelector('[data-planned="attachments"]')).not.toBeNull();
+    // S24 + attachment button is live (no longer data-planned), no provider quota ring
+    expect(host.querySelector('[data-planned="attachments"]')).toBeNull();
+    expect(host.querySelector('[data-composer-attach="true"] button[aria-label="Attach files"]')).not.toBeNull();
     expect(host.querySelector('[data-provider-quota-ring]')).toBeNull();
 
     // 1. Draft persistence across thread switch
@@ -410,6 +410,55 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
     });
     expect(pastedFiles).toHaveLength(1);
     expect(pastedFiles[0]?.[0]?.name).toBe("screenshot.png");
+
+    // Pasting an image with accompanying filename plainText still delegates to onPasteFiles (v1 composerAttachmentFiles.ts:204-262)
+    const finderImg = new File(["png-bytes"], "finder.png", { type: "image/png" });
+    act(() => {
+      textbox.dispatchEvent(createClipboardEvent({ plain: "finder.png", files: [finderImg] }));
+    });
+    expect(pastedFiles).toHaveLength(2);
+    expect(pastedFiles[1]?.[0]?.name).toBe("finder.png");
+
+    // Rich-text copy from Word/Pages/Excel puts prose text alongside a bitmap in files: MUST NOT swallow text
+    const wordImg = new File(["png-bytes"], "image.png", { type: "image/png" });
+    const wordEvent = createClipboardEvent({
+      plain: "Hello from Word",
+      html: "<p>Hello from Word</p>",
+      files: [wordImg],
+    });
+    act(() => {
+      textbox.dispatchEvent(wordEvent);
+    });
+    expect(pastedFiles).toHaveLength(2);
+    expect(handle!.getValue()).toContain("Hello from Word");
+
+    // Copy Image from browser (only-image HTML + URL plainText): attaches image and swallows URL text
+    const browserImg = new File(["png-bytes"], "photo.png", { type: "image/png" });
+    const onlyImgEvent = createClipboardEvent({
+      plain: "https://example.com/photo.png",
+      html: '<img src="https://example.com/photo.png" />',
+      files: [browserImg],
+    });
+    act(() => {
+      textbox.dispatchEvent(onlyImgEvent);
+    });
+    expect(onlyImgEvent.defaultPrevented).toBe(true);
+    expect(pastedFiles).toHaveLength(3);
+    expect(pastedFiles[2]?.[0]?.name).toBe("photo.png");
+
+    // Web copy with both text and <img> (image-and-text): attaches image beside text without swallowing text
+    const webImg = new File(["png-bytes"], "chart.png", { type: "image/png" });
+    const mixedEvent = createClipboardEvent({
+      plain: "Quarterly results",
+      html: '<p>Quarterly results</p><img src="https://example.com/chart.png" />',
+      files: [webImg],
+    });
+    act(() => {
+      textbox.dispatchEvent(mixedEvent);
+    });
+    expect(pastedFiles).toHaveLength(4);
+    expect(pastedFiles[3]?.[0]?.name).toBe("chart.png");
+    expect(handle!.getValue()).toContain("Quarterly results");
   });
 
   it("integrates quote-reply (ComposerHandleContext) and global shortcut guards (Escape stop-turn & Cmd+B bold)", () => {
