@@ -303,6 +303,21 @@ pub trait WsHost: Send + Sync + 'static {
     /// Run one UI command (a [Command] frame for which [is_command] is true). Deduped by
     /// `clientRequestId`; the caller answers with the current frame's `reqId`.
     async fn command(&self, command: Command) -> CommandReply;
+    /// Run one UI command attributed to a specific UI WebSocket connection (used by
+    /// `open_machine` and `set_machine_interest` to fold and clean up per-connection interest).
+    async fn command_from_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        let _ = (conn_id, conn_alive);
+        self.command(command).await
+    }
+    /// Release per-connection UI state (machine interests and opened pins) when a UI socket closes.
+    fn disconnect_ui(&self, conn_id: u64) {
+        let _ = conn_id;
+    }
     /// The `providers` list: the current value (`None` until the first probes finished) and
     /// every change.
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
@@ -910,6 +925,30 @@ impl From<McpAttachmentInput> for goat2_contracts::ChatAttachment {
     }
 }
 
+/// Placement constraints for `host.status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostStatusPlacementArgs {
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub driver: Option<String>,
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+/// `host.status` (`goat_host_status`) arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostStatusArgs {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub local: Option<bool>,
+    #[serde(default)]
+    pub placement: Option<HostStatusPlacementArgs>,
+}
+
 /// `thread.send_attachments` (v1 tools.ts:73-93). `threadId` absent or the caller's own thread;
 /// any other thread answers not_available (lane E: moving an upload between threads would take two
 /// thread locks).
@@ -1211,4 +1250,14 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: ThreadSendAttachmentsArgs,
     ) -> SurfaceResult;
+    /// `host.status` (`goat_host_status`): live local and Pen 2 remote host capacity, metrics, and placement.
+    async fn mcp_host_status(&self, caller: &Caller, args: HostStatusArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "host.status is not supported here",
+            false,
+        )
+    }
 }

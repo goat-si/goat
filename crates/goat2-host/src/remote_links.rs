@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{CardCursor, ClientFrame, Epoch, HostFrame, MachineRef};
 use goat2_mesh::connect::{DialGate, DialRank};
-use goat2_mesh::link::{CardConn, CardSource, LinkError, LinkStats, SourceFrame, run_link};
+use goat2_mesh::link::{
+    CardConn, CardSource, LinkError, LinkStats, SourceFrame, run_link_with_wake,
+};
 use goat2_mesh::remote::{AttachError, RemoteCards};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -41,6 +43,7 @@ struct Link {
     machine: MachineRef,
     task: JoinHandle<()>,
     stats: Arc<Mutex<LinkStats>>,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl RemoteLinks {
@@ -69,12 +72,14 @@ impl RemoteLinks {
     ) -> Result<(), AttachError> {
         let feed = self.hub.attach(machine.clone())?;
         let stats = Arc::new(Mutex::new(LinkStats::default()));
-        let task = tokio::spawn(run_link(
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let task = tokio::spawn(run_link_with_wake(
             feed,
             source,
             self.gate.clone(),
             rank,
             stats.clone(),
+            wake.clone(),
         ));
         self.lock().insert(
             machine.node_id.clone(),
@@ -82,16 +87,45 @@ impl RemoteLinks {
                 machine,
                 task,
                 stats,
+                wake,
             },
         );
         Ok(())
     }
 
-    /// Stop the machine's link; its feed drops with the task, so every includeRemote subscription gets that
-    /// machine's one scoped reset. False when no such machine.
+    /// Stop the machine's link and detach its feed synchronously so an immediate reattach never
+    /// races the aborted task's drop; every includeRemote subscription gets that machine's one
+    /// scoped reset. False when no such machine.
     pub fn remove(&self, node_id: &str) -> bool {
         let link = self.lock().remove(node_id);
-        link.map(|l| l.task.abort()).is_some()
+        let removed = link.map(|l| l.task.abort()).is_some();
+        if removed {
+            self.hub.detach(node_id);
+        }
+        removed
+    }
+
+    /// Wake a backing-off link to dial immediately without tearing down its feed or card cursor.
+    pub fn nudge(&self, node_id: &str) -> bool {
+        let guard = self.lock();
+        if let Some(link) = guard.get(node_id) {
+            link.wake.notify_one();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether a link task is currently registered for this remote machine device id.
+    pub fn has_link(&self, node_id: &str) -> bool {
+        self.lock().contains_key(node_id)
+    }
+
+    /// Whether this remote machine's card link is currently connected.
+    pub fn is_connected(&self, node_id: &str) -> bool {
+        self.lock()
+            .get(node_id)
+            .is_some_and(|l| l.stats.lock().unwrap_or_else(|p| p.into_inner()).connected)
     }
 
     /// Each link's machine and stats, sorted by node id.
@@ -115,8 +149,9 @@ impl RemoteLinks {
 impl RemoteLinks {
     /// Stop every link (host shutdown); each machine leaves with its link (lane E P3 on e48d507bd3).
     pub fn stop_all(&self) {
-        for (_, link) in std::mem::take(&mut *self.lock()) {
+        for (node_id, link) in std::mem::take(&mut *self.lock()) {
             link.task.abort();
+            self.hub.detach(&node_id);
         }
     }
 }

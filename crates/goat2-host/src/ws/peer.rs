@@ -31,7 +31,7 @@ pub const MESH_PROTOCOL: u32 = 1;
 pub const MESH_MIN_PROTOCOL: u32 = 1;
 
 /// What this host can serve a peer (an open set; a peer reads a missing flag as not supported).
-pub const MESH_CAPABILITIES: [&str; 1] = ["cards"];
+pub const MESH_CAPABILITIES: [&str; 2] = ["cards", "host_status"];
 
 /// This host's mesh_hello.
 pub fn this_hello() -> goat2_contracts::MeshHello {
@@ -46,8 +46,132 @@ pub fn this_hello() -> goat2_contracts::MeshHello {
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
 pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;
 
-/// The peer router's one path; the UI listener has no such route (and the peer router has no `/ws`).
+/// The peer router's card stream path; the UI listener has no such route (and the peer router has no `/ws`).
 pub const PEER_CARDS_PATH: &str = "/mesh/cards";
+
+/// The peer router's live host status RPC path (Pen 2 authenticated members only; never on UI listener).
+pub const PEER_HOST_STATUS_PATH: &str = "/mesh/host_status";
+
+/// Active thread counts reported by a host over Pen 2 peer status RPC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerThreadCounts {
+    pub running: u32,
+    pub waiting: u32,
+    pub queued: u32,
+    pub subagents_running: u32,
+}
+
+/// Configured provider summary reported over Pen 2 peer status RPC.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerProviderSummary {
+    pub instance_id: String,
+    pub driver: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    pub enabled: bool,
+    pub status: goat2_contracts::ServerProviderState,
+    pub installed: bool,
+}
+
+/// Live host status payload returned by a peer on [PEER_HOST_STATUS_PATH] right after `mesh_hello`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerHostStatus {
+    pub machine: goat2_contracts::MachineRef,
+    pub server_version: String,
+    pub platform: String,
+    pub arch: String,
+    pub collected_at: String,
+    pub protocol_version: u32,
+    pub min_protocol_version: u32,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<goat2_contracts::HostPressure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<goat2_contracts::HostDiskPressure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<goat2_contracts::HostAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<goat2_contracts::HostSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<goat2_contracts::FleetMachineWork>,
+    #[serde(default)]
+    pub threads: PeerThreadCounts,
+    #[serde(default)]
+    pub providers: Vec<PeerProviderSummary>,
+}
+
+/// Build this host's live [PeerHostStatus] snapshot from [WsHost] state.
+pub fn build_peer_host_status(
+    host: &dyn WsHost,
+    machine: goat2_contracts::MachineRef,
+) -> PeerHostStatus {
+    let status = host.host_status();
+    let local_fleet = host.fleet().and_then(|res| res.ok()).and_then(|snap| {
+        snap.machines
+            .into_iter()
+            .find(|m| m.status.machine.node_id == machine.node_id)
+    });
+    let mut threads = PeerThreadCounts::default();
+    for card in host.store().cards() {
+        if card.archived_at.is_some() {
+            continue;
+        }
+        let is_subagent = card.kind == goat2_contracts::ThreadKind::Worker || card.parent.is_some();
+        if is_subagent {
+            if card.status == goat2_contracts::ThreadStatus::Running || card.active_run_id.is_some()
+            {
+                threads.subagents_running = threads.subagents_running.saturating_add(1);
+            }
+            continue;
+        }
+        match card.status {
+            goat2_contracts::ThreadStatus::NeedsYou => {
+                threads.waiting = threads.waiting.saturating_add(1);
+            }
+            goat2_contracts::ThreadStatus::Running => {
+                threads.running = threads.running.saturating_add(1);
+            }
+            goat2_contracts::ThreadStatus::Queued => {
+                threads.queued = threads.queued.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    let providers = host
+        .current_providers()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| PeerProviderSummary {
+            instance_id: entry.instance_id.as_str().to_owned(),
+            driver: entry.driver,
+            display_name: entry.display_name,
+            enabled: entry.enabled,
+            status: entry.probe.status,
+            installed: entry.probe.installed,
+        })
+        .collect();
+    PeerHostStatus {
+        machine,
+        server_version: crate::server::version(),
+        platform: std::env::consts::OS.to_owned(),
+        arch: std::env::consts::ARCH.to_owned(),
+        collected_at: crate::util::now_rfc3339(),
+        protocol_version: MESH_PROTOCOL,
+        min_protocol_version: MESH_MIN_PROTOCOL,
+        capabilities: MESH_CAPABILITIES.iter().map(|c| (*c).to_owned()).collect(),
+        pressure: status.as_ref().map(|s| s.pressure.clone()),
+        disk: status.as_ref().map(|s| s.disk.clone()),
+        admission: status.as_ref().map(|s| s.admission.clone()),
+        sample: local_fleet.as_ref().and_then(|f| f.sample.clone()),
+        work: local_fleet.and_then(|f| f.work),
+        threads,
+        providers,
+    }
+}
 
 /// A caller Pen proved: its node id and name (the host maps the node id to its device id, never replacing it).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,10 +184,11 @@ pub struct Peer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerCapability {
     ReadCards,
+    ReadHostStatus,
 }
 
 /// The one place that decides what a peer may do: today any other member of this mesh (same owner's devices,
-/// pinned and proved by Pen) may read cards; this host never serves itself.
+/// pinned and proved by Pen) may read cards and host status; this host never serves itself.
 pub struct PeerAccess {
     self_id: String,
     members: watch::Sender<BTreeSet<String>>,
@@ -94,7 +219,7 @@ impl PeerAccess {
 
     pub fn peer_may(&self, node_id: &str, capability: PeerCapability) -> bool {
         match capability {
-            PeerCapability::ReadCards => {
+            PeerCapability::ReadCards | PeerCapability::ReadHostStatus => {
                 node_id != self.self_id && self.members.borrow().contains(node_id)
             }
         }
@@ -234,6 +359,10 @@ struct PeerApp {
 pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOptions) -> Router {
     Router::new()
         .route(PEER_CARDS_PATH, axum::routing::get(upgrade))
+        .route(
+            PEER_HOST_STATUS_PATH,
+            axum::routing::get(upgrade_host_status),
+        )
         .with_state(PeerApp {
             host,
             access,
@@ -249,6 +378,92 @@ pub async fn serve_peers(streams: mpsc::Receiver<(PeerIo, Peer)>, router: Router
         router.into_make_service_with_connect_info::<PeerAddr>(),
     )
     .await;
+}
+
+async fn upgrade_host_status(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::ReadHostStatus)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(machine) = app.host.this_machine() else {
+        tracing::warn!(
+            node = %peer.node_id,
+            "peer host_status refused: this host's machine id is not known yet"
+        );
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| host_status_connection(socket, app, peer, machine))
+}
+
+/// Resolves only when `node_id` loses [PeerCapability::ReadHostStatus] (or the member watch closes);
+/// unrelated mesh membership updates never resolve this future.
+async fn wait_host_status_revoked(
+    access: &PeerAccess,
+    node_id: &str,
+    members: &mut watch::Receiver<BTreeSet<String>>,
+) {
+    loop {
+        if !access.peer_may(node_id, PeerCapability::ReadHostStatus) {
+            return;
+        }
+        if members.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn host_status_connection(
+    mut socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    machine: goat2_contracts::MachineRef,
+) {
+    let mut members = app.access.members.subscribe();
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_secs(goat2_contracts::limits::MESH_HELLO_WAIT_SECS);
+    let hello = HostFrame::MeshHello {
+        hello: this_hello(),
+        machine: machine.clone(),
+    };
+    let Ok(hello_text) = serde_json::to_string(&hello) else {
+        let _ = socket.close().await;
+        return;
+    };
+    let payload = build_peer_host_status(app.host.as_ref(), machine);
+    let Ok(payload_text) = serde_json::to_string(&payload) else {
+        let _ = socket.close().await;
+        return;
+    };
+    if payload_text.len() > goat2_contracts::limits::HOST_FRAME_MAX_BYTES {
+        tracing::warn!(
+            node = %peer.node_id,
+            bytes = payload_text.len(),
+            "peer host_status payload exceeded host frame cap"
+        );
+        let _ = socket.close().await;
+        return;
+    }
+    let send_both = async {
+        socket.send(Message::Text(hello_text.into())).await?;
+        socket.send(Message::Text(payload_text.into())).await?;
+        let _ = socket.close().await;
+        Ok::<(), axum::Error>(())
+    };
+    tokio::select! {
+        _ = tokio::time::timeout_at(deadline, send_both) => {}
+        () = wait_host_status_revoked(&app.access, &peer.node_id, &mut members) => {
+            tracing::info!(node = %peer.node_id, "peer lost host_status access mid-send: closing stream");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
+        }
+    }
 }
 
 async fn upgrade(

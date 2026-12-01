@@ -643,7 +643,31 @@ fn bad_frame_message(value: Option<&Value>, parse: Option<&serde_json::Error>) -
         None => "not a valid client frame".into(),
     }
 }
+static NEXT_UI_CONN_ID: AtomicU64 = AtomicU64::new(1);
+
+struct UiConnGuard {
+    host: Arc<dyn WsHost>,
+    conn_id: u64,
+    alive: Arc<AtomicBool>,
+}
+
+impl Drop for UiConnGuard {
+    fn drop(&mut self) {
+        // Mark dead BEFORE calling disconnect_ui so any detached command task racing into
+        // InterestState either sees alive==false or runs before disconnect_ui removes conn_id.
+        self.alive.store(false, Ordering::SeqCst);
+        self.host.disconnect_ui(self.conn_id);
+    }
+}
+
 async fn connection(socket: WebSocket, app: App) {
+    let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
+    let conn_alive = Arc::new(AtomicBool::new(true));
+    let _ui_conn_guard = UiConnGuard {
+        host: app.host.clone(),
+        conn_id,
+        alive: conn_alive.clone(),
+    };
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
@@ -726,7 +750,8 @@ async fn connection(socket: WebSocket, app: App) {
                             // own task (the only sender of its frames, so a list never arrives
                             // after a newer one), so the client has it when the answer arrives.
                             let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
-                            tokio::spawn(async move { match host.command(frame).await {
+                            let conn_alive = conn_alive.clone();
+                            tokio::spawn(async move { match host.command_from_connection(conn_id, conn_alive, frame).await {
                                 Ok(value) => {
                                     if let Some(subs) = refresh { flush_providers(&subs).await; }
                                     send(&tx,HostFrame::command_ok(req_id,value))

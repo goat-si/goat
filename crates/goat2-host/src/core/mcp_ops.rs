@@ -3570,6 +3570,14 @@ impl McpHost for Host {
         }
     }
 
+    async fn mcp_host_status(
+        &self,
+        _caller: &Caller,
+        args: crate::api::HostStatusArgs,
+    ) -> SurfaceResult {
+        crate::mcp::host_status::execute(self, args).await
+    }
+
     async fn authorize_queued_run_start(
         &self,
         caller: &Caller,

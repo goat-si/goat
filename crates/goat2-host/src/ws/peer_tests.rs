@@ -255,3 +255,58 @@ async fn a_peer_card_frame_over_the_cap_is_refused_and_cards_go_on() {
     );
 }
 
+/// Bridge #1: `/mesh/host_status` serves mesh_hello + live PeerHostStatus only to current members,
+/// refuses self and non-members, and is absent (404) on the UI listener.
+#[tokio::test]
+async fn peer_host_status_serves_members_only_and_is_absent_on_ui_listener() {
+    let (_dir, host, url) = setup().await;
+    let http = url
+        .replace("ws://", "http://")
+        .replace("/ws", crate::ws::peer::PEER_HOST_STATUS_PATH);
+    let ui_status = reqwest::Client::new()
+        .get(http)
+        .bearer_auth("secret")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(ui_status, 404);
+
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    assert!(!access.peer_may("self", PeerCapability::ReadHostStatus));
+    assert!(!access.peer_may("stranger", PeerCapability::ReadHostStatus));
+    assert!(access.peer_may("p", PeerCapability::ReadHostStatus));
+    let streams = serve(&host, &access);
+    assert!(
+        dial(&streams, "self", crate::ws::peer::PEER_HOST_STATUS_PATH)
+            .await
+            .is_err()
+    );
+    assert!(
+        dial(&streams, "stranger", crate::ws::peer::PEER_HOST_STATUS_PATH)
+            .await
+            .is_err()
+    );
+    let mut ws = dial(&streams, "p", crate::ws::peer::PEER_HOST_STATUS_PATH)
+        .await
+        .unwrap();
+    let status = next_frame(&mut ws).await.expect("PeerHostStatus frame");
+    assert_eq!(status["machine"]["nodeId"], "this-host", "{status}");
+    assert!(status["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "host_status"));
+    assert_eq!(next_frame(&mut ws).await, None, "stream closes after status");
+
+    // P1-4 regression: unrelated member churn must not cancel MeshHello or PeerHostStatus.
+    access.set_members(members(&["self", "p", "other"]));
+    let mut ws2 = dial(&streams, "p", crate::ws::peer::PEER_HOST_STATUS_PATH)
+        .await
+        .unwrap();
+    access.set_members(members(&["self", "p"]));
+    let status2 = next_frame(&mut ws2).await.expect("PeerHostStatus frame after unrelated churn");
+    assert_eq!(status2["machine"]["nodeId"], "this-host", "{status2}");
+}
+

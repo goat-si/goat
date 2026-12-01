@@ -135,10 +135,12 @@ impl RemoteCards {
         if machines.len() >= MAX_REMOTE_MACHINES {
             return Err(AttachError::Full);
         }
+        let cards = MachineCards::new((*machine).clone(), self.cap);
+        let generation = cards.generation().clone();
         machines.insert(
             machine.node_id.clone(),
             Entry {
-                cards: MachineCards::new((*machine).clone(), self.cap),
+                cards,
                 machine: machine.clone(),
                 synced: false,
                 reachable: true,
@@ -147,7 +149,35 @@ impl RemoteCards {
         Ok(Feed {
             hub: self.clone(),
             machine,
+            generation,
         })
+    }
+
+    /// Synchronously detach `node_id` (used when stopping a link so an immediate reattach never
+    /// races the aborted task's delayed [Feed::drop]). Returns true if an entry was removed.
+    pub fn detach(&self, node_id: &str) -> bool {
+        let gone = self.lock().remove(node_id);
+        if let Some(e) = gone {
+            self.finish_detach(e.machine, e.cards.generation().clone());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn finish_detach(&self, machine: Arc<MachineRef>, generation: Epoch) {
+        {
+            let mut left = self.left.lock().unwrap_or_else(|p| p.into_inner());
+            left.retain(|m| m.node_id != machine.node_id);
+            if left.len() >= MAX_REMOTE_MACHINES {
+                left.pop_front();
+            }
+            left.push_back(machine.clone());
+        }
+        self.publish(RemoteEvent::Left {
+            machine,
+            generation,
+        });
     }
 
     /// What a subscription gets for its remote cursor entries (`None`: a subscription without a cursor; the
@@ -288,6 +318,7 @@ fn every(cards: &MachineCards) -> Vec<CardChange> {
 pub struct Feed {
     hub: Arc<RemoteCards>,
     machine: Arc<MachineRef>,
+    generation: Epoch,
 }
 
 impl Feed {
@@ -300,9 +331,15 @@ impl Feed {
     pub fn apply<R>(&mut self, f: impl FnOnce(&mut MachineCards) -> (Vec<CardChange>, R)) -> R {
         let (event, r) = {
             let mut machines = self.hub.lock();
-            let e = machines
+            let Some(e) = machines
                 .get_mut(&self.machine.node_id)
-                .expect("a feed's machine stays attached until the feed drops");
+                .filter(|e| e.cards.generation() == &self.generation)
+            else {
+                drop(machines);
+                let mut detached = MachineCards::new((*self.machine).clone(), self.hub.cap);
+                let (_, r) = f(&mut detached);
+                return r;
+            };
             let omitted_before = e.cards.omitted();
             let (changes, r) = f(&mut e.cards);
             let was_synced = e.synced;
@@ -331,9 +368,12 @@ impl Feed {
     pub fn set_reachable(&mut self, reachable: bool) {
         let changed = {
             let mut machines = self.hub.lock();
-            let e = machines
+            let Some(e) = machines
                 .get_mut(&self.machine.node_id)
-                .expect("a feed's machine stays attached until the feed drops");
+                .filter(|e| e.cards.generation() == &self.generation)
+            else {
+                return;
+            };
             std::mem::replace(&mut e.reachable, reachable) != reachable
         };
         if changed {
@@ -347,20 +387,20 @@ impl Feed {
 
 impl Drop for Feed {
     fn drop(&mut self) {
-        let gone = self.hub.lock().remove(&self.machine.node_id);
-        if let Some(e) = gone {
+        let gone = {
+            let mut machines = self.hub.lock();
+            if machines
+                .get(&self.machine.node_id)
+                .is_some_and(|e| e.cards.generation() == &self.generation)
             {
-                let mut left = self.hub.left.lock().unwrap_or_else(|p| p.into_inner());
-                left.retain(|m| m.node_id != self.machine.node_id);
-                if left.len() >= MAX_REMOTE_MACHINES {
-                    left.pop_front();
-                }
-                left.push_back(self.machine.clone());
+                machines.remove(&self.machine.node_id)
+            } else {
+                None
             }
-            self.hub.publish(RemoteEvent::Left {
-                machine: self.machine.clone(),
-                generation: e.cards.generation().clone(),
-            });
+        };
+        if let Some(e) = gone {
+            self.hub
+                .finish_detach(self.machine.clone(), e.cards.generation().clone());
         }
     }
 }

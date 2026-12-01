@@ -114,10 +114,12 @@ pub struct MeshParts {
     pub links: Arc<crate::remote_links::RemoteLinks>,
     pub bindings: Arc<crate::pen_links::Bindings>,
     pub alerts: Arc<crate::pen_links::IdentityAlerts>,
-    /// Where the current run's member links live (forget_machine reads it).
+    /// Where the current run's member links live (forget_machine, open_machine, set_machine_interest, host.status read it).
     pub current: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
     /// This machine's phones: every registration gets their list (service.clients), R-D phones slice 3b.
     pub phones: Arc<crate::phones::Phones>,
+    /// Optional fleet wake callback (wired to host scheduler touch so `subscribe_fleet` wakes immediately).
+    pub on_change: Option<crate::pen_links::ChangeHook>,
 }
 
 /// Runs the service until the returned task is aborted (host shutdown).
@@ -212,13 +214,14 @@ async fn session(
     let _pairing_server = AbortOnDrop(pairing_server);
     // the other members' cards: one link per member through Pen (no Pen binary: this run serves but does not dial)
     let pen_links = crate::pen_links::pen_binary(node.channel).map(|binary| {
-        crate::pen_links::PenLinks::new(
+        crate::pen_links::PenLinks::with_on_change(
             node.clone(),
             binary,
             first.self_id.clone(),
             mesh.links.clone(),
             mesh.bindings.clone(),
             mesh.alerts.clone(),
+            mesh.on_change.clone(),
         )
     });
     if let Some(links) = &pen_links {
@@ -311,7 +314,9 @@ struct ClearOnDrop(Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>
 
 impl Drop for ClearOnDrop {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(links) = self.0.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            links.stop();
+        }
     }
 }
 
@@ -501,6 +506,7 @@ mod tests {
             alerts: Arc::new(Default::default()),
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: phones.clone(),
+            on_change: None,
         };
         let run = spawn(Arc::new(host), data.clone(), WsOptions::default(), mesh);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

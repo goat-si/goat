@@ -1104,6 +1104,7 @@ async fn start_inner(
         .get_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)))
         .clone();
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
+    let sched_touch = host.inner.sched.clone();
     let _ = host.inner.pen_service.set(crate::pen_service::spawn(
         Arc::new(host.clone()),
         data_dir.clone(),
@@ -1114,6 +1115,7 @@ async fn start_inner(
             alerts: host.inner.identity_alerts.clone(),
             current: host.inner.pen_links.clone(),
             phones,
+            on_change: Some(Arc::new(move || sched_touch.touch())),
         },
     ));
 

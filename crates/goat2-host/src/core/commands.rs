@@ -885,7 +885,19 @@ impl CallerRun {
 }
 
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
-    handle_merge_back_for(host, frame, None).await
+    handle_for_connection(host, 0, None, frame).await
+}
+
+pub(crate) async fn handle_for_connection(
+    host: &Host,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+    frame: Command,
+) -> CommandReply {
+    Box::pin(handle_merge_back_inner(
+        host, frame, None, conn_id, conn_alive,
+    ))
+    .await
 }
 
 pub(crate) async fn handle_merge_back_for(
@@ -896,13 +908,15 @@ pub(crate) async fn handle_merge_back_for(
     // The command future is large (every command's state machine plus CommandValue); boxing it keeps
     // it off the caller's stack, so a caller's own future stays small (C5-36: merge_back tests had
     // reached the 2 MiB test-thread stack on Linux debug builds).
-    Box::pin(handle_merge_back_inner(host, frame, caller_run)).await
+    Box::pin(handle_merge_back_inner(host, frame, caller_run, 0, None)).await
 }
 
 async fn handle_merge_back_inner(
     host: &Host,
     frame: Command,
     caller_run: Option<CallerRun>,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
@@ -1109,7 +1123,7 @@ async fn handle_merge_back_inner(
             answered: Some(answered),
             unknown_on_drop: false,
         };
-        let executed = execute(host, frame, arrived).await;
+        let executed = execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await;
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
         let reply = executed.map_err(|refused| refused.error);
@@ -1267,6 +1281,9 @@ async fn handle_merge_back_inner(
             | Command::GitRunAction { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
+            // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
+            | Command::OpenMachine { .. }
+            | Command::SetMachineInterest { .. }
     );
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.
@@ -1311,7 +1328,7 @@ async fn handle_merge_back_inner(
         Some(caller) if matches!(frame, Command::SendInput { .. }) => {
             Box::pin(execute_send_for(host, frame, caller)).await
         }
-        _ => execute(host, frame, arrived).await,
+        _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
     };
     let _guard = match guard {
         Some(guard) => guard,
@@ -1572,7 +1589,7 @@ async fn refresh_command(
         answered: Some(answered),
         unknown_on_drop: false,
     };
-    let executed = execute(host, frame, arrived).await;
+    let executed = execute(host, frame, arrived, 0, None).await;
     let reply = remember(host, key.clone(), args, executed, false, false);
     finish.answer(reply.clone());
     reply
@@ -2035,9 +2052,15 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 /// their limit; now a command pays only its own part's frame. A new Command needs an arm in one
 /// execute_N and the same N in [execute_part], which lists every variant (no wildcard), so a new
 /// variant is a compile error there until it is placed.
-async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+async fn execute(
+    host: &Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+    conn_id: u64,
+    conn_alive: Option<&Arc<std::sync::atomic::AtomicBool>>,
+) -> Executed {
     let part = execute_part(&frame);
-    execute_boxed(part, host, frame, arrived).await
+    execute_boxed(part, host, frame, arrived, conn_id, conn_alive).await
 }
 
 /// The part of [execute] that holds this command's arms.
@@ -2175,10 +2198,12 @@ fn execute_boxed<'a>(
     host: &'a Host,
     frame: Command,
     arrived: tokio::time::Instant,
+    conn_id: u64,
+    conn_alive: Option<&'a Arc<std::sync::atomic::AtomicBool>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send + 'a>> {
     match part {
         0 => Box::pin(execute_0(host, frame, arrived)),
-        1 => Box::pin(execute_1(host, frame, arrived)),
+        1 => Box::pin(execute_1(host, frame, arrived, conn_id, conn_alive)),
         2 => Box::pin(execute_2(host, frame, arrived)),
         3 => Box::pin(execute_3(host, frame, arrived)),
         4 => Box::pin(execute_4(host, frame, arrived)),
@@ -2315,12 +2340,97 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
 }
 
 #[allow(unused_variables)]
-async fn execute_1(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
+async fn execute_1(
+    host: &Host,
+    frame: Command,
+    arrived: tokio::time::Instant,
+    conn_id: u64,
+    conn_alive: Option<&Arc<std::sync::atomic::AtomicBool>>,
+) -> Executed {
     let store = host.inner.store.clone();
     match frame {
-        Command::OpenMachine { .. }
-        | Command::SetMachineInterest { .. }
-        | Command::StartThread {
+        Command::OpenMachine { machine, .. } => {
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Ok(CommandValue::default());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links
+                .open_machine(conn_id, conn_alive, &machine.node_id)
+                .await
+            {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineOpError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::IdentityMismatch) => Err(command_error(
+                    Reason::IdentityChanged,
+                    "the remote machine failed Pen 2 identity verification",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::VersionMismatch) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the remote machine runs an incompatible mesh protocol version",
+                )),
+                Err(crate::pen_links::MachineOpError::Unreachable) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "the remote machine could not be reached over Pen 2",
+                )),
+                Err(crate::pen_links::MachineOpError::InvalidInterest) => Err(command_error(
+                    Reason::InvalidRequest,
+                    "invalid machine interest level",
+                )
+                .into()),
+            }
+        }
+        Command::SetMachineInterest { machine, level, .. } => {
+            if matches!(level, goat2_contracts::MachineInterest::Unknown(_)) {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "unsupported machine interest level",
+                )
+                .into());
+            }
+            if crate::api::WsHost::this_machine(host)
+                .is_some_and(|local| local.node_id == machine.node_id)
+            {
+                return Ok(CommandValue::default());
+            }
+            let links = host.inner.pen_links.lock().expect("pen links").clone();
+            let Some(links) = links else {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machines are not available on this host now",
+                ));
+            };
+            match links.set_machine_interest(conn_id, conn_alive, &machine.node_id, level) {
+                Ok(()) => Ok(CommandValue::default()),
+                Err(crate::pen_links::MachineOpError::NotFound) => Err(command_error(
+                    Reason::MachineNotFound,
+                    "no authorized remote machine matches that device id",
+                )
+                .into()),
+                Err(crate::pen_links::MachineOpError::InvalidInterest) => Err(command_error(
+                    Reason::InvalidRequest,
+                    "unsupported machine interest level",
+                )
+                .into()),
+                Err(_) => Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "remote machine interest could not be updated",
+                )),
+            }
+        }
+        Command::StartThread {
             machine: Some(_), ..
         } => Err(Refused::passing(
             Reason::NotAvailable,
@@ -4681,6 +4791,21 @@ impl WsHost for Host {
         handle(self, command).await
     }
 
+    async fn command_from_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        handle_for_connection(self, conn_id, Some(conn_alive), command).await
+    }
+
+    fn disconnect_ui(&self, conn_id: u64) {
+        if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+            links.disconnect_ui(conn_id);
+        }
+    }
+
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers_subscribe()
     }
@@ -4799,11 +4924,19 @@ impl WsHost for Host {
             goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
         });
         let mut snapshot = goat2_fleet::this_device(
-            machine,
+            machine.clone(),
             &crate::server::version(),
             sample,
             self.fleet_work(),
         );
+        // Remote mesh machines bound and tracked over Pen 2 (Bridge #1).
+        if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
+            for remote in links.fleet_machines() {
+                if remote.status.machine.node_id != machine.node_id {
+                    snapshot.machines.push(remote);
+                }
+            }
+        }
         // alerts only the host knows: refused mesh hellos (R-D S16), sorted by key
         snapshot.alerts = self.inner.identity_alerts.list();
         Some(Ok(snapshot))
@@ -4880,6 +5013,13 @@ fn handoff_take_over(
         Reason::NotAvailable,
         "taking over an agent's screen is not available in this host build yet",
     ))
+}
+
+#[cfg(test)]
+impl Host {
+    pub(crate) fn set_machine_for_test(&self, machine: goat2_contracts::MachineRef) {
+        let _ = self.inner.machine.set(Ok(machine));
+    }
 }
 
 #[cfg(test)]

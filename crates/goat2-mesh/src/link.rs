@@ -153,11 +153,32 @@ fn now_ms() -> u64 {
 
 /// Runs the machine's link until the task is dropped (dropping it drops the feed: the machine leaves the mesh).
 pub async fn run_link<S: CardSource>(
+    feed: Feed,
+    source: S,
+    gate: DialGate,
+    rank: DialRank,
+    stats: Arc<Mutex<LinkStats>>,
+) {
+    run_link_with_wake(
+        feed,
+        source,
+        gate,
+        rank,
+        stats,
+        Arc::new(tokio::sync::Notify::new()),
+    )
+    .await;
+}
+
+/// As [run_link], plus a wakeup handle that interrupts retry backoff to dial immediately (used by
+/// `open_machine` / elevated interest without tearing down the feed or losing its card cursor).
+pub async fn run_link_with_wake<S: CardSource>(
     mut feed: Feed,
     mut source: S,
     gate: DialGate,
     rank: DialRank,
     stats: Arc<Mutex<LinkStats>>,
+    wake: Arc<tokio::sync::Notify>,
 ) {
     // An aborted link (the machine left) settles its last dial and its connected flag (review of de97d66fbab, P2 2).
     let _settle = Settle(stats.clone());
@@ -178,7 +199,12 @@ pub async fn run_link<S: CardSource>(
             )
         };
         first = false;
-        tokio::time::sleep(wait).await;
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = wake.notified() => {
+                failures = 0;
+            }
+        }
         let slot = gate.admit(rank).await;
         let (started_seq, released) = (slot.granted(), slot.released());
         let after = feed.apply(|p| {

@@ -26,6 +26,7 @@ use std::{
 use tokio::sync::{Mutex, watch};
 
 mod catalog;
+pub(crate) mod host_status;
 pub(crate) mod workspace_path;
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
@@ -782,6 +783,10 @@ async fn dispatch(
             host.queued_run_start(caller, decode!(args, e, api::QueuedRunStartArgs))
                 .await
         }
+        "host.status" => {
+            host.mcp_host_status(caller, decode!(args, e, api::HostStatusArgs))
+                .await
+        }
         _ => SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "unknown_path",
@@ -988,6 +993,9 @@ impl Service {
             }
             "queued_run.start" => {
                 serde_json::from_value::<api::QueuedRunStartArgs>(args.clone()).map(|_| ())
+            }
+            "host.status" => {
+                serde_json::from_value::<api::HostStatusArgs>(args.clone()).map(|_| ())
             }
             _ => Ok(()),
         };
