@@ -13,15 +13,25 @@ export const text = (size: 11 | 12 | 13 | 14 | 15 | 18 | 20, color = INK, weight
   ...(weight ? { fontWeight: weight } : {}),
 });
 
-export function Button({ children, primary, onClick, disabled, title, label }: {
-  children: ReactNode; primary?: boolean; onClick?: () => void; disabled?: boolean; title?: string; label?: string;
+export function Button({ children, primary, danger, actionId, onClick, disabled, title, label }: {
+  children: ReactNode; primary?: boolean; danger?: boolean; actionId?: string; onClick?: () => void; disabled?: boolean; title?: string; label?: string;
 }) {
+  const isDanger = Boolean(danger && !primary);
+  const fg = primary
+    ? "var(--goat2-primary-ink, #FFFFFF)"
+    : isDanger
+      ? "var(--goat2-danger, #D83A3A)"
+      : INK;
   return (
     <button type="button" onClick={onClick} disabled={disabled} title={title} aria-label={label}
-      style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
-        opacity: disabled ? 0.5 : 1, flexShrink: 0,
-        ...(primary ? { backgroundColor: INK } : { boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
-      <span style={{ ...text(13, primary ? "var(--goat2-primary-ink, #FFFFFF)" : INK, 500), lineHeight: "16px", whiteSpace: "nowrap" }}>{children}</span>
+      data-danger-button={isDanger ? "" : undefined}
+      data-provider-action={actionId}
+      style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
+        opacity: disabled ? 0.5 : 1, flexShrink: 0, color: fg,
+        ...(primary
+          ? { backgroundColor: INK }
+          : { boxShadow: isDanger ? "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset" : "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
+      <span style={{ ...text(13, fg, 500), display: "inline-flex", alignItems: "center", gap: 6, lineHeight: "16px", whiteSpace: "nowrap" }}>{children}</span>
     </button>
   );
 }

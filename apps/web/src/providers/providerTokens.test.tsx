@@ -130,7 +130,7 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
     expect(errHtml).toContain("color:var(--goat2-danger, #D83A3A)");
   });
 
-  it("renders UsageSection danger/dimmed bars and destructive MenuItem with CSS tokens", () => {
+  it("renders UsageSection danger/dimmed bars and direct destructive Delete button with CSS tokens", () => {
     const entries = demoProviderEntries(AT);
     const base = entries.find((entry) => entry.instanceId === "codex-2");
     expect(base).toBeDefined();
@@ -167,17 +167,14 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
       </ProvidersProvider>,
     );
 
-    const moreButton = container.querySelector<HTMLButtonElement>('button[aria-label="More"]');
-    expect(moreButton).not.toBeNull();
-    act(() => {
-      moreButton?.click();
-    });
+    expect(container.querySelector('button[aria-label="More"]')).toBeNull();
+    expect(container.querySelector('[role="menu"]')).toBeNull();
 
-    const deleteItem = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    const deleteButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (btn) => btn.textContent === "Delete account",
-    );
-    expect(deleteItem).not.toBeNull();
-    expect(deleteItem?.style.color).toBe("var(--goat2-danger, #D83A3A)");
+    ) ?? null;
+    expect(deleteButton).not.toBeNull();
+    expect(deleteButton?.style.color).toBe("var(--goat2-danger, #D83A3A)");
   });
 
   it("renders ProvidersMode refresh error state using --goat2-danger", async () => {

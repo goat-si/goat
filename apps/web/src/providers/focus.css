@@ -6,3 +6,16 @@
   outline-offset: 2px !important;
 }
 
+/* Calm hover feedback on provider sidebar rows and direct header action buttons. */
+[data-providers-sidebar] :is([data-provider-row], [data-add-provider-row], [data-search-add-item], [data-search-add-custom]):hover:not(:disabled):not([aria-current="page"]) {
+  background-color: var(--goat2-surface-muted, #F3F3F3);
+}
+
+[data-providers-main] [data-provider-action="check"]:hover:not(:disabled) {
+  background-color: var(--goat2-surface-muted, #F3F3F3);
+}
+
+[data-providers-main] [data-danger-button]:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
+}
+

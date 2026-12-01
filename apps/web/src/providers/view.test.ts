@@ -84,6 +84,12 @@ describe("catalog", () => {
     expect(catalog(demo(), [], DEMO_REGISTRY, "all", "qwen").map((i) => i.key)).toEqual(["acp:qwen-code"]);
     expect(catalog(demo(), [], DEMO_REGISTRY, "all", "claude cloud").map((i) => i.key)).toEqual(["claudeCloud"]); // searchable under All
   });
+  it("matches normalized preset and registry keys without letting internal prefixes match", () => {
+    expect(catalog(demo(), [], DEMO_REGISTRY, "all", "omp").map((i) => [i.key, i.name])).toEqual([["preset:omp", "Oh My Pi"]]);
+    expect(catalog(demo(), [], DEMO_REGISTRY, "all", "qwen-code").map((i) => i.key)).toEqual(["acp:qwen-code"]);
+    expect(catalog(demo(), [], DEMO_REGISTRY, "all", "preset:")).toEqual([]);
+    expect(catalog(demo(), [], DEMO_REGISTRY, "all", "acp:")).toEqual([]);
+  });
   it("drivers this host build lacks show why they cannot be added", () => {
     const unserved = demo().map((e) => (e.instanceId === "muse" ? { ...e, probe: { ...e.probe, status: "disabled" as const, message: "This GOAT build does not include the Muse driver yet." } } : e));
     expect(catalog(unserved, [], [], "all", "").find((i) => i.key === "muse")).toMatchObject({ badge: "Not in this build", action: { kind: "none" } });

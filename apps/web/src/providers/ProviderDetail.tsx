@@ -38,23 +38,22 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const act = useAction();
   const state = providerState(e);
   const t = titleParts(e);
-  const [menu, setMenu] = useState(false);
   const [details, setDetails] = useState(false);
-  useEffect(() => { setMenu(false); setDetails(false); act.setError(null); }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps -- reset per-instance menu, details, and error only when switching instanceId
+  useEffect(() => { setDetails(false); act.setError(null); }, [e.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps -- reset per-instance details and error only when switching instanceId
 
   const isDeletable = e.driver === "acpRegistry" || e.instanceId !== e.driver;
   const deleting = act.busy === "delete";
+  const removing = act.busy === "delete" || act.busy === "remove";
+  const checking = act.busy === "refresh";
   const setEnabled = (on: boolean) => act.run("toggle", async () => {
     await call("goat2.setProviderInstance", wireInstance(e, { enabled: on }));
     onKeptOff(e.instanceId, !on);
   });
   const remove = () => act.run("remove", async () => {
-    setMenu(false);
     if (e.enabled) await call("goat2.setProviderInstance", wireInstance(e, { enabled: false }));
     onRemoved(e.instanceId);
   });
   const deleteInstance = () => act.run("delete", async () => {
-    setMenu(false);
     const kind = e.driver === "acpRegistry" ? "agent" : "account";
     const confirmed = await confirmDialog(
       `Delete ${title(e)}?\nThis removes this ${kind}'s settings and stored credentials from GOAT.`,
@@ -65,7 +64,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     if (onDeleted) onDeleted(e.instanceId);
     else onKeptOff(e.instanceId, false);
   });
-  const refresh = () => act.run("refresh", async () => { setMenu(false); await call("server.refreshProviders", { instanceId: e.instanceId }); });
+  const refresh = () => act.run("refresh", async () => { await call("server.refreshProviders", { instanceId: e.instanceId }); });
   const addAccount = () => act.run("account", async () => {
     const instanceId = nextInstanceId(entries, e.driver);
     const n = entries.filter((x) => x.driver === e.driver).length + 1;
@@ -78,7 +77,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
 
   return (
     <div data-provider-detail={e.instanceId} style={{ display: "flex", flexDirection: "column", maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
-      <div style={{ alignItems: "center", display: "flex", gap: 12, paddingBottom: 6 }}>
+      <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12, paddingBottom: 6 }}>
         <Logo icon={iconOf(e)} tile={36} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
           <h1 style={{ margin: 0, ...text(18, INK, 600) }}>{t.name}{t.account ? <span style={{ color: FAINT }}> · {t.account}</span> : null}</h1>
@@ -87,23 +86,24 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
             <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now)}</span>
           </div>
         </div>
-        <div style={{ alignItems: "center", display: "flex", gap: 8, position: "relative" }}>
+        <div style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 8 }}>
           <span style={text(12, MUTED)}>{e.enabled ? "On" : "Off"}</span>
-          <Toggle on={e.enabled} label={`${t.name} on`} disabled={act.busy === "toggle" || deleting} onChange={(on) => void setEnabled(on)} />
-          <button type="button" aria-label="More" aria-expanded={menu} disabled={deleting} onClick={() => setMenu((m) => !m)}
-            style={{ all: "unset", alignItems: "center", display: "flex", height: 28, justifyContent: "center", width: 28, cursor: deleting ? "default" : "pointer", opacity: deleting ? 0.5 : 1 }}>
-            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill={MUTED} /><circle cx="12" cy="12" r="1.5" fill={MUTED} /><circle cx="19" cy="12" r="1.5" fill={MUTED} /></svg>
-          </button>
-          {menu ? (
-            <div role="menu" style={{ position: "absolute", right: 0, top: 32, zIndex: 10, background: "var(--goat2-popover, #FFFFFF)", borderRadius: 10, boxShadow: "var(--goat2-shadow-popover, 0 8px 24px rgba(13,13,13,0.12)), var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", padding: 4, minWidth: 180, display: "flex", flexDirection: "column" }}>
-              <MenuItem disabled={deleting} onClick={() => void refresh()}>Check again</MenuItem>
-              {isDeletable ? (
-                <MenuItem destructive disabled={deleting} onClick={() => void deleteInstance()}>{e.driver === "acpRegistry" ? "Delete agent" : "Delete account"}</MenuItem>
-              ) : (
-                <MenuItem disabled={deleting} onClick={() => void remove()}>Remove from list</MenuItem>
-              )}
-            </div>
-          ) : null}
+          <Toggle on={e.enabled} label={`${t.name} on`} disabled={act.busy === "toggle" || removing} onChange={(on) => void setEnabled(on)} />
+          <Button actionId="check" disabled={act.busy !== null} onClick={() => void refresh()}>
+            <RefreshIcon />
+            {checking ? "Checking\u2026" : "Check"}
+          </Button>
+          {isDeletable ? (
+            <Button danger actionId="delete" disabled={act.busy !== null} onClick={() => void deleteInstance()}>
+              <TrashIcon />
+              {deleting ? "Deleting\u2026" : e.driver === "acpRegistry" ? "Delete agent" : "Delete account"}
+            </Button>
+          ) : (
+            <Button danger actionId="remove" disabled={act.busy !== null} onClick={() => void remove()}>
+              <TrashIcon />
+              {act.busy === "remove" ? "Removing\u2026" : "Remove"}
+            </Button>
+          )}
         </div>
       </div>
       <ErrorLine error={act.error} />
@@ -129,10 +129,19 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   );
 }
 
-function MenuItem({ children, onClick, destructive, disabled }: { children: string; onClick: () => void; destructive?: boolean; disabled?: boolean }) {
+function RefreshIcon() {
   return (
-    <button type="button" role="menuitem" disabled={disabled} onClick={onClick}
-      style={{ all: "unset", boxSizing: "border-box", padding: "6px 10px", borderRadius: 6, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.5 : 1, ...text(13, destructive ? "var(--goat2-danger, #D83A3A)" : INK) }}>{children}</button>
+    <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 

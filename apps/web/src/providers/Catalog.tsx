@@ -1,143 +1,62 @@
 // "Add a provider" (board 1QAN-2): one catalog in the main pane. Built-in kinds, v1's local presets, the ACP registry
 // and cloud platforms, ordered On this Mac -> More, with outcome badges and the All / Ready on this Mac / Cloud filters.
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { AcpRegistrySearchAgent, AcpRegistrySearchResult, ServerProviderEntry } from "./wire.ts";
+import { useMemo, useState } from "react";
+import type { ServerProviderEntry } from "./wire.ts";
 import { useProviderCall } from "./context.tsx";
-import { catalog, customAcpInstanceId, enableBody, registryInstanceId, type CatalogFilter, type CatalogItem } from "./view.ts";
+import { catalog, type CatalogFilter, type CatalogItem } from "./view.ts";
+import { addCustomAcpAgent, isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCatalogAction } from "./catalogActions.ts";
 import { Button, ErrorLine, FAINT, INK, LINE, LinkButton, Logo, MUTED, Plus, Row, text } from "./ui.tsx";
 import { openUrl } from "./ProviderDetail.tsx";
 
 const FILTERS: Array<[CatalogFilter, string]> = [["all", "All"], ["ready", "Ready on this Mac"], ["cloud", "Cloud"]];
 
-/**
- * Instance ids handed to registry adds this session. HANDED_OUT holds every one and is never cleared: an add's outcome
- * can stay unknown (a timed-out command may still apply on the host), so no moment is safe to free an id, and keeping
- * it costs at most a skipped _2. No other agent ever gets one of them, so no add can overwrite another agent's
- * instance. AGENT_IDS (agent id -> its latest id) lets the same agent get its id again; replacing an entry there never
- * frees the old id, which stays in HANDED_OUT. Module scope on purpose: it outlives the catalog view.
- */
-const HANDED_OUT = new Set<string>();
-const AGENT_IDS = new Map<string, string>();
-
-/**
- * The catalog action that is running (its item key, or null) and the last action's failure as a sentence. Module scope,
- * so a catalog closed and reopened while an add runs still shows it, keeps every other action locked (one catalog
- * action at a time) and shows that add's failure when it comes, e.g. the host refusing an id another window took.
- */
-interface CatalogAction { running: string | null; error: string | null }
-let action: CatalogAction = { running: null, error: null };
-const actionListeners = new Set<() => void>();
-function setAction(next: CatalogAction) { action = next; for (const f of actionListeners) f(); }
-const subscribeAction = (f: () => void) => { actionListeners.add(f); return () => { actionListeners.delete(f); }; };
-const useCatalogAction = () => useSyncExternalStore(subscribeAction, () => action);
-
-export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: ServerProviderEntry[]; keptOff: string[]; hidden: string[]; onAdded: (instanceId: string) => void }) {
+export function Catalog({
+  entries,
+  keptOff,
+  hidden,
+  onAdded,
+  initialCustomName,
+}: {
+  entries: ServerProviderEntry[];
+  keptOff: string[];
+  hidden: string[];
+  onAdded: (instanceId: string) => void;
+  initialCustomName?: string | undefined;
+}) {
   const call = useProviderCall();
   const { running: busy, error } = useCatalogAction();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CatalogFilter>("all");
-  const [registry, setRegistry] = useState<AcpRegistrySearchAgent[]>([]);
-  const [registryError, setRegistryError] = useState<string | null>(null);
+  const { registry, registryError } = useAcpRegistrySearch(query, true);
   const [copied, setCopied] = useState<string | null>(null);
-  const [customOpen, setCustomOpen] = useState(false);
-  const [customName, setCustomName] = useState("");
+  const [customOpen, setCustomOpen] = useState(Boolean(initialCustomName));
+  const [customName, setCustomName] = useState(initialCustomName ?? "");
   const [customCommand, setCustomCommand] = useState("");
   const [customArgs, setCustomArgs] = useState("");
-  useEffect(() => {
-    let live = true;
-    const timer = setTimeout(() => {
-      call<AcpRegistrySearchResult>("server.searchAcpRegistry", { query: query.trim(), limit: 20 })
-        .then((r) => { if (live) { setRegistry([...(r?.agents ?? [])]); setRegistryError(null); } })
-        .catch((e: unknown) => { if (live) { setRegistry([]); setRegistryError(e instanceof Error ? e.message : String(e)); } });
-    }, query ? 250 : 0);
-    return () => { live = false; clearTimeout(timer); };
-  }, [call, query]);
   const items = useMemo(() => catalog(entries, keptOff, registry, filter, query, hidden), [entries, keptOff, registry, filter, query, hidden]);
   const mac = items.filter((i) => i.section === "mac");
   const more = items.filter((i) => i.section === "more");
-  const firstAction = items.find((i) => i.action.kind === "enable" || i.action.kind === "install" || i.action.kind === "registry" || i.action.kind === "localPreset")?.key;
+  const firstAction = items.find(isAddableCatalogItem)?.key;
 
   const perform = (i: CatalogItem) => {
-    if (action.running !== null) return; // one at a time, across remounts too
-    setAction({ running: i.key, error: null });
-    performNow(i).then(
-      () => setAction({ running: null, error: null }),
-      (e: unknown) => setAction({ running: null, error: e instanceof Error ? e.message : String(e) }),
-    );
+    void performCatalogItem(call, entries, i, onAdded, setCopied);
   };
   const copyHint = (key: string, hint: string) => {
     void navigator.clipboard?.writeText(hint).then(() => setCopied(key)).catch(() => {});
   };
   const addCustomAgent = () => {
-    if (action.running !== null) return;
-    const name = customName.trim();
-    const commandPath = customCommand.trim();
-    const commandArgs = customArgs.trim();
-    if (!name || !commandPath) return;
-    setAction({ running: "custom-acp", error: null });
-    const instanceId = customAcpInstanceId(entries, name, HANDED_OUT);
-    HANDED_OUT.add(instanceId);
-    call("goat2.setProviderInstance", {
-      instanceId,
-      driver: "acpRegistry",
-      enabled: true,
-      displayName: name,
-      config: {
-        source: "local",
-        commandPath,
-        ...(commandArgs ? { commandArgs } : {}),
-      },
-    }).then(
-      () => {
-        setAction({ running: null, error: null });
-        setCustomName("");
-        setCustomCommand("");
-        setCustomArgs("");
-        setCustomOpen(false);
-        onAdded(instanceId);
-      },
-      (e: unknown) => setAction({ running: null, error: e instanceof Error ? e.message : String(e) }),
-    );
-  };
-  const performNow = async (i: CatalogItem) => {
-    const a = i.action;
-    const stored = (id: string, driver: string) => { const e = entries.find((x) => x.instanceId === id); return e ? enableBody(e) : { instanceId: id, driver, enabled: true }; };
-    if (a.kind === "enable") {
-      await call("goat2.setProviderInstance", stored(a.instanceId, a.driver));
-      onAdded(a.instanceId);
-    } else if (a.kind === "install") {
-      await call("goat2.setProviderInstance", stored(a.instanceId, a.driver));
-      await call("providerInstall.start", { instanceId: a.instanceId });
-      onAdded(a.instanceId);
-    } else if (a.kind === "registry") {
-      // Chosen and reserved before the (slow) install, so an add started meanwhile (another click, or the catalog
-      // closed and reopened) never picks it: the host would treat that add as an update of this one.
-      const instanceId = registryInstanceId(entries, a.agentId, a.name, AGENT_IDS, HANDED_OUT);
-      HANDED_OUT.add(instanceId);
-      AGENT_IDS.set(a.agentId, instanceId);
-      await call("server.prepareAcpRegistryAgent", { agentId: a.agentId });
-      await call("goat2.setProviderInstance", { instanceId, driver: "acpRegistry", acpAgentId: a.agentId, enabled: true, displayName: a.name });
-      onAdded(instanceId);
-    } else if (a.kind === "localPreset") {
-      const instanceId = registryInstanceId(entries, a.presetId, a.name, AGENT_IDS, HANDED_OUT);
-      HANDED_OUT.add(instanceId);
-      AGENT_IDS.set(a.presetId, instanceId);
-      await call("goat2.setProviderInstance", {
-        instanceId,
-        driver: "acpRegistry",
-        acpAgentId: a.presetId,
-        enabled: true,
-        displayName: a.name,
-        config: {
-          source: "local",
-          ...(a.presetId === "minimax-code" ? { readMiniMaxCodeQuota: "true" } : {}),
-        },
-      });
-      onAdded(instanceId);
-    } else if (a.kind === "copy") {
-      await navigator.clipboard?.writeText(a.text);
-      setCopied(i.key);
-    }
+    void addCustomAcpAgent(
+      call,
+      entries,
+      { name: customName, commandPath: customCommand, commandArgs: customArgs },
+      onAdded,
+    ).then((ok) => {
+      if (!ok) return;
+      setCustomName("");
+      setCustomCommand("");
+      setCustomArgs("");
+      setCustomOpen(false);
+    });
   };
 
   return (

@@ -207,7 +207,7 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
       action: { kind: "none", reason: "Cloud runs come in a later GOAT 2 release." }, cloud: true, installed: false });
   }
   return items.filter((i) => (filter === "all" || (filter === "ready" ? i.installed : i.cloud))
-    && (!q || `${i.name} ${i.blurb}`.toLowerCase().includes(q)))
+    && (!q || `${i.name} ${i.blurb} ${i.key.replace(/^(?:preset|acp):/, "")}`.toLowerCase().includes(q)))
     .sort((a, b) => (a.section === b.section ? Number(a.badge === "Added") - Number(b.badge === "Added") : a.section === "mac" ? -1 : 1));
 }
 
