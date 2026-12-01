@@ -156,7 +156,7 @@ fn cards_after_returns_changes_and_resets() {
         vec!["t1"]
     );
     store.delete_thread(&tid("t2")).unwrap();
-    // A cursor from before a deletion resets (structure/30_wire.md: no tombstones in Part 1).
+    // A cursor from before a deletion resets (docs/structure/30_wire.md: no tombstones in Part 1).
     let next = store.cards_after(Some(&first.cursor));
     assert_eq!(next.reset, Some(ResetReason::ThreadMissing));
     assert_eq!(next.cards.len(), 2);

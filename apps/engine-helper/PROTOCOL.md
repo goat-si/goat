@@ -69,7 +69,7 @@ command.list (engines/opencode/catalog.ts, engines/opencode2/probe.ts). Pi and O
 
 TurnStartResult: {status: "accepted", turnId} or {status: "declined" / "refused_unowned" / "unknown",
 reason}. SteerResult: {status: "accepted"} or {status: "declined" / "refused_unowned" / "unknown",
-reason}. Same meaning as goat2-engine-api (structure/30_wire.md).
+reason}. Same meaning as goat2-engine-api (docs/structure/30_wire.md).
 
 ## Helper -> host: events
 

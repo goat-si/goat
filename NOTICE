@@ -10,7 +10,7 @@ T3 Code — https://github.com/pingdotgg/t3code
   MIT License, Copyright (c) 2026 T3 Tools Inc.
   Full license text: LICENSES/T3-Code-MIT.txt, apps/web/src/v1/LICENSE, packages/v1/LICENSE.
 
-Pen (packages/pen-protocol, infra/pen-relay, apps/pen) contains material derived from the projects below.
+Pen (packages/v1/pen-protocol, pen/) contains material derived from the projects below.
 
 Ovis — https://github.com/devswha/ovis
   Relay operating notes (one Durable Object per host, observability off). MIT License, Copyright the Ovis authors.
@@ -19,7 +19,7 @@ herdr-core — https://github.com/herdrdev/herdr-core
   The machine-name rule and the byte-pipe contract of `hc machine add --via`. Apache License 2.0,
   Copyright the herdr authors.
 
-The pen binary (apps/pen) links these Go modules:
+The pen binary (pen/) links these Go modules:
   github.com/flynn/noise — BSD-3-Clause
   github.com/coder/websocket — ISC
   golang.org/x/crypto, golang.org/x/net, golang.org/x/sys, golang.org/x/text — BSD-3-Clause

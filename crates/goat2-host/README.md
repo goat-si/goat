@@ -4,8 +4,8 @@ The GOAT 2 engine host (lane E). One Rust process started by Electron main (lane
 `goat2-contracts`, `goat2-thread-store` (lane A) and the engine drivers (through
 `goat2-engine-api`) together.
 
-Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,storage,model,mcp}.md`),
-`structure/` on `goat2`, `docs/lanes/PART1.md`. v1 ports are listed in `docs/PROVENANCE.md`.
+Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
+`docs/structure/` on `goat2`, `docs/lanes/PART1.md`. v1 ports are listed in `docs/PROVENANCE.md`.
 
 ## Modules
 

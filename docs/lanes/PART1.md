@@ -1,7 +1,7 @@
 # GOAT 2 Part 1 lanes (Rust host)
 
-Design source of truth (read first): https://goat2.lidgeai.com/prd/part1/
-(source `goat-si/goat2-design/prd-src/part1/*.md`, local `~/Developer/goat2-design`).
+Design source of truth (read first): PRD `part1`
+(source `prd-src/part1/*.md` in the design PRD).
 Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `storage`, `runtime`,
 `mcp`, `plan` (decisions, "host is Rust", "GOAT v1 equal-behaviour port", lane table).
 
@@ -24,14 +24,14 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   `RemoteLauncherReads.tsx`, `threadShell.ts`. PROVENANCE rows for them name the commit. The gap audit flags any
   copy that matches the 916b5cc version.
 
-## structure/ (code-structure SSOT)
-- `structure/` on `goat2` is the single source of truth for where code lives and how parts talk
-  (map, processes, data, wire, deps, lanes, gaps). Read it before adding a crate, module, frame or dependency.
+## docs/structure/ (code-structure SSOT)
+- `docs/structure/` on `goat2` is the single source of truth for where code lives and how parts talk
+  (map, processes, data, wire, deps, gaps). Read it before adding a crate, module, frame or dependency.
 - Code must match it. Do not edit it yourself: propose changes with
   `aside session queue <owner> "[goat2_<lane> thread <id>] structure: <file> - <what/why>"`; the owner updates it.
 
-## PRD repo
-- PRD source: `goat-si/goat2-design` (local `~/Developer/goat2-design`, pages in `prd-src/`, Part 1 in
+## Design PRD
+- PRD source: the design PRD (pages in `prd-src/`, Part 1 in
   `prd-src/part1/*.md`, decisions in `prd-src/decisions.md`, roadmap in `prd-src/roadmap.md`).
 - When your work shows the PRD is wrong, missing or out of date, **ask the design owner first**
   (`aside session queue abQKPhrntOQV9jG1 "[goat2_<lane> thread <id>] PRD update: <page> - <what and why>"`).
@@ -199,7 +199,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   git push origin goat2                  # plain push, NEVER force. With the cross-machine lock a rejection should not
                                          # happen; if it does (someone pushed without the lock), cleanup and redo.
 
-  # Push rejected? If the only new origin commits are docs-only (every changed path under docs/, structure/,
+  # Push rejected? If the only new origin commits are docs-only (every changed path under docs/,
   # or a *.md / AGENTS.md file: `git diff --name-only HEAD~1..origin/goat2` after fetch shows nothing else), redo the
   # merge on the new origin and push WITHOUT rerunning the code gates (the conflict-marker check still runs).
   # Any code change on origin -> cleanup and rerun everything. (owner 2026-11-29)
@@ -210,7 +210,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   Mac that touches OS-facing code (file watching, sockets, processes, paths) runs them on lidge. P3-F's file watcher
   passed on Linux and turned goat2 red on every Mac (FSEvents), blocking all Mac gates and the Dev build.
 - **Token-free lane machines (owner 2026-11-30):** `pen-linux` (32 cores, Linux), `pen-cc-01`..`05` (4 cores each,
-  Linux), `macmini` and `macbookair` have no GitHub token. Their `~/Developer/goat2` and `~/Developer/goat2-design`
+  Linux), `macmini` and `macbookair` have no GitHub token. Their `~/Developer/goat2`
   `origin` is the git relay on lidge (`goat2-relay:goat2-relay/goat.git`, reached through Pen); the relay's
   pre-receive hook pushes every update to GitHub first and accepts it only if GitHub did (goat2 plain, other refs
   with a lease), so fetch, push and `lane-merge.sh` work unchanged. Only `goat2*` branches and the merge lock go
@@ -225,15 +225,15 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   gate branch moves, rebase onto its new head. Lanes on token-free machines: keep planning, integration, review
   decisions and merges on the lead model, send implementation/research/tests/reviews to `gpt-6.1-terra` subagents
   with disjoint file sets; talk to other lanes with goat `thread.send` (hosts `juns-macbook-pro-origin`,
-  `mac-studio`, `macbookpro2`, `lidge`); owner questions and structure/ rows go to lane G (host
+  `mac-studio`, `macbookpro2`, `lidge`); owner questions and `docs/structure/` rows go to lane G (host
   `juns-macbook-pro-origin`, `mcp:c355676a-7fca-48ea-80ed-c6263699fd34`) to relay.
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
-  cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2`,
-  `~/Developer/goat2-design`, `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
+  cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2` and
+  `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
   `~/Developer/goat2` checkout under its own `/tmp/goat2-merge.lock`; across machines the **non-force push** is the
   lock (GitHub accepts only a fast-forward of `goat2`). Never `--force`/`--force-with-lease` on `goat2`.
   Heavy commands (cargo test --workspace, pnpm build, Playwright) run on the lane's own machine only.
-- **The PRD is private** (owner rule 2026-11-29): https://goat2.lidgeai.com (Cloudflare Access, jun@lidgeai.com); the `goat2-design` repo is private and GitHub Pages is off. This `goat2` repo is public: never put third-party/proprietary source analysis here, link to the PRD instead. UI prototype deploys go to the private site (`goat2-design` `app/`, then `wrangler pages deploy`), never to a public host.
+- **Public repo hygiene** (owner rule 2026-11-29): this `goat2` repo is public — never put third-party/proprietary source analysis here or deploy internal UI prototypes to a public host; keep those in the design PRD.
 - **History restarted 2026-11-29**: public `goat2` began again as one clean commit (`3971402`); the old history and
   every old `goat2*` branch are in the private `goat-si/goat2-archive`. Never push a branch containing old-history
   commits to `goat-si/goat` (move work with `~/Developer/goat2-reset/rebase-lane.sh e7a5c79ecf5d6c14f4e7b19b3ad09bfe8dface31`).
@@ -261,12 +261,11 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 | B engine_codex | `goat2_engine_codex` | `goat2-engine-codex` | Driver on `codex-app-server-protocol`: thread start/resume, turn start/steer/interrupt, item/completed -> log events, approvals, GOAT MCP injection, process group + nice; fake codex replaying recorded sessions; capability flags equal to v1 `CodexCapabilities.ts`. |
 | D parity | `goat2_parity` | `goat2-parity`, `docs/parity/` | Written v1 behaviour spec (follow-up modes, steer refusal, child wake, restart settlement, thread.send/wait/watch/report_result, queue edit/promote) with v1 file:line refs; recorded Codex scenarios runnable against v1 and later GOAT 2; Claude stream-json control protocol notes (Agent SDK subtypes) for Part 2. |
 | E host | `goat2_host` | `goat2-host` (+ MCP module) | One process tying it together: thread store + Codex driver + per-thread mailbox/lane + caps (4 runs / 2 starts / 4 children / depth 1) + follow-up modes + child wake + restart settlement + MCP (`rmcp`, v1 agent-surface shape, 10 paths in PRD `mcp.md`) + WebSocket API for the UI (`subscribeCards`, `subscribeThread`, commands) on 127.0.0.1 with a token. Stall recorder from day one. |
-| F ui | `goat2_ui` | `apps/web`, `packages/*` (TS) | The Paper look, 1:1 from `design/paper/part1/` (boards listed in its README), wired to the host WebSocket API through TS types generated by goat2-contracts. Bot home (rail with main bot + "…", pinned tiles, bot chat, right panel with worker threads), thread view, send-first cold start. Side-by-side screenshot vs the board's `.jpg` at the board size for every screen. |
+| F ui | `goat2_ui` | `apps/web`, `packages/*` (TS) | The Paper look (see `docs/DESIGN.md`), wired to the host WebSocket API through TS types generated by goat2-contracts. Bot home (rail with main bot + "…", pinned tiles, bot chat, right panel with worker threads), thread view, send-first cold start. |
 | G desktop | `goat2_desktop` | `apps/desktop`, `scripts/` | Electron shell that spawns and supervises `goat2-host` (target: attach if this machine's host already runs, never a second one), loads the UI, and packages **GOAT 2 (Dev)**: `/Applications/GOAT 2 (Dev).app`, bundle id `si.goat.goat2.dev`, data dir `~/.goat2-dev`, ad-hoc signed is fine. `scripts/build-dev-app.sh` rebuilds and reinstalls from current `goat2`; run it after every merge into `goat2` so the owner can keep using the latest build. |
 
 ## Paper is part of Part 1
-Part 1 ships the Paper look, not a throwaway test screen. Boards and exports: `design/paper/part1/`.
-Code follows the boards 1:1 (`docs/PAPER.md`); interactive pieces copy values from the exports only.
+Part 1 ships the Paper look, not a throwaway test screen (historical Part 1 UI note; see `docs/DESIGN.md` and `docs/DECISIONS.md` for current UI rules).
 Lanes do not edit Paper: if a board is missing a state you need, ask the owner (`aside session queue`).
 
 ## GOAT 2 (Dev) build

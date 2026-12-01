@@ -1,13 +1,13 @@
 # R-0: GOAT v1 Pen relay bytes (method)
 
 How lane R-0 measures what crosses the GOAT v1 Pen relays, per kind of traffic and per day, so the owner can price the
-stage C free limit and plan ([PRD mesh-design, 채널과 요금](https://goat2.lidgeai.com/prd/mesh-design), private). Lane
+stage C free limit and plan (PRD `mesh-design`, 채널과 요금). Lane
 R-0, `docs/lanes/PART4.md`. v1 references are `path:line @ 916b5ccc1b2` (`goat-si/goat`); OpenCodex references are
 `opencodex` at `5c350d0132`.
 
 **Where the numbers are.** This public page holds the method, the sources and a synthetic example. The measured numbers
-and the observations of the owner's machines live in the private PRD page
-[R-0 릴레이 바이트 실측](https://goat2.lidgeai.com/prd/part4/relay-measure) (owner decision 2026-11-29), which the
+and the observations of the owner's machines live in PRD `part4/relay-measure`
+(R-0 릴레이 바이트 실측, owner decision 2026-11-29), which the
 sampler's `summarize` fills. The sampler records every 15 minutes on the OpenCodex Home.
 
 ## What is measured, and from where
@@ -60,7 +60,7 @@ shows another path it stays unknown (`path-unconfirmed`) until the tunnel change
   under 24 h, e.g. after a daemon restart), or `none-reported` (no bytes in the window, or a build without counters: Pen omits the field in both
   cases, `apps/pen/internal/daemon/control.go:82-85`) / `unavailable` (daemon down).
 
-Refresh the private page with `python3 docs/measure/pen-relay-sample.py summarize ~/Developer/goat2-design/prd-src/part4/relay-measure.md` and commit it there.
+Refresh the report with `python3 docs/measure/pen-relay-sample.py summarize <path-to-prd>/prd-src/part4/relay-measure.md` and commit it there.
 
 ## Limits
 

@@ -4230,7 +4230,7 @@ impl Actor {
             } => {
                 // Progress of an unfinished native subagent: not stored (PRD storage.md: no
                 // progress updates in the log). The finished subagent arrives as an item. There
-                // is no live wire frame for it yet (structure/30_wire.md). A running one keeps
+                // is no live wire frame for it yet (docs/structure/30_wire.md). A running one keeps
                 // the engine from being idle-stopped.
                 tracing::debug!(thread = %self.id, %subagent_id, "subagent progress (not stored)");
                 let running = match &self.phase {

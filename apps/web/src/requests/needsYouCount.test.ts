@@ -8,7 +8,7 @@ const card = (id: string, patch: Partial<ThreadCard> = {}): ThreadCard => ({
   ...patch,
 });
 
-describe("needsYouCount (structure/71)", () => {
+describe("needsYouCount (docs/structure/71)", () => {
   it("counts every open ask, a child's approval and sign-in included while its parent is running", () => {
     const parent = card("p", { kind: "bot", status: "running" });
     const approval = card("a", { parent: { threadId: parent.id } as ThreadCard["parent"], openAsks: 1, needsYou: { kind: "approval", summary: "run" } as ThreadCard["needsYou"] });
@@ -25,7 +25,7 @@ describe("needsYouCount (structure/71)", () => {
     expect(needsYouCount([card("o", { needsYou: { kind: "question", summary: "?" } as ThreadCard["needsYou"] })])).toBe(1);
     expect(needsYouCount([card("w", { status: "needs_you" })])).toBe(1);
   });
-  it("never counts a usage limit (structure/71 §1: the needs-you strip only)", () => {
+  it("never counts a usage limit (docs/structure/71 §1: the needs-you strip only)", () => {
     expect(needsYouCount([card("u", { status: "needs_you", needsYou: { kind: "usage_limit", summary: "Limit reached" } as ThreadCard["needsYou"] })])).toBe(0);
   });
 });

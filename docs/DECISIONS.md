@@ -1,7 +1,7 @@
 # GOAT 2 decisions
 
 Durable decisions only. The live list with open questions is the PRD:
-https://goat2.lidgeai.com/prd/decisions.html (source `goat-si/goat2-design/prd-src/decisions.md`).
+PRD `decisions` (source `prd-src/decisions.md`).
 Newest at the bottom.
 
 ## 2026-11-28
@@ -68,7 +68,7 @@ Newest at the bottom.
   piece moves to Rust only if the stall recorder shows repeated >100 ms stalls from it that
   `worker_threads` does not fix.
 - **Part 1 thread structure.** Decided 2026-11-28; see the PRD Part 1 chapter
-  (https://goat2.lidgeai.com/prd/part1/): per-thread folder with `goat.jsonl` as the
+  (PRD `part1`): per-thread folder with `goat.jsonl` as the
   only source, card index rebuilt from folders, one Codex process per thread, caps 4 runs / 2 starts
   / 4 children per bot / depth 1, quitting the app ends the work (meaning corrected 2026-11-29 below: stopping a
   machine's GOAT server ends that machine's work only), append-only text streaming.
@@ -113,13 +113,13 @@ Newest at the bottom.
   as Pen does). On a desktop, keeping the server after the app quits is a setting (proposed default: app-owned,
   ask before quitting while this machine has running work). Part 1 behaviour stays valid for the app-owned mode;
   the target changes (lanes E, G, Part 4 = device mesh and remote): a live answering host is attached, not killed; the token is per server
-  start, read from `host.json`; quit never stops a server the app did not start. Design (private PRD):
-  https://goat2.lidgeai.com/prd/lifecycle
+  start, read from `host.json`; quit never stops a server the app did not start. Design:
+  PRD `lifecycle`.
 - **The device mesh keeps working when any one machine or relay is down; the goal is agentic Kubernetes** (owner,
   2026-11-29). No single point: a person-chosen Home machine is the preferred leader of a small replicated control
   log (proposal: openraft over a Pen service stream, 1/3/5 always-on voters) and hands over when it is down; LAN direct paths are built from the first remote step (decided). Proposal, not yet
   fixed here: Pen nearly as is, relay metered from day one, direct free, no model
-  traffic relayed by default, no connect-all at startup, at least two relays. https://goat2.lidgeai.com/prd/mesh-design
+  traffic relayed by default, no connect-all at startup, at least two relays. PRD `mesh-design`.
 
 ## 2026-11-29
 
@@ -132,7 +132,7 @@ Newest at the bottom.
   (`ChatMarkdown` and its parts) and the composer (`ChatComposer`, `ComposerSurface`, `QueuedRunsControl`).
   Only the data seam is new (GOAT 2 log -> v1 item shapes). For this area the code is the source of truth and the
   Paper boards are redrawn from it afterwards, not the other way round. Where a GOAT 2 rule differs (blue only
-  for needs-you, structure/72 sections, structure/70 dock) it is applied as a small, recorded change on top of
+  for needs-you, docs/structure/72 sections, docs/structure/70 dock) it is applied as a small, recorded change on top of
   the lifted v1 file.
 
 - **Default runtime mode is `full-access`, for every engine (owner, 2026-11-29).** A thread, bot, MCP-launched
@@ -148,7 +148,7 @@ Newest at the bottom.
   next to GOAT v1 Pen on one machine. The host talks to it over its control socket (`service.register`,
   `watch.snapshot`). No separate `goat-si/pen` repo; GOAT 2 lanes still never touch `dev`. Login, billing, push, the
   public gateway and GOAT VM management live in a private `goat-si/goat-cloud`; GOAT VM uses one `VmProvider` shape,
-  Boat first (GOAT-held key, lifting v1 `BoatClient`). Plan: https://goat2.lidgeai.com/prd/part4/plan
+  Boat first (GOAT-held key, lifting v1 `BoatClient`). Plan: PRD `part4/plan`.
 - **Assistant answers keep single line breaks** (owner, 2026-11-30): deliberate GOAT 2 difference from v1, which renders
   soft breaks as spaces except in "★ Insight" blocks (`packages/shared/src/markdownPipeline.ts:770`); GOAT 2 passes
   `lineBreaks` for every assistant answer, so "one item per line" output shows one item per line. Code blocks, tables and

@@ -102,7 +102,7 @@ impl std::fmt::Debug for HostJson {
 /// store lock, so the last line names the current lock holder. Lifted from GOAT v1's owner
 /// generation log (`server-owner.lock`, apps/server/src/serverOwnerLockFile.ts: every lock
 /// acquisition records its owner) and owner tags (serverOwnerLock.ts `serverOwnerTag`). The app
-/// reads it to prove that the running host is one it started (see structure/10_processes.md).
+/// reads it to prove that the running host is one it started (see docs/structure/10_processes.md).
 pub const OWNER_LOG: &str = "server-owner.log";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -36,7 +36,7 @@ Proposal, modelled on `agent_cursor` (30_wire.md): ephemeral frames on `subscrib
 - Not needed by the phone and left out: `colorScheme`, `profileId`, `reveal*`, `serverRendered` (always true
   for `runtime: "server"`).
 - Desktop tabs can later use the same frames with `runtime: "desktop"` (the later slice above); this also gives the
-  web client the host tab list that `structure/00_map.md:47` waits for.
+  web client the host tab list that `docs/structure/00_map.md:47` waits for.
 
 ## 2. Stream + input route (P3-B, host relay reviewed by lane E)
 

@@ -13,7 +13,7 @@
 //   start line (same pid and generation), or of the attached host.
 // - The host runs as its own process group (detached), so the agents it starts are in that group
 //   or below it and one signal to -pgid reaches the whole tree the host owns.
-// - Quitting ends this machine's work when the app owns the host (structure/10_processes.md):
+// - Quitting ends this machine's work when the app owns the host (docs/structure/10_processes.md):
 //   stop() sends SIGTERM to the group, then SIGKILL to whatever is left after the grace period. An
 //   attached host is only disconnected, and so is a spawned host whose own server now says owner
 //   "service" (detached through its route); stop() and restart() wait for a detach in flight.

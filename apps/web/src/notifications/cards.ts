@@ -1,4 +1,4 @@
-// P5-N: what a GOAT 2 thread card says to notifications (PRD part6/health.md 알림, structure/71 §6). v1 decided from its
+// P5-N: what a GOAT 2 thread card says to notifications (PRD part6/health.md 알림, docs/structure/71 §6). v1 decided from its
 // thread shell (apps/web/src/components/ThreadNotificationCoordinator.tsx:506-587 @ 916b5ccc1b2); GOAT 2 has the card
 // only, so the observation the lifted v1 gate reads (ThreadNotificationCoordinator.logic.ts) is built here:
 // - attention: an open ask (card.openAsks + openResends, cardNeedsYouCount) keyed by an ask generation that grows when the
@@ -50,7 +50,7 @@ export interface CardAskMemory {
 
 export function cardAttentionStatus(card: ThreadCard): CardAttentionStatus | null {
   const kind = card.needsYou?.kind;
-  // A usage limit is no ask (structure/71 §1): the host leaves it out of openAsks, so it only stands alone when no ask or
+  // A usage limit is no ask (docs/structure/71 §1): the host leaves it out of openAsks, so it only stands alone when no ask or
   // resend is open; with one open, the card's newest request may still be the limit (then the ask's kind is unknown).
   const asks = cardNeedsYouCount(card);
   if (asks > 0) return kind === "approval" ? "approval" : "input";
@@ -170,7 +170,7 @@ export function threadNotificationTitle(kind: "input" | "completion", status: Ca
 }
 
 /** Thread notifications by default cover only what needs the person; results with needs_you_and_results (PRD
- * health.md 알림 GOAT 2, structure/71 O-5). v1 notified every kind (logic.ts:177-183). */
+ * health.md 알림 GOAT 2, docs/structure/71 O-5). v1 notified every kind (logic.ts:177-183). */
 export function allowsThreadAlert(alerts: ThreadAlerts, kind: "input" | "completion", status: CardAttentionStatus | null): boolean {
   if (alerts === "needs_you_and_results") return true;
   return kind === "input" && (status === "approval" || status === "input");
@@ -180,7 +180,7 @@ export function allowsThreadAlert(alerts: ThreadAlerts, kind: "input" | "complet
 export type BotAttentionKind = "question" | "approval" | "sign_in" | "failed" | "finished";
 
 /** The bot attention event a card change stands for (v1 channelBotAttention.ts:102-138 writes them for newly opened
- * asks and terminal results of a bot's work); null for none. A usage limit never alerts (structure/71 §1); the bot's own
+ * asks and terminal results of a bot's work); null for none. A usage limit never alerts (docs/structure/71 §1); the bot's own
  * thread finishing a reply is its chat, not a result. */
 export function botAttentionKind(
   route: Extract<NotificationRoute, { kind: "bot" }>,

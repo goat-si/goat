@@ -802,7 +802,7 @@ fn args_of(frame: &Command) -> Value {
 /// input) and a set_provider_instance with environment values carry secrets: only a keyed
 /// digest is kept, enough to tell a retry from a different request.
 fn dedupe_args(frame: &Command) -> Value {
-    // Defense-in-depth (structure/71 I-3): secret answers bypass the dedupe cache altogether and
+    // Defense-in-depth (docs/structure/71 I-3): secret answers bypass the dedupe cache altogether and
     // must never even be serialized into a temporary JSON value here.
     if matches!(frame, Command::AnswerSecretRequest { .. }) {
         return Value::Null;
@@ -920,7 +920,7 @@ async fn handle_merge_back_inner(
 ) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
-    // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (structure/71
+    // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
     // in replies. Per-request serialization happens inside SecretRequests::answer.
     if let Command::AnswerSecretRequest {
@@ -1358,7 +1358,7 @@ async fn handle_merge_back_inner(
 }
 
 /// Delivers a person's answer to a pending `RequestKind::Secret` through the host-owned
-/// `SecretRequests` service (Blocker S6, structure/71 I-3). Never caches in `DedupeCache`, never
+/// `SecretRequests` service (Blocker S6, docs/structure/71 I-3). Never caches in `DedupeCache`, never
 /// logs the answer value, and never quotes the value in `CommandValue` or `CommandError`.
 async fn answer_secret_request(
     host: &Host,
@@ -3745,7 +3745,7 @@ async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -
 async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
-        // structure/71 I-2: absent fields stay; the change is saved before it is published to
+        // docs/structure/71 I-2: absent fields stay; the change is saved before it is published to
         // subscribe_settings, which carries the new value (the answer has none).
         Command::UpdateSettings {
             goat_bot_alerts,

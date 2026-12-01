@@ -1,4 +1,4 @@
-// Shell for a surface that is not built yet (structure/60_planned.md): real layout from the board,
+// Shell for a surface that is not built yet (docs/structure/60_planned.md): real layout from the board,
 // control disabled, a small "Planned" tag and a one-line tooltip. No fake data behind it.
 import type { El } from "../paper/parts.tsx";
 import { PLANNED, plannedTooltip, type PlannedId } from "./registry.ts";

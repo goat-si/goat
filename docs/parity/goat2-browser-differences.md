@@ -14,7 +14,7 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
 
 1. **Permission asks deny until the needs-you dock exists.** v1 asked with a dialog over the window
    (`BrowserSession.ts:331-375`) for geolocation, clipboard reads, camera/microphone and links that open another
-   application (`mailto:`, `zoommtg:`, ...). GOAT 2 asks only through the needs-you dock (structure/70), which does
+   application (`mailto:`, `zoommtg:`, ...). GOAT 2 asks only through the needs-you dock (docs/structure/70), which does
    not exist yet, so every such ask is denied and nothing is remembered: a page gets "denied" for location and the
    clipboard, and `mailto:` / app links do nothing. The fixed allow-list (`clipboard-sanitized-write`, `fullscreen`,
    `pointerLock`, `loopback-network`) is v1's. Removed when the dock ask path lands: `BrowserPermissions.ts` takes the

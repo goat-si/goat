@@ -1,6 +1,6 @@
 # Part 9 lanes: mobile app
 
-Lanes M-0 and M-A..M-H follow `docs/lanes/PART1.md` and the root `AGENTS.md` (disk, simulator and toolchain rules). The PRD text is `goat-si/goat2-design` `prd-src/part9/` (index, screens, connection, v1-inventory).
+Lanes M-0 and M-A..M-H follow `docs/lanes/PART1.md` and the root `AGENTS.md` (disk, simulator and toolchain rules). The PRD text is the design PRD `prd-src/part9/` (index, screens, connection, v1-inventory).
 
 
 ## M-0 status
@@ -71,7 +71,7 @@ Not M-A: Clerk and GOAT Connect cloud sessions (`cloud-session.ts`, `features/cl
 
 **M-B data: after M-A has a socket.** It can start earlier against the generated wire types in `packages/contracts-rs` and a local test transport, since none of this needs Pen. In order:
 
-1. **One wire codec under the RPC client.** `runtime/rpc/client.ts` is where every call leaves: `requestInSession` :292, `runStreamInSession` :467, `subscribeDynamic` :743, `subscribeThreadItems` :756, `subscribe` :796. Map commands to `structure/30_wire.md` commands (each with `reqId` + `clientRequestId`, one `command_result`) and subscriptions to `subscribe_cards` / `subscribe_thread`. v1 calls that have no frame yet (preview tabs, device state, server config, thread search, single turn item) fail plainly with a "not on GOAT 2 yet" error rather than a stub; list them for lane C.
+1. **One wire codec under the RPC client.** `runtime/rpc/client.ts` is where every call leaves: `requestInSession` :292, `runStreamInSession` :467, `subscribeDynamic` :743, `subscribeThreadItems` :756, `subscribe` :796. Map commands to `docs/structure/30_wire.md` commands (each with `reqId` + `clientRequestId`, one `command_result`) and subscriptions to `subscribe_cards` / `subscribe_thread`. v1 calls that have no frame yet (preview tabs, device state, server config, thread search, single turn item) fail plainly with a "not on GOAT 2 yet" error rather than a stub; list them for lane C.
 2. **Thread list.** `runtime/state/shell.ts:173` (`makeEnvironmentShellState`, snapshot via `ShellSnapshotLoader`) and `:635` (`subscribeShell`): becomes `subscribe_cards {after: CardCursor}` with `cards_reset` / `card_changed` / `card_removed` / `cards_caught_up`. Set `includeRemote` only once the client applies a machine-scoped `cards_reset` to that machine alone (30_wire "Remote cards"). `shell.ts` is one of the PART1 pin-exception files (v1 `502ef3875c5`).
 3. **One thread.** `runtime/state/threads.ts:889` (`subscribeThreadItems`) with `BoundedThreadSnapshotLoader` and `ThreadHistoryController` (:1066-1067): becomes `subscribe_thread {after: ThreadCursor}`, `thread_event`, `text_append` + `resync_item`, `read_page` for scrolling up.
 4. **Cache.** `apps/mobile/src/persistence/mobile-database.ts` and `apps/mobile/src/connection/shell-cache-decoding.ts`: store cards and the two cursors so a cold start draws from cache in under a second (Part 9 done criterion 2).
@@ -85,7 +85,7 @@ M-0 lifts GOAT 1 `apps/mobile` and the v1 workspace packages it imports into goa
 
 Paths are v1 paths at `goat-si/goat@916b5ccc1b2`; after the lift the same files sit at the same path under goat2 `apps/mobile/` and `packages/v1/<package>/` (byte-identical unless `docs/PROVENANCE.md` says adapted), so the line numbers hold until a lane edits them. Lanes: M-A connection, M-B data, M-C frame/tabs, M-D inbox and push, M-E bots, M-F panes, M-G screen, M-H finish.
 
-Source pin: `goat-si/goat` `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`; every v1 `path:line` below is at that commit, read from Git objects. `apps/mobile/` is abbreviated `mobile/`, `packages/client-runtime/` as `runtime/`, and `packages/shared/` as `shared/`. The replacements and owner assignments are design mappings, not claims that the GOAT 2 functionality is implemented. Frame names are those in `structure/30_wire.md`; “no frame yet” means that document specifies no corresponding UI frame, not that no other protocol exists. `M-A` connection, `M-B` data, `M-C` frame/tabs, `M-D` inbox/push, `M-E` bots, `M-F` panes, `M-G` screen, `M-H` finish. Part 4's Pen service-pair / account-room / phone cap and Part 10 account are separate from the UI frames. The mobile connection PRD is labelled proposal.
+Source pin: `goat-si/goat` `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`; every v1 `path:line` below is at that commit, read from Git objects. `apps/mobile/` is abbreviated `mobile/`, `packages/client-runtime/` as `runtime/`, and `packages/shared/` as `shared/`. The replacements and owner assignments are design mappings, not claims that the GOAT 2 functionality is implemented. Frame names are those in `docs/structure/30_wire.md`; “no frame yet” means that document specifies no corresponding UI frame, not that no other protocol exists. `M-A` connection, `M-B` data, `M-C` frame/tabs, `M-D` inbox/push, `M-E` bots, `M-F` panes, `M-G` screen, `M-H` finish. Part 4's Pen service-pair / account-room / phone cap and Part 10 account are separate from the UI frames. The mobile connection PRD is labelled proposal.
 
 ### (a) Hub, hub proxy, relay and device-hub access
 

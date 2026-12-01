@@ -1,6 +1,6 @@
 // Fake host for verification and the public prototype only (?fake=<scene> or no host configured in the
 // browser prototype, marked "Demo" in the UI). It speaks the same frames as goat2-host
-// (crates/goat2-contracts subscribe.rs) and implements the commands per structure/30_wire.md. It never
+// (crates/goat2-contracts subscribe.rs) and implements the commands per docs/structure/30_wire.md. It never
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { StorageCleanupReport } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";

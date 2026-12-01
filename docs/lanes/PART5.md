@@ -1,19 +1,19 @@
 # GOAT 2 Part 5 lanes (projects, worktrees, thread actions, search, their MCP)
 
-Design source of truth (read first): https://goat2.lidgeai.com/prd/part5/ (private, Cloudflare Access).
-Every machine has the private clone: `~/Developer/goat2-design/prd-src/part5/*.md` (`index`, `projects`,
-`worktree`, `thread-actions`, `mcp`); run `git -C ~/Developer/goat2-design pull -q` first. Order and machines:
-https://goat2.lidgeai.com/prd/roadmap#병렬-실행-순서 (`prd-src/roadmap.md`).
+Design source of truth (read first): PRD `part5`.
+Source pages in the design PRD: `prd-src/part5/*.md` (`index`, `projects`,
+`worktree`, `thread-actions`, `mcp`); pull the latest design PRD first. Order and machines:
+PRD `roadmap#병렬-실행-순서` (`prd-src/roadmap.md`).
 
 **Goal of Part 5 (owner, 2026-11-29): when Part 5 is done, GOAT 2 (Dev) on `juns-macbook-pro` replaces GOAT v1 there
-for daily coding.** The acceptance list is https://goat2.lidgeai.com/prd/standalone (`prd-src/standalone.md`, rows
+for daily coding.** The acceptance list is PRD `standalone` (`prd-src/standalone.md`, rows
 S1-S25, each mapped to a Part / lane and a Dev scenario).
 
 **Every rule in `docs/lanes/PART1.md` and `docs/lanes/PART2.md` applies unchanged** (lift from v1 first + PROVENANCE,
-`structure/` SSOT via the owner, PRD edits after OK, fixed decisions, kache, cxc-loop, parallel subagents allowed,
+`docs/structure/` SSOT via the owner, PRD edits after OK, fixed decisions, kache, cxc-loop, parallel subagents allowed,
 merge lock script, fresh independent review PASS on the exact head, P0/P1 only block, plain `git push origin goat2`,
 lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ownerSessionId> "[goat2_<lane> thread
-<id>] ..."` (owner id in `structure/50_lanes.md`).
+<id>] ..."` (owner id in `docs/lanes/PART1.md`).
 
 
 > **Worktree paths (owner rule 2026-11-29):** the `~/Developer/goat2_<name>` paths below are the lanes' branch names only. New lanes get a **GOAT-managed worktree** created at launch (`workspaceStrategy worktree`, base `goat2`, GOAT's worktrees folder on that machine); work in the folder GOAT gives you. See AGENTS.md section 2.
@@ -57,7 +57,7 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
   `snoozedUntil`, `settledAt`, `forkedFrom`, `titleSource`; `Project` + `ProjectScript` types as v1; worktree
   preparation status; search request / result types; MCP argument types for `project.*`, `worktree.*`, `thread.*`
   organize. Forward-tolerant enums, additive only.
-- PRD: https://goat2.lidgeai.com/prd/part5/thread-actions (`prd-src/part5/thread-actions.md` §2),
+- PRD: `part5/thread-actions` (`prd-src/part5/thread-actions.md` §2),
   `part5/worktree.md` §2, `part5/projects.md` §2.
 - v1: `packages/contracts/src/project.ts:35-50,158-175`, `goatProjectFile.ts`, `orchestrationProject.ts`,
   `orchestrationV2Launch.ts:14-30`, `orchestrationV2.ts:2920-3010`.
@@ -68,7 +68,7 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 - Scope: host `projects` module: `projects.json` atomic writes, `goat.json` read (v1 schema as is), add by folder /
   drag-drop / new folder / clone, settings (name, icon, default model, default workspace mode, scripts), pin /
   archive / delete, same repo on several machines shown as one (data only; remote is Part 4).
-- PRD: https://goat2.lidgeai.com/prd/part5/projects (`prd-src/part5/projects.md`).
+- PRD: `part5/projects` (`prd-src/part5/projects.md`).
 - v1: `apps/server/src/project/ProjectService.ts`, `orchestration-v2/ProjectStore.ts`, `ProjectSetupScriptRunner.ts`,
   `packages/contracts/src/goatProjectFile.ts`, `apps/web/src/projectScripts.ts`, `sidebarProjectGrouping.ts`.
   (Lane F lifted `apps/web/src/sidebarProjectGrouping.ts`, `logicalProject.ts` and client-runtime `state/projectGrouping.ts`
@@ -82,7 +82,7 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
   available path, setup script (`runOnWorktreeCreate`), preparation log, preparation failure + Retry (same run, no
   new message, never auto-resent), move a running thread into a worktree, inventory + cleanup preview (keeps
   folders with unpushed commits or unsaved changes, holder guard).
-- PRD: https://goat2.lidgeai.com/prd/part5/worktree (`prd-src/part5/worktree.md`).
+- PRD: `part5/worktree` (`prd-src/part5/worktree.md`).
 - v1: `vcs/worktreeCheckout.ts`, `vcs/availableWorktreePath.ts`, `orchestration-v2/WorktreePreflight.ts`,
   `orchestration-v2/preparationLog.ts`, `WorktreeInventoryService.ts`, `WorktreeSweepRounds.ts`,
   `git/WorktreeHolderGuard.ts`, `worktreeSnapshots/openHandles.ts`, `apps/web/src/worktreeCleanup.ts`.
@@ -94,7 +94,7 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 - Scope: `thread.organize` (pin + order, snooze, settle / unsettle, archive, unread), auto-settle timer, snooze
   wake (an approval request brings a snoozed thread back to Priority early), title auto / regenerate / rename (cheap
   provider model via Part 2 providers), delete, detach a child into a normal thread, change model.
-- PRD: https://goat2.lidgeai.com/prd/part5/thread-actions (`prd-src/part5/thread-actions.md` §1-4, §6).
+- PRD: `part5/thread-actions` (`prd-src/part5/thread-actions.md` §1-4, §6).
 - v1: `orchestrationV2.ts`, `entries/thread.ts`, `entries/lifecycle.ts`, `components/Sidebar.snooze.ts`,
   `ThreadSettlementService.ts`, `client-runtime/src/state/threadSettled.ts`, `ThreadTitleRegenerationService.ts`,
   `textGeneration/TextGeneration.ts`, `goat/ProviderTitleEffect.ts`.
@@ -106,7 +106,7 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 - Scope: `~/.goat2/search.sqlite` (FTS5 trigram), index each finished message and title as it is appended (never a
   read-all-bodies pass at start), rebuild from thread folders on demand, Korean 2-character queries, recency order,
   snippets.
-- PRD: https://goat2.lidgeai.com/prd/part5/thread-actions (`prd-src/part5/thread-actions.md` §5).
+- PRD: `part5/thread-actions` (`prd-src/part5/thread-actions.md` §5).
 - v1: `ThreadSearch.ts`, `persistence/Migrations/069_ThreadMessageSearch.ts`, `ThreadSearchMatch.tsx`,
   `CommandPaletteThreadItems.tsx` (matching rules only).
 - Done: Part 5 done criterion 5 (10k threads under 0.3 s, proposal number; report the measured value); Dev S10.
@@ -117,7 +117,7 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 - Scope: fork from a finished run (engine-native fork first, else summary hand-over), new worktree with the files
   being edited (`includeUncommitted`), merge back (result summary becomes a new input on the origin thread). Each
   driver lane exposes its native fork behind the engine trait; P5-K owns the host side.
-- PRD: https://goat2.lidgeai.com/prd/part5/thread-actions (`prd-src/part5/thread-actions.md` 포크, 합치기).
+- PRD: `part5/thread-actions` (`prd-src/part5/thread-actions.md` 포크, 합치기).
 - v1: `provider/CodexFork.ts`, `ForkHistoryReader.ts`, `ForkHistoryPage.ts`, `thread.merge_back` in `entries/thread.ts`.
 - Done: Part 5 done criterion 6; Dev S9.
 - Gate: P5-W.
@@ -127,7 +127,7 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 - Scope: v1 `project.*` (6), `worktree.*` (8), `thread.*` (32), `workspace.*` (4, served by P3-F's host `files`
   module), `queue.*` (8) + `queued_run.*` (2), each lifted / changed / dropped exactly as the PRD MCP table says;
   entries registered in `goat_describe` with v1's description budget, capability and idempotency tests.
-- PRD: https://goat2.lidgeai.com/prd/part5/mcp (`prd-src/part5/mcp.md`).
+- PRD: `part5/mcp` (`prd-src/part5/mcp.md`).
 - v1: `packages/contracts/src/agentSurface/entries/{project,worktree,thread,lifecycle,workspace,queue,repository,operation}.ts`,
   `descriptionBudget.test.ts`, `capabilities.test.ts`, `idempotency.test.ts`.
 - Done: Part 5 done criterion 8; Dev S21 (a Codex thread inside Dev starts a worktree child through `goat_call` and waits).
@@ -139,7 +139,7 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
   mode + base branch picker under the composer, project add window + folder drop, settings > Projects / Storage
   (worktree cleanup preview), thread-mode search field, composer attachments (drop / paste / image view), long thread
   list virtualization. On top of lane F's thread view; lane F reviews touches to its files.
-- PRD: https://goat2.lidgeai.com/prd/part5/ (`prd-src/part5/index.md`) + the three detail pages (screen sections).
+- PRD: `part5` (`prd-src/part5/index.md`) + the three detail pages (screen sections).
 - v1: `SidebarThreadRow.tsx`, `CustomSnoozeDialog.tsx`, `sidebar/SidebarFolderDrop.tsx`, `AddProjectToMachineDialog.tsx`,
   `ProjectScriptsControl.tsx`, `BranchToolbarEnvironmentSelector.tsx`, `BranchToolbarEnvModeSelector.tsx`,
   `WorktreeBaseBranchPicker.tsx`, `settings/WorktreeCleanupPreviewPanel.tsx`, `routes/_chat.settings.projects.tsx`,
@@ -150,9 +150,9 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 ### P5-N notifications (pulled forward from Part 6, proposal)
 - Branch `goat2_notifications`, worktree `~/Developer/goat2_notifications`, machine **mac-studio**.
 - Scope: thread notifications only: finished / needs-you, 4 modes (off, banner, sound, both), click opens the
-  thread, settings page section; bot alerts follow `structure/71_inbox.md` (default: only what needs you). Disk,
+  thread, settings page section; bot alerts follow `docs/structure/71_inbox.md` (default: only what needs you). Disk,
   update and tray notifications stay in Part 6.
-- PRD: https://goat2.lidgeai.com/prd/part6/health (`prd-src/part6/health.md` 알림).
+- PRD: `part6/health` (`prd-src/part6/health.md` 알림).
 - v1: `apps/web/src/threadNotifications.ts:9-14`, `components/ThreadNotificationCoordinator.tsx`,
   `BackgroundThreadAnnouncer.tsx`, `components/settings/NotificationSettings.tsx:84`, `GoatBotAlertSettings.tsx`.
 - Done: Dev S19.

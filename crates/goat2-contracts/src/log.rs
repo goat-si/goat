@@ -859,7 +859,7 @@ crate::open_enum! {
 }
 
 crate::open_enum! {
-    /// Who opened a request (structure/71 I-8). Absent on `request.opened` means `engine`.
+    /// Who opened a request (docs/structure/71 I-8). Absent on `request.opened` means `engine`.
     pub enum RequestOrigin => RequestOriginKnown {
     /// The engine asked (approval, question, sign-in) or the host did for the engine's run.
     Engine => "engine",

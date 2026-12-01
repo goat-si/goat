@@ -1,5 +1,5 @@
 //! Host-backed [SecretRequestLedger] and helpers for `Command::AnswerSecretRequest` (Blocker S6,
-//! structure/71 I-3).
+//! docs/structure/71 I-3).
 //!
 //! Bridges `crate::secrets::SecretRequests` to the thread store (`goat.jsonl` + fold) without ever
 //! writing a secret value to any log event, error message, or cache.

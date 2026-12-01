@@ -95,7 +95,7 @@ apps/web/src/components/chat/markdownFindContext.ts
 apps/web/src/proposedPlan.ts
 apps/web/src/components/chat/TimelineSystemDivider.tsx
 apps/web/src/components/chat/TimelineV2EventRow.logic.ts
-# Needs-you dock at the composer (owner rule 2026-11-29, structure/70_needs_you_dock.md)
+# Needs-you dock at the composer (owner rule 2026-11-29, docs/structure/70_needs_you_dock.md)
 apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx
 apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
 apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx

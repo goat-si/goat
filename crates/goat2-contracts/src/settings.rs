@@ -1,4 +1,4 @@
-//! Host settings a person changes from the UI (structure/71 I-2), kept in
+//! Host settings a person changes from the UI (docs/structure/71 I-2), kept in
 //! `<dataDir>/settings.json` as [HostSettingsFile].
 
 use std::collections::BTreeMap;

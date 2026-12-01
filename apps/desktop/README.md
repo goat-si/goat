@@ -1,6 +1,6 @@
 # apps/desktop — GOAT 2 Electron shell (lane G)
 
-Main owns windows only (`structure/10_processes.md`). It starts `goat2-host`, keeps it running, and ends
+Main owns windows only (`docs/structure/10_processes.md`). It starts `goat2-host`, keeps it running, and ends
 it with its whole process group on quit: quitting the app ends the work.
 
 ## Host contract (owner, 2026-11-28)
@@ -15,7 +15,7 @@ it with its whole process group on quit: quitting the app ends the work.
 | Crash | shell kills the dead host's leftover group, restarts with GOAT v1's backoff (1 s .. 30 s jittered, 5 restarts per 10 min, then paused; menu **Start Host** retries) |
 | Clean exit before ready | exit code 0 before the start line or /health: the host chose to exit (the empty stub does this), so it is not restarted; title says "host not running"; **Start Host** retries |
 | Leftovers from an earlier run | host kills the group recorded in `host.json` on start (host side) |
-| Thread groups after a crash | each codex app-server has its own group; the restarted host kills the groups it recorded (host side, structure/10_processes.md). The shell only knows the host's own group |
+| Thread groups after a crash | each codex app-server has its own group; the restarted host kills the groups it recorded (host side, docs/structure/10_processes.md). The shell only knows the host's own group |
 | Renderer | preload gives `window.goat2Host = {wsUrl, token, build}`; the UI talks to the host directly |
 | Ready | start line **and** `/health` = 200 from the same host process; either alone stays "starting" |
 

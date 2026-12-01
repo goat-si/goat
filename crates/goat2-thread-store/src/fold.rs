@@ -672,7 +672,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     refresh_status(card, fold);
 }
 
-/// Card status precedence (structure/20_data.md): open request (incl. an unresolved unknown run,
+/// Card status precedence (docs/structure/20_data.md): open request (incl. an unresolved unknown run,
 /// kind `resend`) -> needs_you; active run -> running; a failed workspace preparation -> failed
 /// (its input waits for Retry, nothing runs; v1 marks that run failed, threadStatus.ts:105);
 /// queued inputs -> queued; last run failed -> failed; else idle.
@@ -705,7 +705,7 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
 }
 
 /// The request counts on the card, derived from the fold: `openAsks` (open requests except the
-/// store's own `resend` holds and usage limits, the bot's needs-you strip only, structure/71
+/// store's own `resend` holds and usage limits, the bot's needs-you strip only, docs/structure/71
 /// section 1) and `openResends` (open `resend` holds, absent when 0). Returns true when a count
 /// changed, e.g. for a card cached by a build older than a count (step 3h-2 `openResends`).
 pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {

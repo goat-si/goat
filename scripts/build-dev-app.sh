@@ -2,7 +2,7 @@
 # Builds GOAT 2 (Dev) and installs it to /Applications on this Mac.
 #   goat2-host (cargo --release, kache via ~/.cargo/config.toml) + apps/web (vite) + apps/desktop (tsc)
 #   -> Electron.app renamed to "GOAT 2 (Dev).app", bundle id si.goat.goat2.dev, ad-hoc signed.
-# Identity (structure/10_processes.md): data ~/.goat2-dev, host port 3873, nothing shared with GOAT v1.
+# Identity (docs/structure/10_processes.md): data ~/.goat2-dev, host port 3873, nothing shared with GOAT v1.
 #
 # Usage: scripts/build-dev-app.sh [--no-install] [--no-open] [--with-tests | --skip-tests] [--sign-identity <id> | --ad-hoc]
 #   (default)     build origin/goat2 and install it here

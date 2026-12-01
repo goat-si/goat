@@ -1,7 +1,6 @@
 // GOAT 2 runtime stamp: what a single run actually ran on, captured once at run start.
 // New in GOAT 2 (goat origin/dev keeps only the provider's *current* version in ServerProvider,
-// so old runs show the wrong CLI version after an update). See docs/PRD.md and
-// goat_initiative PR #10 (docs/070_goat_bot_gui.md "실행 도장").
+// so old runs show the wrong CLI version after an update). See docs/structure/20_data.md.
 import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
@@ -29,7 +28,7 @@ export const RuntimeStamp = Schema.Struct({
   /** Display name of the machine at stamp time. */
   machineLabel: Schema.NullOr(TrimmedNonEmptyString),
   executionLocation: Schema.Literals(["local", "cloud"]),
-  /** Account kind + masked email, e.g. "ChatGPT Pro · j***@lidgeai.com". Never a secret. */
+  /** Account kind + masked email, e.g. "ChatGPT Pro · j***@example.com". Never a secret. */
   authLabel: Schema.NullOr(TrimmedNonEmptyString),
   runtimeMode: RuntimeMode,
   workspace: Schema.NullOr(

@@ -1,4 +1,4 @@
-//! The inbox feed through the real host (structure/71 I-1, lane E): one host task computes the
+//! The inbox feed through the real host (docs/structure/71 I-1, lane E): one host task computes the
 //! inbox once per change and publishes it to every subscribe_inbox; card churn outside the inbox
 //! fields never recomputes it, and an unchanged list is never published.
 

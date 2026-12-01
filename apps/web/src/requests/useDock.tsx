@@ -1,4 +1,4 @@
-// The needs-you dock in GOAT 2's composers (structure/70): wraps @v1/surfaces useV1RequestDock with the host client.
+// The needs-you dock in GOAT 2's composers (docs/structure/70): wraps @v1/surfaces useV1RequestDock with the host client.
 // The drawer and v1's primary actions render inside a V1Boundary (display: contents), so v1's CSS applies only to them.
 import { useEffect, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock } from "@v1/surfaces";

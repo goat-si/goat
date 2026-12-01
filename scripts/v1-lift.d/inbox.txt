@@ -1,4 +1,4 @@
-# lane F (goat2_ui): needs-you inbox (gap G6, structure/71) — v1 decision inbox
+# lane F (goat2_ui): needs-you inbox (gap G6, docs/structure/71) — v1 decision inbox
 packages/client-runtime/src/state/decisionInbox.ts
 apps/web/src/threadRoutes.ts
 apps/web/src/components/sideChat/sideChat.logic.ts

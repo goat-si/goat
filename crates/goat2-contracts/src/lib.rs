@@ -4,7 +4,7 @@
 //! TypeScript and JSON Schema live in `packages/contracts-rs/` and are checked for drift by
 //! `cargo test -p goat2-contracts` (set `GOAT2_CONTRACTS_BLESS=1` to rewrite them).
 //!
-//! Design source: goat-si/goat2-design `prd-src/part1/{model,storage,runtime}.md`.
+//! Design source: the design PRD `prd-src/part1/{model,storage,runtime}.md`.
 //! Behaviour reference: goat-si/goat dev `packages/contracts/src/orchestrationV2.ts` and
 //! `providerCapabilityParts.ts` (see `PROVENANCE.md` in this crate).
 

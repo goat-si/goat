@@ -12,7 +12,7 @@ import {
   openSystemSettings,
 } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
-// GOAT 2 Electron shell (structure/10_processes.md): main owns windows only. It attaches to this
+// GOAT 2 Electron shell (docs/structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
 // a separate process group, restarts it on crash, and ends it with its whole group on quit when the
 // app started it (quitting ends this machine's work). An attached host is only disconnected. The
@@ -139,7 +139,7 @@ const RUNTIME_APP_NAME = "GOAT 2 Dev";
 const IS_DEV_CHANNEL = true;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
-// Dev build identity (structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
+// Dev build identity (docs/structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
 // Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
 // (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
 const DATA_DIR = resolve(process.env.GOAT2_DATA_DIR ?? join(homedir(), ".goat2-dev"));
@@ -238,7 +238,7 @@ const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${li
     log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
 
-// Lane P3-B: the built-in browser (structure/10_processes.md proposal: main also runs the browser manager, and
+// Lane P3-B: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser manager, and
 // each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run only in the
 // one persistent session GOAT2_BROWSER_PARTITION (will-attach-webview refuses every other partition).
 const GUEST_PRELOAD = join(HERE, "preview", "guestPreload.cjs");

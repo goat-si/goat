@@ -1,4 +1,4 @@
-// Thread read state in thread mode (structure/71 O-4: unread is a bold row, never the blue dot; v1 unseen completions).
+// Thread read state in thread mode (docs/structure/71 O-4: unread is a bold row, never the blue dot; v1 unseen completions).
 // This client remembers where it read each thread (the card's appliedSeq and latestAnswerExcerpt) and, while the host
 // keeps no read state, the answer each thread had when this client first saw it.
 // - A host with read state (it accepted a mark_read, or sent a card flagged unread) decides: card.unread, omitted when

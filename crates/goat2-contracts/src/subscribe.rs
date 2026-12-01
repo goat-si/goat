@@ -520,7 +520,7 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
-    /// Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with
+    /// Start the inbox feed (docs/structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with
     /// every open item and again on each change, whole or (with `acceptParts`) in parts.
     /// A read failure (the host could not read the open items after a bounded retry) sends an
     /// `error` frame for this `subId` with code `store_error`, and the subscription stays open (C5-30):
@@ -554,7 +554,7 @@ pub enum ClientFrame {
         #[schemars(with = "bool")]
         accept_parts: Option<bool>,
     },
-    /// Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`
+    /// Start the bot attention feed (docs/structure/71 I-2, v1 channel attention stream): `attention`
     /// frames carry events whose `sequence` is greater than `afterSequence` (all when absent).
     /// A sequence never repeats and only grows. Numbers may be skipped (after a restart the host
     /// skips unused reserved numbers), so a missing number alone is not a loss. Events the host no
@@ -1008,7 +1008,7 @@ pub enum ClientFrame {
         client_request_id: String,
         name: String,
     },
-    /// The person's answer to a `secret` request (structure/71 I-3). The value is never logged,
+    /// The person's answer to a `secret` request (docs/structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
     /// thread without writing it to the log. Answered by `command_result`: ok, or an error whose
     /// `reason` is a [crate::secret::SecretRequestFailureReason] value when the answer itself failed

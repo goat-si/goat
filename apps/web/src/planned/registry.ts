@@ -1,4 +1,4 @@
-// Planned surfaces (structure/60_planned.md). One registry so a shell is found and removed in one place:
+// Planned surfaces (docs/structure/60_planned.md). One registry so a shell is found and removed in one place:
 // when the owner flips a row to live, delete its entry here and the shell that uses it.
 export type PlannedState = "planned" | "undecided";
 export const PLANNED = {

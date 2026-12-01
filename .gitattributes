@@ -1,4 +1,4 @@
 docs/PROVENANCE.md merge=union
-structure/*.md merge=union
+docs/structure/*.md merge=union
 # PDF xref lines must end in a space: never treat PDFs as text (diff --check, line endings).
 *.pdf binary

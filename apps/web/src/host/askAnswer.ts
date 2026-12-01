@@ -1,4 +1,4 @@
-// The quiet record of an answer (structure/70): the bot transcript (store.ts) and the thread timeline
+// The quiet record of an answer (docs/structure/70): the bot transcript (store.ts) and the thread timeline
 // (v1 seam projectThread.ts) both write "Asked: <summary> · <answer>". Types only, so the v1 seam can import it.
 import type { LineOf, RequestOpened } from "./wire.ts";
 

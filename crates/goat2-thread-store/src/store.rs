@@ -3077,7 +3077,7 @@ impl Store {
             None => None,
             Some(c) if c.epoch != shared.epoch => Some(ResetReason::EpochChanged),
             Some(c) if c.card_seq > shared.max_card_seq() => Some(ResetReason::InvalidCursor),
-            // structure/30_wire.md: no tombstones in Part 1; a cursor from before a deletion resets.
+            // docs/structure/30_wire.md: no tombstones in Part 1; a cursor from before a deletion resets.
             Some(c) if c.card_seq < shared.last_deletion_seq => Some(ResetReason::ThreadMissing),
             Some(c) => {
                 let mut cards: Vec<ThreadCard> = shared

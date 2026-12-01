@@ -16,7 +16,7 @@ V1 = os.path.expanduser("~/Developer/goat")
 V1_REF = "916b5ccc1b2"
 OUT = os.path.join(ROOT, "apps/web/src/v1")
 SEAM = os.path.join(OUT, "seam")
-INVENTORY = os.path.join(ROOT, "devlog/_plan/261128_goat2-ui-paper/071_v1_inventory.md")
+INVENTORY = os.path.join(ROOT, "docs/v1-lift-inventory.md")
 WEB = os.path.join(ROOT, "apps/web")
 BASE_UI = os.path.join(WEB, "node_modules/@base-ui/react")
 

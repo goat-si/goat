@@ -1,4 +1,4 @@
-// P5-N: thread notifications for GOAT 2 (PRD part6/health.md 알림; structure/71 §6 and owner O-5). A port of v1's
+// P5-N: thread notifications for GOAT 2 (PRD part6/health.md 알림; docs/structure/71 §6 and owner O-5). A port of v1's
 // startThreadNotifications (apps/web/src/components/ThreadNotificationCoordinator.tsx @ 916b5ccc1b2) and its bot alert
 // presenter (components/goatBot/GoatBotAttentionNotifier.tsx:23-58) over GOAT 2's host cards, driving v1's own gate
 // (ThreadNotificationCoordinator.logic.ts, lifted verbatim, through @v1/surfaces) and v1's background announcer fold
@@ -11,7 +11,7 @@
 // - The thread on screen never alerts, sound included, while the window has focus (v1 played the sound anyway, :410-415).
 // - One host, so one environment: no remote parents, owning-bot lookups or decision-feed approvals (:276-345, :589-680).
 // - Bots' threads alert from card changes with v1's bot rules (needs_you / needs_you_and_results / off); the host
-//   attention feed (structure/71 I-2) is not served yet.
+//   attention feed (docs/structure/71 I-2) is not served yet.
 import { cardsSettled } from "../host/store.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
@@ -90,7 +90,7 @@ export interface NotificationDeps {
   readonly botAlerts: () => BotAlerts;
   /** Threads on screen now: the thread in thread mode, a bot's chat, the worker in the right panel. */
   readonly openThreadIds: () => ReadonlyArray<string>;
-  /** Opens a thread where its asks are answered (structure/71: the inbox's rule). */
+  /** Opens a thread where its asks are answered (docs/structure/71: the inbox's rule). */
   readonly open: (threadId: string) => void;
   /** Speaks a background thread's status change (polite live region). */
   readonly announce: (text: string) => void;

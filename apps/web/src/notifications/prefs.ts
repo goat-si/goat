@@ -1,7 +1,7 @@
 // P5-N: what notifications cover, kept per person. Thread alerts (GOAT 2's results choice, PRD part6/health.md 알림) stay in
 // this browser like v1's client setting notificationMode. Bot alerts are a host setting (HostSettings.goatBotAlerts, v1
 // goatBotAlerts on the server, default needs_you, owner O-5): the host's value wins while it serves the settings feed;
-// until a host does (today's goat2-host refuses subscribe_settings, structure/71 I-2), the choice is kept here.
+// until a host does (today's goat2-host refuses subscribe_settings, docs/structure/71 I-2), the choice is kept here.
 import type { BotAlerts, ThreadAlerts } from "./cards.ts";
 import type { CommandResult, HostSettings } from "../host/wire.ts";
 

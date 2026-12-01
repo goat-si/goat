@@ -1,4 +1,4 @@
-// New bot (2PU-1): live through create_bot (structure/30_wire.md). Layout from the board's generated parts. The previews
+// New bot (2PU-1): live through create_bot (docs/structure/30_wire.md). Layout from the board's generated parts. The previews
 // are GOAT 1's face engine (@v1/surfaces V1BotFaceAt, idle); a member bot never wears horns (owner FACE FINAL, PRD b794ff3).
 import { useState } from "react";
 import { COLORS, SHAPES } from "@goat2/bot-face";

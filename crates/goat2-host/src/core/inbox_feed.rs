@@ -1,4 +1,4 @@
-//! The inbox feed (structure/71 I-1, v1 DecisionFeed): one host-owned task keeps every open
+//! The inbox feed (docs/structure/71 I-1, v1 DecisionFeed): one host-owned task keeps every open
 //! decision item ([crate::bot::decisions::inbox]) in a watch channel that each `subscribe_inbox`
 //! subscription reads, so the list is computed once per change for every client.
 //!

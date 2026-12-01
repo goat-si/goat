@@ -1,4 +1,4 @@
-//! Host settings (lane C step 3h-2, structure/71 I-2): <dataDir>/settings.json as contracts
+//! Host settings (lane C step 3h-2, docs/structure/71 I-2): <dataDir>/settings.json as contracts
 //! HostSettingsFile version 1, served by subscribe_settings and changed by update_settings.
 //!
 //! A missing file reads as the defaults. A file without version 1 (a newer version, no version

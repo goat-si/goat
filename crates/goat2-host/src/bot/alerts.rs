@@ -1,4 +1,4 @@
-//! Bot attention events (OS notifications, PRD part2 index done criterion 5; structure/71_inbox.md
+//! Bot attention events (OS notifications, PRD part2 index done criterion 5; docs/structure/71_inbox.md
 //! section 6) and the `goatBotAlerts` setting.
 //!
 //! Lifted from GOAT v1 (goat origin/dev 916b5ccc1b2) `apps/server/src/channels/channelBotAttention.ts`:

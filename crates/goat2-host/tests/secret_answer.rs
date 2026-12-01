@@ -1,6 +1,6 @@
 //! End-to-end integration tests for Blocker S6: `Command::AnswerSecretRequest`, `Host`
 //! `SecretRequests` / `HostSecretLedger` wiring, `handoff.create` delivery, `secret_reader`
-//! wiring, and `structure/71` I-3 redaction / zero-dedupe invariants.
+//! wiring, and `docs/structure/71` I-3 redaction / zero-dedupe invariants.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};

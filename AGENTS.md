@@ -123,8 +123,8 @@ Each machine has a small, fixed set of build folders. Nothing else may hold a `t
 | pnpm store | <= 25 GB (`pnpm store prune` by the owner when over) |
 | free space | >= 80 GB normal, < 40 GB = builds refused |
 
-A target over budget is trimmed by kache (see the owner list in the private PRD page
-https://goat2.lidgeai.com/prd/worktree-disk), not by a lane deleting files.
+A target over budget is trimmed by kache (see the owner list in PRD `worktree-disk`), not by a lane
+deleting files.
 
 ### 7. What the machines need (owner, once per machine)
 
@@ -151,8 +151,8 @@ kache (and CI, `CI` set) builds normally, only slower.
   (`scripts/build-dev-app.sh`, on its build host) stops on a machine that is not ready.
 
 Global user config is the owner's, not a lane's. Lanes never edit `~/.cargo/config.toml`, `~/.npmrc`
-or the kache config, and the check never changes them: it only reports. The owner's full checklist is on
-the private PRD page above.
+or the kache config, and the check never changes them: it only reports. The owner's full checklist is in
+PRD `worktree-disk`.
 
 ### 8. iOS / Android builds (simulators, emulators, Xcode, Gradle) (owner 2026-11-29)
 

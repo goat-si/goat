@@ -1,4 +1,4 @@
-// Pure folds over host frames (structure/30_wire.md, crates/goat2-contracts subscribe.rs + log.rs).
+// Pure folds over host frames (docs/structure/30_wire.md, crates/goat2-contracts subscribe.rs + log.rs).
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, HostFrame, LogLine, QueuedInput, RequestOpened, ThreadCard,
@@ -516,7 +516,7 @@ export interface TranscriptBot { kind: "bot"; key: string; text: string; at: str
 export interface WorkStep { key: string; verb: string; detail: string; extra?: string; status: TurnItem["status"] }
 export interface TranscriptWork { kind: "work"; key: string; runId: string; startedAt: string; finishedAt: string | null; outcome: string | null; steps: WorkStep[] }
 export interface TranscriptChild { kind: "child"; key: string; childThreadId: string; task: string; at: string; reported: { status: string; summary: string; at: string } | null }
-/** One quiet line per ask (structure/70): "waiting" until request.resolved, then the answer. */
+/** One quiet line per ask (docs/structure/70): "waiting" until request.resolved, then the answer. */
 export interface TranscriptAsk { kind: "ask"; key: string; requestId: string; summary: string; at: string; answer: string | null }
 export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | TranscriptChild | TranscriptAsk;
 export { askAnswer } from "./askAnswer.ts";
@@ -608,7 +608,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   };
   if (!view) return out;
   // Each open request with the time it was opened (a request.opened line's at). A checkpoint's fold carries no time, so a
-  // request first seen there keeps the earlier time if known, else the checkpoint's (inbox and dock order, structure/71 §4).
+  // request first seen there keeps the earlier time if known, else the checkpoint's (inbox and dock order, docs/structure/71 §4).
   const requests = new Map<string, RequestOpened & { readonly at?: string }>();
   const asks = new Map<string, TranscriptAsk>();
   const ask = (r: RequestOpened, at: string) => {

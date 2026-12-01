@@ -91,7 +91,7 @@ pub fn utilization(prev: (u64, u64), now: (u64, u64), wrap32: bool) -> Option<f6
 }
 
 // libc marks the mach host calls deprecated in favour of the mach2 crate; they are the same
-// symbols, and structure/40_deps.md keeps these reads on libc alone.
+// symbols, and docs/structure/40_deps.md keeps these reads on libc alone.
 #[allow(deprecated)]
 #[cfg(unix)]
 mod sys {

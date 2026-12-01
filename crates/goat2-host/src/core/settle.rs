@@ -25,7 +25,7 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
     // start time must not grow with idle threads (PRD Part 1, demo criterion 1). Only parents
     // can hold lost child results or children to report; only queued or needs-you threads (and
     // the ones the store just settled) need their actor woken (card status precedence:
-    // structure/20_data.md, thread-store fold::refresh_status).
+    // docs/structure/20_data.md, thread-store fold::refresh_status).
     let cards = store.cards();
     // Blocker S6 (v1 SecretRequestTool.ts / openHandoffEnds.ts): secret requests belong to the
     // asking run and never survive a host restart. Close any left open before new runs can start

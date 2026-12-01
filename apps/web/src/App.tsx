@@ -73,7 +73,7 @@ function sortBots(rows: BotRowData[]) {
   return rows.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map((x) => x.r);
 }
 
-/** A rail bot's badge: the open items waiting on the person in its session thread (structure/71 §5, per request). */
+/** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
 const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
@@ -692,7 +692,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     screen = (
       <P.Frame top={renderTopBar(<TopBarTitle>Inbox</TopBarTitle>, stamp, true)} rail={rail} sidebar={null}
         main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
-          {/* An item opens where it is answered (structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
+          {/* An item opens where it is answered (docs/structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
           <V1InboxScreen onOpenThread={(threadId) => {
             const bot = rows.find((r) => r.threadId === threadId);
             setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
@@ -947,7 +947,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
     [snap.outbox, bot.botId, bot.threadId],
   );
   const uploads = useComposerAttachmentUploads({ threadId: bot.threadId });
-  // Needs-you dock (structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
+  // Needs-you dock (docs/structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({
     threadId: bot.threadId,
     openRequests: thread.openRequests,

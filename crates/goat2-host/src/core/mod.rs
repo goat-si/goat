@@ -646,7 +646,7 @@ pub(crate) struct Inner {
     pub secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
     /// Clock used by [Self::secret_requests] and secret request expiry checks.
     pub secret_clock: crate::secrets::Clock,
-    /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / structure/71 I-3),
+    /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / docs/structure/71 I-3),
     /// initialized right after `Inner` is wrapped in `Arc` so its ledger holds only `Weak<Inner>`.
     pub secret_requests: OnceLock<Result<Arc<crate::secrets::SecretRequests>, String>>,
     /// Broadcast wakeup for waiting `handoff.create` callers (`Some(thread_id)` on resolution or

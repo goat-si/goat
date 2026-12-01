@@ -358,7 +358,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
   const panelInline = rightPanel.open && !rightPanel.sheet;
-  // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
+  // The list's cards (docs/structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
   const listCards = useMemo(() => listCardsOf(snap.cards, ui), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
@@ -804,7 +804,7 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
   // P3-D: a main thread's diff line comments (Changes tab) wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
   const uploads = useComposerAttachmentUploads({ threadId: card?.id ?? null });
-  // Needs-you dock (structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
+  // Needs-you dock (docs/structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
   const dock = useComposerDock({ threadId: card?.id ?? null, openRequests: card ? thread.openRequests : [], requestItems: thread.requestItems,
     hasOlder: thread.hasOlder, draft, setDraft, suspended: editing !== null });
   const followUpBehavior = useFollowUpBehavior();

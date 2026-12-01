@@ -1,4 +1,4 @@
-// The composer's model picker v2 (Jun 2026-11-30, docs/DECISIONS.md; image design/proposals/model-list-effort-speed.png;
+// The composer's model picker v2 (Jun 2026-11-30, docs/DECISIONS.md;
 // boards 1QM8-2, 2O3S-0, 1QYE-2): one control ("<model> · <effort>", a bolt when the speed is not Standard) opens one
 // panel - v1's provider rail (favourites, the providers you added with red status dots, + to add one), search and the
 // model list, a vertical effort slider on the right that follows the selected model, a speed row with exactly the

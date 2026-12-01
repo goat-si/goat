@@ -1,9 +1,9 @@
-// Lane F, gap G6 (structure/71): feeds v1's decision inbox (seam v1/seam/goat2/inbox/source.ts) from the host. Every
+// Lane F, gap G6 (docs/structure/71): feeds v1's decision inbox (seam v1/seam/goat2/inbox/source.ts) from the host. Every
 // thread waiting on the person (a card with open asks or resends, or a needs_you card that is not only a usage limit;
-// archived ones too, structure/71 §7) is watched,
+// archived ones too, docs/structure/71 §7) is watched,
 // oldest first up to INBOX_WATCH_LIMIT, so its open requests and their items load like an open thread's. Watches change
 // one thread at a time (a thread that starts or stops waiting is the only one watched or released). The inbox gets the
-// cards, the watched threads and whether the host is connected. Answers are given in the thread (structure/70), so the
+// cards, the watched threads and whether the host is connected. Answers are given in the thread (docs/structure/70), so the
 // port only exists for v1's lifted answer commands (resolve_request with the dock's bodies).
 import { useEffect, useMemo, useRef } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "@v1/surfaces";

@@ -129,7 +129,7 @@ Harness facts that shape every scenario. The GOAT 2 runner drives single-thread,
 Shared harness work (H) referenced below:
 
 - **H1 scenario schema:** `threads.<name>.sideChatOf: <alias>`, a `start` step that creates a declared thread without input, and an `archive {thread, archived}` step.
-- **H2 trace kinds:** `thread.created {thread, sideChatOf?, engine?}`, `thread.archived {thread, archived, stamp: cascade|direct|none}`, `command.result {call, status, code?}` for UI commands (GOAT 2 evidence: `command_result`, `goat2/structure/30_wire.md:25`; v1 evidence: dispatch exit).
+- **H2 trace kinds:** `thread.created {thread, sideChatOf?, engine?}`, `thread.archived {thread, archived, stamp: cascade|direct|none}`, `command.result {call, status, code?}` for UI commands (GOAT 2 evidence: `command_result`, `goat2/docs/structure/30_wire.md:25`; v1 evidence: dispatch exit).
 - **H3 GOAT 2 runner:** several threads per scenario, thread aliases resolved from `thread.created`, and either engine-less scenarios or side chats that never claim a fake Codex process.
 - **H4 v1 runner:** `thread.create` with `sideChatOf` and the copied settings of R3, `thread.archive` and `thread.unarchive`, and those events projected into H2.
 

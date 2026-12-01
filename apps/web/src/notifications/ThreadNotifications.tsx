@@ -26,7 +26,7 @@ export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "b
 
 /** Where a notification opens a thread: a bot's own thread in bot home; work under a bot in that bot's home with the
  * worker in the right panel (v1 opens the bot with that task, GoatBotAttentionNotifier.tsx:108-125); any other thread in
- * thread mode (the inbox's rule, App.tsx V1InboxScreen onOpenThread; structure/71: it lands where the dock answers it). */
+ * thread mode (the inbox's rule, App.tsx V1InboxScreen onOpenThread; docs/structure/71: it lands where the dock answers it). */
 export function openThreadPatch(threadId: string, state: Pick<HostState, "cards" | "bots">): Partial<UiState> {
   const card = state.cards[threadId];
   const route = card ? notificationRoute(card, state.cards, state.bots) : null;
@@ -105,7 +105,7 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
   }, [mode]);
 
   // The badge (PRD part6/health.md 알림) is everything waiting on the person across all cards, the thread bell's rule
-  // (requests/needsYouCount.ts, structure/71 §5); the rail's inbox lists at most 200 waiting threads
+  // (requests/needsYouCount.ts, docs/structure/71 §5); the rail's inbox lists at most 200 waiting threads
   // (inbox/InboxBridge.tsx), so on a very full desk the badge can be the larger number. Shown while desktop notifications
   // are on (v1 ties its badge to them, :725-733). Kept from the card watcher, so it follows the cards while the app is
   // hidden, when a dock badge matters most (S19: animation frames, and so React, stop then).

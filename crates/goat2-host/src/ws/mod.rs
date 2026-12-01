@@ -1138,7 +1138,7 @@ fn relay_attach(app: &App, tx: &Tx, value: &Value, relay_seq: &mut Option<u64>) 
     *relay_seq = Some(relay.attach_with(epoch, sink, guide));
 }
 
-/// subscribe_settings: the whole settings at once and after every change (structure/71 I-2).
+/// subscribe_settings: the whole settings at once and after every change (docs/structure/71 I-2).
 async fn settings_feed(
     mut rx: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
     tx: Tx,
@@ -1303,7 +1303,7 @@ fn inbox_frame(
     })
 }
 
-/// `subscribe_inbox` (structure/71 I-1, v1 DecisionFeed; C5-20 `acceptParts`): every open item at
+/// `subscribe_inbox` (docs/structure/71 I-1, v1 DecisionFeed; C5-20 `acceptParts`): every open item at
 /// once, then the whole list again after each change the host publishes ([crate::core::inbox_feed]).
 ///
 /// Without `accept_parts`: each frame is the whole list; a list larger than
@@ -1478,7 +1478,7 @@ async fn inbox(
     }
 }
 
-/// `subscribe_attention` (structure/71 I-2, v1 channel attention stream): the events after the
+/// `subscribe_attention` (docs/structure/71 I-2, v1 channel attention stream): the events after the
 /// client's `afterSequence` (all when absent) in pages, oldest first, then each new event as it
 /// is written; one frame per page, none while there is nothing new.
 ///
@@ -8190,7 +8190,7 @@ mod tests {
         }
     }
 
-    /// subscribe_inbox (structure/71 I-1): the current list at once, one frame per published
+    /// subscribe_inbox (docs/structure/71 I-1): the current list at once, one frame per published
     /// change, nothing for a list equal to the one sent, one subscription per subId (a repeat
     /// replaces it) and nothing after unsubscribe.
     #[tokio::test]
@@ -9666,7 +9666,7 @@ mod tests {
         }
     }
 
-    /// subscribe_attention (structure/71 I-2): every stored event in pages, oldest first; from
+    /// subscribe_attention (docs/structure/71 I-2): every stored event in pages, oldest first; from
     /// afterSequence when given; then each new event once; nothing for a wake without new
     /// events; a second subscribe with the same subId replaces the first; nothing after
     /// unsubscribe.

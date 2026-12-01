@@ -8,7 +8,7 @@ This map contains recommendations and a mechanical module-reachability inventory
 
 | v1 tag / caller | Shape | GOAT 2 candidate | Lane |
 |---|---|---|---|
-| `ORCHESTRATION_V2_WS_METHODS.subscribeShell`, `packages/v1/client-runtime/src/state/shell.ts:635` | S | `subscribe_cards` → cards frames; separately `subscribe_projects` → `projects` (`structure/30_wire.md:8`, `packages/contracts-rs/src/generated/HostFrame.ts:62`) | M-B |
+| `ORCHESTRATION_V2_WS_METHODS.subscribeShell`, `packages/v1/client-runtime/src/state/shell.ts:635` | S | `subscribe_cards` → cards frames; separately `subscribe_projects` → `projects` (`docs/structure/30_wire.md:8`, `packages/contracts-rs/src/generated/HostFrame.ts:62`) | M-B |
 | `subscribeThread`, `packages/v1/client-runtime/src/state/threads.ts:889`, `rpc/client.ts:760` | S | `subscribe_thread` → `thread_reset`, `thread_event`, `thread_caught_up`, plus ephemeral `item_started`, `text_append`, `thread_usage`; `resync_item` | M-B |
 | `dispatchCommand`, `packages/v1/client-runtime/src/operations/dispatch.ts:21`; `operations/commands.ts:357` | U | command frames → `command_result`; see D | M-B |
 | `getThreadProjection`, `packages/v1/client-runtime/src/operations/commands.ts:235` | U | no direct projection frame; `subscribe_thread` replay/fold, `read_page` for older lines; shape and boundaries need adapter | M-B |
@@ -20,7 +20,7 @@ This map contains recommendations and a mechanical module-reachability inventory
 | `filesystemGetMetadata`, `filesystemBrowse`, `packages/v1/client-runtime/src/state/filesystem.ts:214,218` | U | workspace listing/file commands are candidates; roots and metadata semantics need verification | M-H |
 | server probe/config and config subscription, `packages/v1/client-runtime/src/rpc/session.ts:330,493` | U/S | settings/providers exist; no v1 descriptor/config equivalence established | M-A/M-H / lane C |
 
-The inventory's broader seams for bots, previews, terminal, memory and account are in `docs/lanes/PART9.md:110`; they still require tag-by-tag caller tracing. Do not infer a no-frame list from that inventory. `structure/30_wire.md:76` names workspace and VCS frames; consult `ClientFrame.ts` for the full current union.
+The inventory's broader seams for bots, previews, terminal, memory and account are in `docs/lanes/PART9.md:110`; they still require tag-by-tag caller tracing. Do not infer a no-frame list from that inventory. `docs/structure/30_wire.md:76` names workspace and VCS frames; consult `ClientFrame.ts` for the full current union.
 
 ## B. Card and project to shell
 
@@ -45,7 +45,7 @@ Projects: `subscribe_projects` returns full `Project[]` (`HostFrame.ts:62`). Fie
 
 | GOAT 2 frame | Proposed v1 boundary behavior |
 |---|---|
-| `cards_reset` | Invalidate affected snapshot and replay into a new one; machine-scoped reset removes only that machine (`structure/30_wire.md:51`). `snapshot-required` alone cannot encode machine scope. |
+| `cards_reset` | Invalidate affected snapshot and replay into a new one; machine-scoped reset removes only that machine (`docs/structure/30_wire.md:51`). `snapshot-required` alone cannot encode machine scope. |
 | `card_changed`, `card_removed` | Update/remove corresponding thread in a draft, then emit `thread.updated` / `thread.removed` with correct active/archive location. Same-seq refresh must replace. |
 | `cards_caught_up` | Commit authoritative draft and full cursor, then `synchronized`; for cursorless subscription replace stale cached cards even without reset (`apps/web/src/host/client.ts:173,627`). Preserve `remotesTruncated` separately. |
 
@@ -65,7 +65,7 @@ V1 shell uses one numeric `snapshotSequence`, identity and `afterSequence` (`pac
 | `child.started`, `child.reported` | Fold child linkage and outcome; v1 nodes/subagents are not automatically identical to GOAT child threads (`apps/web/src/host/store.ts:836`). |
 | `checkpoint` | Replace fold state at its sequence before subsequent events; it is not necessarily a v1 `checkpoint.captured` (`apps/web/src/host/store.ts:625`). `provider.switched`, `user.notified` also need explicit mappings. |
 
-`text_append` is live only, offsets are UTF-16 (`structure/30_wire.md:27`), and v1's `text-append` embeds a domain event plus sequence (`orchestrationV2.ts:3934`); GOAT frame has neither sequence nor full v1 event. Handle offset gaps with `resync_item`, and honor `replace` and streamKind (`HostFrame.ts:128`, `apps/web/src/host/store.ts:82,385`); avoid manufacturing a durable log sequence. `thread_reset` clears the affected thread; rebuild from replay and only consider live on `thread_caught_up`. `read_page` uses numeric `before` and returns log lines / `hasMore` (`ClientFrame.ts:173`, `HostFrame.ts:140`); v1 history uses opaque cursor, projected items and a snapshot sequence (`orchestrationV2.ts:3860`, `state/threads.ts:618`; `boundedThreadSnapshotHttp.ts`). The adapter must fold/order/dedupe pages and preserve stable boundaries. Its precise paging/cursor design remains open.
+`text_append` is live only, offsets are UTF-16 (`docs/structure/30_wire.md:27`), and v1's `text-append` embeds a domain event plus sequence (`orchestrationV2.ts:3934`); GOAT frame has neither sequence nor full v1 event. Handle offset gaps with `resync_item`, and honor `replace` and streamKind (`HostFrame.ts:128`, `apps/web/src/host/store.ts:82,385`); avoid manufacturing a durable log sequence. `thread_reset` clears the affected thread; rebuild from replay and only consider live on `thread_caught_up`. `read_page` uses numeric `before` and returns log lines / `hasMore` (`ClientFrame.ts:173`, `HostFrame.ts:140`); v1 history uses opaque cursor, projected items and a snapshot sequence (`orchestrationV2.ts:3860`, `state/threads.ts:618`; `boundedThreadSnapshotHttp.ts`). The adapter must fold/order/dedupe pages and preserve stable boundaries. Its precise paging/cursor design remains open.
 
 The body comparison and projection-reader analysis are below. Full nested schema compatibility and required domain-event payload construction remain to be checked.
 
@@ -89,7 +89,7 @@ Command references: `packages/v1/client-runtime/src/operations/commands.ts:357,3
 | queued edit/cancel/reorder/promote, queue resume | `edit_queued`, `cancel_queued`, `reorder_queued`, `promote_to_steer`, `resume_queue`; v1 run ids may not be GOAT input ids. |
 | model/runtime mode changes | `change_thread`; field semantics and provider switching require separate validation. |
 
-Use stable v1 `commandId` as `clientRequestId` only after verifying its validity and persistence; use a fresh transport `reqId` per attempt. Host requires same id and same arguments, else `idempotency_conflict` (`structure/30_wire.md:22`). Existing v1 outbox retries typed transport failures (`apps/mobile/src/state/thread-outbox-model.ts:266`, `threadOutboxDelivery.ts:100`); this must not cause automatic re-send after a sent command has an unknown outcome. Persist before sending, show pending immediately, mark unconfirmed on lost result and require explicit resend/delete (`structure/30_wire.md:53`). Web reference: `apps/web/src/host/outbox.ts:73,91,95,104,117`; `client.ts:445,700`. An `input.accepted` carrying the id can reconcile a durable send. Never treat a timeout or disconnect as rejection.
+Use stable v1 `commandId` as `clientRequestId` only after verifying its validity and persistence; use a fresh transport `reqId` per attempt. Host requires same id and same arguments, else `idempotency_conflict` (`docs/structure/30_wire.md:22`). Existing v1 outbox retries typed transport failures (`apps/mobile/src/state/thread-outbox-model.ts:266`, `threadOutboxDelivery.ts:100`); this must not cause automatic re-send after a sent command has an unknown outcome. Persist before sending, show pending immediately, mark unconfirmed on lost result and require explicit resend/delete (`docs/structure/30_wire.md:53`). Web reference: `apps/web/src/host/outbox.ts:73,91,95,104,117`; `client.ts:445,700`. An `input.accepted` carrying the id can reconcile a durable send. Never treat a timeout or disconnect as rejection.
 
 ## E. Persistence
 

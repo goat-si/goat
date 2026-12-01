@@ -1,4 +1,4 @@
-// Transport to the host: JSON frames over WebSocket (structure/30_wire.md), or the in-page fake host.
+// Transport to the host: JSON frames over WebSocket (docs/structure/30_wire.md), or the in-page fake host.
 // Wake policy adapts v1 supervisor.ts:380-400,760-790,1195 and connectedLease.ts:45-70 @ 502ef3875c5.
 // GOAT 2 has no client probe: a host frame within one ping interval plus 3s proves liveness.
 import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";

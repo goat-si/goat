@@ -1,4 +1,4 @@
-// Side-by-side check of every Paper board (docs/PAPER.md §3.5): app shot at the board's size next to
+// Side-by-side check of every Paper board: app shot at the board's size next to
 // the board's jpg, written to e2e/out/<id>-sbs.png, plus screen-level assertions and click-throughs.
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const boards = join(here, "../../../design/paper/part1");
+const boards = join(here, "boards");
 const out = join(here, "out");
 mkdirSync(out, { recursive: true });
 const manifest = JSON.parse(readFileSync(join(boards, "manifest.json"), "utf8")) as Array<{ id: string; w: number; h: number }>;
@@ -23,7 +23,7 @@ async function open(page: Page, id: string) {
   await page.waitForTimeout(400);
 }
 
-// The needs-you dock (structure/70): the composer's top drawer, v1's panels.
+// The needs-you dock (docs/structure/70): the composer's top drawer, v1's panels.
 const drawer = (page: Page) => page.locator("[data-chat-composer-top-drawer]");
 const choice = (page: Page, label: string) => drawer(page).locator("button[aria-pressed]", { has: page.getByText(label, { exact: true }) });
 const primary = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -525,7 +525,7 @@ test("thread title bar from v1: toggle, back, forward, GOAT logo; bell and count
   const labels = await bar.locator("button, a").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
   expect(labels.slice(0, 4)).toEqual(["Toggle main sidebar", "Go back", "Go forward", "Open GOAT Bot"]);
   await expect(bar.getByRole("link", { name: "Open GOAT Bot" })).toContainText("GOAT");
-  // Bell count (structure/71): t-auth approval + t-csv question + Reviewer's decision + Browser Hand's sign-in.
+  // Bell count (docs/structure/71): t-auth approval + t-csv question + Reviewer's decision + Browser Hand's sign-in.
   await expect(bar.locator("[data-thread-sidebar-bell]")).toContainText("4");
   // The bell sits after the logo in the same row, never under it.
   const logoBox = (await bar.getByRole("link", { name: "Open GOAT Bot" }).boundingBox())!;
@@ -1212,7 +1212,7 @@ test("a narrow composer keeps the model name on one line and truncates it (gap G
 test("rail Inbox lists what waits on the person, counted per request; an item opens its thread, where the dock answers it (gap G6)", async ({ page }) => {
   await open(page, "1NEM-1");
   const railInbox = page.locator("[data-rail-inbox]");
-  // 1NEM-1's open requests (structure/71 §5: one count per request): the Reviewer bot's decision, t-auth's approval and
+  // 1NEM-1's open requests (docs/structure/71 §5: one count per request): the Reviewer bot's decision, t-auth's approval and
   // t-csv's question. (Browser Hand's card waits on a sign-in but its demo log has no request line, so nothing is listed.)
   await expect(railInbox).toContainText("3");
   await expect(railInbox.getByRole("button", { name: "Inbox, 3 waiting on you" })).toBeVisible();
@@ -1225,7 +1225,7 @@ test("rail Inbox lists what waits on the person, counted per request; an item op
   await expect(items).toHaveCount(3);
   // v1 order: oldest first (the Reviewer's decision, then t-csv, then t-auth).
   expect(await items.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")?.split(":")[0]))).toEqual(["Reviewer", "Add CSV export to reports", "Fix flaky auth redirect test"]);
-  // The inbox never answers (structure/71): no answer controls on the page.
+  // The inbox never answers (docs/structure/71): no answer controls on the page.
   await expect(inbox.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
   await page.screenshot({ path: "e2e/out/inbox.png" });
   // The bridge watches each waiting thread; answering one must not re-watch the others.
@@ -1249,7 +1249,7 @@ test("rail Inbox lists what waits on the person, counted per request; an item op
   await expect(page.getByText("Merge PR #7712 into main?").first()).toBeVisible();
 });
 
-test("an archived thread's open request stays in the inbox until it is answered (structure/71 §7)", async ({ page }) => {
+test("an archived thread's open request stays in the inbox until it is answered (docs/structure/71 §7)", async ({ page }) => {
   await open(page, "1NEM-1");
   await expect(page.locator("[data-rail-inbox]")).toContainText("3");
   await page.evaluate(() => {

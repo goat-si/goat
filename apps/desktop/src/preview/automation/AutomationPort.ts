@@ -37,7 +37,7 @@
 //
 // Hand-off: Take over / Return are the person's actions in the Browser tab (UI-owned, not on this port). The port
 // reports them as state events (reset taken_over / returned) and refuses agent calls with user_in_control while the
-// person has control. An agent asks for a person with requestHandoff (a needs-you dock ask, structure/70).
+// person has control. An agent asks for a person with requestHandoff (a needs-you dock ask, docs/structure/70).
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
 import type { Delivery } from "./DeliverySession.ts";
 import type { Logs, Observation, ObservationLimits } from "./Observation.ts";

@@ -1,12 +1,12 @@
 # GOAT 2 Part 2 lanes (bot runtime + every GOAT v1 provider)
 
-Design source of truth (read first): https://goat2.lidgeai.com/prd/part2/
-(source `goat-si/goat2-design/prd-src/part2/*.md`, local `~/Developer/goat2-design`).
+Design source of truth (read first): PRD `part2`
+(source `prd-src/part2/*.md` in the design PRD).
 Pages: `index` (scope, done criteria), `providers` (every v1 provider from source, trait gaps), `bot` (what "bot works"
 needs, v1 channel files), `plan` (lanes, order).
 
 **Every rule in `docs/lanes/PART1.md` applies unchanged**: lift from GOAT v1 first (read real source at `origin/dev`,
-record in `docs/PROVENANCE.md`), `structure/` is the code-structure SSOT (propose changes to the owner), PRD edits only
+record in `docs/PROVENANCE.md`), `docs/structure/` is the code-structure SSOT (propose changes to the owner), PRD edits only
 after owner approval, fixed decisions, workspace + kache, cxc-loop, the merge lock script (incl. the conflict-marker
 check), **merge only after a fresh independent review PASS on the exact lane head**, `goat2` always builds, rebuild
 GOAT 2 (Dev) after merges that touch host/ui/desktop. Ask the owner: `aside session queue abQKPhrntOQV9jG1 "[goat2_<lane>

@@ -41,7 +41,7 @@ goat2-fleet = { path = "../goat2-fleet" }
 goat2-mesh = { path = "../goat2-mesh" }
 goat2-memory = { path = "../goat2-memory" }
 goat2-thread-store = { path = "../goat2-thread-store" }
-# Client side of the remote card links (R-D S10; owner 2026-11-30, structure/40_deps); default features: no TLS.
+# Client side of the remote card links (R-D S10; owner 2026-11-30, docs/structure/40_deps); default features: no TLS.
 tokio-tungstenite = "0.28"
 serde.workspace = true
 serde_json.workspace = true
@@ -65,7 +65,7 @@ futures-util = "0.3"
 rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server", "client", "transport-child-process"] }
 # Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
 # driver's own source of truth, pinned to the release commit of the driver binary the host runs
-# (cua::pin, tag cua-driver-rs-v0.69.0-goat.1). MIT; docs/PROVENANCE.md, structure/40_deps.md.
+# (cua::pin, tag cua-driver-rs-v0.69.0-goat.1). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
 cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "47b4f00f3bf3e1d96591de3e798e971123a42232" }
 unicode-segmentation = "1"
 # Thread search index (search.sqlite, lane P5-S): the same SQLite build as goat2-thread-store

@@ -13,7 +13,7 @@ research for Part 2.
 | goat-si/goat `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (origin/dev, 2026-11-28) | v1 behaviour reference | none: `apps/server/...:N` |
 | claude-agent-sdk-python `6c1b03f` (v0.2.189) | Python Agent SDK | `claude-agent-sdk-python/<path>:N` |
 | @anthropic-ai/claude-agent-sdk 0.3.276 (v1 lockfile) | TypeScript Agent SDK | `@anthropic-ai/claude-agent-sdk@0.3.276/<file>:N` |
-| goat-si/goat2-design main | Part 1 PRD and decisions | `goat2-design/<path>:N` |
+| design PRD (main) | Part 1 PRD and decisions | `goat2-design/<path>:N` |
 | this branch | GOAT 2 contracts, structure | `goat2/<path>:N` |
 
 v1 is pinned at the commit the Part 1 MCP page already cites, which is newer than the lifted-code pin in
@@ -33,7 +33,7 @@ export has no `.git`, so its identity rests on how it was made, not on a runtime
 | [claude-stream-json.md](claude-stream-json.md) | Claude CLI stream-json control protocol (Part 2 research) |
 | [terminal.md](terminal.md) | thread terminal (Part 3, P3-T): open, input, resize, paste, reattach, close |
 | [side-chat.md](side-chat.md) | side chat (Part 3, P3-T): create guards, parent context, note, archive cascade |
-| [inbox.md](inbox.md) | needs-you inbox (structure/71): what counts, feed, bell and badges |
+| [inbox.md](inbox.md) | needs-you inbox (docs/structure/71): what counts, feed, bell and badges |
 | [cursor.md](cursor.md) | agent cursor (Part 3): phases, enable/disable, surface ordering |
 | [thread-actions.md](thread-actions.md) | thread actions (Part 5, P5-T): settle, unsettle, auto-settle, snooze |
 | [mesh-30.md](mesh-30.md) | 30-machine window-return and reconnect gate (PRD perf.md #14): fake host, runner, gates for lane F |

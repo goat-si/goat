@@ -1,4 +1,4 @@
-// Local UI state (structure/20_data.md ui-state.json: visits, read marks, pin order). Kept in
+// Local UI state (docs/structure/20_data.md ui-state.json: visits, read marks, pin order). Kept in
 // localStorage until the host serves ui-state.json; never thread history.
 import { useCallback, useSyncExternalStore } from "react";
 import {
@@ -37,7 +37,7 @@ export interface UiState {
   readBaselineDone?: boolean;
   /** The host keeps read state (it accepted a mark_read or flagged a card unread): its card.unread decides. */
   hostReadState?: boolean;
-  /** Thread mode's Threads fold (structure/72): collapsed by default, remembered per person (v1 settled shelf). */
+  /** Thread mode's Threads fold (docs/structure/72): collapsed by default, remembered per person (v1 settled shelf). */
   threadsFoldOpen?: boolean;
   /** Thread mode's Snoozed shelf (owner decision:04058a1b, v1 SNOOZED_SHELF_EXPANDED_KEY): collapsed by default. */
   snoozedShelfOpen?: boolean;

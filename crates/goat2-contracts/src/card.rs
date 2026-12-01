@@ -209,7 +209,7 @@ crate::open_enum! {
     Handoff => "handoff",
     /// The engine hit a usage limit (v1 `ChannelTaskNeedsYouKind` `usage_limit`,
     /// channelWorkerObservation.ts:44-75). Shown only on the bot's needs-you strip: no attention
-    /// event, no notification, not in `openAsks` (structure/71 section 1). Lane E opens it as a
+    /// event, no notification, not in `openAsks` (docs/structure/71 section 1). Lane E opens it as a
     /// thread-level request (`runId` null) from `EngineEvent::UsageLimited` and closes it
     /// `withdrawn` when the limit clears.
     UsageLimit => "usage_limit",

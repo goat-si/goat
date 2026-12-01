@@ -207,9 +207,9 @@ for round in 1 2 3 4; do
   fi
   THEIRS=$(git diff --name-only "$BASE" "$NEW" | sort -u)
   MINE=$(git diff --name-only "$BASE" "$CAND" | sort -u)
-  # Docs-only overlap (PART1 docs-only rule: docs/, structure/, *.md, AGENTS.md) does not force a re-gate; the
+  # Docs-only overlap (PART1 docs-only rule: docs/, *.md, AGENTS.md) does not force a re-gate; the
   # cherry-pick below must still apply cleanly (PROVENANCE/structure appends merge as union via .gitattributes).
-  OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE") | grep -Ev '^(docs/|structure/)|\.md$|(^|/)AGENTS\.md$' || true)
+  OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE") | grep -Ev '^docs/|\.md$|(^|/)AGENTS\.md$' || true)
   RISK=""
   grep -Eq "$SHARED" <<<"$THEIRS" && grep -Eq "$SHARED" <<<"$MINE" && RISK="both touch a manifest/lockfile"
   grep -Eq '^crates/goat2-contracts/' <<<"$THEIRS" && grep -Eq '^crates/goat2-contracts/' <<<"$MINE" && RISK="both touch goat2-contracts"

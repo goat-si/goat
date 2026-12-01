@@ -1,6 +1,6 @@
 # goat2-thread-store — design and public API (lane A)
 
-The per-thread folder store for GOAT 2 Part 1. Layout and events follow `structure/20_data.md` and
+The per-thread folder store for GOAT 2 Part 1. Layout and events follow `docs/structure/20_data.md` and
 goat2-design `prd-src/part1/storage.md`, `model.md`; all types come from `goat2-contracts`.
 v1 rules this crate carries over are listed in `docs/PROVENANCE.md` (section goat2-thread-store).
 

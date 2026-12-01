@@ -3,7 +3,7 @@
 //! One process that ties the thread store, the engine drivers and the contracts together:
 //! a mailbox and lane per thread, global caps, follow-up modes, child wake, restart settlement,
 //! the agent MCP surface and the WebSocket API the UI uses. See `README.md` in this crate,
-//! `docs/lanes/PART1.md` and `structure/`.
+//! `docs/lanes/PART1.md` and `docs/structure/`.
 
 pub mod api;
 

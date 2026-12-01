@@ -1,4 +1,4 @@
-// Send-first outbox (structure/30_wire.md "UI outbox", owner 2026-11-28; plan 020 Revision 1 + 5).
+// Send-first outbox (docs/structure/30_wire.md "UI outbox", owner 2026-11-28; plan 020 Revision 1 + 5).
 // Entries are keyed by clientRequestId and persisted before anything is sent. Never resent automatically.
 import type { ChatAttachmentInput } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandResult, InputModeKnown } from "./wire.ts";

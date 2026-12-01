@@ -27,7 +27,7 @@ docs/PROVENANCE.md). The live reference built with exactly this engine is the PR
 
 | State | When (face.ts `goatBotFace`) | Eyes | Motion |
 |---|---|---|---|
-| waiting | something waits on the person (an open ask, a worker that needs you) | one open, one bent shut | still; GOAT 2 adds the blue needs-you dot (structure/71) |
+| waiting | something waits on the person (an open ask, a worker that needs you) | one open, one bent shut | still; GOAT 2 adds the blue needs-you dot (docs/structure/71) |
 | failed | the last run failed and nothing newer came in | crossed strokes | still |
 | reading | the person's message is the newest | lowered | sweep across a line and back, 2.6s cycle |
 | working | the bot's thread or one of its workers runs | narrowed | blink, then a glance aside, 3.2s cycle |

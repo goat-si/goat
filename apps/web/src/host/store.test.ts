@@ -80,7 +80,7 @@ describe("thread fold", () => {
     expect(deriveThread(s.threads.t).entries).toEqual([expect.objectContaining({ kind: "ask", summary: "Merge?", answer: null })]);
     s = run(s, ev(line(2, "t", { type: "request.resolved", requestId: "rq", outcome: "decided", optionId: "merge" })));
     expect(deriveThread(s.threads.t).openRequests).toHaveLength(0);
-    // The transcript keeps the ask's line and records the answer by its option label (structure/70).
+    // The transcript keeps the ask's line and records the answer by its option label (docs/structure/70).
     expect(deriveThread(s.threads.t).entries).toEqual([expect.objectContaining({ kind: "ask", summary: "Merge?", answer: "Answered: Merge" })]);
     const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 0, runs: 0, items: 0 },
       queuedInputs: [{ inputId: "q9", text: "later", mode: "followup" as const, source: { kind: "user" as const } }],

@@ -29,7 +29,7 @@ async function openThreadPage(page: Page) {
     };
   });
   await page.goto("/?fake=1NEM-1");
-  // The thread sidebar (lane F, structure/72): finished threads sit in the Threads fold, collapsed by default.
+  // The thread sidebar (lane F, docs/structure/72): finished threads sit in the Threads fold, collapsed by default.
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
 }
 // A thread's row in the v1 thread sidebar.

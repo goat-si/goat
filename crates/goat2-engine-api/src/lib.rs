@@ -2,9 +2,9 @@
 //!
 //! `goat2-host` drives engines only through [EngineFactory] and [EngineSession]; drivers
 //! (`goat2-engine-codex` in Part 1, Claude and ACP in Part 2) implement them. Trait and types
-//! only, so drivers never depend on the host (`structure/40_deps.md`). Owner: lane E.
+//! only, so drivers never depend on the host (`docs/structure/40_deps.md`). Owner: lane E.
 //!
-//! Driver results follow `structure/30_wire.md`: a steer or turn start answers
+//! Driver results follow `docs/structure/30_wire.md`: a steer or turn start answers
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
 pub mod node_inspector;
