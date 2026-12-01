@@ -49,6 +49,30 @@ async fn bare_names_with_a_changed_path_never_fork() {
         "ChildProcess::spawn forked"
     );
 
+    // ACP client terminals (Devin): a bare name, the agent's PATH, a cwd, stderr kept by the caller.
+    let terminals = goat2_engine_acp::client_terminals::ClientTerminals::new(
+        goat2_engine_acp::client_terminals::ClientTerminalOptions::default(),
+        std::env::temp_dir().to_string_lossy().into_owned(),
+        goat2_engine_acp::client_terminals::TerminalEnvironment {
+            set: vec![("PATH".to_owned(), CHILD_PATH.to_owned())],
+            ..Default::default()
+        },
+    );
+    let created = terminals
+        .create(&serde_json::json!({"sessionId": "s", "command": "sh", "args": ["-c", "exit 0"]}))
+        .expect("terminal");
+    let exit = terminals
+        .wait_for_exit(&serde_json::json!({"sessionId": "s", "terminalId": created["terminalId"]}))
+        .await
+        .expect("exit");
+    assert_eq!(exit["exitCode"], 0);
+    terminals.dispose_all().await;
+    assert_eq!(
+        FORKS.load(Ordering::SeqCst),
+        0,
+        "ClientTerminals::create forked"
+    );
+
     // Probe commands (fx/grok --version, models, status): cleared environment.
     let result = goat2_engine_acp::probe::support::spawn_and_collect(
         Path::new("sh"),

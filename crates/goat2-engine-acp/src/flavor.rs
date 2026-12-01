@@ -538,6 +538,12 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn client_capabilities(&self) -> ClientCaps {
         ClientCaps::default()
     }
+    /// v1 `clientTerminals` (provider-acp-registry adapter.ts:451-459): GOAT serves
+    /// `terminal/*` for this agent and advertises `clientCapabilities.terminal`. None (every agent
+    /// but Devin, as in v1) answers those methods "method not found".
+    fn client_terminals(&self) -> Option<crate::client_terminals::ClientTerminalOptions> {
+        None
+    }
     /// v1 `checksVersionAtHandshake` (adapterFlavor.ts:159): refuse the runtime `initialize`
     /// reported, with the message to show. None accepts it.
     fn initialize_refusal(&self, _init: &InitializeInfo) -> Option<String> {

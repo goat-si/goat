@@ -1,0 +1,790 @@
+//! ACP client terminals: `terminal/create`, `terminal/output`, `terminal/wait_for_exit`,
+//! `terminal/kill` and `terminal/release`, for agents that run their shell commands through the
+//! client.
+//!
+//! v1 `packages/provider-acp/src/server/clientTerminals.ts:21-486` at 916b5ccc1b2: limits (16 live,
+//! 64 unreleased, 32 released snapshots, 16 MiB retained, 4 MiB default and 8 MiB largest output
+//! limit), output trimmed from its start at a UTF-8 boundary, each pipe decoded on its own, a 2 s
+//! drain after exit, TERM then KILL 5 s later on kill, release ending the command, the agent's
+//! environment without GOAT's MCP endpoint and thread id, then the request's variables. Only the
+//! agents v1 enabled get them: Devin, with shell source in `command`
+//! (`packages/provider-acp-registry/src/server/adapter.ts:451-459`).
+//!
+//! GOAT 2 spawns through [crate::process] like the agent itself: posix_spawn only, the program
+//! resolved first, its own process group at lower priority, ETXTBSY retried, no Node inspector, and
+//! the whole group ended. Differences from v1: stdin is closed at once (v1 left an unused pipe
+//! open), and Windows shell source is refused (v1 ran it in Git Bash).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::{mpsc, watch};
+
+use crate::process::{ChildProcess, Launch};
+
+pub const MAX_LIVE_TERMINALS: usize = 16;
+pub const MAX_UNRELEASED_TERMINALS: usize = 64;
+const MAX_RETAINED_TERMINALS: usize = 32;
+const MAX_RETAINED_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 4 * 1024 * 1024;
+const MAX_OUTPUT_BYTE_LIMIT: usize = 8 * 1024 * 1024;
+const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// v1 `forceKillAfter` (:194): TERM, then KILL this much later.
+const FORCE_KILL_AFTER: Duration = Duration::from_secs(5);
+const INVALID_PARAMS: i32 = -32602;
+const INTERNAL_ERROR: i32 = -32603;
+
+/// How a flavor's agent uses client terminals (v1 `AcpClientTerminalsOptions`, :130-141).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClientTerminalOptions {
+    /// The agent sends shell source in `command` with no `args` (v1 Devin, :131-132).
+    pub shell_commands: bool,
+}
+
+/// The agent's own launch environment, which its terminals start from (v1 `environment`).
+#[derive(Debug, Clone, Default)]
+pub struct TerminalEnvironment {
+    pub set: Vec<(String, String)>,
+    pub removed: Vec<String>,
+    pub removed_prefixes: Vec<String>,
+}
+
+/// An ACP error: code and message.
+pub type TerminalError = (i32, String);
+
+fn internal(message: impl Into<String>) -> TerminalError {
+    (INTERNAL_ERROR, message.into())
+}
+
+fn invalid(message: impl Into<String>) -> TerminalError {
+    (INVALID_PARAMS, message.into())
+}
+
+/// v1 `OutputBufferState` with `appendOutput`, `trimOutputStart` and `readOutput` (:36-78).
+#[derive(Debug)]
+struct OutputBuffer {
+    chunks: VecDeque<Vec<u8>>,
+    bytes: usize,
+    truncated: bool,
+    limit: usize,
+}
+
+impl OutputBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            bytes: 0,
+            truncated: false,
+            limit,
+        }
+    }
+
+    fn append(&mut self, chunk: Vec<u8>) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.bytes += chunk.len();
+        self.chunks.push_back(chunk);
+        // The spec truncates from the beginning of the output.
+        if self.bytes > self.limit {
+            self.trim_start(self.bytes - self.limit);
+        }
+    }
+
+    /// Drops up to `count` bytes from the start; returns how many went.
+    fn trim_start(&mut self, count: usize) -> usize {
+        let mut remaining = count.min(self.bytes);
+        let removed = remaining;
+        while remaining > 0 {
+            let Some(head) = self.chunks.front_mut() else {
+                break;
+            };
+            if head.len() <= remaining {
+                remaining -= head.len();
+                self.bytes -= head.len();
+                self.chunks.pop_front();
+            } else {
+                head.drain(..remaining);
+                self.bytes -= remaining;
+                remaining = 0;
+            }
+            self.truncated = true;
+        }
+        removed
+    }
+
+    /// The output as text; a truncated start begins at a UTF-8 character boundary.
+    fn read(&self) -> String {
+        let mut all = Vec::with_capacity(self.bytes);
+        for chunk in &self.chunks {
+            all.extend_from_slice(chunk);
+        }
+        let start = if self.truncated {
+            all.iter()
+                .take_while(|b| (**b & 0b1100_0000) == 0b1000_0000)
+                .count()
+        } else {
+            0
+        };
+        String::from_utf8_lossy(&all[start..]).into_owned()
+    }
+}
+
+/// One pipe's streaming UTF-8 decoder (v1 `Channel.decodeText("utf-8", {ignoreBOM: true})` then
+/// `encodeText`, :352-356): a character split across reads stays whole, invalid bytes become
+/// U+FFFD and a byte-order mark is kept.
+#[derive(Default)]
+struct Utf8Stream {
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.pending.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(self.pending.len());
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(text) => {
+                    out.extend_from_slice(text.as_bytes());
+                    self.pending.clear();
+                    return out;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    out.extend_from_slice(&self.pending[..valid]);
+                    match error.error_len() {
+                        Some(bad) => {
+                            let mut replacement = [0u8; 4];
+                            out.extend_from_slice(
+                                char::REPLACEMENT_CHARACTER
+                                    .encode_utf8(&mut replacement)
+                                    .as_bytes(),
+                            );
+                            self.pending.drain(..valid + bad);
+                        }
+                        None => {
+                            self.pending.drain(..valid);
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// End of the pipe: an unfinished character becomes U+FFFD.
+    fn finish(&mut self) -> Vec<u8> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        self.pending.clear();
+        char::REPLACEMENT_CHARACTER.to_string().into_bytes()
+    }
+}
+
+enum Control {
+    Kill,
+    Dispose,
+}
+
+struct Terminal {
+    id: String,
+    session_id: String,
+    command_line: String,
+    buffer: OutputBuffer,
+    exit_status: Option<Value>,
+    exit: watch::Receiver<Option<Value>>,
+    control: mpsc::UnboundedSender<Control>,
+    released: bool,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// By creation number, so the oldest come first (v1's Map order).
+    terminals: BTreeMap<u64, Terminal>,
+    next: u64,
+}
+
+impl Inner {
+    /// v1 `requireTerminal` (:225-237): the session's own, unreleased terminal.
+    fn require(
+        &mut self,
+        session: &str,
+        id: &str,
+        operation: &str,
+    ) -> Result<&mut Terminal, TerminalError> {
+        self.terminals
+            .values_mut()
+            .find(|t| t.id == id && t.session_id == session && !t.released)
+            .ok_or_else(|| {
+                internal(format!(
+                    "ACP {operation} received an unknown terminal ID '{id}'."
+                ))
+            })
+    }
+
+    /// v1 `enforceTotalOutputLimit` (:201-212).
+    fn enforce_total_output_limit(&mut self) {
+        let total: usize = self.terminals.values().map(|t| t.buffer.bytes).sum();
+        let mut excess = total.saturating_sub(MAX_RETAINED_OUTPUT_BYTES);
+        for terminal in self.terminals.values_mut() {
+            if excess == 0 {
+                return;
+            }
+            excess -= terminal.buffer.trim_start(excess);
+        }
+    }
+
+    /// v1 `pruneReleasedSnapshots` (:214-223).
+    fn prune_released(&mut self) {
+        let released: Vec<u64> = self
+            .terminals
+            .iter()
+            .filter(|(_, t)| t.released)
+            .map(|(n, _)| *n)
+            .collect();
+        let mut retained: usize = released
+            .iter()
+            .map(|n| self.terminals[n].buffer.bytes)
+            .sum();
+        let mut count = released.len();
+        for n in released {
+            if count <= MAX_RETAINED_TERMINALS && retained <= MAX_RETAINED_OUTPUT_BYTES {
+                break;
+            }
+            if let Some(terminal) = self.terminals.remove(&n) {
+                retained -= terminal.buffer.bytes;
+                count -= 1;
+            }
+        }
+    }
+
+    fn append(&mut self, number: u64, decoded: Vec<u8>) {
+        if let Some(terminal) = self.terminals.get_mut(&number) {
+            terminal.buffer.append(decoded);
+        }
+        self.enforce_total_output_limit();
+    }
+}
+
+fn text<'a>(request: &'a Value, field: &str) -> Option<&'a str> {
+    request.get(field).and_then(Value::as_str)
+}
+
+/// GOAT's own MCP endpoint and thread identity stay out of agent commands (v1 :259-271; GOAT 2
+/// removes the whole host identity, as for the agent itself, [Launch::without_host_identity]).
+fn is_host_identity(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("GOAT_")
+        || upper.starts_with("T3CODE_")
+        || upper.starts_with("T3_ACP_MCP_")
+        || matches!(
+            upper.as_str(),
+            "GOAT2_HOST_TOKEN"
+                | "CODEX_THREAD_ID"
+                | "CODEX_SESSION_ID"
+                | "CODEX_TOOL_CALL_ID"
+                | "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
+        )
+}
+
+#[cfg(unix)]
+fn signal_name(signal: i32) -> String {
+    let name = match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGUSR1 => "SIGUSR1",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGUSR2 => "SIGUSR2",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        _ => return format!("SIG{signal}"),
+    };
+    name.to_owned()
+}
+
+/// v1 `TerminalExitStatus` (:371-376): the exit code, or the signal that ended the command.
+fn exit_status(status: Option<std::process::ExitStatus>) -> Value {
+    let Some(status) = status else {
+        return json!({"exitCode": null, "signal": null});
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return json!({"exitCode": null, "signal": signal_name(signal)});
+        }
+    }
+    json!({"exitCode": status.code(), "signal": null})
+}
+
+/// Reads one pipe into the terminal's output until it ends.
+/// Holds the terminals weakly: the tasks never keep a session's terminals (and their control
+/// channels) alive after the session dropped them.
+async fn pump(inner: Weak<Mutex<Inner>>, number: u64, mut pipe: impl AsyncRead + Unpin) {
+    let mut decoder = Utf8Stream::default();
+    let mut chunk = vec![0u8; 8192];
+    loop {
+        let (decoded, ended) = match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => (decoder.finish(), true),
+            Ok(read) => (decoder.push(&chunk[..read]), false),
+        };
+        if let Some(inner) = inner.upgrade() {
+            inner.lock().expect("terminals").append(number, decoded);
+        }
+        if ended {
+            return;
+        }
+    }
+}
+
+/// Owns the command: waits for it to exit or for a kill, drains its output, publishes the exit
+/// status, then ends whatever is left of its group on release (v1 :365-393, :343-346).
+async fn supervise(
+    inner: Weak<Mutex<Inner>>,
+    number: u64,
+    mut child: ChildProcess,
+    mut pumps: Vec<tokio::task::JoinHandle<()>>,
+    mut control: mpsc::UnboundedReceiver<Control>,
+    exit_tx: watch::Sender<Option<Value>>,
+) {
+    // A kill, a release or the session's end (every sender gone) ends the command's group.
+    let status = tokio::select! {
+        status = child.wait() => status.ok(),
+        _ = control.recv() => child.terminate_group().await.status,
+    };
+    let status = exit_status(status);
+    let drain = futures::future::join_all(pumps.iter_mut());
+    if tokio::time::timeout(OUTPUT_DRAIN_TIMEOUT, drain)
+        .await
+        .is_err()
+    {
+        for pump in &pumps {
+            pump.abort();
+        }
+        if let Some(inner) = inner.upgrade()
+            && let Some(terminal) = inner.lock().expect("terminals").terminals.get_mut(&number)
+        {
+            terminal.buffer.truncated = true;
+        }
+    }
+    if let Some(inner) = inner.upgrade()
+        && let Some(terminal) = inner.lock().expect("terminals").terminals.get_mut(&number)
+    {
+        terminal.exit_status = Some(status.clone());
+    }
+    let _ = exit_tx.send(Some(status));
+    // The command's descendants may outlive it; release (or the session's end) ends the group.
+    while let Some(Control::Kill) = control.recv().await {}
+    child.terminate_group().await;
+}
+
+/// A session's client terminals (v1 `makeAcpClientTerminals`, :190-486).
+#[derive(Clone)]
+pub struct ClientTerminals {
+    inner: Arc<Mutex<Inner>>,
+    options: ClientTerminalOptions,
+    default_cwd: String,
+    environment: Arc<TerminalEnvironment>,
+}
+
+impl ClientTerminals {
+    pub fn new(
+        options: ClientTerminalOptions,
+        default_cwd: String,
+        environment: TerminalEnvironment,
+    ) -> Self {
+        Self {
+            inner: Arc::default(),
+            options,
+            default_cwd,
+            environment: Arc::new(environment),
+        }
+    }
+
+    /// v1 `acpTerminalCommand` (:143-175) and the environment of `create` (:259-278).
+    fn launch(
+        &self,
+        command: &str,
+        args: &[String],
+        cwd: &str,
+        variables: Vec<(String, String)>,
+    ) -> Result<Launch, TerminalError> {
+        let shell_source = self.options.shell_commands && args.is_empty();
+        let mut launch = if shell_source {
+            if cfg!(windows) {
+                return Err(internal(
+                    "Git Bash is required to run ACP shell commands on Windows.",
+                ));
+            }
+            Launch::new("/bin/sh").arg("-c").arg(command)
+        } else {
+            let mut launch = Launch::new(command);
+            launch.args = args.iter().map(Into::into).collect();
+            launch
+        };
+        launch.cwd = Some(cwd.into());
+        launch = launch.without_host_identity();
+        launch.remove_env(self.environment.removed.iter().cloned());
+        launch
+            .env_remove_prefixes
+            .extend(self.environment.removed_prefixes.iter().cloned());
+        launch.env_remove_prefixes.push("T3_ACP_MCP_".to_owned());
+        launch.env_set = self
+            .environment
+            .set
+            .iter()
+            .filter(|(name, _)| !is_host_identity(name))
+            .chain(variables.iter())
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        launch.kill_grace = FORCE_KILL_AFTER;
+        Ok(launch)
+    }
+
+    /// `terminal/create` (v1 :239-397). Call within a tokio runtime.
+    pub fn create(&self, request: &Value) -> Result<Value, TerminalError> {
+        let session_id = text(request, "sessionId").unwrap_or_default().to_owned();
+        let command = text(request, "command")
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| invalid("ACP terminal/create needs a command."))?;
+        let args: Vec<String> = match request.get("args") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(args)) => args
+                .iter()
+                .map(|a| a.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| invalid("ACP terminal/create args must be strings."))?,
+            Some(_) => return Err(invalid("ACP terminal/create args must be strings.")),
+        };
+        let variables: Vec<(String, String)> = request
+            .get("env")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| Some((text(v, "name")?.to_owned(), text(v, "value")?.to_owned())))
+            .collect();
+        let cwd = text(request, "cwd").unwrap_or(&self.default_cwd).to_owned();
+        let limit = request
+            .get("outputByteLimit")
+            .and_then(Value::as_u64)
+            .map_or(DEFAULT_OUTPUT_BYTE_LIMIT, |n| {
+                usize::try_from(n).unwrap_or(usize::MAX)
+            })
+            .min(MAX_OUTPUT_BYTE_LIMIT);
+
+        let mut inner = self.inner.lock().expect("terminals");
+        let unreleased = inner.terminals.values().filter(|t| !t.released).count();
+        let live = inner
+            .terminals
+            .values()
+            .filter(|t| !t.released && t.exit_status.is_none())
+            .count();
+        if unreleased >= MAX_UNRELEASED_TERMINALS {
+            return Err(internal(format!(
+                "ACP terminal/create exceeded the limit of {MAX_UNRELEASED_TERMINALS} unreleased terminals."
+            )));
+        }
+        if live >= MAX_LIVE_TERMINALS {
+            return Err(internal(format!(
+                "ACP terminal/create exceeded the limit of {MAX_LIVE_TERMINALS} concurrent terminals."
+            )));
+        }
+        let launch = self.launch(command, &args, &cwd, variables)?;
+        let mut child = ChildProcess::spawn_with_caller_stderr(&launch)
+            .map_err(|_| internal(format!("Could not start terminal command '{command}'.")))?;
+        drop(child.take_stdin());
+        let stdout = child.take_stdout();
+        let stderr = child.take_stderr();
+        inner.next += 1;
+        let number = inner.next;
+        let id = format!("t3-term-{number}");
+        let (exit_tx, exit_rx) = watch::channel(None);
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let command_line = std::iter::once(command.to_owned())
+            .chain(args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        inner.terminals.insert(
+            number,
+            Terminal {
+                id: id.clone(),
+                session_id,
+                command_line,
+                buffer: OutputBuffer::new(limit),
+                exit_status: None,
+                exit: exit_rx,
+                control: control_tx,
+                released: false,
+            },
+        );
+        drop(inner);
+        let mut pumps = Vec::new();
+        if let Some(stdout) = stdout {
+            pumps.push(tokio::spawn(pump(
+                Arc::downgrade(&self.inner),
+                number,
+                stdout,
+            )));
+        }
+        if let Some(stderr) = stderr {
+            pumps.push(tokio::spawn(pump(
+                Arc::downgrade(&self.inner),
+                number,
+                stderr,
+            )));
+        }
+        tokio::spawn(supervise(
+            Arc::downgrade(&self.inner),
+            number,
+            child,
+            pumps,
+            control_rx,
+            exit_tx,
+        ));
+        Ok(json!({"terminalId": id}))
+    }
+
+    fn ids(request: &Value) -> Result<(&str, &str), TerminalError> {
+        let session = text(request, "sessionId").unwrap_or_default();
+        let id = text(request, "terminalId")
+            .ok_or_else(|| invalid("ACP terminal requests need a terminalId."))?;
+        Ok((session, id))
+    }
+
+    /// `terminal/output` (v1 :399-406).
+    pub fn output(&self, request: &Value) -> Result<Value, TerminalError> {
+        let (session, id) = Self::ids(request)?;
+        let mut inner = self.inner.lock().expect("terminals");
+        let terminal = inner.require(session, id, "terminal/output")?;
+        let mut out = json!({
+            "output": terminal.buffer.read(),
+            "truncated": terminal.buffer.truncated,
+        });
+        if let Some(status) = &terminal.exit_status {
+            out["exitStatus"] = status.clone();
+        }
+        Ok(out)
+    }
+
+    /// `terminal/wait_for_exit` (v1 :408-411).
+    pub async fn wait_for_exit(&self, request: &Value) -> Result<Value, TerminalError> {
+        let (session, id) = Self::ids(request)?;
+        let mut exit = self
+            .inner
+            .lock()
+            .expect("terminals")
+            .require(session, id, "terminal/wait_for_exit")?
+            .exit
+            .clone();
+        let status = exit
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| internal("ACP terminal ended without an exit status."))?
+            .clone();
+        Ok(status.unwrap_or(Value::Null))
+    }
+
+    /// `terminal/kill` (v1 :413-417): TERM, then KILL after 5 s; the terminal stays.
+    pub fn kill(&self, request: &Value) -> Result<Value, TerminalError> {
+        let (session, id) = Self::ids(request)?;
+        let mut inner = self.inner.lock().expect("terminals");
+        let terminal = inner.require(session, id, "terminal/kill")?;
+        let _ = terminal.control.send(Control::Kill);
+        Ok(json!({}))
+    }
+
+    /// `terminal/release` (v1 :419-433): ends the command if it still runs, waits for its exit,
+    /// keeps its output for embedded tool content.
+    pub async fn release(&self, request: &Value) -> Result<Value, TerminalError> {
+        let (session, id) = Self::ids(request)?;
+        let mut exit = {
+            let mut inner = self.inner.lock().expect("terminals");
+            let terminal = inner.require(session, id, "terminal/release")?;
+            terminal.released = true;
+            let _ = terminal.control.send(Control::Dispose);
+            terminal.exit.clone()
+        };
+        let _ = exit.wait_for(Option::is_some).await;
+        self.inner.lock().expect("terminals").prune_released();
+        Ok(json!({}))
+    }
+
+    /// v1 `readOutputSnapshot` (:435-443): a terminal's output, released ones included.
+    pub fn snapshot(&self, session: &str, id: &str) -> Option<String> {
+        let inner = self.inner.lock().expect("terminals");
+        inner
+            .terminals
+            .values()
+            .find(|t| t.id == id && t.session_id == session)
+            .map(|t| t.buffer.read())
+    }
+
+    /// v1 `readCommandLine` (:445-446).
+    pub fn command_line(&self, id: &str) -> Option<String> {
+        let inner = self.inner.lock().expect("terminals");
+        inner
+            .terminals
+            .values()
+            .find(|t| t.id == id)
+            .map(|t| t.command_line.clone())
+    }
+
+    /// v1 `disposeAll` (:448-459): the session ends, so every command does.
+    pub async fn dispose_all(&self) {
+        let exits: Vec<watch::Receiver<Option<Value>>> = {
+            let mut inner = self.inner.lock().expect("terminals");
+            inner
+                .terminals
+                .values_mut()
+                .map(|terminal| {
+                    terminal.released = true;
+                    let _ = terminal.control.send(Control::Dispose);
+                    terminal.exit.clone()
+                })
+                .collect()
+        };
+        for mut exit in exits {
+            let _ = exit.wait_for(Option::is_some).await;
+        }
+        self.inner.lock().expect("terminals").prune_released();
+    }
+}
+
+/// v1 `resolveEmbeddedTerminalContent` (:488-512): a tool call's `terminal` content becomes the
+/// terminal's output as text. None when the update holds no terminal content.
+pub fn resolve_embedded_terminals(params: &Value, terminals: &ClientTerminals) -> Option<Value> {
+    let update = params.get("update")?;
+    if !matches!(
+        update.get("sessionUpdate").and_then(Value::as_str),
+        Some("tool_call" | "tool_call_update")
+    ) {
+        return None;
+    }
+    let content = update.get("content")?.as_array()?;
+    if !content
+        .iter()
+        .any(|entry| entry.get("type").and_then(Value::as_str) == Some("terminal"))
+    {
+        return None;
+    }
+    let session = text(params, "sessionId").unwrap_or_default();
+    let mapped: Vec<Value> = content
+        .iter()
+        .map(|entry| {
+            if entry.get("type").and_then(Value::as_str) != Some("terminal") {
+                return entry.clone();
+            }
+            let id = text(entry, "terminalId").unwrap_or_default();
+            let text = terminals
+                .snapshot(session, id)
+                .unwrap_or_else(|| format!("[terminal {id}]"));
+            json!({"type": "content", "content": {"type": "text", "text": text}})
+        })
+        .collect();
+    let mut resolved = params.clone();
+    resolved["update"]["content"] = Value::Array(mapped);
+    Some(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_is_trimmed_from_the_start_at_a_character_boundary() {
+        let mut buffer = OutputBuffer::new(4);
+        buffer.append("ab".as_bytes().to_vec());
+        assert_eq!((buffer.read(), buffer.truncated), ("ab".to_owned(), false));
+        // "é" is two bytes; seven bytes in, four kept: the first kept byte is é's second.
+        buffer.append("é123".as_bytes().to_vec());
+        assert!(buffer.truncated);
+        assert_eq!(buffer.bytes, 4);
+        assert_eq!(buffer.read(), "123");
+        let mut buffer = OutputBuffer::new(100);
+        buffer.append(b"abcdef".to_vec());
+        assert_eq!(buffer.trim_start(4), 4);
+        assert_eq!(buffer.read(), "ef");
+        assert_eq!(buffer.trim_start(10), 2);
+        assert_eq!(buffer.read(), "");
+    }
+
+    #[test]
+    fn each_pipe_keeps_split_characters_whole() {
+        let mut decoder = Utf8Stream::default();
+        let snowman = "\u{2603}".to_owned();
+        let bytes = snowman.as_bytes();
+        assert_eq!(decoder.push(&bytes[..1]), b"");
+        assert_eq!(decoder.push(&bytes[1..]), bytes);
+        // An invalid byte is replaced; a byte-order mark is kept.
+        assert_eq!(
+            String::from_utf8(decoder.push(&[0xEF, 0xBB, 0xBF, b'a', 0xFF, b'b'])).unwrap(),
+            "\u{FEFF}a\u{FFFD}b"
+        );
+        assert_eq!(decoder.push(&[0xE2, 0x98]), b"");
+        assert_eq!(String::from_utf8(decoder.finish()).unwrap(), "\u{FFFD}");
+    }
+
+    #[test]
+    fn the_retained_output_of_every_terminal_is_bounded() {
+        let mut inner = Inner::default();
+        for number in 1..=3 {
+            let (control, _) = mpsc::unbounded_channel();
+            let (_, exit) = watch::channel(None);
+            let mut buffer = OutputBuffer::new(MAX_OUTPUT_BYTE_LIMIT);
+            buffer.append(vec![b'x'; 7 * 1024 * 1024]);
+            inner.terminals.insert(
+                number,
+                Terminal {
+                    id: format!("t3-term-{number}"),
+                    session_id: "s".into(),
+                    command_line: "x".into(),
+                    buffer,
+                    exit_status: None,
+                    exit,
+                    control,
+                    released: number == 1,
+                },
+            );
+        }
+        inner.enforce_total_output_limit();
+        let total: usize = inner.terminals.values().map(|t| t.buffer.bytes).sum();
+        assert_eq!(total, MAX_RETAINED_OUTPUT_BYTES);
+        // The oldest lost its output first.
+        assert_eq!(inner.terminals[&1].buffer.bytes, 2 * 1024 * 1024);
+        assert!(inner.require("s", "t3-term-1", "terminal/output").is_err());
+        assert!(
+            inner
+                .require("other", "t3-term-2", "terminal/output")
+                .is_err()
+        );
+        assert!(inner.require("s", "t3-term-2", "terminal/output").is_ok());
+    }
+
+    #[test]
+    fn host_identity_stays_out_of_commands() {
+        for name in [
+            "GOAT_ACP_MCP_AUTHORIZATION",
+            "goat_thread_id",
+            "T3_ACP_MCP_ENDPOINT",
+            "GOAT2_HOST_TOKEN",
+            "T3CODE_THREAD_ID",
+        ] {
+            assert!(is_host_identity(name), "{name}");
+        }
+        for name in ["PATH", "HOME", "DEVIN_API_KEY", "GOATEE"] {
+            assert!(!is_host_identity(name), "{name}");
+        }
+    }
+}

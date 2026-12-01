@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod approval_identity;
 pub mod capabilities;
+pub mod client_terminals;
 pub mod elicitation;
 pub mod engine;
 pub mod flavor;

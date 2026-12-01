@@ -192,6 +192,14 @@ impl AcpFlavor for RegistryAgentFlavor {
         }
         caps
     }
+    /// v1 adapter.ts:451-459: Devin runs commands through client terminals, as shell source,
+    /// and has no ask mode over ACP to fall back on.
+    fn client_terminals(&self) -> Option<crate::client_terminals::ClientTerminalOptions> {
+        self.is_devin()
+            .then_some(crate::client_terminals::ClientTerminalOptions {
+                shell_commands: true,
+            })
+    }
     fn client_capabilities_meta(&self) -> Option<Map<String, Value>> {
         match self.kind() {
             AgentKind::Devin => Some(agents::devin::devin_client_capabilities_meta()),

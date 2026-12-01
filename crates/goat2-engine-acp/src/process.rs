@@ -29,7 +29,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 use crate::stderr::StderrTail;
 
@@ -357,6 +357,8 @@ pub struct ChildProcess {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
+    /// The child's stderr when the caller reads it ([Self::spawn_with_caller_stderr]).
+    stderr: Option<ChildStderr>,
     stderr_tail: Arc<Mutex<StderrTail>>,
     /// Turns true when the agent's stderr reached end of file.
     stderr_closed: tokio::sync::watch::Receiver<bool>,
@@ -389,6 +391,22 @@ impl ChildProcess {
         on_stderr_line: Option<StderrHook>,
         extra_secrets: Vec<String>,
     ) -> io::Result<Self> {
+        Self::spawn_inner(launch, Some((on_stderr_line, extra_secrets)))
+    }
+
+    /// [Self::spawn] with stderr left to the caller ([Self::take_stderr]) and no stderr tail: ACP
+    /// client terminals keep a command's stderr in its output (crate::client_terminals).
+    pub fn spawn_with_caller_stderr(launch: &Launch) -> io::Result<Self> {
+        Self::spawn_inner(launch, None)
+    }
+
+    /// `tail`: the stderr hook and secrets of a kept stderr tail; None leaves stderr to the caller.
+    fn spawn_inner(
+        launch: &Launch,
+        tail: Option<(Option<StderrHook>, Vec<String>)>,
+    ) -> io::Result<Self> {
+        let caller_reads_stderr = tail.is_none();
+        let (on_stderr_line, extra_secrets) = tail.unwrap_or_default();
         let program = resolve_program(
             &launch.program,
             launch.child_path().as_deref(),
@@ -455,6 +473,11 @@ impl ChildProcess {
         }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
+        let caller_stderr = if caller_reads_stderr {
+            child.stderr.take()
+        } else {
+            None
+        };
         let stderr_tail = Arc::new(Mutex::new(
             StderrTail::new(crate::stderr::home_directories()).with_extra_secrets(extra_secrets),
         ));
@@ -488,6 +511,7 @@ impl ChildProcess {
             child,
             stdin,
             stdout,
+            stderr: caller_stderr,
             stderr_tail,
             stderr_closed,
             kill_grace: launch.kill_grace,
@@ -598,6 +622,11 @@ impl ChildProcess {
     /// Take the child's stdin (once).
     pub fn take_stdin(&mut self) -> Option<ChildStdin> {
         self.stdin.take()
+    }
+
+    /// Take the child's stderr (once), when it was spawned with [Self::spawn_with_caller_stderr].
+    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
+        self.stderr.take()
     }
 
     /// Take the child's stdout (once).
