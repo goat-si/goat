@@ -865,6 +865,39 @@ describe("Antigravity tool results", () => {
     );
     expect(isAntigravityOpenCommand(completed)).toBe(false);
   });
+
+  it("preserves exact unified diff for files larger than 8 KiB instead of truncating and omitting", () => {
+    const path = "/workspace/src/large.ts";
+    const oldLines = Array.from(
+      { length: 400 },
+      (_, i) => `export const line${i + 1} = "${"x".repeat(24)}";`,
+    );
+    const newLines = oldLines.map((line, i) =>
+      i === 249 ? 'export const line250 = "updated";' : line,
+    );
+    const oldText = `${oldLines.join("\n")}\n`;
+    const newText = `${newLines.join("\n")}\n`;
+    expect(oldText.length).toBeGreaterThan(16_000);
+
+    const normalized = normalizeAntigravitySessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-large",
+        title: "Running edit_file",
+        kind: "edit",
+        status: "completed",
+        locations: [{ path }],
+        content: [{ type: "diff", path, oldText, newText }],
+      },
+    });
+    const toolCall = normalizeAntigravityToolCall(parseToolUpdate(normalized).toolCall);
+    const diff = acpToolCallDiffPatch(toolCall.data.content);
+    expect(diff).toBeDefined();
+    expect(diff).toContain("@@ -247,7 +247,7 @@");
+    expect(diff).toContain('-export const line250 = "xxxxxxxxxxxxxxxxxxxxxxxx";');
+    expect(diff).toContain('+export const line250 = "updated";');
+  });
 });
 
 describe("Antigravity served reads", () => {

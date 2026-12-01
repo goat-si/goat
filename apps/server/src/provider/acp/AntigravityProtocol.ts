@@ -5,10 +5,12 @@ import type {
   UserInputQuestion,
 } from "@goat/contracts";
 import { isWorkspaceImagePreviewPath } from "@goat/shared/filePreview";
+import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import * as AcpV2Schema from "effect-acp/schema";
 import * as AcpWireSchema from "effect-acp/schema-v1";
 
 import type { AcpAdapterV2Flavor } from "@goat/provider-acp/server/adapter";
@@ -41,6 +43,8 @@ export {
 };
 
 const TOOL_TEXT_LIMIT = 8_000;
+const OVERSIZED_DIFF_TEXT_LIMIT = 1024 * 1024;
+const OVERSIZED_DIFF_MAX_EDITS = 1_000;
 const TOOL_TEXT_TRUNCATED = "[Earlier output truncated]\n\n";
 const COMMAND_LINE_TRUNCATED = "\n\n[Command truncated]";
 const QUESTION_LABEL_LIMIT = 512;
@@ -65,7 +69,14 @@ const decodeNativeToolFields = Schema.decodeUnknownOption(NativeToolFields);
 const decodeSingleAnswer = Schema.decodeUnknownOption(
   Schema.Union([Schema.String, Schema.Tuple([Schema.String])]),
 );
-const decodeToolCallContent = Schema.decodeUnknownOption(AcpWireSchema.ToolCallContent);
+const V2DiffToolCallContent = Schema.Struct({
+  type: Schema.Literal("diff"),
+  changes: Schema.Array(AcpV2Schema.DiffChange),
+  patch: Schema.optionalKey(Schema.NullOr(AcpV2Schema.DiffPatch)),
+});
+const decodeToolCallContent = Schema.decodeUnknownOption(
+  Schema.Union([AcpWireSchema.ToolCallContent, V2DiffToolCallContent]),
+);
 
 // agy keeps its own `schedule` call in progress until the wake fires, then replies by itself.
 const ANTIGRAVITY_SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
@@ -547,6 +558,69 @@ function withSentRawInputPaths(sent: unknown, bounded: unknown): unknown {
   return { ...bounded, ...paths };
 }
 
+/**
+ * When agy sends full pre/post-edit contents for a file larger than TOOL_TEXT_LIMIT, compute
+ * its compact unified hunks before sanitizeToolValue truncates oldText/newText to their tail.
+ */
+function compactOversizedAntigravityDiffEntry(
+  entry: unknown,
+  budget: ToolPayloadBudget,
+): EffectAcpSchema.ToolCallContent | undefined {
+  if (
+    !Predicate.isObject(entry) ||
+    entry.type !== "diff" ||
+    typeof entry.path !== "string" ||
+    typeof entry.newText !== "string" ||
+    (entry.oldText !== undefined && entry.oldText !== null && typeof entry.oldText !== "string")
+  ) {
+    return undefined;
+  }
+  const oldText = typeof entry.oldText === "string" ? entry.oldText : undefined;
+  if ((oldText?.length ?? 0) <= TOOL_TEXT_LIMIT && entry.newText.length <= TOOL_TEXT_LIMIT) {
+    return undefined;
+  }
+  if (
+    entry.path.length === 0 ||
+    entry.path.length > TOOL_TEXT_LIMIT ||
+    hasTruncatedText(oldText) ||
+    hasTruncatedText(entry.newText) ||
+    (oldText?.length ?? 0) + entry.newText.length > OVERSIZED_DIFF_TEXT_LIMIT
+  ) {
+    return undefined;
+  }
+  const structured = structuredPatch(
+    oldText === undefined ? "/dev/null" : entry.path,
+    entry.path,
+    oldText ?? "",
+    entry.newText,
+    undefined,
+    undefined,
+    {
+      context: 3,
+      maxEditLength: oldText && entry.newText ? OVERSIZED_DIFF_MAX_EDITS : Number.POSITIVE_INFINITY,
+    },
+  );
+  if (structured === undefined || structured.hunks.length === 0) return undefined;
+  const formatted = formatPatch(structured, FILE_HEADERS_ONLY);
+  const hunkStart = formatted.search(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m);
+  if (hunkStart === -1) return undefined;
+  const hunks = formatted.slice(hunkStart);
+  if (
+    hunks.length > TOOL_TEXT_LIMIT ||
+    budget.nodes <= 0 ||
+    entry.path.length + hunks.length > budget.text
+  ) {
+    return undefined;
+  }
+  budget.nodes -= 1;
+  budget.text -= entry.path.length + hunks.length;
+  return {
+    type: "diff",
+    changes: [{ operation: oldText === undefined ? "add" : "modify", path: entry.path }],
+    patch: { format: "git_patch", text: hunks },
+  };
+}
+
 export function normalizeAntigravitySessionUpdate(
   notification: EffectAcpSchema.SessionNotification,
 ): EffectAcpSchema.SessionNotification {
@@ -556,9 +630,10 @@ export function normalizeAntigravitySessionUpdate(
   }
   const contentBudget = { nodes: 512, text: 32_000 };
   const content = update.content?.flatMap((entry) => {
-    const decoded = Option.getOrUndefined(
-      decodeToolCallContent(sanitizeToolValue(entry, contentBudget, 0)),
-    );
+    const compacted = compactOversizedAntigravityDiffEntry(entry, contentBudget);
+    const decoded =
+      compacted ??
+      Option.getOrUndefined(decodeToolCallContent(sanitizeToolValue(entry, contentBudget, 0)));
     const kept = decoded === undefined ? [] : [decoded];
     // The size limits may drop an entry or cut its path; what is left is not the whole change.
     return namesSamePaths({ content: [entry] }, { content: kept })
@@ -621,8 +696,7 @@ function withAntigravityEditPatches(
   readPreEditFile: ((path: string) => string | undefined) | undefined,
 ) {
   return content.map((entry) => {
-    if (!Predicate.isObject(entry) || entry.type !== "diff" || typeof entry.path !== "string")
-      return entry;
+    if (!Predicate.isObject(entry) || entry.type !== "diff") return entry;
     // Keep the first patch: once the edit runs, the file no longer holds the old text. A later
     // update's shared text budget can cut or drop it, and a cut patch would misplace the hunk.
     if (entry.patch !== undefined) {
@@ -633,6 +707,7 @@ function withAntigravityEditPatches(
         (typeof patch.text !== "string" || patch.text.startsWith(TOOL_TEXT_TRUNCATED));
       return cut ? { ...entry, patch: { format: "omitted" } } : entry;
     }
+    if (typeof entry.path !== "string") return entry;
     // Bounding keeps only the tail of long text, so a cut snippet cannot be located and a cut
     // old or new text would render the cut as file content.
     if ([data.rawInput, entry.oldText, entry.newText].some(hasTruncatedText))

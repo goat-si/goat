@@ -44,6 +44,10 @@ const PASCAL_KEYS: Readonly<Record<string, string>> = {
   replacement_chunks: "ReplacementChunks",
   target_content: "TargetContent",
   replacement_content: "ReplacementContent",
+  Target: "TargetContent",
+  target: "TargetContent",
+  Replacement: "ReplacementContent",
+  replacement: "ReplacementContent",
   start_line: "StartLine",
   end_line: "EndLine",
 };

@@ -45,7 +45,7 @@ it.effect("gives the guest a failed edit without the text it tried to write", ()
     );
     for (const change of [...failed, detail]) {
       assert.deepInclude(change, { status: "failed", fileName: "src/auth.ts" });
-      assert.doesNotHaveAnyKeys(change, ["diffStr", "oldStr", "newStr"]);
+      assert.doesNotHaveAnyKeys(change, ["diffStr", "oldStr", "newStr", "patch", "patchOmitted"]);
     }
   }).pipe(Effect.provide(layerTest)),
 );

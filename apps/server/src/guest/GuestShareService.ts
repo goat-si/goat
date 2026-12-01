@@ -214,7 +214,14 @@ const threadOf = (event: OrchestrationV2DomainEvent): OrchestrationV2AppThread |
 
 const withoutFileText = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem => {
   if (item.type !== "file_change") return item;
-  const { diffStr: _diff, oldStr: _old, newStr: _new, ...shown } = item;
+  const {
+    diffStr: _diff,
+    oldStr: _old,
+    newStr: _new,
+    patch: _patch,
+    patchOmitted: _patchOmitted,
+    ...shown
+  } = item;
   return shown;
 };
 const rowWithoutFileText = <Row extends { readonly item: OrchestrationV2TurnItem }>(
