@@ -906,6 +906,31 @@ pub(crate) async fn probe_with_usage_budget(
 mod tests {
     use super::*;
 
+    /// Write an executable fake CLI script and wait (bounded, 10 s) until it runs. On Linux a file
+    /// that another test thread's forked child still holds open for writing cannot be executed
+    /// (ETXTBSY), so a probe started right after the write could see "not installed" (E2's lidge
+    /// gate: Error where Ready was expected). The fake proves it starts before any probe deadline
+    /// is armed (AGENTS.md: fake child, short deadline).
+    fn install_fake_cli(path: &std::path::Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, script).unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let run = std::process::Command::new(path).arg("--version").output();
+            if run.as_ref().is_ok_and(|out| out.status.success()) {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "the fake CLI never ran within 10 s: {run:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn parse_auth_status_populates_can_logout() {
         let oauth = parse_auth_status(
@@ -949,8 +974,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn probe_with_usage_fetches_get_usage_and_clears_when_signed_out_or_unsupported() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("goat2-claude-probe-usage-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_cli = dir.join("fake-claude");
@@ -1001,10 +1024,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
 "#;
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        install_fake_cli(&fake_cli, script);
 
         let make_opts = |mode: &str, extra_env: &[(&str, &str)]| {
             let mut opts = LaunchOptions {
@@ -1135,8 +1155,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn slow_get_usage_times_out_within_budget_and_keeps_ready_probe() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("goat2-claude-slow-usage-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_cli = dir.join("fake-claude");
@@ -1160,10 +1178,7 @@ for line in sys.stdin:
         elif sub == "get_usage":
             time.sleep(120)
 "#;
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        install_fake_cli(&fake_cli, script);
 
         let mut opts = LaunchOptions {
             binary: fake_cli,
@@ -1231,8 +1246,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[tokio::test]
     async fn probe_merges_live_models_extracts_routes_handles_cloud_env_and_falls_back_on_error() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("goat2-claude-live-models-{}", util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_cli = dir.join("fake-claude");
@@ -1298,10 +1311,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
 "#;
-        std::fs::write(&fake_cli, script).unwrap();
-        let mut perms = std::fs::metadata(&fake_cli).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake_cli, perms).unwrap();
+        install_fake_cli(&fake_cli, script);
 
         let make_opts = |mode: &str, extra_env: &[(&str, &str)]| {
             let mut opts = LaunchOptions {
