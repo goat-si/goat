@@ -46,11 +46,20 @@ pub(crate) fn redact_tool_outputs(events: &mut [goat2_contracts::LogEvent]) {
 
 /// [redact_tool_outputs] for one item body.
 pub(crate) fn redact_item(body: &mut goat2_contracts::TurnItemBody) {
-    if let goat2_contracts::TurnItemBody::CommandExecution { input, output, .. } = body {
-        redact_in_place(input);
-        if let Some(output) = output {
-            redact_in_place(output);
+    match body {
+        goat2_contracts::TurnItemBody::CommandExecution { input, output, .. } => {
+            redact_in_place(input);
+            if let Some(output) = output {
+                redact_in_place(output);
+            }
         }
+        goat2_contracts::TurnItemBody::Handoff {
+            summary: Some(summary),
+            ..
+        } => {
+            redact_in_place(summary);
+        }
+        _ => {}
     }
 }
 

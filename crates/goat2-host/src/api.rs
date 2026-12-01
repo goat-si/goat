@@ -308,6 +308,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         tokio::sync::watch::channel(None).1
     }
+    /// Whether this host delivers G16 provider handoffs (`HostFrame::Providers.providerHandoff`).
+    fn provider_handoff(&self) -> bool {
+        false
+    }
     /// The thread search index (`search_threads`, P5-S); None = this host serves no search.
     fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
         None

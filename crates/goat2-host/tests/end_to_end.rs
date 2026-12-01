@@ -129,6 +129,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
     .await;
     assert_eq!(list["providers"][0]["instanceId"], "codex", "{list}");
     assert_eq!(list["providers"][0]["probe"]["status"], "warning", "{list}");
+    assert_eq!(list["providerHandoff"], true, "{list}");
 
     ws.send(Message::text(json!({
         "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"hello",

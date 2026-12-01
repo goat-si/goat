@@ -3002,7 +3002,7 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             {
                 let selection = selection.clone();
                 ask(host, &thread_id, |reply| {
-                    Msg::SwitchProvider(selection, reply)
+                    Msg::SwitchProvider(selection.clone(), reply)
                 })
                 .await?;
                 if runtime_mode.is_some() || follow_up_mode.is_some() {
@@ -3015,6 +3015,12 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                             ..Default::default()
                         },
                     )?;
+                }
+                if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id) {
+                    crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
+                        b.default_model_selection = selection
+                    })
+                    .map_err(store_error)?;
                 }
                 return Ok(thread_value(&thread_id));
             }
@@ -4575,6 +4581,10 @@ impl WsHost for Host {
 
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers_subscribe()
+    }
+
+    fn provider_handoff(&self) -> bool {
+        self.inner.opts.provider_handoff
     }
 
     fn watch_projects(

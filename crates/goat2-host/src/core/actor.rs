@@ -98,6 +98,10 @@ pub(super) fn redact_tool_output_values(host: &Host, body: &mut TurnItemBody) {
             output: Some(output),
             ..
         } => redact_json_values(values, output),
+        TurnItemBody::Handoff {
+            summary: Some(summary),
+            ..
+        } => *summary = values.redact(summary),
         _ => {}
     }
 }
@@ -2921,13 +2925,18 @@ impl Actor {
             }
         }
         // A bot whose profile or notes changed since its session was briefed starts a fresh
-        // engine session (v1 channelBotSessionRotation.ts).
+        // engine session (v1 channelBotSessionRotation.ts). A pending provider handoff also
+        // always starts a fresh engine session on the target provider (v1 ProviderHandoffPending.ts
+        // + ProviderTurnStartService.ts:939-952: retries after Declined/Unknown/crash never reuse
+        // an ambiguous native session).
         let rotate = crate::bot::rotation_due(&self.host, &card, card.engine_ref.as_ref());
-        if let Some(why) = rotate
-            && self.session.is_some()
-        {
-            self.stop_session(&format!("bot session rotation: {why}"))
-                .await;
+        let pending_handoff_fresh = card.handoff_pending.is_some();
+        if (rotate.is_some() || pending_handoff_fresh) && self.session.is_some() {
+            let reason = match rotate {
+                Some(why) => format!("bot session rotation: {why}"),
+                None => "pending provider handoff requires a fresh session".to_owned(),
+            };
+            self.stop_session(&reason).await;
         }
         if self.session.is_some() {
             if !self.stale_session_restartable() {
@@ -2952,7 +2961,7 @@ impl Actor {
         let spec = SessionSpec {
             thread_id: self.id.clone(),
             engine: crate::worktree::wiring::engine_in_workspace(&card),
-            resume: if rotate.is_some() {
+            resume: if rotate.is_some() || pending_handoff_fresh {
                 None
             } else {
                 card.engine_ref.clone()
@@ -3390,6 +3399,94 @@ impl Actor {
         if let Ok(Some(input)) = &portable {
             inputs.insert(0, input.clone());
         }
+        // G16 H2: deliver a pending provider-switch context handoff on the first run on the new
+        // provider instance (v1 ContextHandoffDelivery / ProviderTurnDeliverySession). Deferred on
+        // bare `/compact` so the slash command reaches the engine unchanged and the handoff waits
+        // for the next regular turn.
+        let pending_handoff = if continuation.is_none()
+            && portable.is_ok()
+            && !super::handoff::is_deferred_slash_command(&batch)
+        {
+            self.host
+                .inner
+                .store
+                .fold(&self.id)
+                .and_then(|fold| fold.pending_handoff)
+        } else {
+            None
+        };
+        let handoff_completed = if let Some(pending) = pending_handoff {
+            let now = crate::util::now_rfc3339();
+            self.host.item_started(
+                &self.id,
+                Box::new(super::handoff::pending_handoff_item(
+                    &self.id, &run_id, &card, &pending, &now,
+                )),
+            );
+            let store = self.host.inner.store.clone();
+            let thread_id = self.id.clone();
+            let card_for_handoff = card.clone();
+            let pending_for_handoff = pending.clone();
+            let run_for_handoff = run_id.clone();
+            let inputs_for_handoff = input_ids.clone();
+            let values = self.host.inner.approval_values.clone();
+            let prepared = match tokio::task::spawn_blocking(move || {
+                super::handoff::prepare_provider_handoff(
+                    store.as_ref(),
+                    &thread_id,
+                    &card_for_handoff,
+                    &pending_for_handoff,
+                    &run_for_handoff,
+                    &inputs_for_handoff,
+                    &values,
+                )
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(err) => Err(format!("cannot prepare provider handoff: {err}")),
+            };
+            let done_at = crate::util::now_rfc3339();
+            match &prepared {
+                Ok(ready) => {
+                    if let Some(prompt_context) = &ready.prompt_context {
+                        super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
+                    }
+                    Some(super::handoff::completed_handoff_item(
+                        &self.id,
+                        &run_id,
+                        &card,
+                        &pending,
+                        Ok(ready),
+                        &self.host.inner.approval_values,
+                        &done_at,
+                    ))
+                }
+                Err(reason) => {
+                    // TurnItemBody::Handoff contract: when handoff preparation fails, record a
+                    // failed handoff item on the accepted run and let the run go on without it;
+                    // the provider move itself is never undone.
+                    tracing::warn!(
+                        thread = %self.id,
+                        run = %run_id,
+                        handoff = %pending.context_handoff_id,
+                        reason,
+                        "provider handoff preparation failed; continuing run without handoff context"
+                    );
+                    Some(super::handoff::completed_handoff_item(
+                        &self.id,
+                        &run_id,
+                        &card,
+                        &pending,
+                        Err(reason),
+                        &self.host.inner.approval_values,
+                        &done_at,
+                    ))
+                }
+            }
+        } else {
+            None
+        };
         let brief = self.brief_due.take().and_then(|engine_ref| {
             crate::bot::apply_brief(&self.host, &card, &engine_ref, &mut inputs)
                 .map(|b| (engine_ref, b))
@@ -3474,6 +3571,9 @@ impl Actor {
                     },
                 })];
                 events.extend(delivered(DeliveryOutcome::Accepted));
+                if let Some(handoff_item) = handoff_completed {
+                    events.push(LogEvent::ItemCompleted(Box::new(handoff_item)));
+                }
                 if self.append(events).is_some() {
                     self.portable_delivered = true;
                 }

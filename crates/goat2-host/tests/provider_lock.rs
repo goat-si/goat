@@ -185,7 +185,10 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
     }
     let target = fake.start_targets().last().cloned().flatten().unwrap();
     assert_eq!(target.instance_id.to_string(), "codex-2");
-    // Started now: moving back is refused.
+    // Started now: without handoff support on the driver, moving back stays G9-refused.
+    let mut caps = goat2_host::engine::codex::codex_capabilities();
+    caps.sessions.supports_provider_switching_via_handoff = false;
+    fake.set_capabilities(caps);
     let refused = host
         .command(change(&id, "back", selection("codex", "gpt-6.1-terra")))
         .await

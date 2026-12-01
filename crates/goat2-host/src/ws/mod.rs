@@ -799,8 +799,8 @@ async fn connection(socket: WebSocket, app: App) {
                                 subs.remove(&sub_id);
                                 let (flush_tx, flush_rx) = mpsc::unbounded_channel();
                                 providers_subs.lock().expect("providers subs").insert(sub_id.clone(), flush_tx);
-                                let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
-                                let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                let rx=app.host.watch_providers(); let handoff=app.host.provider_handoff(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
+                                let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx,handoff).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                             }
                             ClientFrame::SubscribeInbox { sub_id, accept_parts } => {
                                 subs.remove(&sub_id);
@@ -1528,6 +1528,7 @@ async fn providers(
     tx: Tx,
     sub_id: String,
     mut flush: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    provider_handoff: bool,
 ) {
     let send_current = |rx: &mut tokio::sync::watch::Receiver<crate::providers::ProviderList>| {
         let list = rx.borrow_and_update().clone();
@@ -1537,7 +1538,7 @@ async fn providers(
                 HostFrame::Providers {
                     sub_id: sub_id.clone(),
                     providers,
-                    provider_handoff: false,
+                    provider_handoff,
                 },
             );
         }
