@@ -128,6 +128,52 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
             }))],
         )
         .unwrap();
+    let kept_id = ThreadId::from("finished-kept");
+    store
+        .create(
+            &kept_id,
+            ThreadCreated {
+                kind: ThreadKind::Worker,
+                title: "finished kept".into(),
+                project_id: Some(ProjectId::new("project")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: engine.clone(),
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    let kept_workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":dirty, "branch":"dirty", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    store
+        .append(
+            &kept_id,
+            vec![
+                LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    workspace: Some(Some(kept_workspace)),
+                    ..Default::default()
+                })),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: RunId::new("kept-run"),
+                    input_ids: vec![],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    run_id: RunId::new("kept-run"),
+                    outcome: goat2_contracts::RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                }),
+            ],
+        )
+        .unwrap();
     store
         .append(
             &id,
@@ -317,6 +363,19 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         "unsaved_work"
     );
     assert!(default.exists() && spaced.exists());
+    #[cfg(unix)]
+    {
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&managed, &alias).unwrap();
+        assert_eq!(
+            reason(
+                host.worktree_remove(&live, input(&alias.join("clean"), false))
+                    .await
+            ),
+            "invalid_request"
+        );
+        assert!(clean.exists());
+    }
     let removed = value(
         host.worktree_remove(
             &live,
@@ -331,6 +390,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     );
     assert_eq!(removed["removed"], true);
     assert_eq!(removed["branchDeleted"], true);
+    assert!(removed["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Thread finished still points at this path; the removed worktree's branch was deleted")));
     assert!(
         !Command::new("git")
             .current_dir(&root)
@@ -357,10 +417,9 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
             .iter()
             .any(|e| e["path"] == clean.to_str().unwrap())
     );
-    assert_eq!(
-        value(host.worktree_remove(&live, input(&dirty, true)).await)["removed"],
-        true
-    );
+    let kept = value(host.worktree_remove(&live, input(&dirty, true)).await);
+    assert_eq!(kept["removed"], true);
+    assert!(kept["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Thread finished-kept still points at this path; the removed worktree's branch was kept")));
     assert!(!dirty.exists());
     host.shutdown().await;
 }

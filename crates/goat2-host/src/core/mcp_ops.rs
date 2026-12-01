@@ -950,17 +950,7 @@ impl McpHost for Host {
         if let Err(e) = self.authorize_worktree_remover(caller) {
             return (*e).into();
         }
-        if args
-            .path
-            .as_ref()
-            .is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
-        {
-            return err(
-                ErrorCode::NotFound,
-                "not_a_worktree",
-                "A symlink is not a worktree",
-            );
-        }
+        let explicit_path = args.path.is_some();
         let mut selected_path = args.path;
         if let Some(id) = &args.thread_id {
             let target = self
@@ -998,8 +988,66 @@ impl McpHost for Host {
             }
             selected_path = Some(target);
         }
+        let ctx = match crate::worktree::inventory::host_context(self) {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    format!("{error:?}"),
+                );
+            }
+        };
+        let target = selected_path.as_deref().map(std::path::Path::new);
+        let facts = match crate::worktree::inventory::scan(
+            &crate::worktree::git::Git::default(),
+            &ctx,
+            None,
+        )
+        .await
+        {
+            Ok(facts) => facts,
+            Err(error) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    format!("{error:?}"),
+                );
+            }
+        };
+        let real =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let selected =
+            target.and_then(|path| facts.iter().find(|f| real(&f.entry.path) == real(path)));
+        if selected.is_none() {
+            return err(
+                ErrorCode::NotFound,
+                "not_a_worktree",
+                "Not a worktree of a GOAT project",
+            );
+        }
+        if explicit_path
+            && let (Some(path), Some(facts)) = (target, selected)
+            && path != facts.entry.path
+        {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                format!(
+                    "{} is an alias of the worktree at {}. Pass the worktree's own path.",
+                    path.display(),
+                    facts.entry.path.display()
+                ),
+            );
+        }
+        let bound: Vec<_> = selected
+            .into_iter()
+            .flat_map(|f| &f.entry.threads)
+            .filter(|t| !t.archived)
+            .map(|t| t.thread_id.clone())
+            .collect();
         let request = RemoveRequest {
-            path: selected_path.map(std::path::PathBuf::from),
+            path: selected.map(|facts| facts.entry.path.clone()),
             thread_id: None,
             force: args.force.unwrap_or(false),
             delete_branch: args.delete_branch.unwrap_or(false),
@@ -1012,6 +1060,24 @@ impl McpHost for Host {
             Ok((path, result)) => {
                 let mut value = json!(result);
                 value["path"] = json!(path);
+                if !bound.is_empty() {
+                    let branch = if result.branch_deleted {
+                        "was deleted"
+                    } else if result.branch.is_some() {
+                        "was kept"
+                    } else {
+                        "was absent"
+                    };
+                    let ids = bound.join(", ");
+                    let subject = if ids.encode_utf16().count() > 700 {
+                        format!("{} bound threads still point", bound.len())
+                    } else {
+                        format!("Thread {ids} still points")
+                    };
+                    value["notes"].as_array_mut().expect("notes array").push(json!(format!(
+                        "{subject} at this path; the removed worktree's branch {branch}. Restore the checkout before running the thread again."
+                    )));
+                }
                 SurfaceResult::ok(value)
             }
             Err(e) => {
