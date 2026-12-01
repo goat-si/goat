@@ -202,6 +202,7 @@ mod tests {
             instance: None,
             external_mcp_servers: external,
             native_subagent_limit: None,
+            skills: Default::default(),
         }
     }
 

@@ -50,6 +50,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
         instance: None,
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        skills: Default::default(),
     };
     let mut handle = factory.start(spec).await.expect("session starts");
     let mut model_b = model.clone();

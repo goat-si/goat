@@ -884,6 +884,7 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
         instance: None,
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        skills: Default::default(),
     };
     let h = f.start(spec).await.expect("session");
     let started = h

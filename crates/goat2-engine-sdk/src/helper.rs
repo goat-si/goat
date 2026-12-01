@@ -238,7 +238,8 @@ impl HelperFactory {
                 "firstMessagePreamble": instructions.first_message_preamble,
             })
         });
-        let launch = launch_json(spec.launch());
+        let launch = launch_json_with_skills(spec.launch(), &spec.skills);
+        let skills = skills_json(&spec.skills);
         let instance_id = spec
             .instance
             .as_ref()
@@ -266,6 +267,11 @@ impl HelperFactory {
             "instanceId": instance_id,
             "credentialPath": credential_path,
         });
+        if let Some(skills_value) = skills
+            && let Value::Object(map) = &mut params
+        {
+            map.insert("skills".into(), skills_value);
+        }
         let external_mcp_servers: Vec<Value> = spec
             .external_mcp_servers
             .iter()
@@ -1394,6 +1400,71 @@ fn launch_json(launch: Option<&LaunchSpec>) -> Value {
     }
 }
 
+/// Merges allowlisted safe skill env vars into `launch.env` for session initialization (explicit
+/// instance launch env wins on conflict). Returns `Value::Null` when neither launch nor safe
+/// skill env is present.
+fn launch_json_with_skills(
+    launch: Option<&LaunchSpec>,
+    skills: &goat2_engine_api::SessionSkills,
+) -> Value {
+    let safe_env = skills.safe_env();
+    if safe_env.is_empty() {
+        return launch_json(launch);
+    }
+    let mut merged_env = std::collections::BTreeMap::new();
+    for (k, v) in safe_env {
+        merged_env.insert(k, v);
+    }
+    if let Some(launch) = launch {
+        for (k, v) in &launch.env {
+            merged_env.insert(k.clone(), v.clone());
+        }
+        json!({
+            "binary": launch.binary.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            "args": launch.args,
+            "env": merged_env,
+        })
+    } else {
+        json!({
+            "binary": Value::Null,
+            "args": Vec::<String>::new(),
+            "env": merged_env,
+        })
+    }
+}
+
+/// Optional `skills` payload forwarded to engine-helper on `initialize` when non-empty.
+fn skills_json(skills: &goat2_engine_api::SessionSkills) -> Option<Value> {
+    if skills.skill_dirs.is_empty()
+        && skills.built_in_skills.is_empty()
+        && skills.screen_code_skill_path.is_none()
+        && skills.browser_skill_path.is_none()
+        && skills.computer_use_skill_path.is_none()
+    {
+        return None;
+    }
+    Some(json!({
+        "skillDirs": skills
+            .skill_dirs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        "builtInSkills": skills.built_in_skills,
+        "screenCodeSkillPath": skills
+            .screen_code_skill_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        "browserSkillPath": skills
+            .browser_skill_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        "computerUseSkillPath": skills
+            .computer_use_skill_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+    }))
+}
+
 fn request_kind(kind: &str) -> Result<RequestKind, String> {
     match kind {
         "approval" => Ok(RequestKind::Approval),
@@ -1935,6 +2006,7 @@ mod auth_tests {
             instance: None,
             external_mcp_servers: servers,
             native_subagent_limit: None,
+            skills: Default::default(),
         };
 
         // Empty list omits externalMcpServers cleanly.
@@ -2039,6 +2111,7 @@ mod auth_tests {
             instance: Some(target.clone()),
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         };
 
         let init = opencode.initialize_params(&spec);
@@ -2082,5 +2155,59 @@ mod auth_tests {
         );
         assert!(probe_no_url.get("serverUrl").is_none());
         assert!(probe_no_url.get("serverPassword").is_none());
+    }
+
+    #[test]
+    fn initialize_params_includes_skills_and_safe_env_without_secrets() {
+        use goat2_contracts::{EngineConfig, ModelSelection, RuntimeMode};
+        use goat2_engine_api::McpEndpoint;
+
+        let factory = HelperFactory::new(
+            EngineDriver::Cursor,
+            HelperLaunch::new("node", "/tmp/helper.mjs"),
+        )
+        .expect("cursor factory");
+        let mut spec = SessionSpec {
+            thread_id: ThreadId::new("th-sdk-skills"),
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId::new("cursor"),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId::new("cursor"),
+                    model: "default".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: "/tmp/ws".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: "http://127.0.0.1:1/mcp".into(),
+                bearer_token: "tok".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+        spec.skills.built_in_skills = vec!["screen-code".into()];
+        spec.skills.skill_dirs = vec![PathBuf::from("/tmp/builtin-skills")];
+        spec.skills.screen_code_skill_path =
+            Some(PathBuf::from("/tmp/builtin-skills/screen-code/SKILL.md"));
+        spec.skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on");
+        spec.skills
+            .runtime_env
+            .insert("GITHUB_TOKEN".into(), "ghp_secret".into());
+
+        let init = factory.initialize_params(&spec);
+        assert_eq!(init["launch"]["env"]["GOAT_SCREEN_CODE_SKILL"], "on");
+        assert!(init["launch"]["env"].get("GITHUB_TOKEN").is_none());
+        assert_eq!(init["skills"]["builtInSkills"], json!(["screen-code"]));
+        assert_eq!(
+            init["skills"]["screenCodeSkillPath"],
+            "/tmp/builtin-skills/screen-code/SKILL.md"
+        );
     }
 }

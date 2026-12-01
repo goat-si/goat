@@ -80,6 +80,7 @@ fn spec(
         }),
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        skills: Default::default(),
     }
 }
 

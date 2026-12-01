@@ -731,6 +731,41 @@ async fn start_session(
     model_routes: ClaudeModelRoutes,
 ) -> Result<EngineHandle, EngineError> {
     let (mut launch, home_from_instance) = instance_launch(&options.launch, spec.instance.as_ref());
+    // Host-resolved allowlisted skill/capability env vars go before instance overrides so an
+    // explicit instance env still wins if configured, while secrets are never passed.
+    let skill_env = spec.skills.safe_env();
+    if !skill_env.is_empty() {
+        launch.env.splice(0..0, skill_env);
+    }
+    // Expose readable host-resolved skill directories to Claude Code via `--add-dir`, and mark
+    // EVERY added skill directory outside `cwd` as read-only so an agent cannot silently mutate
+    // host-global or user-global skills in AutoAcceptEdits/Auto modes (consistent with
+    // `options.attachments_dir` below).
+    let cwd_path = std::path::Path::new(&spec.engine.cwd);
+    for dir in &spec.skills.skill_dirs {
+        if dir.is_dir() && !dir.starts_with(cwd_path) {
+            launch
+                .launch_args
+                .extend(["--add-dir".to_string(), dir.to_string_lossy().into_owned()]);
+            if !launch.read_only_dirs.iter().any(|d| d == dir) {
+                launch.read_only_dirs.push(dir.clone());
+            }
+        }
+    }
+    for path in [
+        spec.skills.screen_code_skill_path.as_deref(),
+        spec.skills.browser_skill_path.as_deref(),
+        spec.skills.computer_use_skill_path.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(dir) = path.parent()
+            && !launch.read_only_dirs.iter().any(|d| d == dir)
+        {
+            launch.read_only_dirs.push(dir.to_path_buf());
+        }
+    }
     // v1 order: the cwd, the attachments folder, then the launch arguments' own folders.
     if let Some(dir) = options
         .attachments_dir
@@ -786,11 +821,17 @@ async fn start_session(
         home_from_instance,
         usage_cache,
         model_routes,
-        append_system_prompt: spec
-            .instructions
-            .as_ref()
-            .and_then(|i| i.append_system_prompt.clone())
-            .filter(|text| !text.is_empty()),
+        append_system_prompt: spec.instructions.as_ref().and_then(|i| {
+            let parts: Vec<&str> = [
+                i.append_system_prompt.as_deref(),
+                i.first_message_preamble.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|text| !text.is_empty())
+            .collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        }),
         state: Mutex::new(State {
             session_id: identity.id().to_string(),
             model: model.clone(),
@@ -4304,6 +4345,7 @@ for line in sys.stdin:
                 },
             ],
             native_subagent_limit: None,
+            skills: Default::default(),
         };
 
         let handle = factory.start(spec).await.expect("start fake claude");
@@ -4444,6 +4486,7 @@ for line in sys.stdin:
             instance: Some(target),
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         };
 
         let mut handle = factory.start(spec).await.expect("start fake claude");
@@ -4573,6 +4616,7 @@ for line in sys.stdin:
             instance: Some(target.clone()),
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         };
 
         // Start session BEFORE probe_instance_full runs.
@@ -4747,6 +4791,7 @@ for line in sys.stdin:
             instance: Some(target),
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         };
 
         let handle = factory.start(spec).await.expect("start bedrock claude");
@@ -5040,6 +5085,7 @@ for line in sys.stdin:
             instance: Some(target.clone()),
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         };
 
         let mut handle = factory.start(spec).await.expect("start fake claude");
@@ -5114,6 +5160,88 @@ for line in sys.stdin:
             }
             other => panic!("expected merged snapshot, got {other:?}"),
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_skills_safe_env_and_skill_dirs_reach_claude_launch() {
+        let dir = std::env::temp_dir().join(format!("claude-skills-test-{}", util::uuid()));
+        let builtin_dir = dir.join("builtin-skills");
+        let sc_dir = builtin_dir.join("screen-code");
+        std::fs::create_dir_all(&sc_dir).unwrap();
+        let sc_path = sc_dir.join("SKILL.md");
+        std::fs::write(&sc_path, "# screen-code").unwrap();
+
+        let mut skills = goat2_engine_api::SessionSkills {
+            skill_dirs: vec![builtin_dir.clone()],
+            built_in_skills: vec!["screen-code".into()],
+            screen_code_skill_path: Some(sc_path),
+            ..Default::default()
+        };
+        skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on");
+        skills
+            .runtime_env
+            .insert("OPENAI_API_KEY".into(), "should-never-pass".into());
+
+        let mut launch = LaunchOptions::default();
+        launch.env.splice(0..0, skills.safe_env());
+        for d in &skills.skill_dirs {
+            launch
+                .launch_args
+                .extend(["--add-dir".to_string(), d.to_string_lossy().into_owned()]);
+            launch.read_only_dirs.push(d.clone());
+        }
+        let compiled_model = CompiledModel::compile(&goat2_contracts::ModelSelection {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            model: "claude-sonnet-4-5".into(),
+            options: None,
+        });
+        let identity = SessionIdentity::New("s1".into());
+        let (built, _, _) = build_launch(
+            &launch,
+            &LaunchRequest {
+                cwd: "/tmp",
+                model: &compiled_model,
+                permission_mode: PermissionMode::Default,
+                identity: &identity,
+                mcp_url: Some("http://127.0.0.1:1/mcp"),
+                subagents: SubagentPolicy::Default,
+            },
+        )
+        .unwrap();
+        let env: std::collections::BTreeMap<String, String> = built
+            .env_set
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env.get("GOAT_SCREEN_CODE_SKILL").map(String::as_str),
+            Some("on")
+        );
+        assert!(!env.contains_key("OPENAI_API_KEY"));
+        let args: Vec<String> = built
+            .args
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|a| a == &builtin_dir.to_string_lossy()));
+        // Every skill dir added via --add-dir must also carry a read-only Edit/Write deny rule
+        // in `--settings` so Claude cannot silently modify host/user skills.
+        let settings_idx = args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("--settings flag present for read_only_dirs");
+        let settings_json = &args[settings_idx + 1];
+        assert!(
+            settings_json.contains("Edit(") && settings_json.contains("Write("),
+            "expected Edit/Write deny rules in settings: {settings_json}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

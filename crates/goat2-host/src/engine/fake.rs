@@ -202,6 +202,8 @@ struct Shared {
     start_targets: Vec<Option<crate::engine::ProviderTarget>>,
     /// The instructions each session start was handed, in order.
     start_instructions: Vec<Option<crate::engine::Instructions>>,
+    /// The session skills each session start was handed, in order.
+    start_skills: Vec<crate::engine::SessionSkills>,
     start_external_mcp_servers: Vec<Vec<crate::engine::ResolvedExternalMcpServer>>,
     /// Provider sign-in/install: `None` = Unsupported (the trait defaults).
     setup: Option<goat2_contracts::ProviderSetup>,
@@ -611,6 +613,11 @@ impl FakeEngine {
     /// The instructions each session start was handed, in order.
     pub fn start_instructions(&self) -> Vec<Option<crate::engine::Instructions>> {
         self.shared.lock().expect("fake").start_instructions.clone()
+    }
+
+    /// The session skills each session start was handed, in order.
+    pub fn start_skills(&self) -> Vec<crate::engine::SessionSkills> {
+        self.shared.lock().expect("fake").start_skills.clone()
     }
 
     pub fn start_targets(&self) -> Vec<Option<crate::engine::ProviderTarget>> {
@@ -1120,6 +1127,7 @@ impl EngineFactory for FakeEngine {
             let mut shared = self.shared.lock().expect("fake");
             shared.start_targets.push(spec.instance.clone());
             shared.start_instructions.push(spec.instructions.clone());
+            shared.start_skills.push(spec.skills.clone());
             shared
                 .start_external_mcp_servers
                 .push(spec.external_mcp_servers.clone());

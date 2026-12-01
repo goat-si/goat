@@ -80,6 +80,7 @@ async fn start_with(
         }),
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        skills: Default::default(),
     };
     let handle = AcpEngineFactory::new(Arc::new(Grok::default()))
         .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
@@ -1082,6 +1083,7 @@ async fn initialize_rejects_protocol_version_above_two() {
         }),
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        skills: Default::default(),
     };
     let error = AcpEngineFactory::new(Arc::new(Grok::default()))
         .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(

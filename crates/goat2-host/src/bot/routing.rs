@@ -163,6 +163,9 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
             NewInput {
                 caller_run: None,
                 from: InputSource::System,
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
                 text,
                 attachments: Vec::new(),
                 mode: None,

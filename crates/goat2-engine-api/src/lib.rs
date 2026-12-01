@@ -195,6 +195,93 @@ pub struct SessionSpec {
     /// mcpSession.ts:65 @ 916b5ccc1b2). `Some(0)` turns them off; `None` leaves the engine's own
     /// default (v1: goatclaw disabled). A driver whose engine has no such switch ignores it.
     pub native_subagent_limit: Option<u32>,
+    /// Host-resolved skill directories, active built-in skills, and allowlisted non-secret
+    /// runtime env flags (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`, `GOAT_CUA_*`).
+    pub skills: SessionSkills,
+}
+
+/// Allowlisted non-secret environment variable keys that [SessionSkills::runtime_env] may
+/// propagate into engine child processes. Any key outside this list is dropped by
+/// [SessionSkills::safe_env] so host secrets or unrelated host environment variables can never
+/// leak through the skills channel.
+pub const ALLOWED_SKILL_ENV_KEYS: &[&str] = &[
+    "GOAT_SCREEN_CODE_SKILL",
+    "GOAT_SCREEN_CODE_SKILL_PATH",
+    "GOAT_BROWSER_TOOLS",
+    "GOAT_BROWSER_SKILL_PATH",
+    "GOAT_CUA_ENABLED",
+    "GOAT_CUA_SKILL_PATH",
+];
+
+/// Returns `true` when `key` is a safe, non-secret GOAT skill/capability env var allowed in
+/// [SessionSkills::runtime_env].
+pub fn is_allowed_skill_env_key(key: &str) -> bool {
+    ALLOWED_SKILL_ENV_KEYS.contains(&key)
+}
+
+/// Host-resolved skills configuration and allowlisted runtime capability env vars for one
+/// engine session.
+///
+/// `Debug` prints `runtime_env` keys only (values redacted) as defense in depth.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SessionSkills {
+    /// Additional readable skill root directories resolved by the host (e.g. built-in skills dir,
+    /// host global skills dir, user/workspace skill roots).
+    pub skill_dirs: Vec<PathBuf>,
+    /// Active built-in skill names for this session (e.g. `"screen-code"`, `"browser"`,
+    /// `"computer-use"`).
+    pub built_in_skills: Vec<String>,
+    /// Materialized built-in `screen-code/SKILL.md` path when active.
+    pub screen_code_skill_path: Option<PathBuf>,
+    /// Materialized built-in `browser/SKILL.md` path when active.
+    pub browser_skill_path: Option<PathBuf>,
+    /// Materialized built-in `computer-use/SKILL.md` path when active.
+    pub computer_use_skill_path: Option<PathBuf>,
+    /// Safe allowlisted runtime env vars (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`,
+    /// `GOAT_CUA_*`). Always read through [SessionSkills::safe_env].
+    pub runtime_env: BTreeMap<String, String>,
+}
+
+impl SessionSkills {
+    /// Returns only entries whose keys are in [ALLOWED_SKILL_ENV_KEYS] and whose values contain
+    /// no NUL byte. Never passes host credentials or arbitrary environment variables.
+    pub fn safe_env(&self) -> Vec<(String, String)> {
+        self.runtime_env
+            .iter()
+            .filter(|(k, v)| is_allowed_skill_env_key(k) && !v.contains('\0'))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// Inserts an env var only if `key` is in [ALLOWED_SKILL_ENV_KEYS] and `value` has no NUL.
+    pub fn set_safe_env(&mut self, key: impl Into<String>, value: impl Into<String>) -> bool {
+        let key = key.into();
+        let value = value.into();
+        if is_allowed_skill_env_key(&key) && !value.contains('\0') {
+            self.runtime_env.insert(key, value);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl std::fmt::Debug for SessionSkills {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: BTreeMap<&str, &str> = self
+            .runtime_env
+            .keys()
+            .map(|k| (k.as_str(), "<redacted>"))
+            .collect();
+        f.debug_struct("SessionSkills")
+            .field("skill_dirs", &self.skill_dirs)
+            .field("built_in_skills", &self.built_in_skills)
+            .field("screen_code_skill_path", &self.screen_code_skill_path)
+            .field("browser_skill_path", &self.browser_skill_path)
+            .field("computer_use_skill_path", &self.computer_use_skill_path)
+            .field("runtime_env", &env)
+            .finish()
+    }
 }
 
 /// Arguments for a native fork within the selected provider instance/account.
@@ -1250,5 +1337,45 @@ mod launch_spec_tests {
             http_redacted,
             vec!["Bearer http-canary-67890", "custom-header-secret"]
         );
+    }
+
+    #[test]
+    fn session_skills_safe_env_enforces_allowlist_and_redacts_debug() {
+        let mut skills = super::SessionSkills::default();
+        assert!(skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on"));
+        assert!(skills.set_safe_env("GOAT_BROWSER_TOOLS", "off"));
+        assert!(skills.set_safe_env("GOAT_CUA_SKILL_PATH", "/tmp/computer-use/SKILL.md"));
+        // Rejects non-allowlisted / secret keys and NUL bytes.
+        assert!(!skills.set_safe_env("GOAT_CUA_LEASE_AUTHORIZATION", "Bearer secret"));
+        assert!(!skills.set_safe_env("OPENAI_API_KEY", "sk-secret-123"));
+        assert!(!skills.set_safe_env("GOAT_MCP_BEARER_TOKEN", "tok-secret"));
+        assert!(!skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on\0bad"));
+
+        // Even if inserted directly into runtime_env, safe_env filters them out.
+        skills
+            .runtime_env
+            .insert("AWS_SECRET_ACCESS_KEY".to_owned(), "aws-secret".to_owned());
+        skills
+            .runtime_env
+            .insert("GOAT_CUA_LEASE_AUTHORIZATION".to_owned(), "leak".to_owned());
+
+        let safe = skills.safe_env();
+        assert_eq!(
+            safe,
+            vec![
+                ("GOAT_BROWSER_TOOLS".to_owned(), "off".to_owned()),
+                (
+                    "GOAT_CUA_SKILL_PATH".to_owned(),
+                    "/tmp/computer-use/SKILL.md".to_owned()
+                ),
+                ("GOAT_SCREEN_CODE_SKILL".to_owned(), "on".to_owned()),
+            ]
+        );
+
+        let dbg = format!("{skills:?}");
+        assert!(dbg.contains("GOAT_SCREEN_CODE_SKILL"));
+        assert!(dbg.contains("<redacted>"));
+        assert!(!dbg.contains("aws-secret"));
+        assert!(!dbg.contains("/tmp/computer-use/SKILL.md"));
     }
 }

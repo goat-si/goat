@@ -20,11 +20,12 @@ use goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES;
 use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, ContentStreamKind,
-    DeliveredAs, DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged,
-    InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering, ItemCompleted,
-    ItemId, LogEvent, MergeBackSource, MessageId, PlanId, QueuedInput, RequestId, RequestKind,
-    RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId, RunOutcome,
-    RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    CreationSource, DeliveredAs, DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted,
+    InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteering,
+    ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId, QueuedInput, RequestId,
+    RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId,
+    RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItem, TurnItemBody,
+    TurnItemStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -211,6 +212,13 @@ mod screen_driver_tests {
 pub struct NewInput {
     pub(crate) caller_run: Option<super::commands::CallerRun>,
     pub from: InputSource,
+    /// Authenticated caller attribution (`Actor::Agent` for MCP/inter-agent sends, `None` for
+    /// user UI sends; persisted in `InputAccepted` and folded into `QueuedInput`).
+    pub created_by: Option<goat2_contracts::Actor>,
+    /// Calling thread id when an agent sent this message via GOAT tools.
+    pub sender_thread_id: Option<ThreadId>,
+    /// How the message entered GOAT (`CreationSource::Mcp`, etc.).
+    pub creation_source: Option<CreationSource>,
     pub text: String,
     pub attachments: Vec<ChatAttachment>,
     /// `None` = the thread's follow-up mode.
@@ -1812,9 +1820,9 @@ impl Actor {
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
         let starts_run = self.admits_start(&input.from, &mode, self.held && !releases_hold);
         let accepted = InputAccepted {
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
+            created_by: input.created_by,
+            sender_thread_id: input.sender_thread_id,
+            creation_source: input.creation_source,
             input_id: input_id.clone(),
             from: input.from.clone(),
             mode: mode.clone(),
@@ -1955,9 +1963,9 @@ impl Actor {
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
+            created_by: accepted.created_by.clone(),
+            sender_thread_id: accepted.sender_thread_id.clone(),
+            creation_source: accepted.creation_source.clone(),
             input_id: input_id.clone(),
             text: input.text,
             mode: mode.clone(),
@@ -2026,12 +2034,19 @@ impl Actor {
             run_id: run_id.clone(),
         })])?;
         let store = &self.host.inner.store;
-        let parent = store.card(&self.id).and_then(|card| card.side_chat_of);
+        let card = store.card(&self.id);
+        let parent = card.as_ref().and_then(|c| c.side_chat_of.clone());
+        let cwd = card
+            .as_ref()
+            .map(|c| crate::worktree::wiring::engine_in_workspace(c).cwd)
+            .unwrap_or_default();
         let host = &self.host;
         let mut inputs = engine_inputs(store, parent.as_ref(), std::slice::from_ref(q), |parent| {
             live_answers(host, parent)
         })
         .await;
+        self.apply_turn_skills_and_sender(&cwd, std::slice::from_ref(q), &mut inputs)
+            .await;
         if matches!(q.source, InputSource::User) {
             crate::bot::frame_steer(&self.host, &self.id, &mut inputs);
         }
@@ -2405,6 +2420,9 @@ impl Actor {
                 NewInput {
                     caller_run: None,
                     from: InputSource::System,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
                     text,
                     attachments: Vec::new(),
                     mode: Some(InputMode::Followup),
@@ -2967,27 +2985,16 @@ impl Actor {
             },
             host_generation: self.host.inner.opts.host_generation,
             process_generation: pgen,
-            // GOAT's rules for every session (audit item 1, v1 goatInstructionsText): the
-            // development discipline, and the orchestration section when it has GOAT's tools.
-            // The provider instance (launch settings, private home) is filled in when the
-            // factory is picked.
-            instructions: Some(crate::engine::Instructions {
-                append_system_prompt: Some(super::instructions::session_text(
-                    self.host
-                        .inner
-                        .mcp_url
-                        .get()
-                        .is_some_and(|url| !url.is_empty()),
-                    crate::mcp::listed,
-                )),
-                first_message_preamble: None,
-            }),
+            // Composed once the provider instance and driver are resolved below so `<runtime_info>`,
+            // capability-gated built-in skills, and `SessionSkills` reflect the real session.
+            instructions: None,
             instance: None,
             external_mcp_servers: Vec::new(),
             native_subagent_limit: Some(native_subagent_limit(
                 &card.kind,
                 self.host.inner.opts.max_children,
             )),
+            skills: crate::engine::SessionSkills::default(),
         };
         self.phase = Phase::Starting(permit);
         // The process start waits for a start slot when every one is in use: then the input
@@ -3028,17 +3035,82 @@ impl Actor {
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, target, driver)) => {
                     let mut spec = spec;
-                    spec.mcp.bearer_token = host.issue_token(
-                        &spec.thread_id,
-                        pgen,
-                        screen_capable_driver(&driver) || factory.screen_approval_identity(),
-                    );
+                    let has_goat_tools = !spec.mcp.url.is_empty();
+                    let screen_capable =
+                        screen_capable_driver(&driver) || factory.screen_approval_identity();
+                    spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
                     spec.instance = Some(target);
+                    let settings = host.inner.settings.get();
+                    let browser_available = has_goat_tools
+                        && screen_capable
+                        && host.inner.screen_relay.serves()
+                        && host.inner.screen_relay.is_attached();
+                    let computer_use_available =
+                        has_goat_tools && screen_capable && host.inner.opts.app_engine.is_some();
+                    let skill_caps = crate::skills::builtin::BuiltInSkillCapabilities {
+                        screen_capable: has_goat_tools && screen_capable,
+                        browser_available,
+                        computer_use_available,
+                    };
+                    let data_dir = host.inner.opts.data_dir.clone();
+                    let cwd_path = (!spec.engine.cwd.is_empty())
+                        .then(|| std::path::PathBuf::from(&spec.engine.cwd));
+                    let disabled_built_in = settings.disabled_built_in_skills.clone();
+                    let session_skills = tokio::task::spawn_blocking(move || {
+                        let extra_dirs = crate::skills::discover_skill_roots(
+                            &data_dir,
+                            cwd_path.as_deref(),
+                            crate::skills::default_home_dir().as_deref(),
+                            true,
+                        );
+                        crate::skills::builtin::build_session_skills(
+                            &data_dir,
+                            &skill_caps,
+                            &disabled_built_in,
+                            extra_dirs,
+                            crate::mcp::listed,
+                        )
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let instr_ctx = super::instructions::SessionInstructionsContext {
+                        has_goat_tools,
+                        harness: super::instructions::harness_label(&driver),
+                        model: Some(spec.engine.model_selection.model.clone()),
+                        model_name: None,
+                        reasoning_effort: super::instructions::extract_reasoning_effort(
+                            spec.engine.model_selection.options.as_deref(),
+                        ),
+                        native_subagents: spec.native_subagent_limit != Some(0),
+                        screen_code: session_skills
+                            .built_in_skills
+                            .iter()
+                            .any(|s| s == "screen-code"),
+                        screen_code_skill_path: session_skills.screen_code_skill_path.clone(),
+                        browser: session_skills
+                            .built_in_skills
+                            .iter()
+                            .any(|s| s == "browser"),
+                        computer_use: session_skills
+                            .built_in_skills
+                            .iter()
+                            .any(|s| s == "computer-use"),
+                    };
+                    spec.instructions = Some(crate::engine::Instructions {
+                        append_system_prompt: Some(
+                            super::instructions::compose_session_instructions(
+                                &instr_ctx,
+                                crate::mcp::listed,
+                            ),
+                        ),
+                        first_message_preamble: None,
+                    });
+                    spec.skills = session_skills;
                     if let Ok(store) = &host.inner.mcp_servers {
                         let resolved = store
                             .resolve_for_driver_kind(
                                 &driver,
-                                &host.inner.settings.get(),
+                                &settings,
                                 Some(host.inner.secret_reader.as_ref()),
                                 &host.inner.approval_values,
                             )
@@ -3254,6 +3326,85 @@ impl Actor {
             .await;
     }
 
+    /// Applies `$skill` turn injection (built-in named skills + host global skills +
+    /// workspace/user global skills) and `[GOAT: ...]` sender attribution to each engine input
+    /// before dispatch. Persisted `InputAccepted.text` is never mutated.
+    ///
+    /// Preserves any leading `<side_chat>` prefix produced by `side_chat::engine_inputs` while
+    /// scanning `$skill` mentions strictly from the authored `QueuedInput::text` (never from
+    /// `<parent_thread>` reference blocks).
+    async fn apply_turn_skills_and_sender(
+        &self,
+        cwd: &str,
+        batch: &[QueuedInput],
+        inputs: &mut [crate::engine::EngineInput],
+    ) {
+        if batch.is_empty() || inputs.is_empty() {
+            return;
+        }
+        let settings = self.host.inner.settings.get();
+        let skills = self.host.inner.skills.clone();
+        let data_dir = self.host.inner.opts.data_dir.clone();
+        let cwd_path = (!cwd.is_empty()).then(|| std::path::PathBuf::from(cwd));
+        let disabled_global = settings.disabled_global_skills.clone();
+        let disabled_builtin = settings.disabled_built_in_skills.clone();
+        let pairs: Vec<(QueuedInput, String)> = batch
+            .iter()
+            .zip(inputs.iter())
+            .map(|(q, eng)| (q.clone(), eng.text.clone()))
+            .collect();
+        let transformed = tokio::task::spawn_blocking(move || {
+            let search_roots = crate::skills::discover_skill_roots(
+                &data_dir,
+                cwd_path.as_deref(),
+                crate::skills::default_home_dir().as_deref(),
+                true,
+            );
+            let ctx = crate::skills::TurnSkillContext {
+                disabled_global_skills: &disabled_global,
+                disabled_built_in_skills: &disabled_builtin,
+                search_roots: &search_roots,
+                workspace_boundary: cwd_path.as_deref(),
+            };
+            pairs
+                .into_iter()
+                .map(|(q, eng_text)| {
+                    let prefix_len = if eng_text.ends_with(&q.text) {
+                        eng_text.len() - q.text.len()
+                    } else {
+                        0
+                    };
+                    let leading_prefix = &eng_text[..prefix_len];
+                    // Only authored user or explicit agent-sent prompts may trigger `$skill`
+                    // injection; child completion wakes (`InputSource::Child`) and host-generated
+                    // system wakes (`InputSource::System` with `created_by: None`) embed untrusted
+                    // summaries and must never expand `$skill` tokens.
+                    let allow_skills = matches!(q.source, InputSource::User)
+                        || matches!(q.created_by, Some(goat2_contracts::Actor::Agent));
+                    let with_skills = if allow_skills {
+                        skills.prepare_turn_text(&q.text, &ctx, crate::mcp::listed)
+                    } else {
+                        q.text.clone()
+                    };
+                    let sender = super::instructions::MessageSender::from_queued(&q);
+                    let framed =
+                        super::instructions::with_message_sender_note(&sender, &with_skills);
+                    if leading_prefix.is_empty() {
+                        framed
+                    } else {
+                        format!("{leading_prefix}{framed}")
+                    }
+                })
+                .collect::<Vec<String>>()
+        })
+        .await;
+        if let Ok(texts) = transformed {
+            for (eng, text) in inputs.iter_mut().zip(texts) {
+                eng.text = text;
+            }
+        }
+    }
+
     async fn begin_run(
         &mut self,
         permit: RunPermit,
@@ -3391,6 +3542,9 @@ impl Actor {
             |parent| live_answers(host, parent),
         )
         .await;
+        let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
+        self.apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
+            .await;
         if let Ok(Some(input)) = &portable {
             inputs.insert(0, input.clone());
         }
@@ -5251,6 +5405,9 @@ impl Actor {
             Some(NewInput {
                 caller_run: None,
                 from: InputSource::System,
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
                 text,
                 attachments: Vec::new(),
                 mode: Some(InputMode::Followup),
@@ -5793,6 +5950,9 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
         from: InputSource::Child {
             thread_id: outcome.child_thread_id.clone(),
         },
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
         text,
         attachments: Vec::new(),
         mode: None,
@@ -6070,6 +6230,9 @@ mod fork_guard_tests {
                 NewInput {
                     caller_run: None,
                     from: InputSource::System,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
                     text: "merged result".into(),
                     attachments: vec![],
                     mode: Some(InputMode::Followup),
@@ -6101,6 +6264,9 @@ mod fork_guard_tests {
                 NewInput {
                     caller_run: None,
                     from: InputSource::System,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
                     text: "merged result".into(),
                     attachments: vec![],
                     mode: Some(InputMode::Followup),
@@ -6139,6 +6305,9 @@ mod fork_guard_tests {
                 NewInput {
                     caller_run: None,
                     from: InputSource::System,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
                     text: "normal send".into(),
                     attachments: vec![],
                     mode: Some(InputMode::Followup),

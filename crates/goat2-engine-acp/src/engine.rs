@@ -3147,6 +3147,10 @@ pub(crate) fn launch_for(
     spec: &SessionSpec,
 ) -> Result<Launch, EngineError> {
     let mut command = flavor.launch(spec)?;
+    for (name, value) in spec.skills.safe_env() {
+        command.env.retain(|(n, _)| n != &name);
+        command.env.push((name, value));
+    }
     if let Some(over) = spec.launch() {
         if let Some(binary) = &over.binary {
             command.program = binary.clone();
@@ -4477,6 +4481,83 @@ mod external_mcp_redaction_tests {
         assert!(!msg.contains("opaque-acp-rpc-secret-999"), "{msg}");
         assert!(msg.contains("step 1 in production"), "{msg}");
         assert!(msg.contains("[redacted]"), "{msg}");
+    }
+
+    #[test]
+    fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
+        struct SkillEnvFlavor;
+        impl AcpFlavor for SkillEnvFlavor {
+            fn driver(&self) -> &str {
+                "antigravity"
+            }
+            fn engine_driver(&self) -> goat2_contracts::EngineDriver {
+                goat2_contracts::EngineDriver::Antigravity
+            }
+            fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+                crate::capabilities::acp_base_capabilities()
+            }
+            fn launch(
+                &self,
+                _spec: &SessionSpec,
+            ) -> Result<crate::flavor::LaunchCommand, EngineError> {
+                Ok(crate::flavor::LaunchCommand::new(
+                    "mock-acp",
+                    Vec::<String>::new(),
+                ))
+            }
+        }
+        let flavor = SkillEnvFlavor;
+        let mut spec = SessionSpec {
+            thread_id: ThreadId::new("th-acp-skills"),
+            engine: goat2_contracts::EngineConfig {
+                provider_instance_id: goat2_contracts::ProviderInstanceId::new("antigravity"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: goat2_contracts::ProviderInstanceId::new("antigravity"),
+                    model: "gemini-4-neon".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                cwd: "/tmp".into(),
+            },
+            resume: None,
+            mcp: goat2_engine_api::McpEndpoint {
+                url: "http://127.0.0.1:1/mcp".into(),
+                bearer_token: "tok".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+        spec.skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on");
+        spec.skills.set_safe_env("GOAT_BROWSER_TOOLS", "on");
+        spec.skills
+            .runtime_env
+            .insert("GOAT_CUA_LEASE_AUTHORIZATION".into(), "secret".into());
+
+        let launch = launch_for(&flavor, &spec).unwrap();
+        let env: std::collections::BTreeMap<String, String> = launch
+            .env_set
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env.get("GOAT_SCREEN_CODE_SKILL").map(String::as_str),
+            Some("on")
+        );
+        assert_eq!(
+            env.get("GOAT_BROWSER_TOOLS").map(String::as_str),
+            Some("on")
+        );
+        assert!(!env.contains_key("GOAT_CUA_LEASE_AUTHORIZATION"));
     }
 }
 

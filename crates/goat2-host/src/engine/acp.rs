@@ -2316,6 +2316,7 @@ mod tests {
             instance: None,
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         };
         let target_2 = ProviderTarget {
             instance_id: "grok-2".into(),

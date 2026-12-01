@@ -117,6 +117,7 @@ fn spec(dir: &Path, url: &str, env: &[(&str, &str)]) -> SessionSpec {
         }),
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        skills: Default::default(),
     }
 }
 

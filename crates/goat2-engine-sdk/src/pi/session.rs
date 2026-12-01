@@ -1218,10 +1218,16 @@ impl EngineFactory for PiFactory {
                 .extend(["--session".into(), reference.id.clone().into()]);
         }
         launch.args.extend(args.into_iter().map(Into::into));
+        let has_host_instructions = spec
+            .instructions
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.as_deref())
+            .is_some_and(|p| !p.is_empty());
         if let Some(prompt) = spec
             .instructions
             .as_ref()
             .and_then(|i| i.append_system_prompt.as_ref())
+            .filter(|p| !p.is_empty())
         {
             launch
                 .args
@@ -1237,6 +1243,17 @@ impl EngineFactory for PiFactory {
             RuntimeMode::AutoAcceptEdits => "auto-accept-edits",
             RuntimeMode::FullAccess => "full-access",
         };
+        launch.env_set.extend(
+            spec.skills
+                .safe_env()
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into())),
+        );
+        if has_host_instructions {
+            launch
+                .env_set
+                .push(("GOAT_PI_HOST_INSTRUCTIONS".into(), "1".into()));
+        }
         launch.env_set.extend([
             ("GOAT_MCP_URL".into(), spec.mcp.url.into()),
             ("GOAT_MCP_BEARER_TOKEN".into(), spec.mcp.bearer_token.into()),

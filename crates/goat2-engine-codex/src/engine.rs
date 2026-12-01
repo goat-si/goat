@@ -435,7 +435,14 @@ fn launch_for(
             .flat_map(goat2_engine_api::ResolvedExternalMcpServer::redactable_secret_values)
             .map(str::to_owned),
     );
-    let options = instance_options(options, spec.launch());
+    let mut options = options.clone();
+    options.env_set.extend(
+        spec.skills
+            .safe_env()
+            .into_iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v))),
+    );
+    let options = instance_options(&options, spec.launch());
     let launch = base_launch(
         &options,
         &options.program,
@@ -3387,6 +3394,7 @@ mod external_mcp_tests {
             instance: None,
             external_mcp_servers: servers,
             native_subagent_limit: None,
+            skills: Default::default(),
         }
     }
 
@@ -3829,5 +3837,60 @@ mod external_mcp_tests {
         assert!(!config.contains_key("mcp_servers."));
         assert!(!config.contains_key("mcp_optional_startup_grace_ms"));
         assert!(config.contains_key("mcp_servers.goat"));
+    }
+
+    #[test]
+    fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
+        let mut spec = SessionSpec {
+            thread_id: ThreadId::new("th-skills"),
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId::new("codex"),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-6.1-terra".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: "/tmp".into(),
+            },
+            resume: None,
+            mcp: McpEndpoint {
+                url: "http://127.0.0.1:1/mcp".into(),
+                bearer_token: "tok".into(),
+            },
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: Default::default(),
+        };
+        spec.skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on");
+        spec.skills.set_safe_env("GOAT_BROWSER_TOOLS", "off");
+        spec.skills
+            .runtime_env
+            .insert("AWS_SECRET_ACCESS_KEY".into(), "secret-leak".into());
+
+        let (launch, _) = launch_for(&CodexEngineOptions::default(), &spec).unwrap();
+        let env: std::collections::BTreeMap<String, String> = launch
+            .env_set
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env.get("GOAT_SCREEN_CODE_SKILL").map(String::as_str),
+            Some("on")
+        );
+        assert_eq!(
+            env.get("GOAT_BROWSER_TOOLS").map(String::as_str),
+            Some("off")
+        );
+        assert!(!env.contains_key("AWS_SECRET_ACCESS_KEY"));
     }
 }

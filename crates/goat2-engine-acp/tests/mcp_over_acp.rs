@@ -205,6 +205,7 @@ async fn agent_reaches_goat_mcp_over_acp() {
             instance: None,
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         })
         .await
         .expect("start");
@@ -293,6 +294,7 @@ async fn interrupt_stops_mcp_calls_in_flight() {
             instance: None,
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         })
         .await
         .expect("start");
@@ -371,6 +373,7 @@ async fn run_turn(url: String, env: &[(&str, &str)]) -> (String, TurnOutcome) {
             instance: None,
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            skills: Default::default(),
         })
         .await
         .expect("start");

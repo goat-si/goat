@@ -2379,6 +2379,9 @@ impl McpHost for Host {
                 let first = NewInput {
                     caller_run: None,
                     from: InputSource::System,
+                    created_by: Some(goat2_contracts::Actor::Agent),
+                    sender_thread_id: Some(caller.thread_id.clone()),
+                    creation_source: Some(goat2_contracts::CreationSource::Mcp),
                     kind: None,
                     source: None,
                     request_hash: None,
@@ -2526,6 +2529,9 @@ impl McpHost for Host {
         let input = NewInput {
             caller_run: None,
             from: InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(caller.thread_id.clone()),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
             kind: None,
             source: None,
             request_hash: None,
@@ -2633,6 +2639,9 @@ impl McpHost for Host {
         let input = NewInput {
             caller_run: None,
             from: InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(caller.thread_id.clone()),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
             kind: None,
             source: None,
             request_hash: None,

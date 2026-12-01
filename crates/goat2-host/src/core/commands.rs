@@ -1690,10 +1690,14 @@ async fn send_with_attachments(
     }
     let key = (!bound.0.is_empty()).then(|| client_request_id.clone());
     let mark_key = (!marked.0.is_empty()).then(|| client_request_id.clone());
-    let from = if caller_run.is_some() {
-        InputSource::System
-    } else {
-        InputSource::User
+    let (from, created_by, sender_thread_id, creation_source) = match &caller_run {
+        Some(cr) => (
+            InputSource::System,
+            Some(goat2_contracts::Actor::Agent),
+            Some(cr.thread_id.clone()),
+            Some(goat2_contracts::CreationSource::Mcp),
+        ),
+        None => (InputSource::User, None, None, None),
     };
     let reply = send_input(
         host,
@@ -1701,6 +1705,9 @@ async fn send_with_attachments(
         NewInput {
             caller_run,
             from,
+            created_by,
+            sender_thread_id,
+            creation_source,
             kind: None,
             source: None,
             request_hash: None,
@@ -1960,6 +1967,9 @@ async fn merge_back(host: &Host, frame: Command, caller_run: Option<CallerRun>) 
     }
     let input = NewInput {
         from: InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
         text: summary,
         attachments: vec![],
         mode: Some(InputMode::Followup),
@@ -2616,6 +2626,9 @@ async fn execute_1(
                     NewInput {
                         caller_run: None,
                         from: InputSource::User,
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
                         kind: None,
                         source: None,
                         request_hash: None,

@@ -214,6 +214,7 @@ async fn run(
         instance: Some(target.clone()),
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        skills: Default::default(),
     };
 
     let started = factory
