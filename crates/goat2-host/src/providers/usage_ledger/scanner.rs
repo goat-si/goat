@@ -1,0 +1,955 @@
+//! Incremental JSONL scanner and Codex/Claude log parsers for the Usage Ledger.
+//!
+//! Discovers session logs under the configured Codex and Claude roots, tracks byte
+//! offsets and file identities in [`CursorStore`], handles truncation/rotation and
+//! partial trailing lines cleanly, and normalizes events into non-overlapping
+//! [`TokenCounts`].
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+
+use super::cursor::{
+    CodexCumulativeTotals, CursorStore, FileParserState, HEAD_HASH_MAX_BYTES, compute_head_hash,
+};
+use super::types::{ScanStats, TokenCounts, UsageEvent, UsageLedgerConfig, UsageProvider};
+
+const READER_BUFFER_CAPACITY: usize = 64 * 1024;
+const EPOCH_MILLIS_THRESHOLD: i64 = 1_000_000_000_000;
+/// Maximum timestamp gap (in milliseconds) for copied ancestor `token_count` lines at
+/// the start of a forked or subagent Codex rollout.
+const CODEX_FORK_BURST_WINDOW_MS: i64 = 1_000;
+
+struct DiscoveredFile {
+    key: String,
+    path: PathBuf,
+    provider: UsageProvider,
+}
+
+enum LineRead {
+    Line { bytes: u64 },
+    Oversized { bytes: u64 },
+    PartialTrailing,
+    BudgetExceeded,
+    Eof,
+}
+
+/// Discover and incrementally scan all Codex and Claude `.jsonl` logs, updating `store`.
+pub fn scan_all(config: &UsageLedgerConfig, store: &mut CursorStore) -> ScanStats {
+    let mut stats = ScanStats::default();
+    let mut discovered = Vec::new();
+    let mut seen_keys = HashSet::new();
+
+    let codex_ok = discover_jsonl_files(
+        &config.effective_codex_dir(),
+        UsageProvider::Codex,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
+    let claude_ok = discover_jsonl_files(
+        &config.effective_claude_dir(),
+        UsageProvider::Claude,
+        config.max_dir_depth,
+        &mut seen_keys,
+        &mut discovered,
+    );
+
+    discovered.sort_by(|a, b| a.key.cmp(&b.key));
+    stats.files_discovered = discovered.len();
+
+    let before_prune = store.files.len();
+    store.files.retain(|key, cursor| {
+        if seen_keys.contains(key) {
+            return true;
+        }
+        // Only prune missing files for providers whose root was cleanly scanned (or absent).
+        // A transient permission or mount error keeps existing cursors intact.
+        match cursor.provider {
+            Some(UsageProvider::Codex) => !codex_ok,
+            Some(UsageProvider::Claude) => !claude_ok,
+            _ => false,
+        }
+    });
+    stats.files_pruned = before_prune.saturating_sub(store.files.len());
+
+    for item in &discovered {
+        scan_file(
+            &item.key,
+            &item.path,
+            item.provider,
+            config,
+            store,
+            &mut stats,
+        );
+    }
+
+    stats
+}
+
+/// Returns `true` when `root` was cleanly walked or does not exist (`NotFound`),
+/// and `false` when `root` failed to read (e.g. transient permission/IO error).
+fn discover_jsonl_files(
+    root: &Path,
+    provider: UsageProvider,
+    max_depth: usize,
+    seen_keys: &mut HashSet<String>,
+    out: &mut Vec<DiscoveredFile>,
+) -> bool {
+    let root_meta = match std::fs::metadata(root) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to stat usage log root; keeping existing cursors");
+            return false;
+        }
+    };
+    if !root_meta.is_dir() {
+        return false;
+    }
+
+    let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut visited_dirs = HashSet::new();
+    visited_dirs.insert(root_canon.clone());
+
+    let mut stack = vec![(root_canon.clone(), 0usize)];
+    let mut root_read_ok = true;
+    while let Some((dir, depth)) = stack.pop() {
+        let read_dir = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(err) => {
+                if depth == 0 {
+                    tracing::debug!(error = %err, "failed to read usage log root; keeping existing cursors");
+                    root_read_ok = false;
+                }
+                continue;
+            }
+        };
+
+        let mut entries: Vec<_> = read_dir.filter_map(Result::ok).collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+
+        for entry in entries {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+
+            if file_type.is_symlink() {
+                let Ok(target) = std::fs::canonicalize(&path) else {
+                    continue;
+                };
+                if !target.starts_with(&root_canon) {
+                    continue;
+                }
+                let Ok(target_meta) = std::fs::metadata(&target) else {
+                    continue;
+                };
+                if target_meta.is_dir() {
+                    // Skip symlinked directories to prevent cycles and duplicate subtree walks.
+                    continue;
+                }
+                if target_meta.is_file() && is_jsonl_file(&target) {
+                    let key = target.to_string_lossy().into_owned();
+                    if seen_keys.insert(key.clone()) {
+                        out.push(DiscoveredFile {
+                            key,
+                            path: target,
+                            provider,
+                        });
+                    }
+                }
+            } else if file_type.is_dir() && depth < max_depth {
+                let dir_canon = std::fs::canonicalize(&path).unwrap_or(path);
+                if visited_dirs.insert(dir_canon.clone()) {
+                    stack.push((dir_canon, depth + 1));
+                }
+            } else if file_type.is_file() && is_jsonl_file(&path) {
+                let canon = std::fs::canonicalize(&path).unwrap_or(path);
+                let key = canon.to_string_lossy().into_owned();
+                if seen_keys.insert(key.clone()) {
+                    out.push(DiscoveredFile {
+                        key,
+                        path: canon,
+                        provider,
+                    });
+                }
+            }
+        }
+    }
+    root_read_ok
+}
+
+fn is_jsonl_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+}
+
+fn scan_file(
+    key: &str,
+    path: &Path,
+    provider: UsageProvider,
+    config: &UsageLedgerConfig,
+    store: &mut CursorStore,
+    stats: &mut ScanStats,
+) {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to open usage log file; skipping");
+            return;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(meta) => meta,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to stat usage log file; skipping");
+            return;
+        }
+    };
+
+    let file_len = metadata.len();
+    let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
+    let (current_inode, current_dev) = extract_file_identity(&metadata);
+
+    let existed = store.files.contains_key(key);
+    let cursor = store.files.entry(key.to_owned()).or_default();
+    cursor.provider = Some(provider);
+
+    if existed
+        && file_len == cursor.offset
+        && cursor.modified_secs.is_some()
+        && cursor.modified_secs == modified_secs
+        && cursor.modified_nanos == modified_nanos
+        && cursor.inode == current_inode
+        && cursor.dev == current_dev
+    {
+        stats.files_skipped_unchanged += 1;
+        return;
+    }
+
+    let mut needs_reset = false;
+    if existed {
+        let identity_changed = cursor.inode.is_some()
+            && current_inode.is_some()
+            && (cursor.inode != current_inode || cursor.dev != current_dev);
+
+        if file_len < cursor.offset || identity_changed {
+            needs_reset = true;
+        } else if cursor.head_len > 0 {
+            needs_reset = file_len < cursor.head_len
+                || match compute_head_hash(&mut file, cursor.head_len) {
+                    Ok(hash) => cursor.head_hash.as_deref() != Some(hash.as_str()),
+                    Err(_) => true,
+                };
+        }
+    }
+
+    if needs_reset {
+        cursor.offset = 0;
+        cursor.head_len = 0;
+        cursor.head_hash = None;
+        cursor.parser = FileParserState::default();
+        cursor.events.clear();
+        stats.files_reset_rotated += 1;
+    }
+
+    stats.files_scanned += 1;
+
+    if file.seek(SeekFrom::Start(cursor.offset)).is_err() {
+        return;
+    }
+
+    let session_fallback = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("unknown")
+        .to_owned();
+
+    let mut reader = BufReader::with_capacity(READER_BUFFER_CAPACITY, &mut file);
+    let mut line_buf = Vec::new();
+    let mut bytes_read_this_scan: u64 = 0;
+    let mut dedup_index = if provider == UsageProvider::Claude {
+        Some(cursor.build_dedup_index())
+    } else {
+        None
+    };
+
+    while bytes_read_this_scan < config.max_bytes_per_file_per_scan {
+        let read_outcome = match read_next_line_bounded(
+            &mut reader,
+            &mut line_buf,
+            config.max_line_bytes,
+            config.max_bytes_per_file_per_scan,
+            bytes_read_this_scan,
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                tracing::debug!(error = %err, "error reading usage log file; stopping pass");
+                break;
+            }
+        };
+
+        match read_outcome {
+            LineRead::Eof | LineRead::BudgetExceeded => break,
+            LineRead::PartialTrailing => {
+                stats.partial_trailing_files += 1;
+                break;
+            }
+            LineRead::Oversized { bytes } => {
+                cursor.offset = cursor.offset.saturating_add(bytes);
+                bytes_read_this_scan = bytes_read_this_scan.saturating_add(bytes);
+                stats.bytes_read = stats.bytes_read.saturating_add(bytes);
+                stats.oversized_lines_skipped += 1;
+            }
+            LineRead::Line { bytes } => {
+                cursor.offset = cursor.offset.saturating_add(bytes);
+                bytes_read_this_scan = bytes_read_this_scan.saturating_add(bytes);
+                stats.bytes_read = stats.bytes_read.saturating_add(bytes);
+
+                let trimmed = line_buf.trim_ascii();
+                if trimmed.is_empty() {
+                    continue;
+                }
+
+                let value: Value = match serde_json::from_slice(trimmed) {
+                    Ok(val) => val,
+                    Err(_) => {
+                        stats.malformed_lines_skipped += 1;
+                        continue;
+                    }
+                };
+
+                let maybe_event = match provider {
+                    UsageProvider::Codex => parse_codex_line(
+                        &value,
+                        &mut cursor.parser,
+                        &session_fallback,
+                        fallback_mtime,
+                    ),
+                    UsageProvider::Claude => parse_claude_line(
+                        &value,
+                        &mut cursor.parser,
+                        &session_fallback,
+                        fallback_mtime,
+                    ),
+                    UsageProvider::Gemini | UsageProvider::Grok | UsageProvider::Other => None,
+                };
+
+                if let Some(event) = maybe_event {
+                    let added = match dedup_index.as_mut() {
+                        Some(index) => cursor.upsert_event_indexed(event, index),
+                        None => cursor.upsert_event(event),
+                    };
+                    if added {
+                        stats.events_added += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    drop(reader);
+
+    cursor.file_len = file_len;
+    cursor.inode = current_inode;
+    cursor.dev = current_dev;
+    cursor.modified_secs = modified_secs;
+    cursor.modified_nanos = modified_nanos;
+
+    let target_head_len = cursor.offset.min(HEAD_HASH_MAX_BYTES as u64);
+    if target_head_len > cursor.head_len
+        && let Ok(hash) = compute_head_hash(&mut file, target_head_len)
+    {
+        cursor.head_len = target_head_len;
+        cursor.head_hash = Some(hash);
+    }
+}
+
+fn read_next_line_bounded<R: BufRead>(
+    reader: &mut R,
+    line_buf: &mut Vec<u8>,
+    max_line_bytes: usize,
+    max_bytes_per_scan: u64,
+    bytes_read_this_scan: u64,
+) -> std::io::Result<LineRead> {
+    line_buf.clear();
+    let enforce_budget = bytes_read_this_scan > 0;
+    let budget_left = max_bytes_per_scan.saturating_sub(bytes_read_this_scan);
+    let max_line_u64 = max_line_bytes as u64;
+
+    let mut total_line_bytes: u64 = 0;
+    let mut oversized = false;
+
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+
+        if available.is_empty() {
+            return if total_line_bytes == 0 {
+                Ok(LineRead::Eof)
+            } else {
+                Ok(LineRead::PartialTrailing)
+            };
+        }
+
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let chunk_len = match newline_pos {
+            Some(pos) => pos + 1,
+            None => available.len(),
+        };
+        let next_total = total_line_bytes.saturating_add(chunk_len as u64);
+
+        if enforce_budget && next_total > budget_left {
+            line_buf.clear();
+            return Ok(LineRead::BudgetExceeded);
+        }
+
+        if !oversized && next_total > max_line_u64 {
+            oversized = true;
+            line_buf.clear();
+        }
+
+        if !oversized {
+            line_buf.extend_from_slice(&available[..chunk_len]);
+        }
+
+        reader.consume(chunk_len);
+        total_line_bytes = next_total;
+
+        if newline_pos.is_some() {
+            return if oversized {
+                Ok(LineRead::Oversized {
+                    bytes: total_line_bytes,
+                })
+            } else {
+                Ok(LineRead::Line {
+                    bytes: total_line_bytes,
+                })
+            };
+        }
+    }
+}
+
+fn extract_mtime(
+    metadata: &std::fs::Metadata,
+) -> (Option<i64>, Option<u32>, Option<DateTime<Utc>>) {
+    match metadata.modified() {
+        Ok(system_time) => {
+            let dt: DateTime<Utc> = system_time.into();
+            (
+                Some(dt.timestamp()),
+                Some(dt.timestamp_subsec_nanos()),
+                Some(dt),
+            )
+        }
+        Err(_) => (None, None, None),
+    }
+}
+
+#[cfg(unix)]
+fn extract_file_identity(metadata: &std::fs::Metadata) -> (Option<u64>, Option<u64>) {
+    use std::os::unix::fs::MetadataExt;
+    (Some(metadata.ino()), Some(metadata.dev()))
+}
+
+#[cfg(not(unix))]
+fn extract_file_identity(_metadata: &std::fs::Metadata) -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
+
+fn parse_codex_line(
+    value: &Value,
+    parser: &mut FileParserState,
+    session_fallback: &str,
+    fallback_mtime: Option<DateTime<Utc>>,
+) -> Option<UsageEvent> {
+    let record_type = value.get("type").and_then(Value::as_str)?;
+    let payload = value.get("payload");
+
+    match record_type {
+        "session_meta" => {
+            if parser.saw_session_meta {
+                // Ancestor session_meta copied into a forked/subagent rollout must not
+                // overwrite the child rollout's session_id.
+                if parser.last_model.is_none()
+                    && let Some(model) = payload
+                        .and_then(|p| p.get("model"))
+                        .or_else(|| value.get("model"))
+                        .and_then(non_empty_str)
+                {
+                    parser.last_model = Some(model.to_owned());
+                }
+                return None;
+            }
+
+            parser.saw_session_meta = true;
+            if let Some(id) = payload
+                .and_then(|p| p.get("id"))
+                .or_else(|| value.get("id"))
+                .and_then(non_empty_str)
+            {
+                parser.session_id = Some(id.to_owned());
+            }
+            if let Some(model) = payload
+                .and_then(|p| p.get("model"))
+                .or_else(|| value.get("model"))
+                .and_then(non_empty_str)
+            {
+                parser.last_model = Some(model.to_owned());
+            }
+            if is_codex_fork_or_subagent_meta(value, payload) {
+                parser.suppress_fork_copies = true;
+                parser.fork_copy_anchor_ms = extract_codex_timestamp_ms(value, payload);
+            }
+            None
+        }
+        "turn_context" => {
+            if let Some(model) = payload
+                .and_then(|p| p.get("model"))
+                .or_else(|| value.get("model"))
+                .and_then(non_empty_str)
+            {
+                parser.last_model = Some(model.to_owned());
+            }
+            if parser.session_id.is_none()
+                && let Some(sid) = payload
+                    .and_then(get_session_id_field)
+                    .or_else(|| get_session_id_field(value))
+            {
+                parser.session_id = Some(sid.to_owned());
+            }
+            None
+        }
+        "event_msg" | "token_count" => {
+            let info = if record_type == "event_msg" {
+                let p = payload?;
+                if p.get("type").and_then(Value::as_str) != Some("token_count") {
+                    return None;
+                }
+                p.get("info")?
+            } else {
+                value
+                    .get("info")
+                    .or_else(|| payload.and_then(|p| p.get("info")))?
+            };
+
+            let info_obj = info.as_object()?;
+
+            let model = info_obj
+                .get("model")
+                .or_else(|| payload.and_then(|p| p.get("model")))
+                .or_else(|| value.get("model"))
+                .and_then(non_empty_str)
+                .map(|m| {
+                    parser.last_model = Some(m.to_owned());
+                    m.to_owned()
+                })
+                .or_else(|| parser.last_model.clone())
+                .unwrap_or_else(|| "unknown".to_owned());
+
+            let session_id = payload
+                .and_then(get_session_id_field)
+                .or_else(|| get_session_id_field(value))
+                .map(|sid| {
+                    if parser.session_id.is_none() {
+                        parser.session_id = Some(sid.to_owned());
+                    }
+                    sid.to_owned()
+                })
+                .or_else(|| parser.session_id.clone())
+                .unwrap_or_else(|| session_fallback.to_owned());
+
+            let total_usage =
+                parse_optional_codex_totals(info_obj, "total_token_usage", "totalTokenUsage")
+                    .ok()?;
+            let last_usage =
+                parse_optional_codex_totals(info_obj, "last_token_usage", "lastTokenUsage").ok()?;
+
+            let event_ts_ms = extract_codex_timestamp_ms(value, payload);
+            if parser.suppress_fork_copies {
+                let ended = match (parser.fork_copy_anchor_ms, event_ts_ms) {
+                    (Some(anchor), Some(ev_ms)) => {
+                        ev_ms.saturating_sub(anchor) >= CODEX_FORK_BURST_WINDOW_MS
+                    }
+                    _ => false,
+                };
+                if ended {
+                    parser.suppress_fork_copies = false;
+                    parser.fork_copy_anchor_ms = None;
+                } else {
+                    if let Some(ev_ms) = event_ts_ms {
+                        parser.fork_copy_anchor_ms = Some(match parser.fork_copy_anchor_ms {
+                            Some(anchor) => anchor.max(ev_ms),
+                            None => ev_ms,
+                        });
+                    }
+                    if let Some(total) = total_usage {
+                        parser.last_codex_totals = Some(total);
+                    }
+                    return None;
+                }
+            }
+
+            let delta = if let Some(total) = total_usage {
+                let computed = match parser.last_codex_totals {
+                    Some(prev) if prev == total => return None,
+                    Some(prev)
+                        if total.input_tokens >= prev.input_tokens
+                            && total.cached_input_tokens >= prev.cached_input_tokens
+                            && total.output_tokens >= prev.output_tokens
+                            && total.reasoning_output_tokens >= prev.reasoning_output_tokens =>
+                    {
+                        CodexCumulativeTotals {
+                            input_tokens: total.input_tokens - prev.input_tokens,
+                            cached_input_tokens: total.cached_input_tokens
+                                - prev.cached_input_tokens,
+                            output_tokens: total.output_tokens - prev.output_tokens,
+                            reasoning_output_tokens: total.reasoning_output_tokens
+                                - prev.reasoning_output_tokens,
+                            total_tokens: total.total_tokens.saturating_sub(prev.total_tokens),
+                        }
+                    }
+                    Some(_) => last_usage.unwrap_or(total),
+                    None => total,
+                };
+                parser.last_codex_totals = Some(total);
+                computed
+            } else {
+                last_usage?
+            };
+
+            let cache_read_tokens = delta.cached_input_tokens;
+            let input_tokens = delta.input_tokens.saturating_sub(delta.cached_input_tokens);
+            let (output_tokens, reasoning_tokens) = if delta.output_tokens
+                >= delta.reasoning_output_tokens
+                && (delta.total_tokens == 0
+                    || delta.total_tokens <= delta.input_tokens.saturating_add(delta.output_tokens))
+            {
+                (
+                    delta.output_tokens - delta.reasoning_output_tokens,
+                    delta.reasoning_output_tokens,
+                )
+            } else {
+                (delta.output_tokens, delta.reasoning_output_tokens)
+            };
+
+            let tokens = TokenCounts {
+                input_tokens,
+                cache_read_tokens,
+                cache_write_tokens: 0,
+                cache_write_5m_tokens: None,
+                cache_write_1h_tokens: None,
+                output_tokens,
+                reasoning_tokens,
+            };
+
+            if tokens.is_zero() {
+                return None;
+            }
+
+            let timestamp = value
+                .get("timestamp")
+                .and_then(parse_timestamp)
+                .or_else(|| {
+                    payload
+                        .and_then(|p| p.get("timestamp"))
+                        .and_then(parse_timestamp)
+                })
+                .or(fallback_mtime);
+
+            let reported_cost_usd = payload
+                .and_then(extract_cost_usd)
+                .or_else(|| extract_cost_usd(info))
+                .or_else(|| extract_cost_usd(value));
+
+            Some(UsageEvent {
+                provider: UsageProvider::Codex,
+                model,
+                session_id,
+                dedup_key: None,
+                timestamp,
+                tokens,
+                reported_cost_usd,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn parse_claude_line(
+    value: &Value,
+    parser: &mut FileParserState,
+    session_fallback: &str,
+    fallback_mtime: Option<DateTime<Utc>>,
+) -> Option<UsageEvent> {
+    let line_session_id = get_session_id_field(value);
+    if let Some(sid) = line_session_id {
+        parser.session_id = Some(sid.to_owned());
+    }
+
+    if value.get("type").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+
+    let message = value.get("message");
+    let usage = message
+        .and_then(|m| m.get("usage"))
+        .or_else(|| value.get("usage"))?;
+    let usage_map = usage.as_object()?;
+
+    let model = message
+        .and_then(|m| m.get("model"))
+        .or_else(|| value.get("model"))
+        .and_then(non_empty_str)
+        .map(|m| {
+            parser.last_model = Some(m.to_owned());
+            m.to_owned()
+        })
+        .or_else(|| parser.last_model.clone())
+        .unwrap_or_else(|| "unknown".to_owned());
+
+    let input_tokens = read_u64_field(usage_map, "input_tokens", "inputTokens").ok()?;
+    let cache_read_tokens =
+        read_u64_field(usage_map, "cache_read_input_tokens", "cacheReadInputTokens").ok()?;
+    let mut cache_write_tokens = read_u64_field(
+        usage_map,
+        "cache_creation_input_tokens",
+        "cacheCreationInputTokens",
+    )
+    .ok()?;
+    let output_tokens = read_u64_field(usage_map, "output_tokens", "outputTokens").ok()?;
+
+    let (cache_write_5m_tokens, cache_write_1h_tokens) = match usage_map
+        .get("cache_creation")
+        .or_else(|| usage_map.get("cacheCreation"))
+    {
+        None | Some(Value::Null) => (None, None),
+        Some(Value::Object(cc)) => {
+            let w5 =
+                read_optional_u64_field(cc, "ephemeral_5m_input_tokens", "ephemeral5mInputTokens")
+                    .ok()?;
+            let w1h =
+                read_optional_u64_field(cc, "ephemeral_1h_input_tokens", "ephemeral1hInputTokens")
+                    .ok()?;
+            (w5, w1h)
+        }
+        Some(_) => return None,
+    };
+
+    if cache_write_tokens == 0
+        && (cache_write_5m_tokens.is_some() || cache_write_1h_tokens.is_some())
+    {
+        cache_write_tokens = cache_write_5m_tokens
+            .unwrap_or(0)
+            .saturating_add(cache_write_1h_tokens.unwrap_or(0));
+    }
+
+    let reasoning_tokens =
+        match read_optional_u64_field(usage_map, "reasoning_tokens", "reasoningTokens").ok()? {
+            Some(v) => v,
+            None => read_u64_field(usage_map, "thinking_tokens", "thinkingTokens").ok()?,
+        };
+
+    let tokens = TokenCounts {
+        input_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        cache_write_5m_tokens,
+        cache_write_1h_tokens,
+        output_tokens,
+        reasoning_tokens,
+    };
+
+    if tokens.is_zero() {
+        return None;
+    }
+
+    let message_id = message.and_then(|m| m.get("id")).and_then(non_empty_str);
+    let request_id = value
+        .get("requestId")
+        .or_else(|| value.get("request_id"))
+        .or_else(|| message.and_then(|m| m.get("requestId")))
+        .or_else(|| message.and_then(|m| m.get("request_id")))
+        .and_then(non_empty_str);
+
+    let dedup_key = match (message_id, request_id) {
+        (Some(mid), Some(rid)) => Some(format!("claude:{mid}:{rid}")),
+        (Some(mid), None) => Some(format!("claude:{mid}")),
+        (None, Some(rid)) => Some(format!("claude:req:{rid}")),
+        (None, None) => None,
+    };
+
+    let timestamp = value
+        .get("timestamp")
+        .and_then(parse_timestamp)
+        .or(fallback_mtime);
+
+    let session_id = line_session_id
+        .map(str::to_owned)
+        .or_else(|| parser.session_id.clone())
+        .unwrap_or_else(|| session_fallback.to_owned());
+
+    let reported_cost_usd = extract_cost_usd(value);
+
+    Some(UsageEvent {
+        provider: UsageProvider::Claude,
+        model,
+        session_id,
+        dedup_key,
+        timestamp,
+        tokens,
+        reported_cost_usd,
+    })
+}
+
+fn parse_optional_codex_totals(
+    map: &Map<String, Value>,
+    snake_key: &str,
+    camel_key: &str,
+) -> Result<Option<CodexCumulativeTotals>, ()> {
+    match map.get(snake_key).or_else(|| map.get(camel_key)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(obj)) => Ok(Some(CodexCumulativeTotals {
+            input_tokens: read_u64_field(obj, "input_tokens", "inputTokens")?,
+            cached_input_tokens: read_u64_field(obj, "cached_input_tokens", "cachedInputTokens")?,
+            output_tokens: read_u64_field(obj, "output_tokens", "outputTokens")?,
+            reasoning_output_tokens: read_u64_field(
+                obj,
+                "reasoning_output_tokens",
+                "reasoningOutputTokens",
+            )?,
+            total_tokens: read_u64_field(obj, "total_tokens", "totalTokens")?,
+        })),
+        Some(_) => Err(()),
+    }
+}
+
+fn read_u64_field(map: &Map<String, Value>, snake_key: &str, camel_key: &str) -> Result<u64, ()> {
+    Ok(read_optional_u64_field(map, snake_key, camel_key)?.unwrap_or(0))
+}
+
+fn read_optional_u64_field(
+    map: &Map<String, Value>,
+    snake_key: &str,
+    camel_key: &str,
+) -> Result<Option<u64>, ()> {
+    match map.get(snake_key).or_else(|| map.get(camel_key)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(num)) => num.as_u64().map(Some).ok_or(()),
+        Some(_) => Err(()),
+    }
+}
+
+fn get_session_id_field(value: &Value) -> Option<&str> {
+    value
+        .get("sessionId")
+        .or_else(|| value.get("session_id"))
+        .and_then(non_empty_str)
+}
+
+fn non_empty_str(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+fn extract_cost_usd(value: &Value) -> Option<f64> {
+    let keys = ["costUSD", "cost_usd", "total_cost_usd", "totalCostUsd"];
+    for key in keys {
+        if let Some(cost) = value.get(key).and_then(Value::as_f64)
+            && cost.is_finite()
+            && cost >= 0.0
+        {
+            return Some(cost);
+        }
+    }
+    None
+}
+
+fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
+    match value {
+        Value::String(s) => DateTime::parse_from_rfc3339(s.trim())
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc)),
+        Value::Number(num) => {
+            if let Some(raw) = num.as_i64() {
+                if raw.unsigned_abs() >= EPOCH_MILLIS_THRESHOLD as u64 {
+                    DateTime::from_timestamp_millis(raw)
+                } else {
+                    DateTime::from_timestamp(raw, 0)
+                }
+            } else if let Some(raw) = num.as_f64()
+                && raw.is_finite()
+            {
+                if raw.abs() >= EPOCH_MILLIS_THRESHOLD as f64 {
+                    DateTime::from_timestamp_millis(raw.trunc() as i64)
+                } else {
+                    let secs = raw.floor() as i64;
+                    let nanos =
+                        ((raw - secs as f64) * 1_000_000_000.0).clamp(0.0, 999_999_999.0) as u32;
+                    DateTime::from_timestamp(secs, nanos)
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_codex_fork_or_subagent_meta(value: &Value, payload: Option<&Value>) -> bool {
+    let has_fork_id = |obj: &Value| {
+        obj.get("forked_from_id")
+            .or_else(|| obj.get("forkedFromId"))
+            .and_then(non_empty_str)
+            .is_some()
+    };
+    if has_fork_id(value) || payload.is_some_and(has_fork_id) {
+        return true;
+    }
+
+    let has_subagent_parent = |obj: &Value| {
+        let Some(subagent) = obj.get("source").and_then(|s| s.get("subagent")) else {
+            return false;
+        };
+        subagent
+            .get("thread_spawn")
+            .or_else(|| subagent.get("threadSpawn"))
+            .and_then(|ts| {
+                ts.get("parent_thread_id")
+                    .or_else(|| ts.get("parentThreadId"))
+            })
+            .or_else(|| {
+                subagent
+                    .get("parent_thread_id")
+                    .or_else(|| subagent.get("parentThreadId"))
+            })
+            .and_then(non_empty_str)
+            .is_some()
+    };
+
+    has_subagent_parent(value) || payload.is_some_and(has_subagent_parent)
+}
+
+fn extract_codex_timestamp_ms(value: &Value, payload: Option<&Value>) -> Option<i64> {
+    value
+        .get("timestamp")
+        .and_then(parse_timestamp)
+        .or_else(|| {
+            payload
+                .and_then(|p| p.get("timestamp"))
+                .and_then(parse_timestamp)
+        })
+        .map(|dt| dt.timestamp_millis())
+}
