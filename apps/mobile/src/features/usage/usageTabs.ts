@@ -1,8 +1,8 @@
-export type UsageTab = "fleet" | "usage" | "limits";
+export type UsageTab = "fleet" | "limits" | "usage";
 
 const TWO_TABS = [
-  { value: "usage", label: "Usage" },
-  { value: "limits", label: "Limits" },
+  { value: "limits", label: "Remaining" },
+  { value: "usage", label: "Tokens & cost" },
 ] as const satisfies readonly { value: UsageTab; label: string }[];
 
 const THREE_TABS = [{ value: "fleet", label: "Fleet" }, ...TWO_TABS] as const satisfies readonly {

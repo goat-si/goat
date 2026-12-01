@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { Button } from "../../components/ui/Button";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
@@ -42,6 +43,7 @@ import { ProviderIcon } from "../../components/ProviderIcon";
 import { cn } from "../../lib/cn";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
+import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -56,6 +58,7 @@ import { withNativeGlassHeaderItem } from "../layout/native-glass-header-items";
 import type { UsageChartMetric } from "./usageChartData";
 import { PROVIDER_LABEL, useProviderColors, useUsageMixColors } from "./usageProviders";
 import { resolveUsageTab, usageTabOptions, type UsageTab } from "./usageTabs";
+import { isGoat2PendingEnvironments, isGoat2SnapshotSummary } from "./snapshotUsage";
 import { useFleetTabVisible } from "./useFleetTabVisible";
 
 // Loaded on first open of the Fleet tab, so the screen and app start never evaluate it.
@@ -69,8 +72,8 @@ const WINDOW_OPTIONS = [
 ] as const;
 
 const METRIC_OPTIONS = [
-  { value: "cost", label: "Cost" },
   { value: "tokens", label: "Tokens" },
+  { value: "cost", label: "Cost" },
 ] as const satisfies readonly { value: UsageChartMetric; label: string }[];
 
 const CHART_HEIGHT = 180;
@@ -101,7 +104,7 @@ function UsageScreen(props: {
     days: 30,
     window: makeWindow(30),
   }));
-  const [metric, setMetric] = useState<UsageChartMetric>("cost");
+  const [metric, setMetric] = useState<UsageChartMetric>("tokens");
   const { days: windowDays, window } = windowSelection;
   const isPast24Hours = windowDays === 1;
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
@@ -110,6 +113,10 @@ function UsageScreen(props: {
     window,
     selectedEnvironmentIds,
   );
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const isSnapshotSummary = isGoat2SnapshotSummary(selectedEnvironments);
+  const isGoat2Snapshot =
+    isSnapshotSummary || isGoat2PendingEnvironments(selectedEnvironments, presentations);
   const isFocused = useIsFocused();
   const limits = useRefreshLimits(selectedEnvironmentIds, isFocused && tab === "limits");
   const cursorAccessEnvironments = cursorKeychainAccessEnvironments(selectedEnvironments);
@@ -305,22 +312,35 @@ function UsageScreen(props: {
             />
           ) : (
             <>
-              <View className="gap-3 ios:flex-row ios:items-center">
-                <SegmentedControl
-                  options={WINDOW_OPTIONS}
-                  selected={windowDays}
-                  onSelect={selectWindow}
-                  size="compact"
-                  className="w-full ios:flex-1"
-                />
-                <SegmentedControl
-                  options={METRIC_OPTIONS}
-                  selected={metric}
-                  onSelect={setMetric}
-                  size="compact"
-                  className="w-full ios:w-36"
-                />
-              </View>
+              {isGoat2Snapshot ? (
+                <View className="flex-row items-center justify-between gap-3">
+                  <Text className="text-sm text-foreground-muted">Live thread snapshots</Text>
+                  <SegmentedControl
+                    options={METRIC_OPTIONS}
+                    selected={metric}
+                    onSelect={setMetric}
+                    size="compact"
+                    className="w-36"
+                  />
+                </View>
+              ) : (
+                <View className="gap-3 ios:flex-row ios:items-center">
+                  <SegmentedControl
+                    options={WINDOW_OPTIONS}
+                    selected={windowDays}
+                    onSelect={selectWindow}
+                    size="compact"
+                    className="w-full ios:flex-1"
+                  />
+                  <SegmentedControl
+                    options={METRIC_OPTIONS}
+                    selected={metric}
+                    onSelect={setMetric}
+                    size="compact"
+                    className="w-full ios:w-36"
+                  />
+                </View>
+              )}
               <ChatGptUsageSummary selectedEnvironmentIds={selectedEnvironmentIds} />
               {merged.duplicateSources.length > 0 ? (
                 <Text className="text-sm text-foreground-muted">
@@ -330,7 +350,7 @@ function UsageScreen(props: {
               ) : null}
               {isPending ? (
                 <Text className="py-16 text-center text-base text-foreground-muted">
-                  Scanning provider transcripts…
+                  {isGoat2Snapshot ? "Reading threads…" : "Scanning provider transcripts…"}
                 </Text>
               ) : selectedEnvironments.length === 0 ? (
                 <Text className="py-16 text-center text-base text-foreground-muted">
@@ -358,18 +378,20 @@ function UsageScreen(props: {
                     </Text>
                   ))}
                   <UsageUpdating busy={loading.partial} label={progress.label}>
-                    <UsageDim dimmed={loading.partial}>
-                      <ChartCard
-                        merged={merged}
-                        days={chartDays}
-                        daily={chartTotals}
-                        metric={metric}
-                        sinceDay={window.sinceDay}
-                        untilDay={window.untilDay}
-                        isPast24Hours={isPast24Hours}
-                        timeZone={window.timeZone}
-                      />
-                    </UsageDim>
+                    {!isGoat2Snapshot ? (
+                      <UsageDim dimmed={loading.partial}>
+                        <ChartCard
+                          merged={merged}
+                          days={chartDays}
+                          daily={chartTotals}
+                          metric={metric}
+                          sinceDay={window.sinceDay}
+                          untilDay={window.untilDay}
+                          isPast24Hours={isPast24Hours}
+                          timeZone={window.timeZone}
+                        />
+                      </UsageDim>
+                    ) : null}
                     <ProviderSection
                       merged={merged}
                       metric={metric}
@@ -379,7 +401,11 @@ function UsageScreen(props: {
                       loading={providerLoading}
                     />
                     <UsageDim dimmed={loading.partial} className="gap-6">
-                      <TotalsSection merged={merged} isPast24Hours={isPast24Hours} />
+                      <TotalsSection
+                        merged={merged}
+                        isPast24Hours={isPast24Hours}
+                        isSnapshot={isGoat2Snapshot}
+                      />
                       <CostSection merged={merged} />
                     </UsageDim>
                     <ModelsSection merged={merged} metric={metric} loading={providerLoading} />
@@ -713,7 +739,11 @@ function ProviderSection(props: {
   );
 }
 
-function TotalsSection(props: { readonly merged: MergedUsage; readonly isPast24Hours: boolean }) {
+function TotalsSection(props: {
+  readonly merged: MergedUsage;
+  readonly isPast24Hours: boolean;
+  readonly isSnapshot: boolean;
+}) {
   const { merged } = props;
   const activePeriods = (props.isPast24Hours ? merged.hourly : merged.daily).filter(
     (period) => period.totalTokens > 0,
@@ -728,7 +758,11 @@ function TotalsSection(props: { readonly merged: MergedUsage; readonly isPast24H
         <MetricCell
           label="Processed tokens"
           value={formatTokens(merged.totalTokens)}
-          detail={`${formatTokens(periodAverage)} per active ${props.isPast24Hours ? "hour" : "day"}`}
+          detail={
+            props.isSnapshot
+              ? `Across ${formatCount(merged.sessions)} ${merged.sessions === 1 ? "thread" : "threads"}`
+              : `${formatTokens(periodAverage)} per active ${props.isPast24Hours ? "hour" : "day"}`
+          }
         />
         <MetricCell
           label="Cache savings"

@@ -1,0 +1,415 @@
+import { expect, it } from "@effect/vitest";
+import { EnvironmentId, type ServerConfigStreamEvent } from "@goat/contracts";
+import type { ProviderCapabilities, ServerProviderEntry } from "@goat2/contracts-rs";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
+import {
+  applyServerConfigProjection,
+  type ServerConfigProjection,
+} from "../state/serverConfigProjection.ts";
+import { toV1ServerProvider } from "./providersConfig.ts";
+import { makeGoat2RpcSession } from "./session.ts";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+
+const CHECKED_AT = "2026-12-01T12:00:00.000Z";
+const RESETS_5H = "2026-12-01T17:00:00.000Z";
+const RESETS_WEEKLY = "2026-12-08T00:00:00.000Z";
+const EMPTY_CAPS = {} as ProviderCapabilities;
+
+function makePrepared(): PreparedConnection {
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  return {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+}
+
+function makeProviderEntry(
+  instanceId: string,
+  driver: string,
+  overrides: Partial<ServerProviderEntry> = {},
+): ServerProviderEntry {
+  return {
+    instanceId,
+    driver,
+    enabled: true,
+    capabilities: EMPTY_CAPS,
+    probe: {
+      installed: true,
+      version: "0.95.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      models: [],
+      checkedAt: CHECKED_AT,
+    },
+    ...overrides,
+  };
+}
+
+it("maps ServerProviderEntry with Codex usageLimits, cli fields, and sanitizes whitespace-only optional strings", () => {
+  const codex = toV1ServerProvider(
+    makeProviderEntry("codex", "codex", {
+      displayName: "   ",
+      setup: {
+        canAuthenticate: true,
+        canInstall: true,
+        documentationUrl: "   ",
+      },
+      probe: {
+        installed: true,
+        version: "   ",
+        installedVersion: "  \t ",
+        cli: "present",
+        status: "ready",
+        auth: {
+          status: "authenticated",
+          type: "   ",
+          label: "  Pro  ",
+          email: "  ",
+          profileId: " ",
+          workspaceId: "",
+          endpoint: "  ",
+        },
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            shortName: "   ",
+            subProvider: "  ",
+            aliases: ["  ", "gpt5"],
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  type: "select",
+                  id: "effort",
+                  label: "Effort",
+                  description: "  ",
+                  currentValue: " ",
+                  options: [{ id: "high", label: "High", description: "  " }],
+                },
+              ],
+            },
+          },
+        ],
+        checkedAt: CHECKED_AT,
+        message: "   ",
+      },
+      usage: {
+        providerInstanceId: "codex",
+        checkedAt: CHECKED_AT,
+        windows: [
+          {
+            id: "session",
+            kind: "session",
+            label: "5-hour",
+            usedPercent: 42,
+            resetsAt: RESETS_5H,
+            windowDurationMins: 300,
+            exhausted: false,
+          },
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 100,
+            resetsAt: RESETS_WEEKLY,
+            exhausted: true,
+          },
+        ],
+      },
+    }),
+  );
+
+  expect(codex.executionLocation).toBe("local");
+  expect(codex.slashCommands).toEqual([]);
+  expect(codex.skills).toEqual([]);
+  expect(codex.displayName).toBeUndefined();
+  expect(codex.version).toBeNull();
+  expect(codex.installedVersion).toBeNull();
+  expect(codex.message).toBeUndefined();
+  expect(codex.setup).toEqual({ canAuthenticate: true, canInstall: true });
+  expect(codex.cli).toBe("present");
+  expect(codex.cliCheckedAt).toBe(CHECKED_AT);
+  expect(codex.auth).toEqual({ status: "authenticated", label: "Pro" });
+  expect(codex.models).toHaveLength(1);
+  expect(codex.models[0]).toMatchObject({
+    slug: "gpt-5.4",
+    name: "GPT-5.4",
+    aliases: ["gpt5"],
+  });
+  expect(codex.models[0]?.shortName).toBeUndefined();
+  expect(codex.models[0]?.subProvider).toBeUndefined();
+  expect(codex.usageLimits).toEqual({
+    checkedAt: CHECKED_AT,
+    windows: [
+      {
+        id: "session",
+        kind: "session",
+        label: "5-hour",
+        usedPercent: 42,
+        resetsAt: RESETS_5H,
+        windowDurationMins: 300,
+        exhausted: false,
+      },
+      {
+        id: "weekly",
+        kind: "weekly",
+        label: "Weekly",
+        usedPercent: 100,
+        resetsAt: RESETS_WEEKLY,
+        exhausted: true,
+      },
+    ],
+  });
+
+  const unavailable = toV1ServerProvider(
+    makeProviderEntry("claudeAgent", "claudeAgent", {
+      usage: {
+        providerInstanceId: "claudeAgent",
+        checkedAt: CHECKED_AT,
+        windows: [],
+        status: "unavailable",
+      },
+    }),
+  );
+  expect(unavailable.usageLimits).toEqual({
+    checkedAt: CHECKED_AT,
+    windows: [],
+    unavailable: { reason: "probeFailed" },
+  });
+
+  const mismatched = toV1ServerProvider(
+    makeProviderEntry("codex", "codex", {
+      usage: {
+        providerInstanceId: "codex-other",
+        checkedAt: CHECKED_AT,
+        windows: [
+          {
+            id: "session",
+            kind: "session",
+            label: "5-hour",
+            usedPercent: 80,
+          },
+        ],
+      },
+    }),
+  );
+  expect(mismatched.usageLimits).toBeUndefined();
+});
+
+it("emits snapshot then live providerStatuses updates through subscribeServerConfig and feeds applyServerConfigProjection", async () => {
+  let providerSubId = "";
+  const firstEntry = makeProviderEntry("codex", "codex", {
+    usage: {
+      providerInstanceId: "codex",
+      checkedAt: CHECKED_AT,
+      windows: [
+        {
+          id: "session",
+          kind: "session",
+          label: "5-hour",
+          usedPercent: 25,
+          resetsAt: RESETS_5H,
+        },
+      ],
+    },
+  });
+  const updatedEntry = makeProviderEntry("codex", "codex", {
+    usage: {
+      providerInstanceId: "codex",
+      checkedAt: "2026-12-01T12:05:00.000Z",
+      windows: [
+        {
+          id: "session",
+          kind: "session",
+          label: "5-hour",
+          usedPercent: 60,
+          resetsAt: RESETS_5H,
+        },
+      ],
+    },
+  });
+
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        providerSubId = frame.subId;
+        push({ type: "providers", subId: frame.subId, providers: [firstEntry] });
+      }
+    },
+  });
+
+  const events = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+        });
+        yield* session.ready;
+        const collected: ServerConfigStreamEvent[] = [];
+        const sawInitial = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkChild(
+          session.subscribeServerConfig().pipe(
+            Stream.take(3),
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                collected.push(event);
+              }).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    collected.length === 2 ? Deferred.succeed(sawInitial, undefined) : Effect.void,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        yield* Deferred.await(sawInitial);
+        expect(collected.map((e) => e.type)).toEqual(["snapshot", "providerStatuses"]);
+        host.push({ type: "providers", subId: providerSubId, providers: [updatedEntry] });
+        yield* Fiber.join(fiber);
+        return collected;
+      }),
+    ),
+  );
+
+  expect(events.map((e) => e.type)).toEqual(["snapshot", "providerStatuses", "providerStatuses"]);
+
+  let projection: Option.Option<ServerConfigProjection> = Option.none();
+  for (const event of events) {
+    projection = applyServerConfigProjection(projection, event);
+  }
+  expect(Option.isSome(projection)).toBe(true);
+  if (Option.isSome(projection)) {
+    expect(projection.value.config.providers).toHaveLength(1);
+    expect(projection.value.config.providers[0]?.usageLimits?.windows[0]?.usedPercent).toBe(60);
+  }
+  expect(
+    host.sent.some((frame) => frame.type === "unsubscribe" && frame.subId === providerSubId),
+  ).toBe(true);
+});
+
+it("handles refused subscribe_providers by emitting empty providerStatuses and keeping config stream alive until close", async () => {
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        push({
+          type: "error",
+          subId: frame.subId,
+          code: "unsupported",
+          message: "providers subscription not supported",
+        });
+      }
+    },
+  });
+
+  const outcome = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+        });
+        yield* session.ready;
+        const seen: ServerConfigStreamEvent[] = [];
+        const sawRefusalFallback = yield* Deferred.make<void>();
+        let settled = false;
+        const fiber = yield* Effect.forkChild(
+          session.subscribeServerConfig().pipe(
+            Stream.tap((event) =>
+              Effect.sync(() => {
+                seen.push(event);
+              }).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    seen.length === 2
+                      ? Deferred.succeed(sawRefusalFallback, undefined)
+                      : Effect.void,
+                  ),
+                ),
+              ),
+            ),
+            Stream.runDrain,
+            Effect.flip,
+            Effect.tap(() =>
+              Effect.sync(() => {
+                settled = true;
+              }),
+            ),
+          ),
+        );
+
+        yield* Deferred.await(sawRefusalFallback);
+        expect(seen.map((event) => event.type)).toEqual(["snapshot", "providerStatuses"]);
+        expect(seen[1]?.type === "providerStatuses" ? seen[1].payload.providers : null).toEqual([]);
+        // Stream must stay alive even after subscribe_providers was refused.
+        yield* Effect.yieldNow;
+        expect(settled).toBe(false);
+
+        host.drop(1006, "socket closed by host");
+        const error = yield* Fiber.join(fiber);
+        return { seen, error };
+      }),
+    ),
+  );
+
+  expect(outcome.seen).toHaveLength(2);
+  expect(outcome.error._tag).toBe("RpcClientError");
+  expect(outcome.error.message).toContain("socket closed by host");
+});
+
+it("skips a single malformed entry in a providers frame without crashing or dropping valid siblings", async () => {
+  const validEntry = makeProviderEntry("codex", "codex");
+  const malformedEntry = makeProviderEntry("123-invalid-slug!!", "codex");
+
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        push({
+          type: "providers",
+          subId: frame.subId,
+          providers: [malformedEntry, validEntry],
+        });
+      }
+    },
+  });
+
+  const events = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+        });
+        return Array.from(
+          yield* Stream.runCollect(session.subscribeServerConfig().pipe(Stream.take(2))),
+        );
+      }),
+    ),
+  );
+
+  expect(events.map((e) => e.type)).toEqual(["snapshot", "providerStatuses"]);
+  const providerEvent = events[1];
+  expect(providerEvent?.type).toBe("providerStatuses");
+  if (providerEvent?.type === "providerStatuses") {
+    expect(providerEvent.payload.providers.map((provider) => provider.instanceId)).toEqual([
+      "codex",
+    ]);
+  }
+});

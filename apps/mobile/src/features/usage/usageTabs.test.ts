@@ -27,16 +27,19 @@ describe("showsFleetTab", () => {
 });
 
 describe("usage tabs", () => {
-  it("puts Fleet first when it shows and keeps Usage | Limits otherwise", () => {
-    expect(usageTabOptions(true).map((option) => option.value)).toEqual([
-      "fleet",
-      "usage",
-      "limits",
+  it("puts Fleet first when it shows and orders Remaining before Tokens & cost", () => {
+    expect(usageTabOptions(true)).toEqual([
+      { value: "fleet", label: "Fleet" },
+      { value: "limits", label: "Remaining" },
+      { value: "usage", label: "Tokens & cost" },
     ]);
-    expect(usageTabOptions(false).map((option) => option.value)).toEqual(["usage", "limits"]);
+    expect(usageTabOptions(false)).toEqual([
+      { value: "limits", label: "Remaining" },
+      { value: "usage", label: "Tokens & cost" },
+    ]);
   });
 
-  it("opens Fleet by default when it shows, and Limits as before when it does not", () => {
+  it("opens Fleet by default when it shows, and Remaining (limits) when it does not", () => {
     expect(resolveUsageTab({ choice: null, param: undefined, fleetVisible: true })).toBe("fleet");
     expect(resolveUsageTab({ choice: null, param: undefined, fleetVisible: false })).toBe("limits");
   });

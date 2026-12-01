@@ -15,6 +15,8 @@ import {
   type PreparedConnection,
 } from "../connection/model.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
+import { subscribeGoat2ProviderStatuses } from "./providersConfig.ts";
+import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { makeGoat2Wire, Goat2WireError } from "./wire.ts";
 
@@ -22,7 +24,7 @@ type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 export const goat2Methods: Record<
   string,
   (wire: Wire, input: unknown) => Effect.Effect<unknown, unknown> | Stream.Stream<unknown, unknown>
-> = Object.assign(Object.create(null), registerGoat2Methods());
+> = Object.assign(Object.create(null), registerGoat2Methods(), registerGoat2UsageMethods());
 
 export const makeGoat2RpcSession = (
   connection: PreparedConnection,
@@ -170,17 +172,21 @@ export const makeGoat2RpcSession = (
             Effect.map((config) =>
               Stream.concat(
                 Stream.succeed({ version: 1 as const, type: "snapshot" as const, config }),
-                Stream.fromEffect(closed).pipe(
-                  Stream.mapError(
-                    (error) =>
-                      new RpcClientError.RpcClientError({
-                        reason: new RpcClientError.RpcClientDefect({
-                          message: error.message,
-                          cause: error,
+                Stream.merge(
+                  subscribeGoat2ProviderStatuses(wire),
+                  Stream.fromEffect(closed).pipe(
+                    Stream.mapError(
+                      (error) =>
+                        new RpcClientError.RpcClientError({
+                          reason: new RpcClientError.RpcClientDefect({
+                            message: error.message,
+                            cause: error,
+                          }),
                         }),
-                      }),
+                    ),
+                    Stream.drain,
                   ),
-                  Stream.drain,
+                  { haltStrategy: "right" },
                 ),
               ),
             ),

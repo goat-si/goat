@@ -1,5 +1,9 @@
 import {
+  AuthDiagnosticsReadScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthSessionState,
+  authScopeResponse,
   EnvironmentAuthInvalidError,
   EnvironmentScopeRequiredError,
   EnvironmentOperationForbiddenError,
@@ -52,6 +56,27 @@ const DEFAULT_SESSION_STATE_TIMEOUT_MS = 6_000;
 const MAX_SESSION_STATE_TIMEOUT_MS = 60_000;
 const SESSION_STATE_RETRY_BASE_MS = 2_000;
 const SESSION_STATE_RETRY_MAX_MS = 60_000;
+
+const GOAT2_PEN_SESSION_SCOPES: ReadonlyArray<AuthEnvironmentScope> = [
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthDiagnosticsReadScope,
+];
+
+/**
+ * Connected GOAT 2 Pen targets authenticate via Noise pairing + `phone_hello` rather than a v1
+ * HTTP `/auth/session` endpoint. Keep grants scoped to the operations Pen sessions support.
+ */
+const GOAT2_PEN_SESSION_STATE: AuthSessionState = Schema.decodeUnknownSync(AuthSessionState)({
+  authenticated: true,
+  auth: {
+    policy: "loopback-browser",
+    bootstrapMethods: ["one-time-token"],
+    sessionMethods: ["browser-session-cookie", "bearer-access-token"],
+    sessionCookieName: "goat-session",
+  },
+  ...authScopeResponse(GOAT2_PEN_SESSION_SCOPES),
+});
 
 const isSessionRejectionError = Schema.is(
   Schema.Union([
@@ -211,6 +236,9 @@ function makeEnvironmentSessionAtoms<R, E>(
         if (connection.value !== backoffConnection) {
           backoffConnection = connection.value;
           consecutiveFailures = 0;
+        }
+        if (prepared.target._tag === "Goat2PenConnectionTarget") {
+          return Effect.succeed(GOAT2_PEN_SESSION_STATE);
         }
         return Effect.gen(function* () {
           const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);

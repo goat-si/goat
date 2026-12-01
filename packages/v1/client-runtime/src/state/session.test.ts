@@ -1,5 +1,16 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, type AuthSessionState } from "@goat/contracts";
+import {
+  AuthDiagnosticsReadScope,
+  AuthHubProxyScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+  EnvironmentId,
+  WS_METHODS,
+  sessionGrantsScope,
+  type AuthSessionState,
+} from "@goat/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,6 +23,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
   AVAILABLE_CONNECTION_STATE,
+  Goat2PenConnectionTarget,
   PrimaryConnectionTarget,
   type PreparedConnection,
 } from "../connection/model.ts";
@@ -19,7 +31,9 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import { createCommandPermissions } from "./commandPermissions.ts";
 import { createEnvironmentSessionAtoms, sessionDeniesScope } from "./session.ts";
+import { resolveUsageAccess } from "./usageAccess.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -158,4 +172,116 @@ describe("environment session state", () => {
     const { scopes: _scopes, ...legacy } = SESSION;
     expect(sessionDeniesScope(AsyncResult.success(legacy), "orchestration:operate")).toBe(false);
   });
+
+  it.effect(
+    "grants Pen sessions diagnostics and orchestration scopes without HTTP requests once connected",
+    () =>
+      Effect.gen(function* () {
+        const penTarget = new Goat2PenConnectionTarget({
+          environmentId: EnvironmentId.make("pen-machine-1"),
+          label: "Mac Studio",
+          connectionId: "pen-1",
+          nodeId: "node-1",
+          noisePub: "pub-1",
+          relays: [],
+          phoneKeyRef: "phone-key-1",
+        });
+        const penPrepared: PreparedConnection = {
+          environmentId: penTarget.environmentId,
+          label: penTarget.label,
+          httpBaseUrl: "http://pen.invalid",
+          socketUrl: "ws://pen.invalid/ws",
+          httpAuthorization: null,
+          target: penTarget,
+        };
+        let httpRequests = 0;
+        const transport = yield* SubscriptionRef.make(Option.none<RpcSession>());
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: penTarget,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: transport,
+          prepared: yield* SubscriptionRef.make(Option.some(penPrepared)),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          _environmentId,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const runtime = Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(
+              EnvironmentRegistry.EnvironmentRegistry,
+              EnvironmentRegistry.EnvironmentRegistry.of({
+                followStream,
+              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+            ),
+            RpcHttp.layerRemoteHttpClient(async () => {
+              httpRequests += 1;
+              throw new Error("Pen targets must not invoke HTTP session auth");
+            }),
+            Layer.succeed(Clock.Clock, yield* Clock.Clock),
+          ),
+        );
+        const registry = yield* Effect.acquireRelease(
+          Effect.sync(AtomRegistry.make),
+          (reg) => Effect.sync(() => reg.dispose()),
+        );
+        const sessions = createEnvironmentSessionAtoms(runtime);
+        const atom = sessions.sessionStateAtom(penTarget.environmentId);
+        const results = yield* Queue.unbounded<AsyncResult.AsyncResult<AuthSessionState, unknown>>();
+        const unsubscribe = registry.subscribe(atom, (result) => Queue.offerUnsafe(results, result), {
+          immediate: true,
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+
+        // Disconnected Pen connection stays pending and does not claim authenticated yet.
+        const initial = yield* Queue.take(results);
+        expect(initial._tag).toBe("Initial");
+        expect(httpRequests).toBe(0);
+
+        // Once the paired Pen transport session is established, sessionStateAtom resolves without HTTP.
+        yield* SubscriptionRef.set(transport, Option.some(rpcSession()));
+        let settled: AsyncResult.AsyncResult<AuthSessionState, unknown>;
+        for (;;) {
+          const next = yield* Queue.take(results);
+          if (!next.waiting && next._tag !== "Initial") {
+            settled = next;
+            break;
+          }
+        }
+        expect(httpRequests).toBe(0);
+        expect(settled._tag).toBe("Success");
+        if (settled._tag !== "Success") return;
+
+        expect(settled.value.authenticated).toBe(true);
+        expect(sessionGrantsScope(settled.value, AuthDiagnosticsReadScope)).toBe(true);
+        expect(sessionGrantsScope(settled.value, AuthOrchestrationReadScope)).toBe(true);
+        expect(sessionGrantsScope(settled.value, AuthOrchestrationOperateScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthProvidersManageScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthSettingsWriteScope)).toBe(true);
+        expect(sessionDeniesScope(settled, AuthHubProxyScope)).toBe(true);
+
+        // Real resolveUsageAccess and commandPermissions (serverRefreshProviders) both succeed.
+        expect(
+          resolveUsageAccess({
+            connectionPhase: "connected",
+            session: settled.value,
+            hasSessionError: false,
+          }),
+        ).toEqual({
+          canReadDiagnostics: true,
+          isPending: false,
+          error: null,
+        });
+
+        const refreshPermissions = createCommandPermissions(
+          runtime,
+          WS_METHODS.serverRefreshProviders,
+        );
+        yield* refreshPermissions.authorize(registry, penTarget.environmentId, {});
+        expect(httpRequests).toBe(0);
+      }),
+  );
 });

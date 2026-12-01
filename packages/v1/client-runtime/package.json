@@ -815,6 +815,7 @@
   "dependencies": {
     "@goat/contracts": "workspace:*",
     "@goat2/contracts-rs": "workspace:*",
+    "@goat2/usage-model": "workspace:*",
     "@goat/shared": "workspace:*",
     "@goat/source-control-core": "workspace:*",
     "@goat/source-control-definitions": "workspace:*",
