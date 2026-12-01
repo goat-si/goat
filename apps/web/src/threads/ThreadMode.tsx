@@ -46,6 +46,9 @@ import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDet
 import { loadNativeAgentDetail } from "../agents/loadNativeDetail.ts";
 import type { AgentEntry } from "../agents/model.ts";
 import type { HostClient } from "../host/client.ts";
+import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
+import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
+import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge.tsx";
 
 function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -447,7 +450,25 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       confirm: confirmDialog,
       isDialogActive: isConfirmDialogActive,
       inFlight: inFlightConfirmations.current,
-      onConfirmed: () => command({ type: "archive_thread", threadId, archived: true }, "Could not archive"),
+      onConfirmed: () => {
+        setSidebarError(null);
+        void client.command({ type: "archive_thread", threadId, archived: true }).then((r) => {
+          if (!r.ok) {
+            setSidebarError("Could not archive: " + (r.error?.message ?? "the host did not take this."));
+            return;
+          }
+          pushSidebarUndo({
+            kind: "archive",
+            summary: `Archived ${title}`,
+            onUndo: async () => {
+              const restored = await client.command({ type: "archive_thread", threadId, archived: false });
+              if (!restored.ok) {
+                setSidebarError("Could not restore: " + (restored.error?.message ?? "the host did not take this."));
+              }
+            },
+          });
+        });
+      },
     });
   };
   const deleteThread = (threadId: string) => {
@@ -547,7 +568,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (
             <V1SideChatSurface key={id} parent={selected} threadId={id} cards={snap.cards}
-              renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={snap.cards[sideId] ?? null} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} sideChatOf={selected} empty={empty} />} />
+              renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={snap.cards[sideId] ?? null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} sideChatOf={selected} empty={empty} />} />
           ) : null}
           onCloseSideChats={sideChats.closeSideChats} onOpenSideChatThread={open}
           onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
@@ -615,8 +636,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
           : selected === null
-          ? <NewThreadCanvas key="new"><ThreadColumn card={null} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
-          : <ThreadColumn key={selected.id} card={selected} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
+          ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
+          : <ThreadColumn key={selected.id} card={selected} cards={snap.cards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
           {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
             // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
             if (prompt === "") { sideChats.showSideChat(); return true; }
@@ -666,8 +687,8 @@ const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef }: {
-  card: ThreadCard | null; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
+export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef }: {
+  card: ThreadCard | null; cards?: Readonly<Record<string, ThreadCard>>; onStarted: (id: string) => void; onOpenComputerUseSettings?: () => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onSideCommand?: (prompt: string) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
   hidden?: boolean;
   /** The banners and composer below the timeline: one box the terminal drawer measures (v1's composer overlay). */
@@ -1017,11 +1038,18 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
     } finally { if (mounted.current) setSendingToMain(false); }
   };
   const toMain = sideChatOf ? (
-    // An icon button beside send (the side panel's composer is narrow); the name is in its label and tooltip.
-    <div {...(btn("Send to main thread", () => void sendToMain(), { "aria-disabled": !canSendToMain, title: toMainBlocked ?? "Send to main thread" }) as object)} data-send-to-main=""
-      style={{ alignItems: "center", border: "0.5px solid var(--goat2-card-border, #E2E2E2)", borderRadius: 9999, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", opacity: canSendToMain ? 1 : 0.4, width: 28 }}>
+    // An icon button beside send (the side panel's composer is narrow); the name is in its aria-label.
+    <button
+      type="button"
+      data-send-to-main=""
+      aria-label={toMainBlocked ? `Send to main thread (${toMainBlocked})` : "Send to main thread"}
+      aria-disabled={!canSendToMain}
+      onClick={() => void sendToMain()}
+      className="cursor-pointer transition-colors hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.08]"
+      style={{ alignItems: "center", background: "transparent", border: "0.5px solid var(--goat2-card-border, #E2E2E2)", borderRadius: 9999, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", opacity: canSendToMain ? 1 : 0.4, padding: 0, width: 28 }}
+    >
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="var(--goat2-ink, #0D0D0D)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
-    </div>
+    </button>
   ) : null;
   const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
   const sendLabels = followUpSendButtonLabels({
@@ -1032,24 +1060,26 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
     macPlatform,
   });
   const send = (
-    <div
-      {...(btn(sendLabels.ariaLabel, () => void submit(), {
-        "aria-disabled": !canSend,
-        ...(sendLabels.title ? { title: sendLabels.title } : {}),
-        onClick: (e) => void submit({ alternateModifier: e.metaKey || e.ctrlKey }),
-        onKeyDown: (e) => {
-          if (isImeComposingEvent(e)) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            void submit({ alternateModifier: e.metaKey || e.ctrlKey });
-          }
-        },
-      }) as object)}
+    <button
+      type="button"
       data-send=""
-      style={{ alignItems: "center", backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", width: 28, flexShrink: 0 }}
+      aria-label={sendLabels.ariaLabel}
+      aria-disabled={!canSend}
+      onClick={(e) => void submit({ alternateModifier: e.metaKey || e.ctrlKey })}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        if (isImeComposingEvent(e)) {
+          e.preventDefault();
+          return;
+        }
+        e.preventDefault();
+        void submit({ alternateModifier: e.metaKey || e.ctrlKey });
+      }}
+      className="cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      style={{ alignItems: "center", backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)", border: "none", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", padding: 0, width: 28, flexShrink: 0 }}
     >
-      <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-    </div>
+      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    </button>
   );
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
@@ -1117,15 +1147,31 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
       <div ref={composerAreaRef} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0 }}>
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {notice.text} · <span {...(btn("Dismiss", notice.dismiss) as object)} style={{ textDecoration: "underline" }}>Dismiss</span>
+          {notice.text} · <button type="button" aria-label="Dismiss" onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>Dismiss</button>
         </div>}
         {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
+          {error ?? <>Editing a queued message · <button type="button" aria-label="Cancel editing" onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>Cancel</button></>}
         </div>}
         <V1ThreadComposer
           variant="thread"
-          banner={<>{banner}{card && <AgentRunningChip projection={agents} onReveal={() => agentPanel.openAgents()} />}</>} drawer={dock.drawer}
+          banner={
+            <>
+              {banner}
+              {card && (
+                <ChildThreadApprovals
+                  parentThreadId={card.id}
+                  cards={cards ?? client.getSnapshot().state.cards}
+                  agents={agents.entries}
+                  onOpenThread={onStarted}
+                />
+              )}
+              {card && view && (
+                <ComposerTasksBadge lines={view.lines} running={fenced ? NO_RUNNING : view.running} isRunning={running} />
+              )}
+              {card && <AgentRunningChip projection={agents} onReveal={() => agentPanel.openAgents()} />}
+            </>
+          } drawer={dock.drawer}
           triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}

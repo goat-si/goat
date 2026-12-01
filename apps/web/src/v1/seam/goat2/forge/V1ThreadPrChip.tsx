@@ -1,12 +1,9 @@
-// GOAT 2 seam (P3-G / S12): thread header PR status chip with lazy checks popover and live
-// `subscribe_pull_request` / `pull_request_changed` updates (PRD part3/forge.md decisions #5/#8;
-// lifted from GOAT 1 `apps/web/src/components/pullRequest/PullRequestChecksPopover.tsx`:31-201,
-// `pullRequestPresentation.tsx`:78-290, and `pullRequestIcons.tsx`:13-54 @ 916b5ccc1b2).
-// Strictly gated on host forge capability (`host_status.forge === true`). Merge/close via dock
-// (`pr_action`) is Slice 2 and stays honestly disabled here so zero unknown frames are sent.
+// GOAT 2 seam: thread header PR status chip with lazy checks popover and live
+// `subscribe_pull_request` / `pull_request_changed` updates.
+// Strictly gated on host forge capability (`host_status.forge === true`).
 import { useEffect, useRef, useState } from "react";
 import type { PullRequestDetail, PullRequestSummary } from "@goat2/contracts-rs";
-import { ChevronDownIcon, ExternalLinkIcon, GitMergeIcon } from "../../../components/solar";
+import { ChevronDownIcon, ExternalLinkIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
@@ -265,7 +262,22 @@ export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrC
                   </p>
                 ) : null}
                 {detailLoading && !matchingDetail ? (
-                  <p className="text-muted-foreground text-xs">Loading checks…</p>
+                  <div
+                    role="status"
+                    aria-label="Loading checks"
+                    data-pr-checks-skeleton=""
+                    className="space-y-1.5 py-0.5"
+                  >
+                    <span className="sr-only">Loading checks…</span>
+                    <div className="flex items-center gap-2">
+                      <span aria-hidden="true" className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted" />
+                      <span aria-hidden="true" className="h-3 flex-1 animate-pulse rounded bg-muted" />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span aria-hidden="true" className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted" />
+                      <span aria-hidden="true" className="h-3 w-3/4 animate-pulse rounded bg-muted" />
+                    </div>
+                  </div>
                 ) : detailError ? (
                   <p className="text-destructive text-xs">{detailError}</p>
                 ) : matchingDetail?.checks ? (
@@ -282,28 +294,16 @@ export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrC
               ) : null}
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
-                {activeSummary.state === "open" ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <span className="inline-flex">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            data-pr-merge-planned=""
-                            disabled
-                          >
-                            <GitMergeIcon aria-hidden className="size-3.5" />
-                            <span>Merge (Slice 2)</span>
-                          </Button>
-                        </span>
-                      }
-                    />
-                    <TooltipPopup side="bottom">
-                      Dock-gated merge and close land in Forge Slice 2. Use the external link to merge on {activeSummary.host}.
-                    </TooltipPopup>
-                  </Tooltip>
-                ) : <span />}
+                <a
+                  href={activeSummary.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-pr-open-external=""
+                  className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                  <span>Open on {activeSummary.host}</span>
+                </a>
                 <Button
                   size="xs"
                   variant="outline"

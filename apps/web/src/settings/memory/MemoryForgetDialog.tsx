@@ -107,8 +107,10 @@ export function MemoryForgetDialog({
             <blockquote
               style={{
                 margin: 0,
-                paddingLeft: 10,
-                borderLeft: `2px solid var(--goat2-border-strong, #DADADA)`,
+                padding: "8px 12px",
+                backgroundColor: "var(--goat2-surface-subtle)",
+                border: "1px solid var(--goat2-border)",
+                borderRadius: 6,
                 ...text(12, MUTED),
                 overflowWrap: "anywhere",
               }}

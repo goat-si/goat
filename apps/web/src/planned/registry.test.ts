@@ -71,4 +71,10 @@ describe("planned/registry.ts consistency", () => {
     const app = readFileSync(join(SRC_ROOT, "App.tsx"), "utf8");
     expect(app).not.toContain('<P.PanelSection label="Machines"');
   });
+
+  it("keeps all PLANNED descriptions free of internal lane or slice codes", () => {
+    for (const entry of Object.values(PLANNED)) {
+      expect(entry.what).not.toMatch(/\(P3-[A-Z0-9]+\)|\(R-[A-Z0-9]+\)|Slice\s+\d+|—/i);
+    }
+  });
 });

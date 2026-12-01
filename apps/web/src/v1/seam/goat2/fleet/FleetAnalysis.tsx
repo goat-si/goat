@@ -23,7 +23,6 @@ const INK = "var(--goat2-ink, #0D0D0D)";
 const DIM = "var(--goat2-muted, #6B7780)";
 const RULE = "var(--goat2-analysis-rule, #E6EBEF)";
 const ACCENT = "var(--goat2-fleet-accent, #0A84D6)";
-const ACCENT_TRANSPARENT = `rgb(from ${ACCENT} r g b / 0)`;
 const RUNNING = "var(--goat2-fleet-running, #2F80ED)";
 const OK = "var(--goat2-fleet-ok, #059669)";
 /** The board's tones per v1 heat tier (normal, warm, hot, burning). */
@@ -109,7 +108,7 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
         <div style={{ flexGrow: 1 }} />
         {props.tabs}
       </header>
-      <div aria-hidden style={{ backgroundImage: `linear-gradient(in oklab 90deg, ${ACCENT_TRANSPARENT} 0%, ${ACCENT} 50%, ${ACCENT_TRANSPARENT} 100%)`, flexShrink: 0, height: 1 }} />
+      <div aria-hidden data-fleet-analysis-divider="" style={{ backgroundColor: "var(--goat2-border)", flexShrink: 0, height: 1 }} />
       {props.alerts == null ? null : <div style={{ boxSizing: "border-box", flexShrink: 0, maxWidth: 760, paddingInline: 28, paddingTop: 14 }}>{props.alerts}</div>}
       <Bracket at="tl" /><Bracket at="tr" /><Bracket at="bl" /><Bracket at="br" />
       <div style={{ boxSizing: "border-box", display: "flex", flexGrow: 1, minHeight: 0 }}>

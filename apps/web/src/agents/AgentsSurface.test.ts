@@ -20,10 +20,37 @@ describe('Agents surface', () => {
     expect(html).not.toContain('8 older agents')
     expect(html).not.toContain('Stop all')
   })
-  it('shows explicit loading, failure and hidden states', () => {
+  it('shows explicit loading skeleton, failure, retryable empty state, SVG stop button, and hidden state', () => {
     const props = { projection: { ...projection([]), loading: true }, providers: [], visible: true, onOpenThread: () => {}, loadDetail }
-    expect(renderToStaticMarkup(createElement(AgentsSurface, props))).toContain('Loading agents')
+    const loadingHtml = renderToStaticMarkup(createElement(AgentsSurface, props))
+    expect(loadingHtml).toContain('Loading agents')
+    expect(loadingHtml).toContain('data-agents-loading-skeleton')
+    expect(loadingHtml).toContain('aria-label="Loading agents"')
     expect(renderToStaticMarkup(createElement(AgentsSurface, { ...props, error: 'offline' }))).toContain('Could not load agents: offline')
     expect(renderToStaticMarkup(createElement(AgentsSurface, { ...props, visible: false }))).toBe('')
+
+    const emptyPartialHtml = renderToStaticMarkup(createElement(AgentsSurface, {
+      projection: { ...projection([]), complete: false },
+      providers: [],
+      visible: true,
+      onOpenThread: () => {},
+      loadDetail,
+      onRetryHistory: () => {},
+    }))
+    expect(emptyPartialHtml).toContain('data-agents-empty-state')
+    expect(emptyPartialHtml).toContain('Retry history')
+
+    const stopHtml = renderToStaticMarkup(createElement(AgentsSurface, {
+      projection: projection([agent('One')]),
+      providers: [],
+      visible: true,
+      onOpenThread: () => {},
+      loadDetail,
+      stopAgents: async () => [],
+    }))
+    expect(stopHtml).toContain('aria-label="Stop all"')
+    expect(stopHtml).toContain('<svg')
+    expect(stopHtml).not.toContain('■')
+    expect(stopHtml).not.toContain('title="Stop all"')
   })
 })

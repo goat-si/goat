@@ -89,10 +89,29 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     {!nativeMain && <header className="border-b border-border p-3 space-y-2">
       <div className="flex items-center justify-between gap-3"><button type="button" className="text-muted-foreground hover:text-foreground" onClick={onBack}>{agentCount === undefined ? '← Back' : `← All agents (${agentCount})`}</button>
         {onFullView && <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onFullView}>Full View</button>}</div>
-      <div className="flex flex-wrap items-center gap-2"><h2 className="break-words font-semibold text-foreground">{name}</h2><span className={`text-xs tabular-nums ${agent.lifecycle === 'failed' && !agent.needsYou ? 'text-red-600' : 'text-muted-foreground'}`}>{agent.needsYou && <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)' }} />}{statusText(agent, now)}</span></div>
+      <div className="flex flex-wrap items-center gap-2"><h2 className="break-words font-semibold text-foreground">{name}</h2><span className={`text-xs tabular-nums ${agent.lifecycle === 'failed' && !agent.needsYou ? 'text-destructive' : 'text-muted-foreground'}`}>{agent.needsYou && <span aria-hidden="true" className="mr-1 inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)' }} />}{statusText(agent, now)}</span></div>
       <p className="text-xs text-muted-foreground" title={[agent.model, agent.effort].filter(Boolean).join(' · ')}>{agent.origin === 'provider_native' ? (agent.driver === 'codex' ? 'Codex subagent' : 'Provider subagent') : 'GOAT thread'}{taskTitle(agent.task) ? ` · ${taskTitle(agent.task)}` : ''}</p>
     </header>}
-    {state.kind === 'loading' && <p className="p-4 text-muted-foreground">Loading activity…</p>}
+    {state.kind === 'loading' && (
+      <div
+        role="status"
+        aria-label="Loading activity"
+        data-agent-detail-skeleton=""
+        className="space-y-3 p-4"
+      >
+        <span className="sr-only">Loading activity…</span>
+        <div className="space-y-1.5">
+          <span aria-hidden="true" className="block h-3.5 w-1/4 animate-pulse rounded bg-muted" />
+          <span aria-hidden="true" className="block h-3 w-full animate-pulse rounded bg-muted" />
+          <span aria-hidden="true" className="block h-3 w-5/6 animate-pulse rounded bg-muted" />
+        </div>
+        <div className="space-y-1.5 pt-1">
+          <span aria-hidden="true" className="block h-3.5 w-1/3 animate-pulse rounded bg-muted" />
+          <span aria-hidden="true" className="block h-3 w-11/12 animate-pulse rounded bg-muted" />
+          <span aria-hidden="true" className="block h-3 w-2/3 animate-pulse rounded bg-muted" />
+        </div>
+      </div>
+    )}
     {state.kind === 'unavailable' && <div className="p-4 text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">Delegated task</dt><dd className="whitespace-pre-wrap">{agent.task || 'No task recorded'}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">Last update</dt><dd className="whitespace-pre-wrap">{agent.summary}</dd></div>}</dl></div>}
     {state.kind === 'error' && <p className="p-4" role="alert">Could not load activity: {state.message} <button type="button" className="underline" onClick={() => setAttempt(n => n + 1)}>Retry</button></p>}
     {state.kind === 'available' && <AgentTranscript agent={agent} data={state} onOpenThread={onOpenThread} />}

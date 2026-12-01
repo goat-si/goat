@@ -1,9 +1,7 @@
-// GOAT 2 seam (P3-G / S12): Right panel `Pull Requests` tab (`surface.kind === "pull-requests"`).
-// Lifted from GOAT 1 `apps/web/src/components/pullRequest/ThreadPullRequestsPanel.tsx` (:69-260)
-// and `PullRequestListRow.tsx` (:15-135) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs`
-// `thread_pull_request` (`ThreadPullRequestStatus`). Fetches only while `visible` and host
-// forge capability is advertised (`host_status.forge === true`), honoring TTL caches with a
-// one-shot explicit refresh flag. Repo-wide PR listing (`pr_list`) is Slice 2 and honestly noted.
+// GOAT 2 seam: Right panel `Pull Requests` tab (`surface.kind === "pull-requests"`).
+// Bound 1:1 to `@goat2/contracts-rs` `thread_pull_request` (`ThreadPullRequestStatus`).
+// Fetches only while `visible` and host forge capability is advertised (`host_status.forge === true`),
+// honoring TTL caches with a one-shot explicit refresh flag.
 import { useEffect, useRef, useState } from "react";
 import type { PullRequestState, PullRequestSummary } from "@goat2/contracts-rs";
 import { ArrowUpRightIcon, RefreshCwIcon } from "../../../components/solar";
@@ -288,7 +286,23 @@ export function V1PullRequestsSurface({
               </Button>
             </div>
           ) : loading && filteredThreadPrs.length === 0 ? (
-            <p className="px-2 py-8 text-center text-muted-foreground text-xs">Loading pull requests…</p>
+            <div
+              role="status"
+              aria-label="Loading pull requests"
+              data-pr-list-skeleton=""
+              className="space-y-2 px-2 py-2"
+            >
+              <span className="sr-only">Loading pull requests…</span>
+              {[0, 1, 2].map((index) => (
+                <div key={index} className="flex items-center gap-2 rounded-md py-1.5">
+                  <span aria-hidden="true" className="size-4 shrink-0 animate-pulse rounded-full bg-muted" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <span aria-hidden="true" className="block h-3.5 w-3/4 animate-pulse rounded bg-muted" />
+                    <span aria-hidden="true" className="block h-2.5 w-1/2 animate-pulse rounded bg-muted" />
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : filteredThreadPrs.length === 0 ? (
             <p className="px-2 py-8 text-center text-muted-foreground text-xs">
               {linkedPrs.length === 0
@@ -310,10 +324,10 @@ export function V1PullRequestsSurface({
             </section>
           )}
           <p
-            data-pr-list-slice2-note=""
+            data-pr-list-scope-note=""
             className="border-t border-border/50 px-2 pt-2 text-2xs text-muted-foreground"
           >
-            Showing pull requests linked to this thread. Full repository pull request listing lands in Forge Slice 2.
+            Showing pull requests linked to this thread.
           </p>
         </div>
       </ScrollArea>

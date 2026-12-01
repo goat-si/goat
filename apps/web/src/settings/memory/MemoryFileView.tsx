@@ -65,8 +65,10 @@ const MARKDOWN_COMPONENTS: Components = {
     <blockquote
       style={{
         margin: "0 0 10px",
-        paddingLeft: 12,
-        borderLeft: "2px solid var(--goat2-border-strong, #DADADA)",
+        padding: "8px 12px",
+        backgroundColor: "var(--goat2-surface-subtle)",
+        border: "1px solid var(--goat2-border)",
+        borderRadius: 6,
         color: MUTED,
       }}
     >

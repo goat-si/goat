@@ -1,20 +1,69 @@
-import { describe, expect, it } from "vitest";
-// P3-S thumbnails: each completed screen cell's images land on the goat_screen_run row that ran it (v1
-// ComputerUseCallApps present + screenRow @916b5ccc1b2), never on another row, and never for a failed cell.
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+// P3-S thumbnails + MCP-5 UX-STATE-01: each completed screen cell's images land on the goat_screen_run row
+// that ran it (v1 ComputerUseCallApps present + screenRow @916b5ccc1b2), never on another row, never for a
+// failed cell; and ScreenCellThumbnails renders geometry-matched skeletons, inline error/retry tiles, and
+// an accessible lightbox preview dialog with keyboard navigation.
+import type { ScreenCellImageRef } from "@goat2/contracts-rs";
 import { line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
-import { screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
+
+const mockUrls: { current: ReadonlyArray<string | null | undefined> } = { current: [] };
+
+vi.mock("../../assets/assetUrls.ts", () => ({
+  useAssetUrls: () => mockUrls.current,
+}));
+
+import {
+  ScreenCellImagesContext,
+  ScreenCellThumbnails,
+  screenCellImagesByToolItem,
+} from "./screenCellThumbnails.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  document.body.innerHTML = "";
+  mockUrls.current = [];
+  vi.restoreAllMocks();
+});
 
 const at = (s: number) => new Date(Date.parse("2026-12-01T01:00:00.000Z") + s * 1000).toISOString();
 const done = (seq: number, runId: string, body: Record<string, unknown> & { type: string }, start: number, end: number): LogLine => {
   const base = item("t", runId, body.type + seq, at(end), body as never) as Record<string, unknown>;
   return line(seq, at(end), { type: "item.completed", runId, engineLocator: null, item: { ...base, startedAt: at(start), completedAt: at(end), updatedAt: at(end) } as never });
 };
-const image = (id: string) => ({ attachmentId: id, mimeType: "image/png", width: 32, height: 24, byteLen: 10 });
+const image = (id: string): ScreenCellImageRef => ({ attachmentId: id, mimeType: "image/png", width: 320, height: 240, byteLen: 10 });
 const call = (seq: number, runId: string, start: number, end: number, toolName = "goat_screen_run") =>
   done(seq, runId, { type: "dynamic_tool", toolName, server: null, arguments: null, output: null, success: true }, start, end);
 const cell = (seq: number, runId: string, start: number, end: number, images: unknown[], cellStatus = "completed") =>
   done(seq, runId, { type: "screen_cell", cellStatus, action: "observe", durationMs: 5, images }, start, end);
+
+function mountThumbnails(itemId: string, images: ReadonlyArray<ScreenCellImageRef>) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const map = new Map<string, ReadonlyArray<ScreenCellImageRef>>([[itemId, images]]);
+  act(() => {
+    root.render(
+      createElement(
+        ScreenCellImagesContext.Provider,
+        { value: map },
+        createElement(ScreenCellThumbnails, { itemId }),
+      ),
+    );
+  });
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  return { container };
+}
 
 describe("screenCellImagesByToolItem", () => {
   it("puts each completed cell's images on the screen-run call that contains it", () => {
@@ -47,5 +96,87 @@ describe("screenCellImagesByToolItem", () => {
   it("keeps at most four images", () => {
     const lines = [cell(2, "r1", 11, 12, ["a", "b", "c", "d", "e"].map(image)), call(3, "r1", 10, 13)];
     expect(screenCellImagesByToolItem(lines).get("dynamic_tool3")).toHaveLength(4);
+  });
+});
+
+describe("ScreenCellThumbnails UI states", () => {
+  it("renders geometry-matched skeletons while asset URLs are resolving", () => {
+    mockUrls.current = [undefined, null];
+    const { container } = mountThumbnails("tool-1", [image("img-1"), image("img-2")]);
+
+    const skeletons = container.querySelectorAll('[role="status"][aria-label="Loading screenshot"]');
+    expect(skeletons).toHaveLength(2);
+    expect((skeletons[0] as HTMLElement).style.aspectRatio).toBe("320 / 240");
+  });
+
+  it("shows inline error tile with Retry when an image fails to load and recovers on Retry", () => {
+    mockUrls.current = ["https://example.com/screen-1.png"];
+    const { container } = mountThumbnails("tool-2", [image("img-err")]);
+
+    const img = container.querySelector("img") as HTMLImageElement;
+    expect(img).not.toBeNull();
+
+    act(() => {
+      img.dispatchEvent(new Event("error"));
+    });
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("Screenshot unavailable");
+    const retryBtn = alert?.querySelector("button") as HTMLButtonElement;
+    expect(retryBtn.type).toBe("button");
+    expect(retryBtn.textContent).toContain("Retry");
+
+    act(() => {
+      retryBtn.click();
+    });
+
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector("img")).not.toBeNull();
+  });
+
+  it("opens an accessible lightbox with counter, Previous/Next navigation, Close, and Escape support", () => {
+    mockUrls.current = ["https://example.com/screen-1.png", "https://example.com/screen-2.png"];
+    const { container } = mountThumbnails("tool-3", [image("img-a"), image("img-b")]);
+
+    const thumbs = container.querySelectorAll<HTMLButtonElement>("[data-screen-cell-thumb]");
+    expect(thumbs).toHaveLength(2);
+
+    act(() => {
+      thumbs[0]?.click();
+    });
+
+    const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.querySelector("[data-screen-cell-counter]")?.textContent?.trim()).toBe("1 / 2");
+
+    const nextBtn = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Next screenshot"]');
+    const prevBtn = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Previous screenshot"]');
+    expect(nextBtn).not.toBeNull();
+    expect(prevBtn).not.toBeNull();
+
+    act(() => {
+      nextBtn?.click();
+    });
+    expect(document.querySelector("[data-screen-cell-counter]")?.textContent?.trim()).toBe("2 / 2");
+
+    act(() => {
+      prevBtn?.click();
+    });
+    expect(document.querySelector("[data-screen-cell-counter]")?.textContent?.trim()).toBe("1 / 2");
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Reopen and close with the explicit Close button
+    act(() => {
+      thumbs[1]?.click();
+    });
+    expect(document.querySelector("[data-screen-cell-counter]")?.textContent?.trim()).toBe("2 / 2");
+    act(() => {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Close preview"]')?.click();
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 });

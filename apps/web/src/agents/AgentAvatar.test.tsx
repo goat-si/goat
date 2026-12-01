@@ -213,7 +213,8 @@ describe('AgentAvatar', () => {
     expect(working.querySelector('[data-agent-avatar="working"]')).not.toBeNull()
     const workingDot = working.querySelector('[data-agent-avatar-status="working"]')
     expect(workingDot).not.toBeNull()
-    expect(workingDot?.className).toContain('bg-sky-500')
+    expect(workingDot?.className).toContain('bg-foreground/60')
+    expect(workingDot?.className).not.toContain('bg-sky-500')
 
     const queued = render(
       createElement(AgentAvatar, {
@@ -241,7 +242,8 @@ describe('AgentAvatar', () => {
     expect(failed.querySelector('[data-agent-avatar="failed"]')).not.toBeNull()
     const failedDot = failed.querySelector('[data-agent-avatar-status="failed"]')
     expect(failedDot).not.toBeNull()
-    expect(failedDot?.className).toContain('bg-red-600')
+    expect(failedDot?.className).toContain('bg-destructive')
+    expect(failedDot?.className).not.toContain('bg-red-600')
 
     const idle = render(
       createElement(AgentAvatar, {

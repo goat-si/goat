@@ -50,7 +50,7 @@ describe("Fleet W7-3c CSS tokens", () => {
     }
   });
 
-  it("wires all semantic fleet tokens and keeps the Analysis divider gradient valid CSS", () => {
+  it("wires all semantic fleet tokens and uses a flat border hairline divider (FE-GRADIENT-STRIPE-01)", () => {
     const analysis = fs.readFileSync(path.join(FLEET_DIR, "FleetAnalysis.tsx"), "utf8");
     expect(analysis).toContain("var(--goat2-fleet-accent, #0A84D6)");
     expect(analysis).toContain("var(--goat2-fleet-warm, #D97706)");
@@ -59,7 +59,8 @@ describe("Fleet W7-3c CSS tokens", () => {
     expect(analysis).toContain("var(--goat2-fleet-running, #2F80ED)");
     expect(analysis).toContain("var(--goat2-fleet-ok, #059669)");
     expect(analysis).not.toContain("${ACCENT}00");
-    expect(analysis).toContain("rgb(from ${ACCENT} r g b / 0)");
+    expect(analysis).not.toContain("linear-gradient(");
+    expect(analysis).toContain("var(--goat2-border)");
 
     const screen = fs.readFileSync(path.join(FLEET_DIR, "FleetScreen.tsx"), "utf8");
     expect(screen).toContain("var(--goat2-fleet-online, #34C759)");

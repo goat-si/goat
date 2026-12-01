@@ -1,5 +1,5 @@
-// GOAT 2 seam (lane F, needs-you dock, structure/70_needs_you_dock.md): the composer's top drawer for GOAT 2's open
-// requests, with v1's own panels and answer helpers. The drawer markup is v1 ChatComposer.tsx's top drawer @916b5cc
+// GOAT 2 seam (lane F, needs-you dock): the composer's top drawer for GOAT 2's open requests,
+// with v1's own panels and answer helpers. The drawer markup is v1 ChatComposer.tsx's top drawer @916b5cc
 // (ComposerBanner.Attachment / Root / Row, warning + spacious for an approval, info for questions); the answer state is
 // v1 usePendingThreadRequests.ts's (drafts per request, question index, responding ids), without v1's draft store:
 // - one request at a time, approvals first, then questions oldest first (v1 pendingApprovals[0] / pendingUserInputs);
@@ -8,6 +8,8 @@
 //   aside and comes back when no question is active (v1 keeps the prompt apart from the pending answer); a
 //   choice-only question disables the input; placeholders are v1 composerPlaceholder; initialAnswer seeds the draft
 //   (v1 seedUserInputDraftAnswers);
+// - while a sign-in request is active, a dedicated confirmation drawer lets the person continue (outcome: accept)
+//   or cancel (outcome: cancel) with NO answers payload so credentials are never logged into the thread log;
 // - the composer's primary button is v1 ComposerPrimaryActions (Previous / Next question / Submit answer(s));
 // - sending while an approval is open declines it, then the typed text goes to the agent (v1's decline + redirect);
 // - answers go back once (guarded) with resolve_request; a dismiss sends cancel; a request whose item is not loaded
@@ -23,6 +25,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "@goat/client-runtime/state/user-input-draft";
 import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner.tsx";
@@ -30,12 +33,32 @@ import { ComposerPendingApprovalPanel } from "../../../components/chat/ComposerP
 import { ComposerPendingApprovalActions } from "../../../components/chat/ComposerPendingApprovalActions.tsx";
 import { ComposerPendingUserInputPanel } from "../../../components/chat/ComposerPendingUserInputPanel.tsx";
 import { ComposerPrimaryActions } from "../../../components/chat/ComposerPrimaryActions.tsx";
-import { ShieldIcon } from "../../../components/solar/index.tsx";
+import { ExternalLinkIcon, LockIcon, ShieldIcon } from "../../../components/solar/index.tsx";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody, type Goat2OpenRequest, type Goat2Resolve } from "./requests.ts";
+import {
+  dockRequests,
+  KNOWN_APPROVAL_DECISIONS,
+  resolveBody,
+  type Goat2OpenRequest,
+  type Goat2Resolve,
+} from "./requests.ts";
 import type { TurnItem } from "../../../../host/wire.ts";
+
+const noop = () => {};
+
+function extractSafeHttpsUrl(text: string): string | null {
+  const match = /https:\/\/[^\s<>()]+/u.exec(text);
+  if (!match) return null;
+  const candidate = match[0].replace(/[.,;:!?]+$/u, "");
+  try {
+    const parsed = new URL(candidate);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 export type Goat2ResolveRequest = { readonly requestId: string } & (
   | Goat2Resolve
@@ -56,6 +79,12 @@ export interface V1RequestDockInput {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** Whether the thread currently has an active run that can be interrupted. */
+  readonly isRunning?: boolean;
+  /** Interrupts the active run (typically sends stop_thread). */
+  readonly onInterrupt?: () => void;
+  /** Optional handler to implement a proposed plan in a new thread. */
+  readonly onImplementPlanInNewThread?: () => void;
 }
 
 export interface V1RequestDock {
@@ -65,7 +94,7 @@ export interface V1RequestDock {
   readonly drawer: ReactNode;
   /** The composer placeholder while a request is open (v1 composerPlaceholder), else null. */
   readonly placeholder: string | null;
-  /** A choice-only question disables the composer input. */
+  /** A choice-only question or masked sign-in prompt disables the normal composer input. */
   readonly inputDisabled: boolean;
   /** v1's primary actions (Previous / Next question / Submit) replacing Send while a question is open, else null. */
   readonly primary: ReactNode;
@@ -85,6 +114,7 @@ type Drafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
+  const hostClient = useOptionalHostClient();
   const suspended = input.suspended === true;
   const dock = dockRequests(input.openRequests, input.requestItems);
   const [drafts, setDrafts] = useState<Drafts>({});
@@ -97,19 +127,27 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
 
   const approval = dock.approvals[0] ?? null;
   const userInput = approval ? null : (dock.userInputs[0] ?? null);
+  const isSignin = userInput !== null && dock.signinRequests.has(userInput.requestId);
   const requestKey = userInput?.requestId ?? null;
   const answersOf = (d: Drafts, key: string, questions: NonNullable<typeof userInput>["questions"]) =>
     seedUserInputDraftAnswers(questions, d[key] ?? {}) as Record<string, PendingUserInputDraftAnswer>;
   const answers = userInput ? answersOf(drafts, userInput.requestId, userInput.questions) : {};
-  const progress = userInput ? derivePendingUserInputProgress(userInput.questions, answers, indexes[requestKey!] ?? 0) : null;
+  const currentQuestionIndex = requestKey ? (indexes[requestKey] ?? 0) : 0;
+  const progress = userInput ? derivePendingUserInputProgress(userInput.questions, answers, currentQuestionIndex) : null;
   const activeQuestion = progress?.activeQuestion ?? null;
   const activeRequestId = approval?.requestId ?? requestKey;
 
   // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
-  // for now (suspended). Entering a question keeps the message aside; leaving the questions brings it back.
-  const mode = suspended ? "suspended" : requestKey && activeQuestion ? `${requestKey}:${activeQuestion.id}` : null;
+  // for now (suspended or sign-in confirmation). Entering a question keeps the message aside; leaving brings it back.
+  const mode =
+    suspended || isSignin
+      ? "suspended"
+      : requestKey && activeQuestion
+        ? `${requestKey}:${activeQuestion.id}`
+        : null;
   const shownMode = useRef<string | null>(null);
   const message = useRef<string | null>(null);
+  // ratchet-allow react-effect-hooks -- swaps composer draft buffer when entering/leaving an active pending question
   useEffect(() => {
     const prev = shownMode.current;
     if (prev === mode) return;
@@ -121,10 +159,12 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       return;
     }
     if (message.current === null) message.current = prev === null ? draft : "";
-    setDraft(answers[activeQuestion!.id]?.customAnswer ?? "");
+    setDraft(activeQuestion ? (answers[activeQuestion.id]?.customAnswer ?? "") : "");
   });
-  // An error belongs to the request it came from.
-  useEffect(() => { setError(null); }, [activeRequestId]);
+  // ratchet-allow react-effect-hooks -- clears request-scoped submission error when the active request changes
+  useEffect(() => {
+    setError(null);
+  }, [activeRequestId]);
 
   const send = async (body: Goat2ResolveRequest) => {
     if (inFlight.current.has(body.requestId)) return false;
@@ -143,12 +183,19 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const onInput = (text: string) => {
+    if (isSignin) return;
     setDraft(text);
     if (suspended || !userInput || !activeQuestion) return;
     const key = userInput.requestId;
     const apply = (d: Drafts): Drafts => {
       const current = answersOf(d, key, userInput.questions);
-      return { ...d, [key]: { ...current, [activeQuestion.id]: setPendingUserInputCustomAnswer(current[activeQuestion.id], text, activeQuestion) } };
+      return {
+        ...d,
+        [key]: {
+          ...current,
+          [activeQuestion.id]: setPendingUserInputCustomAnswer(current[activeQuestion.id], text, activeQuestion),
+        },
+      };
     };
     draftsRef.current = apply(draftsRef.current);
     setDrafts(apply);
@@ -164,7 +211,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     const key = userInput.requestId;
     const apply = (d: Drafts): Drafts => {
       const current = answersOf(d, key, userInput.questions);
-      return { ...d, [key]: { ...current, [questionId]: togglePendingUserInputOptionSelection(question, current[questionId], optionValue) } };
+      return {
+        ...d,
+        [key]: {
+          ...current,
+          [questionId]: togglePendingUserInputOptionSelection(question, current[questionId], optionValue),
+        },
+      };
     };
     draftsRef.current = apply(draftsRef.current);
     setDrafts(apply);
@@ -197,7 +250,31 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const disabled = input.disabled === true;
+  const isResponding = userInput ? responding.includes(userInput.requestId) : false;
+
+  const acceptSignin = async () => {
+    if (!userInput || !isSignin || disabled || isResponding) return;
+    // Sign-in confirmation uses outcome "accept" with no answers payload so no secrets ever enter the thread log.
+    await send({ requestId: userInput.requestId, outcome: "accept" });
+  };
+
+  const hostRunning =
+    threadId !== null &&
+    hostClient !== null &&
+    typeof hostClient.getSnapshot === "function" &&
+    Boolean(hostClient.getSnapshot().state.cards[threadId]?.activeRunId);
+  const effectiveRunning = input.isRunning ?? hostRunning;
+  const effectiveInterrupt =
+    input.onInterrupt ??
+    (threadId !== null && hostClient !== null && typeof hostClient.command === "function"
+      ? () => {
+          void hostClient.command({ type: "stop_thread", threadId });
+        }
+      : undefined);
+
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
+  const signinPrompt = activeQuestion?.question ?? "Sign in to continue";
+  const signinUrl = isSignin ? extractSafeHttpsUrl(signinPrompt) : null;
   const drawer = approval ? (
     <ComposerBanner.Attachment>
       <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="warning" density="spacious">
@@ -221,6 +298,61 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         </ComposerBanner.Row>
       </ComposerBanner.Root>
     </ComposerBanner.Attachment>
+  ) : userInput && isSignin ? (
+    <ComposerBanner.Attachment>
+      <ComposerBanner.Root
+        data-chat-composer-top-drawer="true"
+        data-chat-composer-signin-drawer="true"
+        variant="info"
+        density="spacious"
+      >
+        <div className="flex w-full flex-col gap-2 px-3 py-2.5">
+          <div className="flex items-start gap-2">
+            <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+              <LockIcon className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-foreground">Sign-in needed</p>
+              <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                {signinPrompt}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {signinUrl ? (
+              <a
+                href={signinUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-signin-open-url=""
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ExternalLinkIcon className="size-3.5" aria-hidden />
+                <span>Open sign-in page</span>
+              </a>
+            ) : null}
+            <button
+              type="button"
+              data-signin-accept=""
+              disabled={disabled || isResponding}
+              onClick={() => void acceptSignin()}
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {isResponding ? "Continuing..." : "Continue"}
+            </button>
+            <button
+              type="button"
+              data-signin-cancel=""
+              disabled={disabled || isResponding}
+              onClick={() => onDismiss(userInput.requestId)}
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
   ) : userInput && threadRef ? (
     <ComposerBanner.Attachment>
       <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info" density="default">
@@ -240,53 +372,73 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     </ComposerBanner.Attachment>
   ) : null;
 
-  const placeholder = approval || activeQuestion
-    ? decodeMsg(composerPlaceholder({
-        approval: approval ? { supportsFeedback: approval.supportsFeedback ?? false } : null,
-        question: activeQuestion,
-        planFollowUp: false,
-        projectSelectionRequired: false,
-        showProviderUnavailable: false,
-      }))
-    : null;
-  const isResponding = userInput ? responding.includes(userInput.requestId) : false;
+  const placeholder = isSignin
+    ? "Confirm or cancel sign-in above to continue"
+    : approval || activeQuestion
+      ? decodeMsg(
+          composerPlaceholder({
+            approval: approval ? { supportsFeedback: approval.supportsFeedback ?? false } : null,
+            question: activeQuestion,
+            planFollowUp: false,
+            projectSelectionRequired: false,
+            showProviderUnavailable: false,
+          }),
+        )
+      : null;
+
   // v1's primary button is type="submit": v1 ChatComposer's <form onSubmit> runs onSubmitMessage. GOAT 2's composer has no
   // form, so the dock brings one (display: contents, no box) around the actions.
-  const primary = userInput && progress ? (
-    <form style={{ display: "contents" }} onSubmit={(event) => { event.preventDefault(); onAdvance(); }}>
-      <ComposerPrimaryActions
-        compact={false}
-        canOperateThread={!disabled && userInput.responseCapability === "live"}
-        pendingAction={{
-          questionIndex: progress.questionIndex,
-          isLastQuestion: progress.isLastQuestion,
-          canAdvance: progress.canAdvance,
-          isResponding,
-          isComplete: !dock.unloaded.has(userInput.requestId) && buildPendingUserInputAnswers(userInput.questions, answers) !== null,
+  const primary =
+    userInput && progress && !isSignin ? (
+      <form
+        style={{ display: "contents" }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          onAdvance();
         }}
-        isRunning={false}
-        canInterrupt={false}
-        showPlanFollowUpPrompt={false}
-        promptHasText={draft.trim().length > 0}
-        isSendBusy={isResponding}
-        sendDisabledReason={null}
-        isConnecting={false}
-        isEnvironmentUnavailable={false}
-        isPreparingWorktree={false}
-        hasSendableContent={draft.trim().length > 0}
-        onSubmitMessage={(event) => { event.preventDefault(); onAdvance(); }}
-        onPreviousPendingQuestion={onPrevious}
-        onInterrupt={() => {}}
-        onImplementPlanInNewThread={() => {}}
-      />
-    </form>
-  ) : null;
+      >
+        <ComposerPrimaryActions
+          compact={false}
+          canOperateThread={!disabled && userInput.responseCapability === "live"}
+          pendingAction={{
+            questionIndex: progress.questionIndex,
+            isLastQuestion: progress.isLastQuestion,
+            canAdvance: progress.canAdvance,
+            isResponding,
+            isComplete:
+              !dock.unloaded.has(userInput.requestId) &&
+              buildPendingUserInputAnswers(userInput.questions, answers) !== null,
+          }}
+          isRunning={effectiveRunning}
+          canInterrupt={Boolean(effectiveRunning && effectiveInterrupt)}
+          showPlanFollowUpPrompt={false}
+          promptHasText={draft.trim().length > 0}
+          isSendBusy={isResponding}
+          sendDisabledReason={null}
+          isConnecting={false}
+          isEnvironmentUnavailable={false}
+          isPreparingWorktree={false}
+          hasSendableContent={draft.trim().length > 0}
+          onSubmitMessage={(event) => {
+            event.preventDefault();
+            onAdvance();
+          }}
+          onPreviousPendingQuestion={onPrevious}
+          onInterrupt={effectiveInterrupt ?? noop}
+          onImplementPlanInNewThread={input.onImplementPlanInNewThread ?? noop}
+        />
+      </form>
+    ) : null;
 
   const submit = async (text: string = draft) => {
     if (approval) {
       // v1: typing while an approval is open declines it and redirects the agent with the typed text.
       if (text.trim().length === 0 || disabled) return false;
       return send({ requestId: approval.requestId, outcome: "decline" });
+    }
+    if (isSignin) {
+      if (!disabled) await acceptSignin();
+      return false;
     }
     if (userInput) {
       if (!disabled) onAdvance();
@@ -299,7 +451,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     active: approval ? "approval" : userInput ? "question" : null,
     drawer,
     placeholder,
-    inputDisabled: activeQuestion !== null && activeQuestion.allowCustomAnswer === false,
+    inputDisabled: isSignin || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),
     primary,
     onInput,
     submit,

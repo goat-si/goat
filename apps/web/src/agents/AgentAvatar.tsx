@@ -46,7 +46,7 @@ export function AgentAvatar({ agent, provider = null, bot = null }: {
         <span
           aria-hidden="true"
           data-agent-avatar-status={avatarState}
-          className={`pointer-events-none absolute -bottom-0.5 -right-0.5 z-40 size-2 rounded-full ring-2 ring-background ${avatarState === 'working' ? 'bg-sky-500' : avatarState === 'failed' ? 'bg-red-600' : ''}`}
+          className={`pointer-events-none absolute -bottom-0.5 -right-0.5 z-40 size-2 rounded-full ring-2 ring-background ${avatarState === 'working' ? 'bg-foreground/60' : avatarState === 'failed' ? 'bg-destructive' : ''}`}
           style={avatarState === 'waiting' ? { backgroundColor: 'var(--goat2-accent-blue, #0169CC)' } : undefined}
         />
       )}

@@ -316,7 +316,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect("draft" in (actions[0] ?? {})).toBe(false);
   });
 
-  it("renders ThreadPrChip, loads checks popover, applies live pull_request_changed updates, and keeps Slice 2 merge honestly disabled", async () => {
+  it("renders ThreadPrChip, loads checks popover, applies live pull_request_changed updates, and provides external host link without Slice 2 stub", async () => {
     const opened: PullRequestSummary[] = [];
     let liveCb: ((detail: PullRequestDetail) => void) | null = null;
     let currentDetail: PullRequestDetail = PR_DETAIL;
@@ -368,11 +368,15 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     });
     await flush();
     expect(document.body.textContent).toContain("typecheck");
-    const plannedMerge = document.body.querySelector<HTMLButtonElement>("[data-pr-merge-planned]");
-    expect(plannedMerge?.disabled).toBe(true);
+    expect(document.body.querySelector("[data-pr-merge-planned]")).toBeNull();
+    expect(document.body.textContent).not.toContain("Slice 2");
+    const externalLink = document.body.querySelector<HTMLAnchorElement>("[data-pr-open-external]");
+    expect(externalLink).not.toBeNull();
+    expect(externalLink?.href).toBe(PR_OPEN.url);
+    expect(externalLink?.textContent).toContain("Open on github.com");
   });
 
-  it("renders Pull Requests right-panel tab and Detail tabs (Summary / Guide / Timeline / Code)", async () => {
+  it("renders Pull Requests right-panel tab and Detail tabs (Summary / Timeline / Code)", async () => {
     const selected: PullRequestSummary[] = [];
     const openDiff = vi.fn();
     installForgePort(createTestForgePort({ enabled: true }));
@@ -393,7 +397,9 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     expect(container.textContent).toContain("Linked to this thread");
     expect(container.textContent).toContain("#7712");
-    expect(container.querySelector("[data-pr-list-slice2-note]")).not.toBeNull();
+    const scopeNote = container.querySelector("[data-pr-list-scope-note]");
+    expect(scopeNote?.textContent).toBe("Showing pull requests linked to this thread.");
+    expect(container.textContent).not.toContain("Slice 2");
 
     const rowButton = container.querySelector<HTMLButtonElement>('[data-pr-list-row="7712"] button');
     await act(async () => {
@@ -429,7 +435,19 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect(container.textContent).toContain("Lifts GitActionsControl, PR chip, and Pull Requests tab.");
     expect(container.textContent).toContain("unit-tests");
     expect(container.textContent).toContain("@reviewer");
-    expect(container.querySelector<HTMLButtonElement>("[data-pr-detail-merge-planned]")?.disabled).toBe(true);
+    expect(container.querySelector("[data-pr-detail-merge-planned]")).toBeNull();
+    expect(container.textContent).not.toContain("Slice 2");
+    expect(container.querySelector("[data-pr-detail-open-external]")?.textContent).toContain("Open on github.com");
+    const tabLabels = [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent?.trim());
+    expect(tabLabels).toEqual(["Summary", "Timeline", "Code"]);
+
+    // Legacy "guide" tab selection falls back cleanly to Summary instead of rendering a dead-end view.
+    activeTab = "guide";
+    await act(async () => {
+      root.render(renderDetail());
+    });
+    await flush();
+    expect(container.textContent).toContain("Lifts GitActionsControl, PR chip, and Pull Requests tab.");
 
     activeTab = "code";
     await act(async () => {

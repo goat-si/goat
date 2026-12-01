@@ -66,15 +66,68 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   const partial = !projection.complete || projection.nativeAgentsTruncated || projection.nativeAgentsDropped > 0
   return <section ref={panelRef} aria-label="Agents" className="flex h-full min-h-0 flex-col bg-background text-foreground">
     <header className="space-y-3 border-b border-border p-3 text-sm">
-      <div className="flex items-center justify-between gap-2"><h1 className="font-semibold">Agents {projection.entries.length}</h1>{controller && projection.entries.some(entry => stopTarget(entry)) && <button type="button" aria-label="Stop all" title="Stop all" onClick={() => void submit(projection.entries)}>■</button>}</div>
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="font-semibold">Agents {projection.entries.length}</h1>
+        {controller && projection.entries.some(entry => stopTarget(entry)) && (
+          <button
+            type="button"
+            aria-label="Stop all"
+            className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => void submit(projection.entries)}
+          >
+            <svg aria-hidden="true" viewBox="0 0 12 12" className="size-3 fill-current">
+              <rect x="2" y="2" width="8" height="8" rx="1.5" />
+            </svg>
+          </button>
+        )}
+      </div>
       {partial && <p className="text-muted-foreground">Native history is incomplete.</p>}
       {projection.stale && <p className="text-muted-foreground">Agent information may be out of date.</p>}
       {pending.size > 0 && <p role="status">Stopping {pending.size} {pending.size === 1 ? 'agent' : 'agents'}…</p>}
       {results.size > 0 && <p role="status" className="text-muted-foreground">{(['stopped', 'stopping', 'not_running', 'unsupported', 'failed'] as const).map(status => ({ status, count: [...results.values()].filter(result => result.status === status).length })).filter(item => item.count).map(item => `${item.count} ${item.status.replace('_', ' ')}`).join(' · ')}</p>}
     </header>
     {error && <div role="alert" className="p-3 text-sm">Could not load agents: {error} {partial && onRetryHistory && <button type="button" className="underline" onClick={onRetryHistory}>Retry history</button>}</div>}
-    {projection.loading && <p role="status" className="p-3 text-sm">Loading agents…</p>}
-    {!projection.loading && !error && entries.length === 0 && <p className="p-3 text-sm text-muted-foreground">{partial ? 'No agents loaded yet; history is incomplete.' : 'No agents in this thread.'}</p>}
+    {projection.loading && (
+      <div
+        role="status"
+        aria-label="Loading agents"
+        data-agents-loading-skeleton=""
+        className="space-y-2 p-3"
+      >
+        <span className="sr-only">Loading agents…</span>
+        {[0, 1, 2].map(index => (
+          <div key={index} className="flex items-center gap-2 rounded-lg px-2 py-1.5">
+            <span aria-hidden="true" className="size-4 shrink-0 animate-pulse rounded-full bg-muted" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <span aria-hidden="true" className="block h-3.5 w-1/3 animate-pulse rounded bg-muted" />
+              <span aria-hidden="true" className="block h-3 w-2/3 animate-pulse rounded bg-muted" />
+            </div>
+            <span aria-hidden="true" className="h-3 w-12 shrink-0 animate-pulse rounded bg-muted" />
+          </div>
+        ))}
+      </div>
+    )}
+    {!projection.loading && !error && entries.length === 0 && (
+      <div data-agents-empty-state="" className="space-y-2 p-4 text-sm text-muted-foreground">
+        <p className="font-medium text-foreground">
+          {partial ? 'No agents loaded yet' : 'No agents in this thread'}
+        </p>
+        <p className="text-xs leading-relaxed">
+          {partial
+            ? 'Native agent history is incomplete. Retry loading history to check for delegated runs.'
+            : 'Subagents and delegated tasks started from this thread will appear here while they run and after they finish.'}
+        </p>
+        {partial && onRetryHistory && (
+          <button
+            type="button"
+            onClick={onRetryHistory}
+            className="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Retry history
+          </button>
+        )}
+      </div>
+    )}
     <div className="relative flex min-h-0 flex-1">
       <div className={`min-h-0 min-w-0 w-full overflow-hidden ${active ? 'invisible pointer-events-none absolute inset-0' : ''}`}>
         <AgentsVirtualList entries={entries} providers={providers} bot={bot} activeKey={activeKey} results={results} pending={pending} stopEnabled={!!controller} onDetail={agent => setActiveKey(agent.key)} onOpenThread={onOpenThread} onStop={agent => void submit([agent])} />

@@ -1,0 +1,221 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { PullRequestSummary } from "@goat2/contracts-rs";
+import { installForgePort, type ForgePort } from "../../goat2/forge/forgePort.ts";
+import {
+  ThreadAutomationsPanel,
+  clearThreadAutomations,
+  setThreadAutomations,
+} from "./ThreadAutomationsPanel.tsx";
+import { ThreadDetailsPrRows } from "./ThreadDetailsPrRows.tsx";
+import { ThreadDetailsThreadPrRows, threadShellHasPullRequest } from "./ThreadDetailsThreadPrRows.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+afterEach(() => {
+  if (root) {
+    act(() => root?.unmount());
+    root = null;
+  }
+  container?.remove();
+  container = null;
+  clearThreadAutomations();
+  installForgePort(null);
+});
+
+function render(node: React.ReactNode): HTMLDivElement {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root?.render(node);
+  });
+  return container;
+}
+
+const samplePr = (overrides: Partial<PullRequestSummary> = {}): PullRequestSummary => ({
+  host: "github.com",
+  repository: "org/repo",
+  number: 42,
+  url: "https://github.com/org/repo/pull/42",
+  state: "open",
+  title: "Add composer badges",
+  headBranch: "feat/badges",
+  baseBranch: "main",
+  isDraft: false,
+  updatedAt: "2026-12-01T10:00:00.000Z",
+  syncedAt: "2026-12-01T10:00:00.000Z",
+  ...overrides,
+});
+
+describe("ThreadAutomationsPanel", () => {
+  it("hides by default when empty (matching GOAT 1) and renders empty state only when hideWhenEmpty={false}", () => {
+    const host = render(<ThreadAutomationsPanel threadId="t-empty" />);
+    expect(host.querySelector("[data-thread-automations-panel]")).toBeNull();
+
+    act(() => {
+      root?.render(<ThreadAutomationsPanel threadId="t-empty" hideWhenEmpty={false} />);
+    });
+    expect(host.querySelector("[data-thread-automations-panel]")).not.toBeNull();
+    expect(host.textContent).toContain("Automations");
+    expect(host.textContent).toContain("No automations configured");
+  });
+
+  it("renders automations from props or reactive store and triggers toggle and run-now actions", async () => {
+    const onToggleEnabled = vi.fn();
+    const onRunNow = vi.fn();
+    setThreadAutomations("t-auto", [
+      {
+        id: "auto-1",
+        title: "Nightly check",
+        cadence: "Every day at 09:00",
+        nextRunLabel: "in 3h",
+        status: "success",
+        enabled: true,
+      },
+    ]);
+
+    const host = render(
+      <ThreadAutomationsPanel
+        threadId="t-auto"
+        onToggleEnabled={onToggleEnabled}
+        onRunNow={onRunNow}
+      />,
+    );
+    expect(host.textContent).toContain("Nightly check");
+    expect(host.textContent).toContain("Every day at 09:00 · next in 3h");
+    expect(host.querySelector('[data-automation-status="success"]')?.textContent).toBe("Active");
+
+    const runBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Run Nightly check now"]');
+    const toggleBtn = host.querySelector<HTMLButtonElement>('button[role="switch"]');
+    expect(runBtn).not.toBeNull();
+    expect(toggleBtn?.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => {
+      runBtn?.click();
+    });
+    expect(onRunNow).toHaveBeenCalledWith("auto-1");
+
+    await act(async () => {
+      toggleBtn?.click();
+    });
+    expect(onToggleEnabled).toHaveBeenCalledWith("auto-1", false);
+  });
+});
+
+describe("ThreadDetailsPrRows & ThreadDetailsThreadPrRows", () => {
+  it("renders linked PR rows from props, expands multiple PRs, and invokes onOpenPullRequest / onOpen", () => {
+    const onOpenPullRequest = vi.fn();
+    const host = render(
+      <ThreadDetailsPrRows
+        pullRequests={[
+          samplePr({ number: 42, title: "Primary PR", state: "open" }),
+          samplePr({
+            number: 43,
+            title: "Follow-up PR",
+            url: "https://github.com/org/repo/pull/43",
+            state: "open",
+            isDraft: true,
+          }),
+        ]}
+        onOpenPullRequest={onOpenPullRequest}
+      />,
+    );
+
+    const primaryRow = host.querySelector<HTMLButtonElement>('[data-thread-details-pr-row="42"]');
+    expect(primaryRow).not.toBeNull();
+    expect(primaryRow?.textContent).toContain("#42");
+    expect(primaryRow?.textContent).toContain("Primary PR");
+    expect(primaryRow?.textContent).toContain("Open");
+
+    act(() => {
+      primaryRow?.click();
+    });
+    expect(onOpenPullRequest).toHaveBeenCalledWith(expect.objectContaining({ number: 42 }));
+
+    const showMoreBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Show 1 more"),
+    );
+    expect(showMoreBtn).toBeDefined();
+    act(() => {
+      showMoreBtn?.click();
+    });
+    const secondaryRow = host.querySelector<HTMLButtonElement>('[data-thread-details-pr-row="43"]');
+    expect(secondaryRow).not.toBeNull();
+    expect(secondaryRow?.textContent).toContain("Draft");
+  });
+
+  it("loads live PR rows via ForgePort when forge is enabled and cwd is provided", async () => {
+    const pr = samplePr({ number: 99, title: "Forge loaded PR", state: "merged" });
+    const port: ForgePort = {
+      isEnabled: () => true,
+      subscribe: () => () => {},
+      getVersion: () => 1,
+      getGitStatus: vi.fn(),
+      runGitAction: vi.fn(),
+      getThreadPullRequest: vi.fn().mockResolvedValue({ pullRequest: pr }),
+      getPullRequest: vi.fn(),
+      subscribePullRequest: () => () => {},
+    };
+    installForgePort(port);
+
+    const onOpen = vi.fn();
+    const host = render(
+      <ThreadDetailsPrRows
+        threadRef={{ environmentId: "env-1" as never, threadId: "t-forge" as never }}
+        onOpen={onOpen}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const row = host.querySelector<HTMLButtonElement>('[data-thread-details-pr-row="99"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("#99");
+    expect(row?.textContent).toContain("Forge loaded PR");
+    expect(row?.textContent).toContain("Merged");
+    act(() => {
+      row?.click();
+    });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("detects PR metadata in threadShellHasPullRequest and renders ThreadDetailsThreadPrRows", () => {
+    expect(threadShellHasPullRequest(null)).toBe(false);
+    const emptyShell = {
+      pullRequests: [],
+      linkedPullRequest: null,
+      branchPullRequest: null,
+    } as unknown as EnvironmentThreadShell;
+    expect(threadShellHasPullRequest(emptyShell)).toBe(false);
+
+    const linkedShell = {
+      pullRequests: [],
+      linkedPullRequest: {
+        number: 77,
+        url: "https://github.com/org/repo/pull/77",
+        repository: "org/repo",
+      },
+      branchPullRequest: null,
+    } as unknown as EnvironmentThreadShell;
+    expect(threadShellHasPullRequest(linkedShell)).toBe(true);
+
+    const onOpenLink = vi.fn();
+    const host = render(
+      <ThreadDetailsThreadPrRows thread={linkedShell} onOpenLink={onOpenLink} />,
+    );
+    const row = host.querySelector<HTMLButtonElement>('[data-thread-details-pr-row="77"]');
+    expect(row).not.toBeNull();
+    act(() => {
+      row?.click();
+    });
+    expect(onOpenLink).toHaveBeenCalledWith(expect.anything(), "https://github.com/org/repo/pull/77");
+  });
+});

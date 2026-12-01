@@ -1,9 +1,6 @@
-// GOAT 2 seam (P3-G / S12): Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
-// Lifted from GOAT 1 `apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx`,
-// `PullRequestDetailActions.tsx`, and `PullRequestSummaryTab.tsx` @ 916b5ccc1b2, bound 1:1 to
-// `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` / `pull_request_changed`.
-// Implements the 4 PRD tabs (Summary / Guide / Timeline / Code). Dock-gated Merge/Close (`pr_action`)
-// lands in Forge Slice 2 and stays honestly disabled here so zero unknown frames are ever sent.
+// GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
+// Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
+// `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
 import { useEffect, useRef, useState } from "react";
 import type {
   PullRequestDetail,
@@ -14,7 +11,6 @@ import {
   ArrowLeftIcon,
   ExternalLinkIcon,
   FileDiffIcon,
-  GitMergeIcon,
   RefreshCwIcon,
 } from "../../../components/solar";
 import { Badge } from "../../../components/ui/badge";
@@ -49,7 +45,6 @@ export interface V1PullRequestDetailSurfaceProps {
 
 const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly label: string }> = [
   { id: "summary", label: "Summary" },
-  { id: "guide", label: "Guide" },
   { id: "timeline", label: "Timeline" },
   { id: "code", label: "Code" },
 ];
@@ -155,6 +150,7 @@ export function V1PullRequestDetailSurface({
     summary?.checksState ??
     null;
   const checksPresentation = checksState ? pullRequestChecksStatePresentation(checksState) : null;
+  const effectiveTab: PullRequestDetailTab = detailTab === "guide" ? "summary" : detailTab;
 
   return (
     <div
@@ -248,35 +244,13 @@ export function V1PullRequestDetailSurface({
               />
             </div>
 
-            {/* Slice 1 honest action bar: external link live; dock-gated merge/close planned for Slice 2 */}
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              {summary.state === "open" ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <span className="inline-flex">
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          data-pr-detail-merge-planned=""
-                          disabled
-                        >
-                          <GitMergeIcon aria-hidden className="size-3.5" />
-                          <span>Merge (Slice 2)</span>
-                        </Button>
-                      </span>
-                    }
-                  />
-                  <TooltipPopup side="bottom">
-                    Dock-gated merge and close land in Forge Slice 2. Open on {summary.host} to merge now.
-                  </TooltipPopup>
-                </Tooltip>
-              ) : null}
               <a
                 href={summary.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60"
+                data-pr-detail-open-external=""
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ExternalLinkIcon aria-hidden className="size-3" />
                 <span>Open on {summary.host}</span>
@@ -285,10 +259,10 @@ export function V1PullRequestDetailSurface({
           </>
         ) : null}
 
-        {/* Detail tab strip: Summary / Guide / Timeline / Code (v1 rightPanelStore PullRequestDetailTab) */}
+        {/* Detail tab strip: Summary / Timeline / Code */}
         <div className="flex items-center gap-1 pt-1" role="tablist" aria-label="Pull request sections">
           {DETAIL_TABS.map((tab) => {
-            const active = detailTab === tab.id;
+            const active = effectiveTab === tab.id;
             return (
               <button
                 key={tab.id}
@@ -321,10 +295,33 @@ export function V1PullRequestDetailSurface({
               </Button>
             </div>
           ) : loading && !activeDetail ? (
-            <p className="py-8 text-center text-muted-foreground text-xs">Loading pull request…</p>
+            <div
+              role="status"
+              aria-label="Loading pull request"
+              data-pr-detail-skeleton=""
+              className="space-y-4 py-1"
+            >
+              <span className="sr-only">Loading pull request…</span>
+              <div className="space-y-2 rounded-lg border border-border/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span aria-hidden="true" className="h-3.5 w-20 animate-pulse rounded bg-muted" />
+                  <span aria-hidden="true" className="h-3 w-24 animate-pulse rounded bg-muted" />
+                </div>
+                <div className="space-y-1.5 pt-1">
+                  <span aria-hidden="true" className="block h-3 w-full animate-pulse rounded bg-muted" />
+                  <span aria-hidden="true" className="block h-3 w-4/5 animate-pulse rounded bg-muted" />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <span aria-hidden="true" className="block h-3 w-24 animate-pulse rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-full animate-pulse rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-5/6 animate-pulse rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-2/3 animate-pulse rounded bg-muted" />
+              </div>
+            </div>
           ) : !activeDetail ? (
             <p className="py-8 text-center text-muted-foreground text-xs">Pull request unavailable.</p>
-          ) : detailTab === "summary" ? (
+          ) : effectiveTab === "summary" ? (
             <>
               <section className="space-y-2 rounded-lg border border-border/60 p-3">
                 <div className="flex items-center justify-between gap-2">
@@ -364,14 +361,7 @@ export function V1PullRequestDetailSurface({
                 )}
               </section>
             </>
-          ) : detailTab === "guide" ? (
-            <div className="space-y-2 py-4 text-center">
-              <p className="font-medium text-xs text-foreground">Review guide</p>
-              <p className="text-muted-foreground text-xs">
-                No review guide generated for PR #{activeDetail.summary.number} yet.
-              </p>
-            </div>
-          ) : detailTab === "timeline" ? (
+          ) : effectiveTab === "timeline" ? (
             <div className="space-y-2 text-xs">
               <div className="rounded-lg border border-border/60 p-2.5">
                 <p className="font-medium text-foreground">

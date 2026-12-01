@@ -72,10 +72,12 @@ function Details({ card, threadId, agents, onClose }: { card: ThreadCard; thread
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
   const project = useProject(scopeProjectRef(GOAT2_ENVIRONMENT_ID, projectId));
   const offersGit = projectId !== GOAT2_SCRATCH_PROJECT_ID && !!card.engine.cwd;
+  const worktreePath = card.workspace?.worktreePath ?? card.engine.cwd;
+  const envMode: "worktree" | "local" = card.workspace?.worktreePath ? "worktree" : "local";
   const toolbar = {
     environmentId: GOAT2_ENVIRONMENT_ID, threadId: id, projectId,
-    worktreePath: card.engine.cwd, isServerThread: true, showGitControls: offersGit,
-    envLocked: true, envMode: "local" as const, onEnvModeChange: noop,
+    worktreePath, isServerThread: true, showGitControls: offersGit,
+    envLocked: true, envMode, onEnvModeChange: noop,
     startFromOrigin: false, onStartFromOriginChange: noop,
     onComposerFocusRequest: () => composerHandleRef.current?.focusAtEnd(),
     availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" as const }],
