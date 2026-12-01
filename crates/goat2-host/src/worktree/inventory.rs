@@ -1,0 +1,556 @@
+//! Worktree inventory and the cleanup preview (read-only).
+//!
+//! Ported from v1 `apps/server/src/mcp/WorktreeInventoryService.ts` at `916b5ccc1b2`
+//! (`worktreeThreadBusy` :131-148, `countStatusEntries` :178-187, `scanRepository` :317-399,
+//! `scan` :417-445, `savedBy` :451-484, `hardBlocker` :486-499, `unsavedWork` :505-530,
+//! `sweepBlocker` :822-833, the dry-run arm of `sweep` :836-903) and the path matching of
+//! `git/WorktreeHolderGuard.ts:53-84`. Removal (`removeChecked`, the removing sweep) is a later
+//! slice: it follows the owner's rename-to-trash + rehash decision, so nothing here deletes.
+//!
+//! Thread facts come from the card index (every live card, so a fork sharing its source's
+//! checkout counts as a holder: the reference-count rule agreed with P5-K and lane E). Differences
+//! from v1 are listed in `docs/PROVENANCE.md`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use futures_util::{StreamExt, stream};
+use goat2_contracts::{ThreadCard, ThreadStatus, WorktreePreparation};
+use serde::Serialize;
+
+use super::directory::{is_managed_worktree_location, managed_worktrees_directories};
+use super::git::{Git, GitOptions, complete};
+use super::list::parse_worktree_list_z;
+
+/// v1 scans worktrees of one repository 8 at a time (`WorktreeInventoryService.ts:397`).
+const SCAN_CONCURRENCY: usize = 8;
+
+/// A live thread whose card names a worktree path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundThread {
+    pub thread_id: String,
+    pub title: String,
+    pub status: String,
+    pub worktree_path: PathBuf,
+    pub archived: bool,
+    /// v1 `worktreeThreadBusy`: it may still use its checkout.
+    pub busy: bool,
+    /// v1 `status === "idle"` in `sweepBlocker`: no run of it has finished yet.
+    pub unfinished: bool,
+}
+
+impl BoundThread {
+    /// The card's facts. Busy maps v1's statuses: an active run, queued/running/needs-you, a
+    /// preparing workspace, an open ask (v1 `pendingRuntimeRequest`) or an open resend (v1 queued
+    /// turn start). A failed preparation keeps its message for Retry, so it counts as unfinished.
+    pub fn from_card(card: &ThreadCard) -> Option<Self> {
+        let workspace = card.workspace.as_ref()?;
+        let path = workspace
+            .worktree_path
+            .clone()
+            .unwrap_or_else(|| workspace.root.clone());
+        let preparing = matches!(workspace.preparation, Some(WorktreePreparation::Preparing));
+        let status = card.status.as_str().to_string();
+        let busy = card.active_run_id.is_some()
+            || matches!(
+                card.status,
+                ThreadStatus::Queued | ThreadStatus::Running | ThreadStatus::NeedsYou
+            )
+            || preparing
+            || card.open_asks > 0
+            || card.open_resends.unwrap_or(0) > 0;
+        Some(Self {
+            thread_id: card.id.as_str().to_string(),
+            title: card.title.clone(),
+            status,
+            worktree_path: PathBuf::from(path),
+            archived: card.archived_at.is_some(),
+            busy,
+            unfinished: card.latest_run_completed_at.is_none(),
+        })
+    }
+}
+
+/// What a scan needs from the rest of the host.
+#[derive(Debug, Clone, Default)]
+pub struct InventoryContext {
+    pub threads: Vec<BoundThread>,
+    /// Every live project's folder.
+    pub project_roots: Vec<PathBuf>,
+    /// [`managed_worktrees_directories`].
+    pub managed_roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryThread {
+    pub thread_id: String,
+    pub title: String,
+    pub status: String,
+    pub archived: bool,
+    pub busy: bool,
+}
+
+/// v1 `WorktreeMcpInventoryEntry` (goat2-contracts `WorktreeMcpInventoryEntry`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryEntry {
+    pub path: PathBuf,
+    pub repository: PathBuf,
+    pub branch: Option<String>,
+    pub main: bool,
+    pub missing: bool,
+    pub managed: bool,
+    pub threads: Vec<InventoryThread>,
+    /// Files with uncommitted changes; `None` when the status could not be read.
+    pub dirty_count: Option<u64>,
+    /// Commits on no remote-tracking ref; `None` when unknown.
+    pub ahead_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeFacts {
+    pub entry: InventoryEntry,
+    pub head: Option<String>,
+    /// The folder is, or contains, a registered project's folder.
+    pub holds_project: bool,
+    /// Some live thread has not finished a run here.
+    unfinished: Option<(String, String)>,
+}
+
+/// v1 `WorktreeMcpCleanupEntry`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupEntry {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub reason: String,
+}
+
+/// v1 `WorktreeMcpCleanupResult` for a preview: `removed` lists what a removing sweep would
+/// remove now, `kept` what it would keep and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupPreview {
+    pub removed: Vec<CleanupEntry>,
+    pub kept: Vec<CleanupEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InventoryError {
+    /// v1 `invalid_request`.
+    #[error("{0}")]
+    InvalidRequest(String),
+    /// The projects service is not available on this host.
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+fn files(n: u64) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
+}
+
+fn commits(n: u64) -> String {
+    if n == 1 {
+        "1 commit".into()
+    } else {
+        format!("{n} commits")
+    }
+}
+
+fn real(path: &Path) -> PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(_) => match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) if parent != path => real(parent).join(name),
+            _ => path.to_path_buf(),
+        },
+    }
+}
+
+fn fold(p: &Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    if cfg!(target_os = "linux") {
+        s
+    } else {
+        s.to_lowercase()
+    }
+}
+
+/// v1 `WorktreeHolderGuard` path matching: threads whose recorded path, resolved through
+/// symlinks (missing tails kept), is the worktree or inside it. Case is folded except on Linux.
+pub fn threads_within<'a>(threads: &'a [BoundThread], key: &Path) -> Vec<&'a BoundThread> {
+    let root = fold(&real(key));
+    let sep = std::path::MAIN_SEPARATOR;
+    let mut memo: HashMap<&Path, String> = HashMap::new();
+    threads
+        .iter()
+        .filter(|t| {
+            let c = memo
+                .entry(t.worktree_path.as_path())
+                .or_insert_with(|| fold(&real(&t.worktree_path)))
+                .clone();
+            c == root || c.starts_with(&format!("{root}{sep}"))
+        })
+        .collect()
+}
+
+/// v1 `countStatusEntries`: a rename or copy carries its source as an extra field.
+fn count_status_entries(stdout: &str) -> u64 {
+    let records: Vec<&str> = stdout.split('\0').filter(|r| !r.is_empty()).collect();
+    let mut count = 0;
+    let mut i = 0;
+    while i < records.len() {
+        count += 1;
+        let b = records[i].as_bytes();
+        if matches!(b.first(), Some(b'R' | b'C')) || matches!(b.get(1), Some(b'R' | b'C')) {
+            i += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+/// A complete, successful answer, or `None`: a cut or failed answer reads as "could not be
+/// checked", never as an empty one.
+async fn read(git: &Git, cwd: &Path, args: &[&str]) -> Option<String> {
+    let out = git
+        .run(
+            "worktree.inventory",
+            cwd,
+            args,
+            GitOptions {
+                allow_non_zero_exit: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+    if !out.success() {
+        return None;
+    }
+    complete("worktree.inventory", cwd, &out).ok()?;
+    Some(out.stdout)
+}
+
+/// `scanRepository`: every non-bare worktree of the repository at `cwd`; `None` when it is
+/// not one.
+pub async fn scan_repository(
+    git: &Git,
+    cwd: &Path,
+    ctx: &InventoryContext,
+) -> Option<Vec<WorktreeFacts>> {
+    if !cwd.exists() {
+        return None;
+    }
+    let listed = read(git, cwd, &["worktree", "list", "--porcelain", "-z"]).await?;
+    let records = parse_worktree_list_z(&listed);
+    let first = records.first()?.path.clone();
+    let repository = cwd.join(&first);
+    let managed_roots: Vec<PathBuf> = ctx.managed_roots.iter().map(|r| real(r)).collect();
+    let project_roots: Vec<PathBuf> = ctx.project_roots.iter().map(|r| real(r)).collect();
+    let facts = stream::iter(records.into_iter().filter(|r| !r.bare).map(|record| {
+        let repository = repository.clone();
+        let main = record.path == first;
+        let managed_roots = &managed_roots;
+        let project_roots = &project_roots;
+        async move {
+            let path = cwd.join(&record.path);
+            let key = real(&path);
+            let holders = threads_within(&ctx.threads, &key);
+            let missing = record.prunable || !path.exists();
+            let status = if missing {
+                None
+            } else {
+                read(
+                    git,
+                    &path,
+                    &[
+                        "status",
+                        "--porcelain=v1",
+                        "-z",
+                        "--untracked-files=normal",
+                        "--ignore-submodules=none",
+                    ],
+                )
+                .await
+            };
+            let ahead = match &record.head {
+                None => None,
+                Some(head) => read(
+                    git,
+                    &repository,
+                    &["rev-list", "--count", head, "--not", "--remotes"],
+                )
+                .await
+                .and_then(|s| s.trim().parse::<u64>().ok()),
+            };
+            let key_folded = fold(&key);
+            WorktreeFacts {
+                entry: InventoryEntry {
+                    path: path.clone(),
+                    repository: repository.clone(),
+                    branch: record.branch.clone(),
+                    main,
+                    missing,
+                    managed: managed_roots
+                        .iter()
+                        .any(|root| is_managed_worktree_location(root, &key)),
+                    threads: holders
+                        .iter()
+                        .map(|t| InventoryThread {
+                            thread_id: t.thread_id.clone(),
+                            title: t.title.clone(),
+                            status: t.status.clone(),
+                            archived: t.archived,
+                            busy: t.busy,
+                        })
+                        .collect(),
+                    dirty_count: status.as_deref().map(count_status_entries),
+                    ahead_count: ahead,
+                },
+                head: record.head.clone(),
+                holds_project: project_roots.iter().any(|root| {
+                    let r = fold(root);
+                    r == key_folded
+                        || r.starts_with(&format!("{key_folded}{}", std::path::MAIN_SEPARATOR))
+                }),
+                unfinished: holders
+                    .iter()
+                    .find(|t| !t.archived && t.unfinished)
+                    .map(|t| (t.thread_id.clone(), t.title.clone())),
+            }
+        }
+    }))
+    .buffered(SCAN_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+    Some(facts)
+}
+
+/// The main checkout of the repository at `cwd`, canonical.
+async fn repository_of(git: &Git, cwd: &Path) -> Option<PathBuf> {
+    let listed = read(git, cwd, &["worktree", "list", "--porcelain", "-z"]).await?;
+    let first = parse_worktree_list_z(&listed).into_iter().next()?;
+    Some(real(&cwd.join(first.path)))
+}
+
+/// `scan`: worktrees of `repo`, or of every project repository, each repository once. Only
+/// registered projects' repositories count, so these tools never reach a checkout GOAT does
+/// not know.
+pub async fn scan(
+    git: &Git,
+    ctx: &InventoryContext,
+    repo: Option<&Path>,
+) -> Result<Vec<WorktreeFacts>, InventoryError> {
+    if let Some(repo) = repo {
+        if !repo.is_absolute() {
+            return Err(InventoryError::InvalidRequest(
+                "repo must be an absolute path.".into(),
+            ));
+        }
+        let Some(repository) = repository_of(git, repo).await else {
+            return Err(InventoryError::InvalidRequest(format!(
+                "{} is not inside a git repository.",
+                repo.display()
+            )));
+        };
+        let mut registered = false;
+        for root in &ctx.project_roots {
+            if repository_of(git, root).await.as_ref() == Some(&repository) {
+                registered = true;
+                break;
+            }
+        }
+        if !registered {
+            return Err(InventoryError::InvalidRequest(format!(
+                "{} is not a repository of a GOAT project. project.list lists them.",
+                repo.display()
+            )));
+        }
+        return Ok(scan_repository(git, repo, ctx).await.unwrap_or_default());
+    }
+    let mut seen = HashSet::new();
+    let mut facts = Vec::new();
+    for root in &ctx.project_roots {
+        let Some(scanned) = scan_repository(git, root, ctx).await else {
+            continue;
+        };
+        let Some(repository) = scanned.first().map(|f| f.entry.repository.clone()) else {
+            continue;
+        };
+        if seen.insert(real(&repository)) {
+            facts.extend(scanned);
+        }
+    }
+    Ok(facts)
+}
+
+/// `savedBy`: why the worktree's commits survive its removal, or `None` when some exist only
+/// here. Counts remote-tracking refs as of the last fetch.
+async fn saved_by(git: &Git, facts: &WorktreeFacts) -> Option<String> {
+    let entry = &facts.entry;
+    if entry.ahead_count == Some(0) {
+        return Some("every commit is on a remote".into());
+    }
+    let head = facts.head.as_deref()?;
+    let containing = read(
+        git,
+        &entry.repository,
+        &[
+            "for-each-ref",
+            "--contains",
+            head,
+            "--format=%(refname:short)",
+            "refs/heads",
+        ],
+    )
+    .await?;
+    containing
+        .lines()
+        .map(str::trim)
+        .find(|n| !n.is_empty() && Some(*n) != entry.branch.as_deref())
+        .map(|other| format!("its commits are on branch {other}"))
+}
+
+/// `hardBlocker`: refusals no flag overrides.
+pub fn hard_blocker(facts: &WorktreeFacts) -> Option<String> {
+    if facts.entry.main {
+        return Some("it is the repository's main checkout".into());
+    }
+    if facts.holds_project {
+        return Some("it is, or contains, a GOAT project's folder".into());
+    }
+    facts.entry.threads.iter().find(|t| t.busy).map(|t| {
+        format!(
+            "thread {} ({}) is running or has pending work; interrupt it or wait for it to finish",
+            t.thread_id, t.title
+        )
+    })
+}
+
+/// `unsavedWork`: the refusal `force` overrides, or `Ok` with what holds the commits.
+async fn unsaved_work(git: &Git, facts: &WorktreeFacts) -> Result<String, String> {
+    let entry = &facts.entry;
+    if !entry.missing {
+        match entry.dirty_count {
+            None => return Err("its status could not be read".into()),
+            Some(n) if n > 0 => {
+                return Err(format!("it has {} with uncommitted changes", files(n)));
+            }
+            _ => {}
+        }
+    }
+    if let Some(saved) = saved_by(git, facts).await {
+        return Ok(saved);
+    }
+    Err(match entry.ahead_count {
+        None => "its commits could not be compared with the remotes".into(),
+        Some(n) => format!(
+            "it has {} on no remote and no branch holds them",
+            commits(n)
+        ),
+    })
+}
+
+/// `sweepBlocker`.
+fn sweep_blocker(facts: &WorktreeFacts) -> Option<String> {
+    if let Some(hard) = hard_blocker(facts) {
+        return Some(hard);
+    }
+    if let Some((id, title)) = &facts.unfinished {
+        return Some(format!("thread {id} ({title}) has not finished a run"));
+    }
+    // A thread can point at a checkout GOAT never made, such as an imported session's own worktree.
+    if !facts.entry.managed {
+        return Some("it is outside GOAT's worktrees folder".into());
+    }
+    None
+}
+
+/// The dry-run arm of v1 `sweep`: what a cleanup would remove now and what it would keep, each
+/// with its reason. Reads only; deletes nothing.
+pub async fn cleanup_preview(
+    git: &Git,
+    ctx: &InventoryContext,
+    repo: Option<&Path>,
+) -> Result<CleanupPreview, InventoryError> {
+    let facts = scan(git, ctx, repo).await?;
+    let mut removed = Vec::new();
+    let mut kept = Vec::new();
+    for fact in facts.iter().filter(|f| !f.entry.main) {
+        let entry = |reason: String| CleanupEntry {
+            path: fact.entry.path.clone(),
+            branch: fact.entry.branch.clone(),
+            reason,
+        };
+        if let Some(blocker) = sweep_blocker(fact) {
+            kept.push(entry(blocker));
+            continue;
+        }
+        match unsaved_work(git, fact).await {
+            Err(blocker) => kept.push(entry(blocker)),
+            Ok(saved) => removed.push(entry(if fact.entry.missing {
+                "its folder is already gone".to_string()
+            } else {
+                saved
+            })),
+        }
+    }
+    Ok(CleanupPreview { removed, kept })
+}
+
+/// The scan context from this host: every live card with a workspace, every live project's
+/// folder and every managed worktrees folder.
+pub fn host_context(host: &crate::core::Host) -> Result<InventoryContext, InventoryError> {
+    let projects = host
+        .inner
+        .projects
+        .as_ref()
+        .map_err(|e| InventoryError::Unavailable(e.clone()))?;
+    let default_dir = host.inner.opts.data_dir.join("worktrees");
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    Ok(InventoryContext {
+        threads: host
+            .inner
+            .store
+            .cards()
+            .iter()
+            .filter_map(BoundThread::from_card)
+            .collect(),
+        project_roots: projects
+            .list(false)
+            .into_iter()
+            .map(|p| PathBuf::from(p.workspace_root.as_str()))
+            .collect(),
+        // Host settings (`worktreesDirectory`) arrive with lane E's settings slice, as in
+        // `wiring::request`.
+        managed_roots: managed_worktrees_directories("", &[], &default_dir, home.as_deref()),
+    })
+}
+
+/// `worktree.inventory` for this host: every worktree of `repo` (or of every project).
+pub async fn host_inventory(
+    host: &crate::core::Host,
+    repo: Option<&Path>,
+) -> Result<Vec<InventoryEntry>, InventoryError> {
+    let ctx = host_context(host)?;
+    Ok(scan(&Git::default(), &ctx, repo)
+        .await?
+        .into_iter()
+        .map(|f| f.entry)
+        .collect())
+}
+
+/// `worktree.cleanup {dryRun: true}` for this host.
+pub async fn host_cleanup_preview(
+    host: &crate::core::Host,
+    repo: Option<&Path>,
+) -> Result<CleanupPreview, InventoryError> {
+    let ctx = host_context(host)?;
+    cleanup_preview(&Git::default(), &ctx, repo).await
+}
