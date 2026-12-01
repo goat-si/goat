@@ -2638,3 +2638,26 @@ async fn an_accept_after_the_call_changed_tools_is_refused() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_subagent_approval_is_never_matched_to_a_root_call_with_the_same_id() {
+    // Review P2 (cc-02): both agents number their calls, so a subagent's c1 is not the root's c1.
+    let dir = tempfile::tempdir().unwrap();
+    let steps = [
+        tool_update(
+            serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"mcp__goat__goat_screen_run", "rawInput":{"code":"x"}}),
+        ),
+        serde_json::json!({"request":"session/request_permission", "params":{
+            "sessionId":"child-session", "toolCall":{"toolCallId":"c1", "title":"Edit a.txt", "kind":"edit", "rawInput":{"path":"a.txt"}},
+            "options":[{"optionId":"allow", "name":"Allow", "kind":"allow_once"},
+                       {"optionId":"reject", "name":"Reject", "kind":"reject_once"}]}}),
+    ];
+    let events = identity_turn(dir.path(), &steps, RequestOutcome::Decline, |_| true).await;
+    assert_eq!(
+        approvals(&events),
+        [(Some("Edit a.txt".to_owned()), None)],
+        "{:?}",
+        approvals(&events)
+    );
+    assert_eq!(refusal_notices(&events), 0);
+}

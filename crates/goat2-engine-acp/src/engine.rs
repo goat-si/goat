@@ -266,7 +266,7 @@ enum Pending {
         options: Vec<Value>,
         /// The tool this approval showed, with the session its call belongs to (P2-B). Re-checked
         /// against the driver's record before an accept is sent.
-        identity: Option<(String, crate::approval_identity::ToolIdentity)>,
+        identity: Option<PermissionIdentity>,
     },
     Elicitation {
         responder: ValueResponder,
@@ -279,6 +279,15 @@ enum Pending {
         responder: ValueResponder,
         answer: ExtAnswer,
     },
+}
+
+/// The tool a pending approval showed (P2-B).
+struct PermissionIdentity {
+    /// The session the call belongs to (a subagent's for its own calls).
+    session: String,
+    identity: crate::approval_identity::ToolIdentity,
+    /// The driver's record held the call when the approval was raised.
+    recorded: bool,
 }
 
 /// A question form: the generic mapping, or the flavor's own (v1 `extractElicitationForm`).
@@ -1007,6 +1016,12 @@ impl Shared {
         let call_session = text_field(&params, "sessionId")
             .or_else(|| self.session_id.get().cloned())
             .unwrap_or_default();
+        // The projector tracks the root session's calls only; a subagent's call ids may repeat the
+        // root's (both number their calls), so its tracked call is never read for a child.
+        let root_session = self
+            .session_id
+            .get()
+            .is_some_and(|own| *own == call_session);
         let resolution = {
             let state = self.state.lock().expect("state");
             let call_id = text_field(&tool_call, "toolCallId");
@@ -1017,16 +1032,20 @@ impl Shared {
                 .as_deref()
                 .and_then(|id| state.call_records.view(&call_session, id));
             let tracked = match (&call_id, state.turn.as_ref()) {
-                (Some(id), Some(turn)) => turn.projector.tool(id).map(approval_identity::claim_of),
+                (Some(id), Some(turn)) if root_session => {
+                    turn.projector.tool(id).map(approval_identity::claim_of)
+                }
                 _ => None,
             };
-            approval_identity::resolve(
+            let resolution = approval_identity::resolve(
                 call_id.as_deref(),
                 &permission,
                 record.as_ref(),
                 tracked.as_ref(),
-            )
+            );
+            (resolution, record.is_some())
         };
+        let (resolution, recorded) = resolution;
         let identity = match resolution {
             Resolution::Refused(reason) => {
                 self.refuse_permission(reason, &options, responder);
@@ -1103,6 +1122,7 @@ impl Shared {
                 tool_call.get("title").and_then(Value::as_str),
                 tool_call.get("rawInput").unwrap_or(&Value::Null),
             ) || text_field(&tool_call, "toolCallId")
+                .filter(|_| root_session)
                 .and_then(|id| turn.projector.tool(&id))
                 .is_some_and(|tracked| {
                     tracked.is_screen
@@ -1174,7 +1194,11 @@ impl Shared {
                 Pending::Permission {
                     responder,
                     options,
-                    identity: identity.map(|identity| (call_session, identity)),
+                    identity: identity.map(|identity| PermissionIdentity {
+                        session: call_session,
+                        identity,
+                        recorded,
+                    }),
                 },
             );
             out.push(EngineEvent::RequestOpened {
@@ -2708,14 +2732,20 @@ impl EngineSession for AcpSession {
                 };
                 // P2-B: updates that arrived while the approval waited may name another tool; the
                 // person approved the tool shown, so an accept then becomes a refusal.
-                let changed = identity.as_ref().is_some_and(|(session, identity)| {
-                    self.shared
+                // A record that existed when the approval was raised and is gone now cannot be
+                // checked, so it counts as changed (review P3).
+                let changed = identity.as_ref().is_some_and(|shown| {
+                    match self
+                        .shared
                         .state
                         .lock()
                         .expect("state")
                         .call_records
-                        .view(session, &identity.call_id)
-                        .is_some_and(|record| record.contradicts(identity))
+                        .view(&shown.session, &shown.identity.call_id)
+                    {
+                        Some(record) => record.contradicts(&shown.identity),
+                        None => shown.recorded,
+                    }
                 });
                 if changed
                     && matches!(

@@ -6,9 +6,12 @@ driver compares three sources for the call id: the permission request's `toolCal
 the call's raw `tool_call` / `tool_call_update` updates (taken before a flavor rewrites them) and the
 normalized tracked call. Contradictory sources, a call whose updates changed tools, a partial source
 naming another server or tool, a missing call id, and any screen signal without a complete GOAT screen
-identity are refused: the agent gets its decline option and the turn shows a warning. An approval no
-source identifies is ordinary, shows no identity and is never a screen approval. An accept is checked
-again against the record and refused if the call changed tools while the approval waited. The MCP
+identity, or a call routed to GOAT's server without a tool name, are refused: the agent gets its
+decline option and the turn shows a warning. An approval no source routes to an MCP tool is ordinary,
+shows no identity and is never a screen approval. A subagent's call is matched only against its own
+session's record, never the root session's tracked call. An accept is checked again against the
+record and refused if the call changed tools while the approval waited, or if its record was dropped
+(the record keeps 256 calls per session). The MCP
 bridge adds no source: agents ask permission before they send `tools/call`, which carries no ACP call
 id.
 

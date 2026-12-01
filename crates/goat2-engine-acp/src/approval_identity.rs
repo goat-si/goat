@@ -26,9 +26,10 @@
 //!
 //! [resolve] refuses (never guesses) when two sources name different tools, when the record saw the
 //! call change tools, when a partial source (server without tool, or the reverse) disagrees with a
-//! complete one, or when anything marks the call as a screen call without a complete GOAT screen
-//! identity. A call no source identifies is an ordinary approval: it shows no identity and is never a
-//! screen approval.
+//! complete one, when a source routes the call to GOAT's server without naming the tool, or when
+//! anything marks the call as a screen call without a complete GOAT screen identity. A call no
+//! source routes to an MCP tool at all is an ordinary approval: it shows no identity and is never a
+//! screen approval. A subagent's call is never matched against the root session's tracked call.
 
 use std::collections::VecDeque;
 
@@ -38,9 +39,12 @@ use crate::items::ToolState;
 use crate::mcp::SERVER_NAME;
 use crate::mcp_tool::{goat_call_target, mcp_call};
 
-/// Calls the record keeps per session (oldest dropped first). A dropped call falls back to the
-/// other two sources.
+/// Calls the record keeps per session (that session's oldest dropped first), so a busy subagent
+/// cannot push out the root session's calls. A dropped call falls back to the other two sources
+/// when an approval is raised, and an accept of an approval whose record was dropped is refused.
 pub const MAX_RECORDED_CALLS: usize = 256;
+/// Calls the record keeps across all sessions (oldest dropped first).
+pub const MAX_RECORDED_CALLS_TOTAL: usize = 4 * MAX_RECORDED_CALLS;
 /// A recorded `rawInput` larger than this is not kept for later merges; the identity it named is.
 const MAX_RECORDED_INPUT_BYTES: usize = 64 * 1024;
 /// Longest server, tool, target or call id an approval shows.
@@ -254,7 +258,12 @@ impl CallRecords {
         {
             Some(index) => index,
             None => {
-                if self.calls.len() >= MAX_RECORDED_CALLS {
+                if self.calls.iter().filter(|c| c.session == session).count() >= MAX_RECORDED_CALLS
+                    && let Some(oldest) = self.calls.iter().position(|c| c.session == session)
+                {
+                    self.calls.remove(oldest);
+                }
+                if self.calls.len() >= MAX_RECORDED_CALLS_TOTAL {
                     self.calls.pop_front();
                 }
                 self.calls.push_back(Recorded {
@@ -367,8 +376,28 @@ pub fn resolve(
         };
     };
     let Some((server, tool, target)) = fulls.first().map(|f| (*f).clone()) else {
-        return if screen {
-            Resolution::Refused("a screen call without a complete tool identity")
+        if screen {
+            return Resolution::Refused("a screen call without a complete tool identity");
+        }
+        // A call that some source routes to GOAT's own server but none names completely could be
+        // any GOAT tool, the screen tool included (review P2).
+        // A GOAT tool named without its server is the same: a goat_call whose target no source
+        // shows could be screen.run (review P3).
+        let goat_partial =
+            claims
+                .iter()
+                .filter_map(|c| c.partial.as_ref())
+                .any(|(server, tool)| {
+                    server
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(SERVER_NAME))
+                        || (server.is_none()
+                            && tool.as_deref().is_some_and(
+                                crate::agents::antigravity_goat_tools::is_goat_mcp_tool,
+                            ))
+                });
+        return if goat_partial {
+            Resolution::Refused("a GOAT tool call without a complete tool identity")
         } else {
             Resolution::Ordinary
         };
@@ -489,16 +518,42 @@ mod tests {
 
     #[test]
     fn partial_updates_never_complete_an_identity() {
-        // Server without tool, tool without server: neither identifies the call.
-        for partial in [
-            json!({"toolCallId":"c1", "rawInput":{"ServerName":"goat"}}),
-            json!({"toolCallId":"c1", "rawInput":{"ToolName":"goat_screen_run"}, "title":"Run goat_screen_run now"}),
-            json!({"toolCallId":"c1", "_meta":{"is_mcp_tool_call":true}, "rawInput":{"server":"goat"}}),
+        // Server without tool, tool without server: neither identifies the call. GOAT's server
+        // without a tool could be any GOAT tool, so it is refused; another server's is ordinary.
+        for (partial, refused) in [
+            (
+                json!({"toolCallId":"c1", "rawInput":{"ServerName":"goat"}}),
+                true,
+            ),
+            (
+                json!({"toolCallId":"c1", "rawInput":{"ToolName":"goat_screen_run"}, "title":"Run goat_screen_run now"}),
+                true,
+            ),
+            (
+                json!({"toolCallId":"c1", "_meta":{"is_mcp_tool_call":true}, "rawInput":{"server":"goat"}}),
+                true,
+            ),
+            (
+                json!({"toolCallId":"c1", "rawInput":{"ServerName":"other"}}),
+                false,
+            ),
+            (
+                json!({"toolCallId":"c1", "rawInput":{"ToolName":"read"}}),
+                false,
+            ),
+            (
+                json!({"toolCallId":"c1", "rawInput":{"ToolName":"goat_call"}}),
+                true,
+            ),
+            (
+                json!({"toolCallId":"c1", "rawInput":{"ServerName":"other", "tool":"read"}}),
+                false,
+            ),
         ] {
             let claim = payload(partial.clone());
             assert!(claim.full.is_none(), "{partial}");
             let resolved = resolve(Some("c1"), &claim, None, None);
-            if claim.screen {
+            if refused {
                 assert!(matches!(resolved, Resolution::Refused(_)), "{partial}");
             } else {
                 assert_eq!(resolved, Resolution::Ordinary, "{partial}");
@@ -661,18 +716,26 @@ mod tests {
     #[test]
     fn the_record_is_bounded() {
         let mut records = CallRecords::default();
+        let call = |n: usize| json!({"sessionUpdate":"tool_call", "toolCallId":format!("c{n}"), "title":"x"});
+        records.observe("root", &call(0), |s| s);
+        // A busy subagent drops only its own oldest calls.
         for n in 0..=MAX_RECORDED_CALLS {
-            records.observe(
-                "s",
-                &json!({"sessionUpdate":"tool_call", "toolCallId":format!("c{n}"), "title":"x"}),
-                |s| s,
-            );
+            records.observe("child", &call(n), |s| s);
         }
-        assert!(records.view("s", "c0").is_none());
+        assert!(records.view("root", "c0").is_some());
+        assert!(records.view("child", "c0").is_none());
         assert!(
             records
-                .view("s", &format!("c{MAX_RECORDED_CALLS}"))
+                .view("child", &format!("c{MAX_RECORDED_CALLS}"))
                 .is_some()
         );
+        // Across sessions the oldest call goes first.
+        for session in 0..4 {
+            for n in 0..MAX_RECORDED_CALLS {
+                records.observe(&format!("s{session}"), &call(n), |s| s);
+            }
+        }
+        assert!(records.view("root", "c0").is_none());
+        assert!(records.calls.len() <= MAX_RECORDED_CALLS_TOTAL);
     }
 }
