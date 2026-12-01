@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   type OrchestrationV2ShellSnapshot,
   type ServerConfig,
+  type ServerConfigStreamEvent,
 } from "@goat/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -148,6 +149,8 @@ export const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(func
     readonly holdSshDisconnect?: (target: DesktopSshEnvironmentTarget) => Effect.Effect<void>;
     /** Direct addresses the connected server reports. */
     readonly directEndpoints?: ServerConfig["directEndpoints"];
+    /** Custom server config stream events emitted on the connected session. */
+    readonly configEvents?: Stream.Stream<ServerConfigStreamEvent>;
   },
 ) {
   const storedTargets = yield* Ref.make<ReadonlyArray<ConnectionTarget>>(initialTargets);
@@ -405,13 +408,14 @@ export const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(func
               ? Effect.die(new Error("Config is not used by registry tests."))
               : Effect.succeed({ directEndpoints: options.directEndpoints } as ServerConfig),
           subscribeServerConfig: () =>
-            options?.directEndpoints === undefined
+            options?.configEvents ??
+            (options?.directEndpoints === undefined
               ? Stream.never
               : Stream.make({
                   version: 1 as const,
                   type: "snapshot" as const,
                   config: { directEndpoints: options.directEndpoints } as ServerConfig,
-                }),
+                })),
           ready: Effect.void,
           probe: Effect.void,
           inboundFrames: Effect.succeed(0),

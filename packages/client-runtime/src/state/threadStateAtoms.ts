@@ -2,8 +2,25 @@ import type { EnvironmentId as EnvironmentIdType, ThreadId as ThreadIdType } fro
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as EnvironmentRegistry from "../connection/registry.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import type { ThreadResumeCache } from "./threadResumeCache.ts";
+import { EMPTY_ENVIRONMENT_THREAD_STATE } from "./threadState.ts";
+
+// Following stops at removal but leaves the last value, so an open screen would keep the thread.
+const environmentRemovals = (environmentId: EnvironmentIdType) =>
+  Stream.unwrap(
+    EnvironmentRegistry.EnvironmentRegistry.pipe(
+      Effect.map((registry) =>
+        SubscriptionRef.changes(registry.entries).pipe(
+          Stream.map((entries) => entries.has(environmentId)),
+          Stream.changes,
+          Stream.dropWhile((registered) => !registered),
+          Stream.filter((registered) => !registered),
+        ),
+      ),
+    ),
+  );
 
 export function threadStateChanges(
   makeEnvironmentThreadState: typeof import("./threads.ts").makeEnvironmentThreadState,
@@ -12,13 +29,16 @@ export function threadStateChanges(
   resumeCache?: ThreadResumeCache,
   onThreadDeleted?: (environmentId: EnvironmentIdType, threadId: ThreadIdType) => void,
 ) {
-  return followStreamInEnvironment(
-    environmentId,
-    Stream.unwrap(
-      makeEnvironmentThreadState(threadId, resumeCache, onThreadDeleted).pipe(
-        Effect.map(SubscriptionRef.changes),
+  return Stream.merge(
+    followStreamInEnvironment(
+      environmentId,
+      Stream.unwrap(
+        makeEnvironmentThreadState(threadId, resumeCache, onThreadDeleted).pipe(
+          Effect.map(SubscriptionRef.changes),
+        ),
       ),
     ),
+    environmentRemovals(environmentId).pipe(Stream.as(EMPTY_ENVIRONMENT_THREAD_STATE)),
   );
 }
 

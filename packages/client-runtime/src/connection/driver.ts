@@ -128,7 +128,10 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   const headStart = yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS));
   const attemptScope = yield* Scope.Scope;
   let transient: ConnectionTransientError | undefined;
+  // Kept when `transient` is set aside below, so a relay refusal never ends retries.
+  let firstTransient: ConnectionTransientError | undefined;
   let blocked: ConnectionBlockedError | undefined;
+  let relayRefused: ConnectionBlockedError | undefined;
   let hubPermission: ConnectionBlockedError | undefined;
   const refusedRouteIds: Array<string> = [];
   // Each route gets its own scope so a half-open session closes before the next try.
@@ -141,8 +144,13 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     );
     if (result._tag === "Failure") {
       if (result.failure._tag === "ConnectionAttemptSuperseded") return yield* result.failure;
-      if (result.failure._tag === "ConnectionTransientError") transient ??= result.failure;
-      else {
+      if (result.failure._tag === "ConnectionTransientError") {
+        transient ??= result.failure;
+        firstTransient ??= result.failure;
+      } else if (result.failure.hop === "relay" || result.failure.hop === "tunnel") {
+        // A GOAT Connect refusal cannot explain why a direct route failed.
+        relayRefused ??= result.failure;
+      } else {
         blocked ??= result.failure;
         if (
           route.target._tag === "HubProxyConnectionTarget" &&
@@ -173,22 +181,35 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     // An incompatible server is the same server on every route.
     if (result.failure.reason === "unsupported") return yield* result.failure;
   }
-  const late = yield* Effect.forEach(silent, ({ index }) => Fiber.join(checks[index]!), {
-    concurrency: "unbounded",
-  });
-  const answeredLate = silent.filter((_, position) => late[position] !== "silent");
-  const stillSilent = silent.filter((_, position) => late[position] === "silent");
-  for (const { route } of [...answeredLate, ...stillSilent]) {
+  const stillSilent: typeof silent = [];
+  while (silent.length > 0) {
+    const { candidate, position, check } = yield* Effect.raceAllFirst(
+      silent.map((candidate, position) =>
+        Fiber.join(checks[candidate.index]!).pipe(
+          Effect.map((check) => ({ candidate, position, check })),
+        ),
+      ),
+    );
+    silent.splice(position, 1);
+    if (check === "silent") {
+      stillSilent.push(candidate);
+      continue;
+    }
+    const result = yield* attempt(candidate.route);
+    if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+    if (result.failure.reason === "unsupported") return yield* result.failure;
+  }
+  stillSilent.sort((left, right) => left.index - right.index);
+  for (const { route } of stillSilent) {
     // A route still silent after its whole check can hold the attempt open far
     // longer than the check did. Once another route failed in a way that
     // retries, the retry reaches it sooner than waiting here would.
-    const neverAnswered = stillSilent.some((entry) => entry.route === route);
-    if (transient !== undefined && neverAnswered) break;
+    if (transient !== undefined) break;
     const result = yield* attempt(route);
     if (result._tag === "Success") return { ...result.success, refusedRouteIds };
     if (result.failure.reason === "unsupported") return yield* result.failure;
     // A route that never answered cannot explain why a host that answered refused.
-    if (neverAnswered && blocked !== undefined) transient = undefined;
+    if ((blocked ?? relayRefused) !== undefined) transient = undefined;
   }
   // A direct route that may come back keeps the retry; the hub's refusal says why the hub route can't help.
   if (transient !== undefined && hubPermission !== undefined)
@@ -207,6 +228,8 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   return yield* (
     transient ??
       blocked ??
+      firstTransient ??
+      relayRefused ??
       new ConnectionTransientError({
         reason: "endpoint-unavailable",
         detail: `${entry.target.label} did not answer on any saved route.`,

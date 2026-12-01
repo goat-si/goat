@@ -302,7 +302,7 @@ export function applyOrchestrationV2ProjectionEvent(
   switch (event.type) {
     case "thread.pull-request-link-updated":
       return {
-        ...base,
+        ...projection,
         thread: applyThreadPullRequestLinkUpdate(projection.thread, event.payload),
       };
     case "thread.created":
@@ -317,15 +317,17 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.pinned":
     case "thread.unpinned":
     case "thread.pin-reordered":
-    case "thread.active-reordered":
     case "thread.metadata-updated":
-    case "thread.pull-request-synced":
     case "thread.runtime-mode-updated":
     case "thread.interaction-mode-updated":
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
       return { ...base, thread: event.payload };
+    // Reordering and PR refreshes keep the orchestrator's activity time, as the server does.
+    case "thread.active-reordered":
+    case "thread.pull-request-synced":
+      return { ...base, thread: event.payload, updatedAt: event.payload.updatedAt };
     // Visited tracking is read state, not activity: skip the updatedAt bump.
     case "thread.visit-recorded":
       return {
