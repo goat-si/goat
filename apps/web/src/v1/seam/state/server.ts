@@ -396,6 +396,8 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
         platform: goat2Platform(),
         capabilities: {
           storageUsage: true,
+          // GOAT 2 reads free space from host_status but has no storage scan / clean-up command (mirrors SettingsScopeContext.tsx:75).
+          storageScan: false,
           modelCatalogRefresh: true,
           projectProviderInstanceOverrides: false,
           providerInstancePreconditions: false,

@@ -1094,6 +1094,12 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
   readonly now?: number;
 }>;
+/** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
+export declare const StorageSettingsScreen: ComponentType<{
+  readonly diskUsageSection?: ReactNode;
+  readonly renderWorktreeSection?: (leadingRow: ReactNode) => ReactNode;
+  readonly previewPanel?: ReactNode;
+}>;
 /** Worktree cleanup adapter for the lifted v1 notice and storage panel. */
 export interface CleanupPortShape {
   readonly watch: (cb: (feed: { readonly ready: boolean; readonly report: import("../../../host/wire.ts").StorageCleanupReport | null }) => void) => () => void;
@@ -1110,7 +1116,7 @@ export declare function installWorkspaceRestorePort(port: {
 export declare const WorkspaceRestoreBanner: ComponentType<{ threadId: string; worktreePath: string; runKey: string }>;
 export declare const V1WorktreeCleanupNotice: ComponentType;
 export declare const V1WorktreeCleanupPreviewPanel: ComponentType;
-export declare const V1WorktreeSettingsSection: ComponentType;
+export declare const V1WorktreeSettingsSection: ComponentType<{ readonly leadingRow?: ReactNode }>;
 
 export declare function installDiskUsagePort(port: { watch: (cb: (status: import("../../../host/hostStatus").HostStatus | null) => void) => () => void } | null): void;
 export declare const V1DiskUsageSection: ComponentType;

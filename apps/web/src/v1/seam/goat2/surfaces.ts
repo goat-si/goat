@@ -43,6 +43,7 @@ import {
 } from "../../commandPaletteBus";
 import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
 import { SkillsMcpSettingsScreen as SkillsMcpScreen } from "./SkillsMcpSettingsScreen";
+import { StorageSettingsScreen as StorageScreen } from "./StorageSettingsScreen";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 export { openThreadFindForId } from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
@@ -224,6 +225,7 @@ export const initializeAppearance: typeof Api.initializeAppearance = initializeA
 export const V1I18n: typeof Api.V1I18n = I18n;
 export const GeneralSettingsScreen: typeof Api.GeneralSettingsScreen = GeneralScreen;
 export const SkillsMcpSettingsScreen: typeof Api.SkillsMcpSettingsScreen = SkillsMcpScreen;
+export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
 export const V1ThreadProjectScripts: typeof Api.V1ThreadProjectScripts = ThreadProjectScripts;

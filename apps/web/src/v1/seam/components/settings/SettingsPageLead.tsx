@@ -9,6 +9,7 @@ const LEADS: Readonly<Record<string, { readonly title: string; readonly text: st
   "/settings/developer": { title: "Developer", text: "Live connection state, build metadata, store counts, provider health, and redacted diagnostic snapshots." },
   "/settings/keybindings": { title: "Shortcuts", text: "Keyboard shortcuts for this app." },
   "/settings/providers": { title: "Providers", text: "The coding agents GOAT runs, with their accounts and models." },
+  "/settings/storage": { title: "Storage", text: "Where worktrees live, when they are cleaned up, and artifacts and logs." },
   "/settings/goat-bot": { title: "GOAT Bot", text: "GOAT Bot answers your messages and starts work for you." },
 };
 

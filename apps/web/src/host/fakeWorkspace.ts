@@ -54,8 +54,8 @@ export function demoSearchEntries(
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const all = new Map<string, "file" | "directory">();
   for (const file of DEMO_FILES) {
-    if (IGNORED_ROOTS.has(file.split("/")[0]!)) continue;
     const parts = file.split("/");
+    if (IGNORED_ROOTS.has(parts[0] ?? "")) continue;
     for (let i = 1; i < parts.length; i++) all.set(parts.slice(0, i).join("/"), "directory");
     all.set(file, "file");
   }
