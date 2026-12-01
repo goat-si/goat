@@ -540,7 +540,10 @@ export interface DerivedThread {
 function toolStep(item: TurnItem): WorkStep | null {
   // (runId, itemId): an engine may reuse an item id in a later run (owner P1 2026-11-30).
   const base = { key: item.runId === null ? item.id : item.runId + "/" + item.id, status: item.status };
-  if (!isKnownTurnItem(item)) return { ...base, verb: "Item", detail: item.title ?? item.type };
+  // An item type this build does not know is no step (G35, owner 2026-12-01: no "Item" rows), as v1's decoder skips
+  // unknown members (ForwardCompatibleUnionArray, orchestrationV2.ts:1698 @916b5ccc1b2) and the v1 timeline seam does
+  // (projectThread.ts shownAsRow). screen_cell is known and falls to the default below: it shows on its screen-run call.
+  if (!isKnownTurnItem(item)) return null;
   switch (item.type) {
     case "command_execution": {
       const failing = item.outputIndicatesFailure || (item.exitCode !== undefined && item.exitCode !== 0);

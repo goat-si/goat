@@ -40,12 +40,17 @@ describe("thread fold", () => {
     s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
     expect(s.threads.t!.nativeAgents).toBeUndefined();
   });
-  it("renders a future item as a generic work step", () => {
+  it("adds no work step for a future item type or a screen cell; a known tool still shows (G35)", () => {
     const future = { ...item("t", "r1", "a1", "t", { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("./wire.ts").TurnItem;
+    const cell = { ...item("t", "r1", "c1", "t", { type: "reasoning", text: "", streaming: false }), type: "screen_cell", cellStatus: "completed", images: [] } as unknown as import("./wire.ts").TurnItem;
+    const tool = item("t", "r1", "d1", "t", { type: "dynamic_tool", toolName: "goat_screen_run", toolSummary: "Opened the page" } as never);
     const s = run(withSub(),
       ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
-      ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: future })));
-    expect(deriveThread(s.threads.t).entries).toEqual([expect.objectContaining({ kind: "work", steps: [expect.objectContaining({ verb: "Item", detail: "Future action" })] })]);
+      ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: future })),
+      ev(line(3, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: cell })));
+    expect(deriveThread(s.threads.t).entries.filter((e) => e.kind === "work")).toEqual([]);
+    const s2 = run(s, ev(line(4, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: tool })));
+    expect(deriveThread(s2.threads.t).entries).toEqual([expect.objectContaining({ kind: "work", steps: [expect.objectContaining({ verb: "goat_screen_run", detail: "Opened the page" })] })]);
   });
   const accepted = (seq: number, id: string, text: string) => line(seq, "2026-11-28T01:00:00Z", { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c-" + id });
   it("shows a user message once its run starts, then the bot answer", () => {
