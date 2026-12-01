@@ -172,6 +172,8 @@ pub async fn handle_search(
         Some(MemoryScope::Thread) => Some(caller.thread_id.as_str().to_owned()),
         _ => args.thread_id.clone(),
     };
+    let query_for_receipt = args.query.clone();
+    let scope_for_receipt = args.scope.map(scope_label);
     let req = SearchRequest {
         query: args.query,
         scope: args.scope,
@@ -187,6 +189,14 @@ pub async fn handle_search(
             let own_thread_path = format!("threads/{}.md", caller.thread_id.as_str());
             res.hits
                 .retain(|hit| !hit.path.starts_with("threads/") || hit.path == own_thread_path);
+            service.receipts().record_search(
+                &caller.thread_id,
+                None,
+                &query_for_receipt,
+                scope_for_receipt,
+                &res.hits,
+                res.incomplete,
+            );
             to_ok_value(&res)
         }
         Err(e) => map_memory_error(e),
@@ -218,7 +228,12 @@ pub async fn handle_read(
         .read_file(args.path, args.include_history.unwrap_or(false))
         .await
     {
-        Ok(doc) => to_ok_value(&doc),
+        Ok(doc) => {
+            service
+                .receipts()
+                .record_read(&caller.thread_id, None, &doc);
+            to_ok_value(&doc)
+        }
         Err(e) => map_memory_error(e),
     }
 }
@@ -240,6 +255,7 @@ pub async fn handle_edit(
     if let Err(err) = authorize_thread_path(&caller.thread_id, &args.path) {
         return SurfaceResult::Error { error: err.into() };
     }
+    let excerpt_for_receipt = first_content_line(&args.content);
     let req = EditRequest {
         path: args.path,
         content: args.content,
@@ -250,7 +266,18 @@ pub async fn handle_edit(
         source: args.source_id,
     };
     match service.write_file(req).await {
-        Ok(res) => to_ok_value(&res),
+        Ok(res) => {
+            service.receipts().record_write(
+                &caller.thread_id,
+                None,
+                None,
+                &res.path,
+                None,
+                &res.revision,
+                excerpt_for_receipt.as_deref(),
+            );
+            to_ok_value(&res)
+        }
         Err(e) => map_memory_error(e),
     }
 }
@@ -276,6 +303,7 @@ pub async fn handle_remember(
     } else {
         None
     };
+    let text_for_receipt = args.text.clone();
     let req = RememberRequest {
         scope: args.scope,
         text: args.text,
@@ -289,7 +317,18 @@ pub async fn handle_remember(
         provenance: args.provenance,
     };
     match service.remember(req).await {
-        Ok(res) => to_ok_value(&res),
+        Ok(res) => {
+            service.receipts().record_write(
+                &caller.thread_id,
+                None,
+                Some(&res.memory_id),
+                &res.path,
+                Some(scope_label(res.scope)),
+                &res.revision,
+                Some(&text_for_receipt),
+            );
+            to_ok_value(&res)
+        }
         Err(e) => map_memory_error(e),
     }
 }
@@ -333,7 +372,12 @@ pub async fn handle_forget(
         caller_thread_id: Some(caller.thread_id.as_str().to_owned()),
     };
     match service.forget(req).await {
-        Ok(res) => to_ok_value(&res),
+        Ok(res) => {
+            service
+                .receipts()
+                .record_forget(&caller.thread_id, None, &res);
+            to_ok_value(&res)
+        }
         Err(e) => map_memory_error(e),
     }
 }
@@ -402,6 +446,22 @@ pub fn derive_project_key(
         return format!("local-{}", sanitize_key(name));
     }
     format!("local-{}", sanitize_key(thread_id.as_str()))
+}
+
+fn scope_label(scope: MemoryScope) -> &'static str {
+    match scope {
+        MemoryScope::User => "user",
+        MemoryScope::Project => "project",
+        MemoryScope::Thread => "thread",
+    }
+}
+
+fn first_content_line(content: &str) -> Option<String> {
+    content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && *line != "---")
+        .map(ToOwned::to_owned)
 }
 
 fn is_internal_tombstone_path(path: &str) -> bool {

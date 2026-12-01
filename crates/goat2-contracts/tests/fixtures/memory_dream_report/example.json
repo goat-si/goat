@@ -1,0 +1,33 @@
+{
+  "runId": "dream-20261201-01",
+  "status": "completed",
+  "startedAt": "2026-12-01T10:00:00Z",
+  "finishedAt": "2026-12-01T10:00:02Z",
+  "threadsScanned": 2,
+  "turnsScanned": 8,
+  "factsExtracted": 4,
+  "factsVerified": 3,
+  "factsRejectedUnverified": 1,
+  "factsWritten": 2,
+  "duplicatesPruned": 1,
+  "staleEntriesDecayed": 0,
+  "conflicts": [
+    {
+      "path": "projects/alpha.md",
+      "kind": "unverified_claim",
+      "existingFact": "",
+      "candidateFact": "Deploy on port 9999.",
+      "sourceTurnId": "turn-4",
+      "resolution": "rejected_unverified"
+    }
+  ],
+  "watermarks": [
+    {
+      "threadId": "thread-alpha",
+      "lastProcessedSeq": 8,
+      "lastProcessedAt": "2026-12-01T10:00:02Z",
+      "verifiedFactCount": 3
+    }
+  ],
+  "bounded": false
+}

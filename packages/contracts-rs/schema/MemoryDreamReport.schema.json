@@ -1,0 +1,187 @@
+{
+  "$defs": {
+    "MemoryDreamConflict": {
+      "description": "Structured conflict or verification rejection emitted by a dreaming consolidation run.",
+      "properties": {
+        "candidateFact": {
+          "type": "string"
+        },
+        "existingFact": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MemoryDreamConflictKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": "string"
+        },
+        "sourceTurnId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "existingFact",
+        "candidateFact",
+        "resolution"
+      ],
+      "type": "object"
+    },
+    "MemoryDreamConflictKind": {
+      "description": "Classification of a conflict or rejection detected during memory consolidation.",
+      "enum": [
+        "contradiction",
+        "superseded",
+        "unverified_claim",
+        "duplicate"
+      ],
+      "type": "string"
+    },
+    "MemoryDreamStatus": {
+      "description": "Lifecycle state of an incremental memory consolidation (dreaming) run.",
+      "enum": [
+        "idle",
+        "running",
+        "completed",
+        "skipped",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "MemoryDreamWatermark": {
+      "description": "Per-thread ground-truth watermark tracking incremental consolidation progress.",
+      "properties": {
+        "lastProcessedAt": {
+          "type": "string"
+        },
+        "lastProcessedSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "verifiedFactCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threadId",
+        "lastProcessedSeq",
+        "lastProcessedAt",
+        "verifiedFactCount"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Summary report emitted by one bounded memory consolidation (dreaming) cycle.",
+  "properties": {
+    "bounded": {
+      "type": "boolean"
+    },
+    "conflicts": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MemoryDreamConflict"
+      },
+      "type": "array"
+    },
+    "duplicatesPruned": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "factsExtracted": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "factsRejectedUnverified": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "factsVerified": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "factsWritten": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "finishedAt": {
+      "type": "string"
+    },
+    "runId": {
+      "type": "string"
+    },
+    "staleEntriesDecayed": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "startedAt": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/MemoryDreamStatus"
+    },
+    "threadsScanned": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "turnsScanned": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "watermarks": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MemoryDreamWatermark"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "runId",
+    "status",
+    "startedAt",
+    "finishedAt",
+    "threadsScanned",
+    "turnsScanned",
+    "factsExtracted",
+    "factsVerified",
+    "factsRejectedUnverified",
+    "factsWritten",
+    "duplicatesPruned",
+    "staleEntriesDecayed",
+    "bounded"
+  ],
+  "title": "MemoryDreamReport",
+  "type": "object"
+}

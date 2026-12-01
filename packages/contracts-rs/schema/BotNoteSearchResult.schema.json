@@ -1,0 +1,109 @@
+{
+  "$defs": {
+    "BotNoteSearchHit": {
+      "description": "One ranked hit from a bot-scoped unified BM25/CJK note search.",
+      "properties": {
+        "botId": {
+          "type": "string"
+        },
+        "date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "matchKind": {
+          "$ref": "#/$defs/MemoryMatchKind"
+        },
+        "noteIndex": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": "string"
+        },
+        "score": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "botId",
+        "scope",
+        "noteIndex",
+        "text",
+        "score",
+        "matchKind"
+      ],
+      "type": "object"
+    },
+    "MemoryMatchKind": {
+      "description": "How a memory search hit matched the query.",
+      "enum": [
+        "exact",
+        "fts"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of searching one bot's standing notes through the unified memory index.",
+  "properties": {
+    "activeNotes": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "botId": {
+      "type": "string"
+    },
+    "hits": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/BotNoteSearchHit"
+      },
+      "type": "array"
+    },
+    "incomplete": {
+      "type": "boolean"
+    },
+    "query": {
+      "type": "string"
+    },
+    "revision": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "totalNotes": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "botId",
+    "query",
+    "totalNotes",
+    "activeNotes",
+    "incomplete"
+  ],
+  "title": "BotNoteSearchResult",
+  "type": "object"
+}

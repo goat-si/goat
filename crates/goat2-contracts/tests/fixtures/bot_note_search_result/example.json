@@ -1,0 +1,20 @@
+{
+  "botId": "bot-main",
+  "query": "deploy canary",
+  "hits": [
+    {
+      "botId": "bot-main",
+      "scope": "bot:bot-main",
+      "noteIndex": 0,
+      "date": "2026-12-01",
+      "text": "Always verify canary rollout before promoting.",
+      "score": 11250,
+      "matchKind": "exact",
+      "revision": "rev-notes-1"
+    }
+  ],
+  "totalNotes": 2,
+  "activeNotes": 1,
+  "revision": "rev-notes-1",
+  "incomplete": false
+}

@@ -1,0 +1,1091 @@
+//! Structured per-turn memory provenance receipts.
+//!
+//! Tracks every memory interaction during a turn (automatic context injection,
+//! search recalls, explicit file reads, durable writes, and forget tombstones)
+//! in a bounded, thread-safe, per-thread isolated store with optional atomic
+//! disk persistence and UI envelope serialization.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use goat2_contracts::{
+    MemoryFileDocument, MemoryFileKind, MemoryForgetResult, MemorySearchHit, ThreadId,
+    TurnMemoryEntryKind, TurnMemoryReceipt, TurnMemoryReceiptEntry,
+};
+use goat2_memory::MemoryError;
+use goat2_memory::io::atomic_write;
+use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
+use serde_json::{Value, json};
+
+/// Maximum number of provenance entries kept on a single turn receipt.
+pub const MAX_RECEIPT_ENTRIES_PER_TURN: usize = 64;
+
+/// Maximum number of Unicode scalar values kept in any receipt entry excerpt.
+pub const MAX_RECEIPT_EXCERPT_CHARS: usize = 240;
+
+/// Maximum number of turn receipts retained per thread.
+pub const MAX_RECEIPT_TURNS_PER_THREAD: usize = 128;
+
+/// Maximum number of distinct threads retained in memory simultaneously.
+pub const MAX_RECEIPT_THREADS: usize = 512;
+
+/// Fallback turn identifier used when no active turn is bound to a thread.
+pub const DEFAULT_TURN_ID: &str = "default";
+
+const RECEIPTS_DIR: &str = ".receipts";
+
+#[derive(Debug, Default)]
+struct ThreadReceiptState {
+    active_turn: Option<String>,
+    turn_order: VecDeque<String>,
+    turns: HashMap<String, TurnMemoryReceipt>,
+    last_seq: u64,
+}
+
+impl ThreadReceiptState {
+    fn get_or_create_turn(
+        &mut self,
+        thread_id: &ThreadId,
+        turn_id: &str,
+        now: &str,
+    ) -> &mut TurnMemoryReceipt {
+        if !self.turns.contains_key(turn_id) {
+            while self.turn_order.len() >= MAX_RECEIPT_TURNS_PER_THREAD {
+                if let Some(evicted) = self.turn_order.pop_front() {
+                    self.turns.remove(&evicted);
+                }
+            }
+            self.turn_order.push_back(turn_id.to_owned());
+            self.turns.insert(
+                turn_id.to_owned(),
+                TurnMemoryReceipt {
+                    thread_id: thread_id.as_str().to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    entries: Vec::new(),
+                    recalled_ids: Vec::new(),
+                    written_ids: Vec::new(),
+                    truncated: false,
+                    incomplete: false,
+                    updated_at: now.to_owned(),
+                },
+            );
+        }
+        self.turns
+            .get_mut(turn_id)
+            .expect("turn receipt must exist after insertion")
+    }
+}
+
+#[derive(Debug, Default)]
+struct ReceiptState {
+    threads: HashMap<ThreadId, ThreadReceiptState>,
+    next_seq: u64,
+}
+
+impl ReceiptState {
+    fn touch_thread(&mut self, thread_id: &ThreadId) -> &mut ThreadReceiptState {
+        self.next_seq = self.next_seq.saturating_add(1);
+        let seq = self.next_seq;
+
+        if !self.threads.contains_key(thread_id) {
+            while self.threads.len() >= MAX_RECEIPT_THREADS {
+                let oldest = self
+                    .threads
+                    .iter()
+                    .min_by_key(|(_, st)| st.last_seq)
+                    .map(|(tid, _)| tid.clone());
+                if let Some(evict_tid) = oldest {
+                    self.threads.remove(&evict_tid);
+                } else {
+                    break;
+                }
+            }
+            self.threads.insert(
+                thread_id.clone(),
+                ThreadReceiptState {
+                    last_seq: seq,
+                    ..ThreadReceiptState::default()
+                },
+            );
+        }
+
+        let st = self
+            .threads
+            .get_mut(thread_id)
+            .expect("thread state must exist after insertion");
+        st.last_seq = seq;
+        st
+    }
+}
+
+/// Bounded, thread-safe in-memory store of structured per-turn memory receipts.
+#[derive(Debug, Default)]
+pub struct TurnMemoryReceiptStore {
+    state: Mutex<ReceiptState>,
+}
+
+impl TurnMemoryReceiptStore {
+    /// Creates an empty receipt store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, ReceiptState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Binds `turn_id` as the active turn for `thread_id`.
+    pub fn begin_turn(&self, thread_id: &ThreadId, turn_id: impl Into<String>) {
+        let normalized = normalize_turn_id(&turn_id.into());
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        thread.active_turn = Some(normalized);
+    }
+
+    /// Clears the active turn binding for `thread_id` without removing recorded receipts.
+    pub fn end_turn(&self, thread_id: &ThreadId) {
+        let mut state = self.lock_state();
+        if let Some(thread) = state.threads.get_mut(thread_id) {
+            thread.active_turn = None;
+        }
+    }
+
+    /// Returns the currently bound active turn for `thread_id`, if any.
+    pub fn active_turn(&self, thread_id: &ThreadId) -> Option<String> {
+        let state = self.lock_state();
+        state
+            .threads
+            .get(thread_id)
+            .and_then(|thread| thread.active_turn.clone())
+    }
+
+    /// Records a single entry against an explicit `turn_id` for `thread_id`.
+    pub fn record_entry(&self, thread_id: &ThreadId, turn_id: &str, entry: TurnMemoryReceiptEntry) {
+        let normalized_turn = normalize_turn_id(turn_id);
+        let now = crate::util::now_rfc3339();
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let receipt = thread.get_or_create_turn(thread_id, &normalized_turn, &now);
+        push_entry_to_receipt(receipt, entry, &now);
+    }
+
+    /// Records a single entry against `thread_id`'s active turn, falling back to `"default"`.
+    pub fn record_for_active_or_default(
+        &self,
+        thread_id: &ThreadId,
+        entry: TurnMemoryReceiptEntry,
+    ) {
+        let now = crate::util::now_rfc3339();
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let turn_id = resolve_turn_id_from_thread(thread, None);
+        let receipt = thread.get_or_create_turn(thread_id, &turn_id, &now);
+        push_entry_to_receipt(receipt, entry, &now);
+    }
+
+    /// Marks the specified (or active/default) turn receipt as incomplete.
+    pub fn mark_incomplete(&self, thread_id: &ThreadId, turn_id: Option<&str>) {
+        let now = crate::util::now_rfc3339();
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let resolved_turn = resolve_turn_id_from_thread(thread, turn_id);
+        let receipt = thread.get_or_create_turn(thread_id, &resolved_turn, &now);
+        receipt.incomplete = true;
+        receipt.updated_at = now;
+    }
+
+    /// Records automatically provided context memory sources for a turn.
+    pub fn record_provided(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&str>,
+        sources: &[String],
+        excerpt: Option<&str>,
+    ) {
+        let clean_sources: Vec<String> = sources
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let clean_excerpt = excerpt
+            .map(|e| truncate_excerpt(e, MAX_RECEIPT_EXCERPT_CHARS))
+            .filter(|e| !e.is_empty());
+
+        if clean_sources.is_empty() && clean_excerpt.is_none() {
+            return;
+        }
+
+        let now = crate::util::now_rfc3339();
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let resolved_turn = resolve_turn_id_from_thread(thread, turn_id);
+        let receipt = thread.get_or_create_turn(thread_id, &resolved_turn, &now);
+
+        if clean_sources.is_empty() {
+            push_entry_to_receipt(
+                receipt,
+                TurnMemoryReceiptEntry {
+                    id: crate::util::new_id("tmr"),
+                    kind: TurnMemoryEntryKind::Provided,
+                    memory_id: None,
+                    path: None,
+                    scope: Some("context".to_owned()),
+                    source: Some("context".to_owned()),
+                    query: None,
+                    excerpt: clean_excerpt,
+                    revision_id: None,
+                    recorded_at: now.clone(),
+                },
+                &now,
+            );
+            return;
+        }
+
+        for src in clean_sources {
+            push_entry_to_receipt(
+                receipt,
+                TurnMemoryReceiptEntry {
+                    id: crate::util::new_id("tmr"),
+                    kind: TurnMemoryEntryKind::Provided,
+                    memory_id: None,
+                    path: Some(src.clone()),
+                    scope: Some("context".to_owned()),
+                    source: Some(src),
+                    query: None,
+                    excerpt: clean_excerpt.clone(),
+                    revision_id: None,
+                    recorded_at: now.clone(),
+                },
+                &now,
+            );
+        }
+    }
+
+    /// Records memory search hits (and optional incompleteness) for a turn.
+    pub fn record_search(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&str>,
+        query: &str,
+        scope: Option<&str>,
+        hits: &[MemorySearchHit],
+        incomplete: bool,
+    ) {
+        if hits.is_empty() && !incomplete {
+            return;
+        }
+
+        let now = crate::util::now_rfc3339();
+        let clean_query = clean_opt_str(Some(query));
+        let clean_scope = clean_opt_str(scope);
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let resolved_turn = resolve_turn_id_from_thread(thread, turn_id);
+        let receipt = thread.get_or_create_turn(thread_id, &resolved_turn, &now);
+
+        if incomplete {
+            receipt.incomplete = true;
+            receipt.updated_at = now.clone();
+        }
+
+        for hit in hits {
+            let entry_scope = clean_scope
+                .clone()
+                .or_else(|| Some(file_kind_label(hit.kind).to_owned()));
+            push_entry_to_receipt(
+                receipt,
+                TurnMemoryReceiptEntry {
+                    id: crate::util::new_id("tmr"),
+                    kind: TurnMemoryEntryKind::Recalled,
+                    memory_id: None,
+                    path: Some(hit.path.clone()),
+                    scope: entry_scope,
+                    source: Some(hit.path.clone()),
+                    query: clean_query.clone(),
+                    excerpt: clean_opt_str(Some(&hit.excerpt)),
+                    revision_id: clean_opt_str(Some(&hit.revision)),
+                    recorded_at: now.clone(),
+                },
+                &now,
+            );
+        }
+    }
+
+    /// Records an explicit memory file read for a turn.
+    pub fn record_read(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&str>,
+        doc: &MemoryFileDocument,
+    ) {
+        let now = crate::util::now_rfc3339();
+        let snippet = first_excerpt_line(&doc.content);
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let resolved_turn = resolve_turn_id_from_thread(thread, turn_id);
+        let receipt = thread.get_or_create_turn(thread_id, &resolved_turn, &now);
+
+        push_entry_to_receipt(
+            receipt,
+            TurnMemoryReceiptEntry {
+                id: crate::util::new_id("tmr"),
+                kind: TurnMemoryEntryKind::Read,
+                memory_id: None,
+                path: Some(doc.path.clone()),
+                scope: Some(file_kind_label(doc.kind).to_owned()),
+                source: Some(doc.path.clone()),
+                query: None,
+                excerpt: snippet,
+                revision_id: clean_opt_str(Some(&doc.revision)),
+                recorded_at: now.clone(),
+            },
+            &now,
+        );
+    }
+
+    /// Records a durable memory write or edit for a turn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_write(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&str>,
+        memory_id: Option<&str>,
+        path: &str,
+        scope: Option<&str>,
+        revision: &str,
+        excerpt: Option<&str>,
+    ) {
+        let now = crate::util::now_rfc3339();
+        let clean_path = clean_opt_str(Some(path));
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let resolved_turn = resolve_turn_id_from_thread(thread, turn_id);
+        let receipt = thread.get_or_create_turn(thread_id, &resolved_turn, &now);
+
+        push_entry_to_receipt(
+            receipt,
+            TurnMemoryReceiptEntry {
+                id: crate::util::new_id("tmr"),
+                kind: TurnMemoryEntryKind::Write,
+                memory_id: clean_opt_str(memory_id),
+                path: clean_path.clone(),
+                scope: clean_opt_str(scope),
+                source: clean_path,
+                query: None,
+                excerpt: clean_opt_str(excerpt),
+                revision_id: clean_opt_str(Some(revision)),
+                recorded_at: now.clone(),
+            },
+            &now,
+        );
+    }
+
+    /// Records a memory forget / tombstone operation for a turn.
+    pub fn record_forget(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&str>,
+        res: &MemoryForgetResult,
+    ) {
+        if res.noop
+            && res.tombstone_id.trim().is_empty()
+            && res.removed_files.is_empty()
+            && res.updated_files.is_empty()
+        {
+            return;
+        }
+
+        let now = crate::util::now_rfc3339();
+        let primary_path = res
+            .removed_files
+            .first()
+            .or_else(|| res.updated_files.first())
+            .cloned();
+        let memory_id = clean_opt_str(Some(&res.tombstone_id));
+        let source = primary_path.clone().or_else(|| memory_id.clone());
+        let summary = if res.noop {
+            "No matching memory entries removed".to_owned()
+        } else {
+            format!(
+                "Removed {} file(s), updated {} file(s)",
+                res.removed_files.len(),
+                res.updated_files.len()
+            )
+        };
+
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let resolved_turn = resolve_turn_id_from_thread(thread, turn_id);
+        let receipt = thread.get_or_create_turn(thread_id, &resolved_turn, &now);
+
+        push_entry_to_receipt(
+            receipt,
+            TurnMemoryReceiptEntry {
+                id: crate::util::new_id("tmr"),
+                kind: TurnMemoryEntryKind::Forgotten,
+                memory_id,
+                path: primary_path,
+                scope: None,
+                source,
+                query: None,
+                excerpt: Some(summary),
+                revision_id: None,
+                recorded_at: now.clone(),
+            },
+            &now,
+        );
+    }
+
+    /// Returns the receipt for a specific `(thread_id, turn_id)` pair.
+    pub fn receipt_for_turn(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &str,
+    ) -> Option<TurnMemoryReceipt> {
+        let normalized = normalize_turn_id(turn_id);
+        let state = self.lock_state();
+        state
+            .threads
+            .get(thread_id)
+            .and_then(|thread| thread.turns.get(&normalized))
+            .cloned()
+    }
+
+    /// Returns the most recently recorded turn receipt for `thread_id`.
+    pub fn latest_receipt(&self, thread_id: &ThreadId) -> Option<TurnMemoryReceipt> {
+        let state = self.lock_state();
+        let thread = state.threads.get(thread_id)?;
+        let latest_turn = thread.turn_order.back()?;
+        thread.turns.get(latest_turn).cloned()
+    }
+
+    /// Returns all retained turn receipts for `thread_id` in chronological order.
+    pub fn receipts_for_thread(&self, thread_id: &ThreadId) -> Vec<TurnMemoryReceipt> {
+        let state = self.lock_state();
+        let Some(thread) = state.threads.get(thread_id) else {
+            return Vec::new();
+        };
+        thread
+            .turn_order
+            .iter()
+            .filter_map(|turn_id| thread.turns.get(turn_id).cloned())
+            .collect()
+    }
+
+    /// Removes all receipts and active-turn state for `thread_id`.
+    pub fn clear_thread(&self, thread_id: &ThreadId) {
+        let mut state = self.lock_state();
+        state.threads.remove(thread_id);
+    }
+
+    /// Persists all retained receipts for `thread_id` under
+    /// `<memory_root>/.receipts/<sanitized_thread_id>.json` using symlink-safe atomic rename.
+    pub fn save_thread_receipts(
+        &self,
+        memory_root: &Path,
+        thread_id: &ThreadId,
+    ) -> Result<(), MemoryError> {
+        let receipts = self.receipts_for_thread(thread_id);
+        let rel = receipt_rel_path(thread_id);
+        let bytes = serde_json::to_vec_pretty(&receipts)?;
+        atomic_write(memory_root, &rel, &bytes)
+    }
+
+    /// Loads persisted receipts for `thread_id` from
+    /// `<memory_root>/.receipts/<sanitized_thread_id>.json`, enforces caps and strict thread
+    /// isolation, populates the in-memory store for `thread_id`, and returns the loaded receipts.
+    pub fn load_thread_receipts(
+        &self,
+        memory_root: &Path,
+        thread_id: &ThreadId,
+    ) -> Result<Vec<TurnMemoryReceipt>, MemoryError> {
+        let rel = receipt_rel_path(thread_id);
+        let abs = resolve_no_symlinks(memory_root, &rel)?;
+        let raw = match fs::read_to_string(&abs) {
+            Ok(content) => content,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(MemoryError::Io(err)),
+        };
+
+        let parsed: Vec<TurnMemoryReceipt> = serde_json::from_str(&raw)?;
+        let mut normalized: Vec<TurnMemoryReceipt> = parsed
+            .into_iter()
+            .filter(|r| r.thread_id == thread_id.as_str())
+            .map(|r| normalize_loaded_receipt(r, thread_id))
+            .collect();
+
+        if normalized.len() > MAX_RECEIPT_TURNS_PER_THREAD {
+            let drain_count = normalized.len() - MAX_RECEIPT_TURNS_PER_THREAD;
+            normalized.drain(..drain_count);
+        }
+
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        thread.turn_order.clear();
+        thread.turns.clear();
+        for receipt in &normalized {
+            if !thread.turns.contains_key(&receipt.turn_id) {
+                thread.turn_order.push_back(receipt.turn_id.clone());
+            }
+            thread
+                .turns
+                .insert(receipt.turn_id.clone(), receipt.clone());
+        }
+
+        Ok(normalized)
+    }
+}
+
+/// Wraps a [`TurnMemoryReceipt`] in the `{ "turnMemory": ... }` envelope consumed by the UI.
+pub fn to_turn_memory_envelope(receipt: &TurnMemoryReceipt) -> Value {
+    json!({ "turnMemory": receipt })
+}
+
+/// Truncates `input` safely on a UTF-8 character boundary to at most `max_chars` Unicode scalar
+/// values, appending an ellipsis when content was shortened.
+pub fn truncate_excerpt(input: &str, max_chars: usize) -> String {
+    let trimmed = input.trim();
+    if max_chars == 0 || trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    let keep = max_chars - 1;
+    let byte_end = trimmed
+        .char_indices()
+        .nth(keep)
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    let mut out = trimmed[..byte_end].trim_end().to_owned();
+    out.push('…');
+    out
+}
+
+fn receipt_rel_path(thread_id: &ThreadId) -> PathBuf {
+    let slug = sanitize_slug(thread_id.as_str());
+    Path::new(RECEIPTS_DIR).join(format!("{slug}.json"))
+}
+
+fn normalize_turn_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_TURN_ID.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn resolve_turn_id_from_thread(thread: &ThreadReceiptState, explicit: Option<&str>) -> String {
+    if let Some(raw) = explicit {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    thread
+        .active_turn
+        .clone()
+        .unwrap_or_else(|| DEFAULT_TURN_ID.to_owned())
+}
+
+fn clean_opt_str(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn first_excerpt_line(content: &str) -> Option<String> {
+    let line = content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && *line != "---")?;
+    let truncated = truncate_excerpt(line, MAX_RECEIPT_EXCERPT_CHARS);
+    (!truncated.is_empty()).then_some(truncated)
+}
+
+fn file_kind_label(kind: MemoryFileKind) -> &'static str {
+    match kind {
+        MemoryFileKind::L1 => "l1",
+        MemoryFileKind::Project => "project",
+        MemoryFileKind::Concept => "concept",
+        MemoryFileKind::Agent => "agent",
+        MemoryFileKind::People => "people",
+        MemoryFileKind::Site => "site",
+        MemoryFileKind::Thread => "thread",
+        MemoryFileKind::Episodic => "episodic",
+        MemoryFileKind::Conflict => "conflict",
+        MemoryFileKind::Tombstone => "tombstone",
+    }
+}
+
+fn entry_reference_id(entry: &TurnMemoryReceiptEntry) -> String {
+    entry
+        .memory_id
+        .as_deref()
+        .or(entry.path.as_deref())
+        .or(entry.source.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| entry.id.clone(), ToOwned::to_owned)
+}
+
+fn normalize_entry(mut entry: TurnMemoryReceiptEntry, now: &str) -> TurnMemoryReceiptEntry {
+    if entry.id.trim().is_empty() {
+        entry.id = crate::util::new_id("tmr");
+    } else {
+        entry.id = entry.id.trim().to_owned();
+    }
+    if entry.recorded_at.trim().is_empty() {
+        entry.recorded_at = now.to_owned();
+    }
+    entry.memory_id = clean_opt_str(entry.memory_id.as_deref());
+    entry.path = clean_opt_str(entry.path.as_deref());
+    entry.scope = clean_opt_str(entry.scope.as_deref());
+    entry.source = clean_opt_str(entry.source.as_deref());
+    entry.query = clean_opt_str(entry.query.as_deref());
+    entry.revision_id = clean_opt_str(entry.revision_id.as_deref());
+    entry.excerpt = entry
+        .excerpt
+        .as_deref()
+        .map(|text| truncate_excerpt(text, MAX_RECEIPT_EXCERPT_CHARS))
+        .filter(|text| !text.is_empty());
+    entry
+}
+
+fn push_entry_to_receipt(
+    receipt: &mut TurnMemoryReceipt,
+    entry: TurnMemoryReceiptEntry,
+    now: &str,
+) {
+    let entry = normalize_entry(entry, now);
+    receipt.updated_at = now.to_owned();
+
+    if receipt.entries.len() >= MAX_RECEIPT_ENTRIES_PER_TURN {
+        receipt.truncated = true;
+        return;
+    }
+
+    let ref_id = entry_reference_id(&entry);
+    match entry.kind {
+        TurnMemoryEntryKind::Recalled
+        | TurnMemoryEntryKind::Provided
+        | TurnMemoryEntryKind::Read => {
+            if !receipt.recalled_ids.contains(&ref_id) {
+                receipt.recalled_ids.push(ref_id);
+            }
+        }
+        TurnMemoryEntryKind::Write | TurnMemoryEntryKind::Forgotten => {
+            if !receipt.written_ids.contains(&ref_id) {
+                receipt.written_ids.push(ref_id);
+            }
+        }
+    }
+
+    receipt.entries.push(entry);
+}
+
+fn normalize_loaded_receipt(receipt: TurnMemoryReceipt, thread_id: &ThreadId) -> TurnMemoryReceipt {
+    let now = if receipt.updated_at.trim().is_empty() {
+        crate::util::now_rfc3339()
+    } else {
+        receipt.updated_at.clone()
+    };
+    let mut out = TurnMemoryReceipt {
+        thread_id: thread_id.as_str().to_owned(),
+        turn_id: normalize_turn_id(&receipt.turn_id),
+        entries: Vec::new(),
+        recalled_ids: Vec::new(),
+        written_ids: Vec::new(),
+        truncated: receipt.truncated,
+        incomplete: receipt.incomplete,
+        updated_at: now.clone(),
+    };
+    for entry in receipt.entries {
+        push_entry_to_receipt(&mut out, entry, &now);
+    }
+    out.updated_at = now;
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_contracts::MemoryMatchKind;
+
+    fn sample_hit(path: &str, excerpt: &str, revision: &str) -> MemorySearchHit {
+        MemorySearchHit {
+            path: path.to_owned(),
+            kind: MemoryFileKind::Project,
+            line: 10,
+            end_line: 12,
+            excerpt: excerpt.to_owned(),
+            match_kind: MemoryMatchKind::Fts,
+            score: 1200,
+            revision: revision.to_owned(),
+            updated_at: "2026-12-01T00:00:00.000Z".to_owned(),
+        }
+    }
+
+    fn sample_doc(path: &str, content: &str, revision: &str) -> MemoryFileDocument {
+        MemoryFileDocument {
+            path: path.to_owned(),
+            kind: MemoryFileKind::L1,
+            content: content.to_owned(),
+            revision: revision.to_owned(),
+            bytes: content.len() as u64,
+            updated_at: "2026-12-01T00:00:00.000Z".to_owned(),
+            synced: true,
+            virtual_merged: false,
+            history: None,
+            conflicts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn records_all_five_entry_kinds_and_deduplicates_id_lists() {
+        let store = TurnMemoryReceiptStore::new();
+        let tid = ThreadId::new("thread-all-kinds");
+        store.begin_turn(&tid, "turn-1");
+
+        store.record_provided(
+            &tid,
+            None,
+            &["MEMORY.md".to_owned(), "USER.md".to_owned()],
+            Some("Injected baseline memory"),
+        );
+
+        store.record_search(
+            &tid,
+            None,
+            "deploy pipeline",
+            Some("project"),
+            &[
+                sample_hit(
+                    "projects/alpha.md",
+                    "Deploy via blue-green rollout",
+                    "rev-1",
+                ),
+                sample_hit("projects/alpha.md", "Second hit in same file", "rev-1"),
+            ],
+            false,
+        );
+
+        let doc = sample_doc(
+            "MEMORY.md",
+            "# Memory\nKeep releases deterministic.",
+            "rev-2",
+        );
+        store.record_read(&tid, None, &doc);
+
+        store.record_write(
+            &tid,
+            None,
+            Some("mem_42"),
+            "projects/alpha.md",
+            Some("project"),
+            "rev-3",
+            Some("Saved rollout preference"),
+        );
+
+        let forget_res = MemoryForgetResult {
+            tombstone_id: "tomb_99".to_owned(),
+            removed_files: vec!["concepts/old.md".to_owned()],
+            updated_files: Vec::new(),
+            scrubbed_history_entries: 1,
+            purged_ops: 0,
+            removed_conflicts: 0,
+            noop: false,
+        };
+        store.record_forget(&tid, None, &forget_res);
+
+        let receipt = store
+            .receipt_for_turn(&tid, "turn-1")
+            .expect("receipt recorded");
+        assert_eq!(receipt.entries.len(), 7);
+        assert_eq!(
+            receipt.entries.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            vec![
+                TurnMemoryEntryKind::Provided,
+                TurnMemoryEntryKind::Provided,
+                TurnMemoryEntryKind::Recalled,
+                TurnMemoryEntryKind::Recalled,
+                TurnMemoryEntryKind::Read,
+                TurnMemoryEntryKind::Write,
+                TurnMemoryEntryKind::Forgotten,
+            ]
+        );
+        assert_eq!(
+            receipt.recalled_ids,
+            vec![
+                "MEMORY.md".to_owned(),
+                "USER.md".to_owned(),
+                "projects/alpha.md".to_owned()
+            ]
+        );
+        assert_eq!(
+            receipt.written_ids,
+            vec!["mem_42".to_owned(), "tomb_99".to_owned()]
+        );
+        assert!(!receipt.truncated);
+        assert!(!receipt.incomplete);
+    }
+
+    #[test]
+    fn enforces_entry_cap_and_utf8_cjk_excerpt_truncation() {
+        let store = TurnMemoryReceiptStore::new();
+        let tid = ThreadId::new("thread-cap");
+        let long_cjk = "가나다라마바사아자차카타파하東京サーバー数据库配置".repeat(20);
+        assert!(long_cjk.chars().count() > MAX_RECEIPT_EXCERPT_CHARS);
+
+        for i in 0..(MAX_RECEIPT_ENTRIES_PER_TURN + 10) {
+            store.record_write(
+                &tid,
+                Some("turn-cap"),
+                Some(&format!("mem_{i}")),
+                "projects/cap.md",
+                Some("project"),
+                "rev-cap",
+                Some(&long_cjk),
+            );
+        }
+
+        let receipt = store
+            .receipt_for_turn(&tid, "turn-cap")
+            .expect("capped receipt");
+        assert_eq!(receipt.entries.len(), MAX_RECEIPT_ENTRIES_PER_TURN);
+        assert!(receipt.truncated);
+
+        let excerpt = receipt.entries[0]
+            .excerpt
+            .as_deref()
+            .expect("excerpt present");
+        assert!(excerpt.chars().count() <= MAX_RECEIPT_EXCERPT_CHARS);
+        assert!(excerpt.ends_with('…'));
+        assert!(excerpt.starts_with("가나다"));
+    }
+
+    #[test]
+    fn enforces_strict_per_thread_isolation() {
+        let store = TurnMemoryReceiptStore::new();
+        let thread_a = ThreadId::new("thread-a");
+        let thread_b = ThreadId::new("thread-b");
+
+        store.record_write(
+            &thread_a,
+            Some("turn-shared-id"),
+            Some("secret_a"),
+            "threads/a.md",
+            Some("thread"),
+            "rev-a",
+            Some("Only visible to thread A"),
+        );
+        store.record_write(
+            &thread_b,
+            Some("turn-shared-id"),
+            Some("secret_b"),
+            "threads/b.md",
+            Some("thread"),
+            "rev-b",
+            Some("Only visible to thread B"),
+        );
+
+        let receipt_a = store
+            .receipt_for_turn(&thread_a, "turn-shared-id")
+            .expect("thread A receipt");
+        let receipt_b = store
+            .receipt_for_turn(&thread_b, "turn-shared-id")
+            .expect("thread B receipt");
+
+        assert_eq!(receipt_a.thread_id, "thread-a");
+        assert_eq!(receipt_a.written_ids, vec!["secret_a".to_owned()]);
+        assert_eq!(receipt_b.thread_id, "thread-b");
+        assert_eq!(receipt_b.written_ids, vec!["secret_b".to_owned()]);
+
+        store.clear_thread(&thread_a);
+        assert!(store.receipts_for_thread(&thread_a).is_empty());
+        assert_eq!(store.receipts_for_thread(&thread_b).len(), 1);
+    }
+
+    #[test]
+    fn tracks_active_turn_lifecycle_and_default_fallback() {
+        let store = TurnMemoryReceiptStore::new();
+        let tid = ThreadId::new("thread-lifecycle");
+
+        assert_eq!(store.active_turn(&tid), None);
+        store.begin_turn(&tid, "turn-active");
+        assert_eq!(store.active_turn(&tid).as_deref(), Some("turn-active"));
+
+        store.record_for_active_or_default(
+            &tid,
+            TurnMemoryReceiptEntry {
+                id: String::new(),
+                kind: TurnMemoryEntryKind::Read,
+                memory_id: None,
+                path: Some("USER.md".to_owned()),
+                scope: Some("l1".to_owned()),
+                source: Some("USER.md".to_owned()),
+                query: None,
+                excerpt: Some("Read user profile".to_owned()),
+                revision_id: Some("rev-u1".to_owned()),
+                recorded_at: String::new(),
+            },
+        );
+        store.mark_incomplete(&tid, None);
+        store.end_turn(&tid);
+        assert_eq!(store.active_turn(&tid), None);
+
+        let active_receipt = store
+            .receipt_for_turn(&tid, "turn-active")
+            .expect("active turn receipt");
+        assert!(active_receipt.incomplete);
+        assert_eq!(active_receipt.recalled_ids, vec!["USER.md".to_owned()]);
+
+        store.record_for_active_or_default(
+            &tid,
+            TurnMemoryReceiptEntry {
+                id: String::new(),
+                kind: TurnMemoryEntryKind::Write,
+                memory_id: Some("mem_default".to_owned()),
+                path: Some("MEMORY.md".to_owned()),
+                scope: Some("user".to_owned()),
+                source: Some("MEMORY.md".to_owned()),
+                query: None,
+                excerpt: Some("Fallback default turn".to_owned()),
+                revision_id: Some("rev-d1".to_owned()),
+                recorded_at: String::new(),
+            },
+        );
+
+        let default_receipt = store
+            .receipt_for_turn(&tid, DEFAULT_TURN_ID)
+            .expect("default turn receipt");
+        assert_eq!(default_receipt.written_ids, vec!["mem_default".to_owned()]);
+        assert_eq!(
+            store.latest_receipt(&tid).map(|r| r.turn_id),
+            Some(DEFAULT_TURN_ID.to_owned())
+        );
+    }
+
+    #[test]
+    fn serializes_ui_envelope_with_expected_camel_case_fields() {
+        let store = TurnMemoryReceiptStore::new();
+        let tid = ThreadId::new("thread-ui");
+        store.record_search(
+            &tid,
+            Some("turn-ui"),
+            "release checklist",
+            Some("project"),
+            &[sample_hit(
+                "projects/release.md",
+                "Run integration checks before shipping",
+                "sha256:abc",
+            )],
+            true,
+        );
+
+        let receipt = store.receipt_for_turn(&tid, "turn-ui").expect("ui receipt");
+        let envelope = to_turn_memory_envelope(&receipt);
+        let tm = envelope
+            .get("turnMemory")
+            .and_then(Value::as_object)
+            .expect("turnMemory object");
+
+        assert_eq!(
+            tm.get("threadId").and_then(Value::as_str),
+            Some("thread-ui")
+        );
+        assert_eq!(tm.get("turnId").and_then(Value::as_str), Some("turn-ui"));
+        assert_eq!(tm.get("truncated").and_then(Value::as_bool), Some(false));
+        assert_eq!(tm.get("incomplete").and_then(Value::as_bool), Some(true));
+        assert!(tm.get("recalledIds").and_then(Value::as_array).is_some());
+        assert!(tm.get("writtenIds").and_then(Value::as_array).is_some());
+        assert!(tm.get("updatedAt").and_then(Value::as_str).is_some());
+
+        let first = tm
+            .get("entries")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_object)
+            .expect("first entry");
+        assert_eq!(first.get("kind").and_then(Value::as_str), Some("recalled"));
+        assert_eq!(
+            first.get("query").and_then(Value::as_str),
+            Some("release checklist")
+        );
+        assert_eq!(first.get("scope").and_then(Value::as_str), Some("project"));
+        assert_eq!(
+            first.get("source").and_then(Value::as_str),
+            Some("projects/release.md")
+        );
+        assert_eq!(
+            first.get("revisionId").and_then(Value::as_str),
+            Some("sha256:abc")
+        );
+        assert_eq!(
+            first.get("excerpt").and_then(Value::as_str),
+            Some("Run integration checks before shipping")
+        );
+        assert!(first.get("recordedAt").and_then(Value::as_str).is_some());
+    }
+
+    #[test]
+    fn persists_and_reloads_thread_receipts_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tid = ThreadId::new("thread/persist:1");
+        let store = TurnMemoryReceiptStore::new();
+
+        store.record_provided(
+            &tid,
+            Some("turn-1"),
+            &["MEMORY.md".to_owned()],
+            Some("Baseline context"),
+        );
+        store.record_write(
+            &tid,
+            Some("turn-2"),
+            Some("mem_persist"),
+            "projects/demo.md",
+            Some("project"),
+            "rev-p1",
+            Some("Persisted fact"),
+        );
+
+        store
+            .save_thread_receipts(dir.path(), &tid)
+            .expect("save receipts");
+
+        let expected_file = dir
+            .path()
+            .join(RECEIPTS_DIR)
+            .join(format!("{}.json", sanitize_slug(tid.as_str())));
+        assert!(expected_file.is_file());
+
+        let fresh = TurnMemoryReceiptStore::new();
+        let loaded = fresh
+            .load_thread_receipts(dir.path(), &tid)
+            .expect("load receipts");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].turn_id, "turn-1");
+        assert_eq!(loaded[1].turn_id, "turn-2");
+        assert_eq!(
+            fresh
+                .receipt_for_turn(&tid, "turn-2")
+                .map(|r| r.written_ids),
+            Some(vec!["mem_persist".to_owned()])
+        );
+
+        let missing = fresh
+            .load_thread_receipts(dir.path(), &ThreadId::new("thread-never-saved"))
+            .expect("missing file returns empty");
+        assert!(missing.is_empty());
+    }
+}

@@ -198,6 +198,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "guest_share_snapshot_view" => roundtrip::<GuestShareSnapshotView>(value),
         "webhook_ingress_config" => roundtrip::<WebhookIngressConfig>(value),
         "webhook_ingress_decision" => roundtrip::<WebhookIngressDecision>(value),
+        "memory_dream_report" => roundtrip::<MemoryDreamReport>(value),
+        "turn_memory_receipt" => roundtrip::<TurnMemoryReceipt>(value),
+        "bot_note_search_result" => roundtrip::<BotNoteSearchResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -389,6 +392,9 @@ fn schema(root: &str) -> Value {
         "guest_share_snapshot_view" => s!(GuestShareSnapshotView),
         "webhook_ingress_config" => s!(WebhookIngressConfig),
         "webhook_ingress_decision" => s!(WebhookIngressDecision),
+        "memory_dream_report" => s!(MemoryDreamReport),
+        "turn_memory_receipt" => s!(TurnMemoryReceipt),
+        "bot_note_search_result" => s!(BotNoteSearchResult),
         _ => panic!("unknown root {root}"),
     }
 }

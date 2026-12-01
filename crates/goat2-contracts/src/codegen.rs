@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 179] = [
+pub const ROOTS: [&str; 182] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -208,6 +208,9 @@ pub const ROOTS: [&str; 179] = [
     "GuestShareSnapshotView",
     "WebhookIngressConfig",
     "WebhookIngressDecision",
+    "MemoryDreamReport",
+    "TurnMemoryReceipt",
+    "BotNoteSearchResult",
 ];
 
 const HEADER: &str =
@@ -477,6 +480,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GuestShareSnapshotView>(&cfg)?;
         export::<WebhookIngressConfig>(&cfg)?;
         export::<WebhookIngressDecision>(&cfg)?;
+        export::<MemoryDreamReport>(&cfg)?;
+        export::<TurnMemoryReceipt>(&cfg)?;
+        export::<BotNoteSearchResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -857,6 +863,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<GuestShareSnapshotView>(&mut files, "GuestShareSnapshotView");
     schema_file::<WebhookIngressConfig>(&mut files, "WebhookIngressConfig");
     schema_file::<WebhookIngressDecision>(&mut files, "WebhookIngressDecision");
+    schema_file::<MemoryDreamReport>(&mut files, "MemoryDreamReport");
+    schema_file::<TurnMemoryReceipt>(&mut files, "TurnMemoryReceipt");
+    schema_file::<BotNoteSearchResult>(&mut files, "BotNoteSearchResult");
     files
 }
 
@@ -1082,6 +1091,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "guest_share_snapshot_view",
         "webhook_ingress_config",
         "webhook_ingress_decision",
+        "memory_dream_report",
+        "turn_memory_receipt",
+        "bot_note_search_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

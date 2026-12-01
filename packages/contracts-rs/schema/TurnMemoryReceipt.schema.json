@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "TurnMemoryEntryKind": {
+      "description": "Kind of memory interaction recorded for a turn receipt.",
+      "enum": [
+        "recalled",
+        "provided",
+        "read",
+        "write",
+        "forgotten"
+      ],
+      "type": "string"
+    },
+    "TurnMemoryReceiptEntry": {
+      "description": "One memory access or mutation recorded inside a turn receipt.",
+      "properties": {
+        "excerpt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TurnMemoryEntryKind"
+        },
+        "memoryId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recordedAt": {
+          "type": "string"
+        },
+        "revisionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "recordedAt"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Structured per-turn memory provenance receipt rendered by the UI turn-memory card.",
+  "properties": {
+    "entries": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TurnMemoryReceiptEntry"
+      },
+      "type": "array"
+    },
+    "incomplete": {
+      "type": "boolean"
+    },
+    "recalledIds": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "turnId": {
+      "type": "string"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "writtenIds": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "threadId",
+    "turnId",
+    "truncated",
+    "incomplete",
+    "updatedAt"
+  ],
+  "title": "TurnMemoryReceipt",
+  "type": "object"
+}

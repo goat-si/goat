@@ -318,3 +318,169 @@ pub struct MemoryRebuildIndexResult {
     pub duration_ms: u64,
     pub index_state: MemoryIndexState,
 }
+
+/// Lifecycle state of an incremental memory consolidation (dreaming) run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryDreamStatus {
+    Idle,
+    Running,
+    Completed,
+    Skipped,
+    Failed,
+}
+
+/// Classification of a conflict or rejection detected during memory consolidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryDreamConflictKind {
+    Contradiction,
+    Superseded,
+    UnverifiedClaim,
+    Duplicate,
+}
+
+/// Structured conflict or verification rejection emitted by a dreaming consolidation run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamConflict {
+    pub path: String,
+    pub kind: MemoryDreamConflictKind,
+    pub existing_fact: String,
+    pub candidate_fact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_turn_id: Option<String>,
+    pub resolution: String,
+}
+
+/// Per-thread ground-truth watermark tracking incremental consolidation progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamWatermark {
+    pub thread_id: String,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub last_processed_seq: u64,
+    pub last_processed_at: String,
+    pub verified_fact_count: u32,
+}
+
+/// Summary report emitted by one bounded memory consolidation (dreaming) cycle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryDreamReport {
+    pub run_id: String,
+    pub status: MemoryDreamStatus,
+    pub started_at: String,
+    pub finished_at: String,
+    pub threads_scanned: u32,
+    pub turns_scanned: u32,
+    pub facts_extracted: u32,
+    pub facts_verified: u32,
+    pub facts_rejected_unverified: u32,
+    pub facts_written: u32,
+    pub duplicates_pruned: u32,
+    pub stale_entries_decayed: u32,
+    #[serde(default)]
+    pub conflicts: Vec<MemoryDreamConflict>,
+    #[serde(default)]
+    pub watermarks: Vec<MemoryDreamWatermark>,
+    pub bounded: bool,
+}
+
+/// Kind of memory interaction recorded for a turn receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnMemoryEntryKind {
+    Recalled,
+    Provided,
+    Read,
+    Write,
+    Forgotten,
+}
+
+/// One memory access or mutation recorded inside a turn receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnMemoryReceiptEntry {
+    pub id: String,
+    pub kind: TurnMemoryEntryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub excerpt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision_id: Option<String>,
+    pub recorded_at: String,
+}
+
+/// Structured per-turn memory provenance receipt rendered by the UI turn-memory card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnMemoryReceipt {
+    pub thread_id: String,
+    pub turn_id: String,
+    #[serde(default)]
+    pub entries: Vec<TurnMemoryReceiptEntry>,
+    #[serde(default)]
+    pub recalled_ids: Vec<String>,
+    #[serde(default)]
+    pub written_ids: Vec<String>,
+    pub truncated: bool,
+    pub incomplete: bool,
+    pub updated_at: String,
+}
+
+/// One ranked hit from a bot-scoped unified BM25/CJK note search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotNoteSearchHit {
+    pub bot_id: String,
+    pub scope: String,
+    pub note_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub date: Option<String>,
+    pub text: String,
+    #[serde(with = "crate::serde_util::safe_i64")]
+    #[ts(as = "i64")]
+    #[schemars(with = "i64")]
+    pub score: i64,
+    pub match_kind: MemoryMatchKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision: Option<String>,
+}
+
+/// Result of searching one bot's standing notes through the unified memory index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotNoteSearchResult {
+    pub bot_id: String,
+    pub query: String,
+    #[serde(default)]
+    pub hits: Vec<BotNoteSearchHit>,
+    pub total_notes: u32,
+    pub active_notes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision: Option<String>,
+    pub incomplete: bool,
+}

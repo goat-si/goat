@@ -2,17 +2,19 @@
 //! 500ms-debounced status broadcasting, and periodic / post-ACK GC.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{DateTime, Utc};
 use goat2_contracts::limits::MEMORY_STATUS_DEBOUNCE_MS;
 use goat2_contracts::{
-    MemoryAccessCeiling, MemoryCompactResult, MemoryEditResult, MemoryFileDocument,
-    MemoryFileEntry, MemoryForgetResult, MemoryRebuildIndexResult, MemoryRememberResult,
-    MemorySearchResult, MemorySnapshotFile, MemorySourceResult, MemoryStatusSnapshot, MemorySyncOp,
-    MemorySyncPeerState, MemoryVersionVector, ThreadId,
+    BotNoteSearchResult, ChannelListBotNotesResult, MemoryAccessCeiling, MemoryCompactResult,
+    MemoryDreamReport, MemoryEditResult, MemoryFileDocument, MemoryFileEntry, MemoryForgetResult,
+    MemoryRebuildIndexResult, MemoryRememberResult, MemorySearchResult, MemorySnapshotFile,
+    MemorySourceResult, MemoryStatusSnapshot, MemorySyncOp, MemorySyncPeerState,
+    MemoryVersionVector, ThreadId, TurnMemoryReceipt,
 };
 use goat2_memory::{
     ApplyBatchOutcome, EditRequest, ForgetRequest, GcOutcome, MemoryError, MemorySnapshotChunkData,
@@ -21,6 +23,12 @@ use goat2_memory::{
 use tokio::sync::{Notify, broadcast, watch};
 
 use super::access::LaunchMemoryCeiling;
+use super::bot_notes::{BotNotesError, UnifiedBotNotesStore};
+use super::dream::{
+    DreamConfig, DreamScheduleConfig, DreamSchedulerHandle, DreamThreadInput, DreamTurnSource,
+    MemoryDreamEngine, spawn_dream_scheduler,
+};
+use super::receipts::TurnMemoryReceiptStore;
 
 /// Periodic GC interval for sync journal cleanup and incremental SQLite vacuum.
 const PERIODIC_GC_INTERVAL: Duration = Duration::from_secs(60);
@@ -43,9 +51,14 @@ pub enum SyncTrigger {
 }
 
 /// Host-wide memory service shared by MCP handlers, UI WebSocket commands, session context
-/// injection, `/mesh/memory` peer streams, and outbound Pen 2 memory sync links.
+/// injection, `/mesh/memory` peer streams, outbound Pen 2 memory sync links, dreaming
+/// consolidation, per-turn memory receipts, and unified bot-notes search.
 pub struct MemoryService {
+    memory_root: PathBuf,
     store: Arc<Mutex<MemoryStore>>,
+    receipts: Arc<TurnMemoryReceiptStore>,
+    bot_notes: Arc<UnifiedBotNotesStore>,
+    dream: Arc<MemoryDreamEngine>,
     enabled: AtomicBool,
     sync_enabled: AtomicBool,
     ceilings: Mutex<HashMap<ThreadId, MemoryAccessCeiling>>,
@@ -65,12 +78,18 @@ impl MemoryService {
         memory_sync_enabled: bool,
     ) -> Result<Arc<Self>, MemoryError> {
         let root = data_dir.join("memory");
-        let store = MemoryStore::open(root, device_id)?;
+        let store = MemoryStore::open(&root, device_id)?;
+        let bot_notes = UnifiedBotNotesStore::open(data_dir).map_err(map_bot_notes_init_error)?;
+        let dream = Arc::new(MemoryDreamEngine::new(root.clone(), DreamConfig::default()));
         let initial_status = store.status_snapshot(memory_enabled, memory_sync_enabled)?;
         let (status_tx, _) = watch::channel(initial_status);
         let (sync_triggers, _) = broadcast::channel(64);
         Ok(Arc::new(Self {
+            memory_root: root,
             store: Arc::new(Mutex::new(store)),
+            receipts: Arc::new(TurnMemoryReceiptStore::new()),
+            bot_notes: Arc::new(bot_notes),
+            dream,
             enabled: AtomicBool::new(memory_enabled),
             sync_enabled: AtomicBool::new(memory_sync_enabled),
             ceilings: Mutex::new(HashMap::new()),
@@ -79,6 +98,139 @@ impl MemoryService {
             sync_triggers,
             background_started: AtomicBool::new(false),
         }))
+    }
+
+    /// Root directory of the markdown memory store (`<data_dir>/memory`).
+    pub fn memory_root(&self) -> &Path {
+        &self.memory_root
+    }
+
+    /// Shared bounded store of structured per-turn memory receipts.
+    pub fn receipts(&self) -> &Arc<TurnMemoryReceiptStore> {
+        &self.receipts
+    }
+
+    /// Shared unified bot-notes store and BM25/FTS5 CJK index.
+    pub fn bot_notes(&self) -> &Arc<UnifiedBotNotesStore> {
+        &self.bot_notes
+    }
+
+    /// Shared fact-checked dreaming consolidation engine.
+    pub fn dream_engine(&self) -> &Arc<MemoryDreamEngine> {
+        &self.dream
+    }
+
+    /// Binds `turn_id` as the active receipt turn for `thread_id`.
+    pub fn begin_turn_receipt(&self, thread_id: &ThreadId, turn_id: impl Into<String>) {
+        self.receipts.begin_turn(thread_id, turn_id);
+    }
+
+    /// Clears the active receipt turn binding for `thread_id`.
+    pub fn end_turn_receipt(&self, thread_id: &ThreadId) {
+        self.receipts.end_turn(thread_id);
+    }
+
+    /// Returns the recorded receipt for a specific `(thread_id, turn_id)` pair.
+    pub fn turn_receipt(&self, thread_id: &ThreadId, turn_id: &str) -> Option<TurnMemoryReceipt> {
+        self.receipts.receipt_for_turn(thread_id, turn_id)
+    }
+
+    /// Returns the most recently recorded turn receipt for `thread_id`.
+    pub fn latest_turn_receipt(&self, thread_id: &ThreadId) -> Option<TurnMemoryReceipt> {
+        self.receipts.latest_receipt(thread_id)
+    }
+
+    /// Returns all retained turn receipts for `thread_id` in chronological order.
+    pub fn thread_turn_receipts(&self, thread_id: &ThreadId) -> Vec<TurnMemoryReceipt> {
+        self.receipts.receipts_for_thread(thread_id)
+    }
+
+    /// Runs one bounded, fact-checked dreaming consolidation cycle against `threads`.
+    pub async fn run_dream_cycle(
+        &self,
+        threads: &[DreamThreadInput],
+        now: DateTime<Utc>,
+    ) -> Result<MemoryDreamReport, MemoryError> {
+        self.dream.run_cycle(self, threads, now).await
+    }
+
+    /// Returns the most recent dreaming consolidation report, if one has run.
+    pub fn last_dream_report(&self) -> Option<MemoryDreamReport> {
+        self.dream.last_report()
+    }
+
+    /// Spawns a safe background dreaming scheduler hooked to `source`.
+    pub fn start_dream_scheduler(
+        self: &Arc<Self>,
+        source: Arc<dyn DreamTurnSource>,
+        schedule: DreamScheduleConfig,
+    ) -> DreamSchedulerHandle {
+        spawn_dream_scheduler(Arc::clone(self), Arc::clone(&self.dream), source, schedule)
+    }
+
+    /// Lists a bot's authoritative standing notes and refreshes its isolated index partition.
+    pub async fn list_bot_notes_unified(
+        &self,
+        bot_id: String,
+    ) -> Result<ChannelListBotNotesResult, BotNotesError> {
+        let store = Arc::clone(&self.bot_notes);
+        tokio::task::spawn_blocking(move || store.list_bot_notes(&bot_id))
+            .await
+            .map_err(|e| {
+                BotNotesError::Io(std::io::Error::other(format!(
+                    "bot notes worker failed: {e}"
+                )))
+            })?
+    }
+
+    /// Atomically replaces a bot's notes with optimistic concurrency and re-indexes that bot's
+    /// active notes in the shared BM25/FTS5 CJK index.
+    pub async fn write_bot_notes_unified(
+        &self,
+        bot_id: String,
+        text: String,
+        expected_revision: Option<String>,
+    ) -> Result<ChannelListBotNotesResult, BotNotesError> {
+        let store = Arc::clone(&self.bot_notes);
+        tokio::task::spawn_blocking(move || {
+            store.write_bot_notes(&bot_id, &text, expected_revision.as_deref())
+        })
+        .await
+        .map_err(|e| {
+            BotNotesError::Io(std::io::Error::other(format!(
+                "bot notes worker failed: {e}"
+            )))
+        })?
+    }
+
+    /// Searches one bot's active standing notes via the unified BM25/FTS5 CJK index with strict
+    /// per-bot/per-scope isolation.
+    pub async fn search_bot_notes(
+        &self,
+        bot_id: String,
+        query: String,
+        limit: usize,
+    ) -> Result<BotNoteSearchResult, BotNotesError> {
+        let store = Arc::clone(&self.bot_notes);
+        tokio::task::spawn_blocking(move || store.search_bot_notes(&bot_id, &query, limit))
+            .await
+            .map_err(|e| {
+                BotNotesError::Io(std::io::Error::other(format!(
+                    "bot notes worker failed: {e}"
+                )))
+            })?
+    }
+
+    /// Removes one bot's derived index entries without touching any other bot.
+    pub async fn remove_bot_notes_index(&self, bot_id: String) -> Result<(), BotNotesError> {
+        let store = Arc::clone(&self.bot_notes);
+        tokio::task::spawn_blocking(move || store.remove_bot_index(&bot_id))
+            .await
+            .map_err(|e| {
+                BotNotesError::Io(std::io::Error::other(format!(
+                    "bot notes worker failed: {e}"
+                )))
+            })?
     }
 
     /// Starts the 500ms-debounced status broadcaster and periodic GC background tasks.
@@ -403,5 +555,233 @@ impl MemoryService {
             self.mark_status_dirty();
         }
         Ok(vec)
+    }
+}
+
+fn map_bot_notes_init_error(err: BotNotesError) -> MemoryError {
+    match err {
+        BotNotesError::Memory(m) => m,
+        BotNotesError::SymlinkRefused { path } => MemoryError::SymlinkRefused { path },
+        BotNotesError::Io(e) => MemoryError::Io(e),
+        BotNotesError::Sqlite(e) => MemoryError::Sqlite(e),
+        other => MemoryError::InvalidRequest(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{
+        Caller, MemoryEditArgs, MemoryForgetArgs, MemoryReadArgs, MemoryRememberArgs,
+        MemorySearchArgs, SurfaceResult,
+    };
+    use crate::memory::context::session_memory_block_with_receipt;
+    use crate::memory::dream::{DreamTurn, DreamTurnRole};
+    use crate::memory::mcp;
+    use crate::memory::receipts::to_turn_memory_envelope;
+    use goat2_contracts::{MemoryDreamStatus, MemoryScope, RunId, ThreadKind, TurnMemoryEntryKind};
+
+    fn test_caller(thread_id: &str, run_id: &str) -> Caller {
+        Caller {
+            thread_id: ThreadId::new(thread_id),
+            run_id: RunId::new(run_id),
+            process_generation: 1,
+            kind: ThreadKind::User,
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_handlers_and_context_capture_structured_turn_receipts_and_skip_refused_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+            .expect("open service");
+        let caller = test_caller("thread-receipt-e2e", "run-1");
+        svc.begin_turn_receipt(&caller.thread_id, "turn-alpha");
+
+        // 1. Remember a durable fact -> Write receipt captured.
+        let rem = mcp::handle_remember(
+            &svc,
+            &caller,
+            MemoryRememberArgs {
+                scope: MemoryScope::User,
+                text: "Always prefer deterministic builds for release pipelines.".into(),
+                memory_id: Some("pref-det".into()),
+                project_key: None,
+                source_id: Some("turn-alpha".into()),
+                provenance: Some("verified".into()),
+                client_request_id: None,
+            },
+            None,
+        )
+        .await;
+        assert!(matches!(rem, SurfaceResult::Ok { .. }));
+
+        // 2. Context injection with receipt -> Provided receipt captured.
+        let block = session_memory_block_with_receipt(
+            &svc,
+            &caller.thread_id,
+            Some("turn-alpha"),
+            true,
+            &ThreadKind::User,
+            LaunchMemoryCeiling::KindDefault,
+        )
+        .await;
+        assert!(block.is_some());
+
+        // 3. Search + Read + Edit -> Recalled, Read, Write receipts captured.
+        let search = mcp::handle_search(
+            &svc,
+            &caller,
+            MemorySearchArgs {
+                query: "deterministic builds".into(),
+                scope: Some(MemoryScope::User),
+                project_key: None,
+                thread_id: None,
+                limit: Some(5),
+            },
+        )
+        .await;
+        assert!(matches!(search, SurfaceResult::Ok { .. }));
+
+        let read = mcp::handle_read(
+            &svc,
+            &caller,
+            MemoryReadArgs {
+                path: "MEMORY.md".into(),
+                include_history: Some(false),
+            },
+        )
+        .await;
+        assert!(matches!(read, SurfaceResult::Ok { .. }));
+
+        // 4. Secret-containing edit is refused and must NOT appear in receipts.
+        let secret_edit = mcp::handle_edit(
+            &svc,
+            &caller,
+            MemoryEditArgs {
+                path: "concepts/secret-test.md".into(),
+                content: "Token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+                base_revision: None,
+                allow_shrink: None,
+                source_id: None,
+                client_request_id: None,
+            },
+        )
+        .await;
+        assert!(matches!(secret_edit, SurfaceResult::Error { .. }));
+
+        // 5. Forget -> Forgotten receipt captured.
+        let forget = mcp::handle_forget(
+            &svc,
+            &caller,
+            MemoryForgetArgs {
+                memory_id: Some("pref-det".into()),
+                sentence: None,
+                source_id: None,
+                path: None,
+                client_request_id: None,
+            },
+        )
+        .await;
+        assert!(matches!(forget, SurfaceResult::Ok { .. }));
+
+        let receipt = svc
+            .turn_receipt(&caller.thread_id, "turn-alpha")
+            .expect("turn receipt");
+        let kinds: Vec<TurnMemoryEntryKind> = receipt.entries.iter().map(|e| e.kind).collect();
+        assert!(kinds.contains(&TurnMemoryEntryKind::Provided));
+        assert!(kinds.contains(&TurnMemoryEntryKind::Recalled));
+        assert!(kinds.contains(&TurnMemoryEntryKind::Read));
+        assert!(kinds.contains(&TurnMemoryEntryKind::Write));
+        assert!(kinds.contains(&TurnMemoryEntryKind::Forgotten));
+        assert!(receipt.recalled_ids.iter().any(|id| id == "MEMORY.md"));
+        assert!(receipt.written_ids.iter().any(|id| id == "pref-det"));
+        assert!(
+            !receipt
+                .entries
+                .iter()
+                .any(|e| e.path.as_deref() == Some("concepts/secret-test.md"))
+        );
+
+        let envelope = to_turn_memory_envelope(&receipt);
+        assert_eq!(envelope["turnMemory"]["turnId"], "turn-alpha");
+        assert!(
+            !envelope["turnMemory"]["entries"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn service_facade_runs_dreaming_and_unified_bot_notes_end_to_end() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+            .expect("open service");
+
+        // Dreaming consolidation via MemoryService facade.
+        let threads = vec![DreamThreadInput {
+            thread_id: "thread-dream-facade".into(),
+            project_key: Some("alpha".into()),
+            scope: MemoryScope::Project,
+            turns: vec![DreamTurn {
+                seq: 1,
+                turn_id: "t1".into(),
+                role: DreamTurnRole::User,
+                text: "We always use pnpm workspaces and keep rustfmt strict on project alpha."
+                    .into(),
+                timestamp: "2026-12-01T10:00:00Z".into(),
+            }],
+        }];
+        let report = svc
+            .run_dream_cycle(&threads, Utc::now())
+            .await
+            .expect("dream cycle");
+        assert_eq!(report.status, MemoryDreamStatus::Completed);
+        assert!(report.facts_verified >= 1);
+        assert!(report.facts_written >= 1);
+        assert_eq!(
+            svc.last_dream_report().map(|r| r.run_id),
+            Some(report.run_id)
+        );
+
+        // Unified bot notes write + CJK search + per-bot isolation via MemoryService facade.
+        let bot_a = svc
+            .write_bot_notes_unified(
+                "bot-alpha".into(),
+                "- 2026-12-01: 서울 리전 배포에서는 반드시 카나리 검증을 실행한다.\n".into(),
+                None,
+            )
+            .await
+            .expect("write bot alpha");
+        assert_eq!(bot_a.notes.len(), 1);
+
+        let _bot_b = svc
+            .write_bot_notes_unified(
+                "bot-beta".into(),
+                "- 2026-12-01: 東京サーバーの監視アラートは専用チャンネルへ通知する。\n".into(),
+                None,
+            )
+            .await
+            .expect("write bot beta");
+
+        let hits_a = svc
+            .search_bot_notes("bot-alpha".into(), "서울 배포에서 카나리".into(), 5)
+            .await
+            .expect("search bot alpha");
+        assert_eq!(hits_a.hits.len(), 1);
+        assert_eq!(hits_a.hits[0].scope, "bot:bot-alpha");
+
+        let cross = svc
+            .search_bot_notes("bot-alpha".into(), "東京サーバー".into(), 5)
+            .await
+            .expect("cross-bot search");
+        assert!(cross.hits.is_empty());
+
+        let listed_a = svc
+            .list_bot_notes_unified("bot-alpha".into())
+            .await
+            .expect("list bot alpha");
+        assert_eq!(listed_a.revision, bot_a.revision);
     }
 }
