@@ -30,6 +30,7 @@ import { collapseExpandedComposerCursor } from "../../composer-logic";
 import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";
 import { formatInlineContextReference } from "~/lib/composerContextReferences";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import { isContextMenuOpen } from "../../contextMenuFallback";
 import { pendingDraftWork } from "./pendingDraftWork";
 import { countPreparingComposerImages } from "./preparingComposerImages";
 import {
@@ -661,12 +662,16 @@ export function useComposerStash(input: {
 
   // Read at event time, so the scope registers once per mounted composer instead of
   // re-registering (and reshuffling capture-scope priority) whenever a guard flips.
+  const backgroundThread = use(BackgroundThreadContext);
   const handleStashShortcut = useStableCallback((event: KeyboardEvent) => {
     // Always claim the shortcut so the browser save dialog never opens,
     // even when the composer is in a state that can't stash.
     event.preventDefault();
     event.stopPropagation();
+    if (event.repeat) return;
     if (isCommandPaletteOpen() || isRevertingCheckpoint()) return;
+    if (isContextMenuOpen() || document.querySelector(OPEN_MODAL_DIALOG_SELECTOR) !== null) return;
+    if (!backgroundThread && document.querySelector(OPEN_SHEET_SELECTOR) !== null) return;
     if (pendingUserInputs.length > 0) {
       setIsStashMenuOpen((open) => !open);
       return;
@@ -676,7 +681,6 @@ export function useComposerStash(input: {
   });
   // Capture phase while the composer is mounted, so Mod+S never reaches the browser's save
   // dialog even when a focused widget (the model picker search) stops the key.
-  const backgroundThread = use(BackgroundThreadContext);
   const readShortcutContext = useStableCallback(() => ({
     terminalOpen: Boolean(
       selectThreadTerminalUiState(
@@ -710,6 +714,10 @@ export function useComposerStash(input: {
     toggleStashMenuStable,
   };
 }
+
+const OPEN_MODAL_DIALOG_SELECTOR =
+  ':is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sidebar"][data-mobile="true"]):is([data-open],[data-ending-style])';
+const OPEN_SHEET_SELECTOR = '[data-slot="sheet-popup"]:is([data-open],[data-ending-style])';
 
 function isInSideChatSurface(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("[data-side-chat-surface]") !== null;

@@ -11,6 +11,26 @@ import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
 
 const SNIPPET_MAX_CHARS = 90;
+const snippetGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// Deleting the last entry closes the menu before the held key stops repeating.
+function suppressHeldBackspace(composerForm: HTMLFormElement | null) {
+  const heldKey = new AbortController();
+  const capture = { capture: true, signal: heldKey.signal };
+  const onBackspace = (event: KeyboardEvent) => {
+    if (event.key !== "Backspace") return;
+    // A fresh press also clears the listener if the browser missed the keyup.
+    if (event.type === "keyup" || !event.repeat) {
+      heldKey.abort();
+      return;
+    }
+    if (!(event.target instanceof Node && composerForm?.contains(event.target))) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  window.addEventListener("keydown", onBackspace, capture);
+  window.addEventListener("keyup", onBackspace, capture);
+}
 
 function missingImageCount(entry: PromptStashEntry): number {
   return entry.droppedImageNames.length + (entry.unreadableImageNames?.length ?? 0);
@@ -26,9 +46,8 @@ export function stashEntrySnippet(entry: PromptStashEntry): string {
     .replace(/\s+/g, " ");
   if (trimmed.length > 0) {
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
-    // Never end on a lone high surrogate, the first half of an emoji.
-    const last = trimmed.charCodeAt(SNIPPET_MAX_CHARS - 1);
-    const end = last >= 0xd800 && last <= 0xdbff ? SNIPPET_MAX_CHARS - 1 : SNIPPET_MAX_CHARS;
+    const end =
+      snippetGraphemes.segment(trimmed).containing(SNIPPET_MAX_CHARS)?.index ?? SNIPPET_MAX_CHARS;
     return `${trimmed.slice(0, end).trimEnd()}…`;
   }
   const imageCount =
@@ -108,8 +127,13 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       return;
     }
     if (event.key === "Enter") {
-      // Let the delete button handle Enter instead of restoring its row.
-      if (event.target instanceof HTMLElement && event.target.closest("button[aria-label]")) {
+      if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+      // Enter on a restore button follows the highlight, which can move without focus.
+      if (
+        drawer.contains(target) &&
+        target instanceof Element &&
+        target.closest("button[aria-label]:not([data-stash-restore])")
+      ) {
         return;
       }
       if (!highlightedEntry) return;
@@ -122,6 +146,8 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       if (!highlightedEntry) return;
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return;
+      suppressHeldBackspace(composerFormRef.current);
       onDelete(highlightedEntry);
     }
   });

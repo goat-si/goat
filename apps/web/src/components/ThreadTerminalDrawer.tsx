@@ -307,16 +307,8 @@ export function terminalThemeFromApp(mountElement?: HTMLElement | null): Ghostty
   };
 }
 
-function terminalSelectionLineRange(position: { start: { y: number }; end: { y: number } }): {
-  lineStart: number;
-  lineEnd: number;
-} {
-  const lineStart = position.start.y + 1;
-  return {
-    lineStart,
-    lineEnd: Math.max(lineStart, position.end.y + 1),
-  };
-}
+export { terminalSelectionLineRange } from "./terminalSelectionLineRange";
+import { terminalSelectionLineRange } from "./terminalSelectionLineRange";
 
 export type TerminalContextMenuAction =
   | "add-to-chat"
@@ -713,7 +705,10 @@ function TerminalSessionViewport({
         if (!selectionPosition || normalizedText.length === 0) {
           return null;
         }
-        const { lineStart, lineEnd } = terminalSelectionLineRange(selectionPosition);
+        const { lineStart, lineEnd } = terminalSelectionLineRange(
+          selectionPosition.start.y,
+          activeTerminal.getSelection({ unwrap: false }),
+        );
         return {
           clipboardText: selectionText,
           selection: {

@@ -1,8 +1,9 @@
 import { AuthFilesystemReadScope, type EnvironmentId, type ScopedThreadRef } from "@goat/contracts";
-import { resolvePathLinkTarget, splitFilePathPosition } from "@goat/shared/fileLinks";
+import { joinPath, resolvePathLinkTarget, splitFilePathPosition } from "@goat/shared/fileLinks";
 import {
   isAbsolutePath,
   isNetworkPath,
+  isWindowsAbsolutePath,
   normalizeProjectPathForComparison,
 } from "@goat/shared/path";
 import { useContext } from "react";
@@ -17,10 +18,18 @@ export function getFileMetadataQueryAtom(
   path: string,
   cwd?: string,
   threadRef?: ScopedThreadRef | null,
+  literal = false,
 ) {
-  const hostPath = splitFilePathPosition(path).path;
+  const hostPath = literal ? path : splitFilePathPosition(path).path;
   const targetPath = normalizeProjectPathForComparison(
-    hostPath.startsWith("~/") || !cwd ? hostPath : resolvePathLinkTarget(hostPath, cwd),
+    hostPath.startsWith("~/") || !cwd
+      ? hostPath
+      : // A POSIX name may end in `:<digits>`; Windows names cannot contain `:`.
+        literal && !isWindowsAbsolutePath(cwd)
+        ? isAbsolutePath(hostPath)
+          ? hostPath
+          : joinPath(cwd, hostPath.replace(/^(?:\.\/)+/, ""), "/")
+        : resolvePathLinkTarget(hostPath, cwd),
   );
   const absolute = isAbsolutePath(targetPath) || targetPath.startsWith("~/");
   return (
@@ -46,6 +55,8 @@ export function useFileMetadata(
   const canRead = useEnvironmentScope(environmentId ?? null, AuthFilesystemReadScope);
   const threadRef = useContext(FileMetadataThreadContext);
   return useEnvironmentQuery(
-    environmentId && canRead ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef) : null,
+    environmentId && canRead
+      ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef, true)
+      : null,
   ).data;
 }
