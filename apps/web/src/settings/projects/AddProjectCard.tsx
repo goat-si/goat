@@ -1,9 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { DirectoryBrowseEntry } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
+import { useWebT } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { projectSettingsToast } from "@v1/surfaces";
-import { buildCreateProjectCommand, inferProjectTitleFromPath } from "./projectHelpers.ts";
+import {
+  buildCreateProjectCommand,
+  inferProjectTitleFromPath,
+  parseCloneRepositoryInput,
+  type CloneProtocol,
+  type CloneRepositoryDraft,
+} from "./projectHelpers.ts";
 import {
   CARD_STYLE,
   CardHeader,
@@ -17,16 +24,27 @@ import {
   SUBTLE_BOX_STYLE,
 } from "./styles.tsx";
 
+export type CloneRepositoryHandler = (
+  input: CloneRepositoryDraft & { readonly cloneUrl: string },
+) => Promise<{ readonly ok: true; readonly cwd: string } | { readonly ok: false; readonly error: string }>;
+
 export function AddProjectCard({
   onCreated,
   onCancel,
+  onCloneRepository,
 }: {
   readonly onCreated: (projectId: string) => void;
   readonly onCancel: () => void;
+  readonly onCloneRepository?: CloneRepositoryHandler | undefined;
 }) {
   const client = useClient();
-  const [mode, setMode] = useState<"folder" | "title">("folder");
+  const webT = useWebT();
+  const [mode, setMode] = useState<"folder" | "clone" | "title">("folder");
   const [workspaceRoot, setWorkspaceRoot] = useState("");
+  const [cloneRepo, setCloneRepo] = useState("");
+  const [cloneProtocol, setCloneProtocol] = useState<CloneProtocol>("https");
+  const [cloneDestination, setCloneDestination] = useState("");
+  const [copiedCloneCmd, setCopiedCloneCmd] = useState(false);
   const [title, setTitle] = useState("");
   const [createIfMissing, setCreateIfMissing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -35,13 +53,15 @@ export function AddProjectCard({
   const browseSeq = useRef(0);
   const lastPickedPath = useRef<string | null>(null);
 
+  const activeFolderPath = mode === "clone" ? cloneDestination : workspaceRoot;
+
   // oxlint-disable-next-line goat/react-effect-budget -- queries host browse_directory suggestions as the user types a folder path
   useEffect(() => {
-    if (mode !== "folder") {
+    if (mode !== "folder" && mode !== "clone") {
       setSuggestions([]);
       return;
     }
-    const partialPath = workspaceRoot.trim();
+    const partialPath = activeFolderPath.trim();
     if (
       !partialPath ||
       partialPath === lastPickedPath.current ||
@@ -71,27 +91,117 @@ export function AddProjectCard({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [client, mode, workspaceRoot]);
+  }, [activeFolderPath, client, mode]);
 
   const pickFolder = async () => {
     const picker = window.goat2Desktop?.pickFolder;
     if (!picker) return;
     setError(null);
     try {
-      const picked = await picker(workspaceRoot.trim() ? { initialPath: workspaceRoot.trim() } : undefined);
+      const initial = activeFolderPath.trim();
+      const picked = await picker(initial ? { initialPath: initial } : undefined);
       if (picked) {
         lastPickedPath.current = picked.trim();
-        setWorkspaceRoot(picked);
+        if (mode === "clone") setCloneDestination(picked);
+        else setWorkspaceRoot(picked);
         setSuggestions([]);
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Could not open folder picker.";
+      const msg = err instanceof Error ? err.message : webT("settings.projects.add.errPickFolder");
       setError(msg);
-      projectSettingsToast("error", "Failed to pick folder", msg);
+      projectSettingsToast("error", webT("settings.projects.add.errPickToastTitle"), msg);
+    }
+  };
+
+  const desktopClone = window.goat2Desktop?.cloneRepository;
+  const directCloneHandler: CloneRepositoryHandler | null = onCloneRepository
+    ? onCloneRepository
+    : desktopClone
+      ? (input) =>
+          desktopClone({
+            url: input.cloneUrl,
+            destination: input.destination,
+            protocol: input.protocol,
+          })
+      : null;
+
+  const cloneDraft: CloneRepositoryDraft = {
+    repository: cloneRepo,
+    protocol: cloneProtocol,
+    destination: cloneDestination,
+    title,
+  };
+  const parsedClone = parseCloneRepositoryInput(cloneDraft);
+
+  const registerFolderProject = async (targetWorkspaceRoot: string, createMissing: boolean) => {
+    const built = buildCreateProjectCommand({
+      mode: "folder",
+      workspaceRoot: targetWorkspaceRoot,
+      title,
+      createWorkspaceRootIfMissing: createMissing,
+    });
+    if (!built.ok) {
+      setError(built.error);
+      return;
+    }
+    const result = await client.command(built.command);
+    if (!result.ok) {
+      const message = result.error?.message ?? webT("settings.projects.add.errAddFailed");
+      setError(message);
+      projectSettingsToast("error", webT("settings.projects.add.errAddToastTitle"), message);
+      return;
+    }
+    const created = result.value?.projectCreated ?? result.value?.projectOpened?.project;
+    const commitError = result.value?.projectCreated?.commitError;
+    if (commitError) {
+      projectSettingsToast("warning", webT("settings.projects.add.warnNoCommitTitle"), commitError);
+    }
+    if (created) {
+      onCreated(created.id);
+    } else {
+      onCancel();
     }
   };
 
   const submit = async () => {
+    if (mode === "clone") {
+      if (!parsedClone.ok) {
+        setError(
+          parsedClone.reason === "invalid_repo"
+            ? webT("settings.projects.add.errInvalidRepo")
+            : webT("settings.projects.add.errMissingDest"),
+        );
+        return;
+      }
+      if (!directCloneHandler) {
+        setError(null);
+        return;
+      }
+      setError(null);
+      setBusy(true);
+      try {
+        const cloned = await directCloneHandler({
+          ...cloneDraft,
+          destination: parsedClone.target.destinationPath,
+          cloneUrl: parsedClone.target.cloneUrl,
+        });
+        if (!cloned.ok) {
+          const message = cloned.error || webT("settings.projects.add.errCloneFailed");
+          setError(message);
+          projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
+          return;
+        }
+        await registerFolderProject(cloned.cwd, false);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : webT("settings.projects.add.errCloneFailed");
+        setError(message);
+        projectSettingsToast("error", webT("settings.projects.add.errCloneToastTitle"), message);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     const built = buildCreateProjectCommand({
       mode,
       workspaceRoot,
@@ -107,15 +217,15 @@ export function AddProjectCard({
     try {
       const result = await client.command(built.command);
       if (!result.ok) {
-        const message = result.error?.message ?? "Could not add project.";
+        const message = result.error?.message ?? webT("settings.projects.add.errAddFailed");
         setError(message);
-        projectSettingsToast("error", "Failed to add project", message);
+        projectSettingsToast("error", webT("settings.projects.add.errAddToastTitle"), message);
         return;
       }
       const created = result.value?.projectCreated ?? result.value?.projectOpened?.project;
       const commitError = result.value?.projectCreated?.commitError;
       if (commitError) {
-        projectSettingsToast("warning", "Project created without initial commit", commitError);
+        projectSettingsToast("warning", webT("settings.projects.add.warnNoCommitTitle"), commitError);
       }
       if (created) {
         onCreated(created.id);
@@ -123,26 +233,82 @@ export function AddProjectCard({
         onCancel();
       }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Could not add project.";
+      const message = err instanceof Error ? err.message : webT("settings.projects.add.errAddFailed");
       setError(message);
-      projectSettingsToast("error", "Failed to add project", message);
+      projectSettingsToast("error", webT("settings.projects.add.errAddToastTitle"), message);
     } finally {
       setBusy(false);
     }
   };
 
-  const inferredTitle = inferProjectTitleFromPath(workspaceRoot);
+  const copyCloneCommand = () => {
+    if (!parsedClone.ok) return;
+    const cmd = parsedClone.target.gitCloneCommand;
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(cmd).then(() => {
+      setCopiedCloneCmd(true);
+    });
+  };
+
+  const useClonedFolder = () => {
+    if (!parsedClone.ok) return;
+    lastPickedPath.current = parsedClone.target.destinationPath;
+    setWorkspaceRoot(parsedClone.target.destinationPath);
+    setSuggestions([]);
+    setMode("folder");
+    setError(null);
+  };
+
+  const inferredTitle = inferProjectTitleFromPath(mode === "clone" ? cloneDestination : workspaceRoot);
   const canPickFolder = Boolean(window.goat2Desktop?.pickFolder);
 
+  const suggestionList = suggestions.length > 0 ? (
+    <div style={SUBTLE_BOX_STYLE} role="listbox" aria-label={webT("settings.projects.add.suggestionsAria")}>
+      <span style={text(11, FAINT, 500)}>{webT("settings.projects.add.matchingFolders")}</span>
+      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        {suggestions.map((entry) => (
+          <button
+            key={entry.fullPath}
+            type="button"
+            role="option"
+            aria-selected={false}
+            disabled={busy}
+            onClick={() => {
+              lastPickedPath.current = entry.fullPath.trim();
+              if (mode === "clone") setCloneDestination(entry.fullPath);
+              else setWorkspaceRoot(entry.fullPath);
+              setSuggestions([]);
+            }}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "5px 8px",
+              borderRadius: 6,
+              border: "1px solid var(--goat2-border, #ECECEC)",
+              backgroundColor: "var(--goat2-surface, #FFFFFF)",
+              cursor: "pointer",
+              textAlign: "left",
+            }}
+          >
+            <span style={text(12, INK, 500)}>{entry.name}</span>
+            <span style={{ ...text(11, MUTED), ...MONO_TEXT }}>{entry.fullPath}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <section aria-label="Add project" data-add-project-card="" style={CARD_STYLE}>
+    <section aria-label={webT("settings.projects.add.ariaLabel")} data-add-project-card="" style={CARD_STYLE}>
       <CardHeader
-        title="Add project"
-        description="Connect a local folder or scaffold a fresh git-initialized project on this host."
+        title={webT("settings.projects.add.title")}
+        description={webT("settings.projects.add.description")}
       />
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <div style={SEGMENT_TRACK} role="group" aria-label="Add project mode">
+        <div style={SEGMENT_TRACK} role="group" aria-label={webT("settings.projects.add.modeGroupAria")}>
           <button
             type="button"
             aria-pressed={mode === "folder"}
@@ -153,7 +319,20 @@ export function AddProjectCard({
             }}
             style={segmentButtonStyle(mode === "folder")}
           >
-            From folder
+            {webT("settings.projects.add.modeFolder")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === "clone"}
+            disabled={busy}
+            onClick={() => {
+              setMode("clone");
+              setCopiedCloneCmd(false);
+              setError(null);
+            }}
+            style={segmentButtonStyle(mode === "clone")}
+          >
+            {webT("settings.projects.add.modeClone")}
           </button>
           <button
             type="button"
@@ -165,7 +344,7 @@ export function AddProjectCard({
             }}
             style={segmentButtonStyle(mode === "title")}
           >
-            New from title
+            {webT("settings.projects.add.modeTitle")}
           </button>
         </div>
       </div>
@@ -174,15 +353,15 @@ export function AddProjectCard({
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <label htmlFor="add-project-folder-input" style={text(12, INK, 500)}>
-              Workspace folder
+              {webT("settings.projects.add.folderLabel")}
             </label>
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <input
                 id="add-project-folder-input"
-                aria-label="Folder path"
+                aria-label={webT("settings.projects.add.folderAria")}
                 value={workspaceRoot}
                 disabled={busy}
-                placeholder="/path/to/repository or ~/Projects/app"
+                placeholder={webT("settings.projects.add.folderPlaceholder")}
                 onChange={(e) => {
                   lastPickedPath.current = null;
                   setWorkspaceRoot(e.target.value);
@@ -201,59 +380,24 @@ export function AddProjectCard({
                   onClick={() => void pickFolder()}
                   style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
                 >
-                  Browse…
+                  {webT("settings.projects.add.browse")}
                 </button>
               )}
             </div>
           </div>
 
-          {suggestions.length > 0 && (
-            <div style={SUBTLE_BOX_STYLE} role="listbox" aria-label="Folder suggestions">
-              <span style={text(11, FAINT, 500)}>Matching folders</span>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                {suggestions.map((entry) => (
-                  <button
-                    key={entry.fullPath}
-                    type="button"
-                    role="option"
-                    aria-selected={false}
-                    disabled={busy}
-                    onClick={() => {
-                      lastPickedPath.current = entry.fullPath.trim();
-                      setWorkspaceRoot(entry.fullPath);
-                      setSuggestions([]);
-                    }}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      padding: "5px 8px",
-                      borderRadius: 6,
-                      border: "1px solid var(--goat2-border, #ECECEC)",
-                      backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                      cursor: "pointer",
-                      textAlign: "left",
-                    }}
-                  >
-                    <span style={text(12, INK, 500)}>{entry.name}</span>
-                    <span style={{ ...text(11, MUTED), ...MONO_TEXT }}>{entry.fullPath}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {suggestionList}
 
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <label htmlFor="add-project-name-input" style={text(12, INK, 500)}>
-              Project name (optional)
+              {webT("settings.projects.add.nameOptionalLabel")}
             </label>
             <input
               id="add-project-name-input"
-              aria-label="New project name"
+              aria-label={webT("settings.projects.add.nameOptionalAria")}
               value={title}
               disabled={busy}
-              placeholder={inferredTitle || "Derived from folder name"}
+              placeholder={inferredTitle || webT("settings.projects.add.nameOptionalPlaceholder")}
               onChange={(e) => {
                 setTitle(e.target.value);
                 setError(null);
@@ -273,21 +417,185 @@ export function AddProjectCard({
               disabled={busy}
               onChange={(e) => setCreateIfMissing(e.target.checked)}
             />
-            <span style={text(12, INK)}>Create folder on disk if it does not exist yet</span>
+            <span style={text(12, INK)}>{webT("settings.projects.add.createIfMissing")}</span>
           </label>
+        </div>
+      ) : mode === "clone" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <label htmlFor="add-project-clone-repo-input" style={text(12, INK, 500)}>
+              {webT("settings.projects.add.cloneRepoLabel")}
+            </label>
+            <input
+              id="add-project-clone-repo-input"
+              aria-label={webT("settings.projects.add.cloneRepoAria")}
+              value={cloneRepo}
+              disabled={busy}
+              placeholder={webT("settings.projects.add.cloneRepoPlaceholder")}
+              onChange={(e) => {
+                setCloneRepo(e.target.value);
+                setCopiedCloneCmd(false);
+                setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") void submit();
+              }}
+              style={{ ...INPUT_STYLE, ...MONO_TEXT }}
+            />
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={text(12, INK, 500)}>{webT("settings.projects.add.cloneProtocolLabel")}</span>
+            <div style={SEGMENT_TRACK} role="group" aria-label={webT("settings.projects.add.cloneProtocolAria")}>
+              <button
+                type="button"
+                aria-pressed={cloneProtocol === "https"}
+                disabled={busy}
+                onClick={() => {
+                  setCloneProtocol("https");
+                  setCopiedCloneCmd(false);
+                }}
+                style={segmentButtonStyle(cloneProtocol === "https")}
+              >
+                HTTPS
+              </button>
+              <button
+                type="button"
+                aria-pressed={cloneProtocol === "ssh"}
+                disabled={busy}
+                onClick={() => {
+                  setCloneProtocol("ssh");
+                  setCopiedCloneCmd(false);
+                }}
+                style={segmentButtonStyle(cloneProtocol === "ssh")}
+              >
+                SSH
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <label htmlFor="add-project-clone-dest-input" style={text(12, INK, 500)}>
+              {webT("settings.projects.add.cloneDestLabel")}
+            </label>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                id="add-project-clone-dest-input"
+                aria-label={webT("settings.projects.add.cloneDestAria")}
+                value={cloneDestination}
+                disabled={busy}
+                placeholder={webT("settings.projects.add.cloneDestPlaceholder")}
+                onChange={(e) => {
+                  lastPickedPath.current = null;
+                  setCloneDestination(e.target.value);
+                  setCopiedCloneCmd(false);
+                  setError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter") void submit();
+                }}
+                style={{ ...INPUT_STYLE, ...MONO_TEXT, flex: 1, minWidth: 0 }}
+              />
+              {canPickFolder && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void pickFolder()}
+                  style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
+                >
+                  {webT("settings.projects.add.browse")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {suggestionList}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <label htmlFor="add-project-clone-title-input" style={text(12, INK, 500)}>
+              {webT("settings.projects.add.nameOptionalLabel")}
+            </label>
+            <input
+              id="add-project-clone-title-input"
+              aria-label={webT("settings.projects.add.nameOptionalAria")}
+              value={title}
+              disabled={busy}
+              placeholder={inferredTitle || webT("settings.projects.add.nameOptionalPlaceholder")}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") void submit();
+              }}
+              style={{ ...INPUT_STYLE, maxWidth: 320 }}
+            />
+          </div>
+
+          {!directCloneHandler && (
+            <div data-clone-fallback="" style={SUBTLE_BOX_STYLE}>
+              <span style={text(12, INK, 600)}>{webT("settings.projects.add.cloneFallbackTitle")}</span>
+              <p style={{ ...text(12, MUTED), margin: 0 }}>
+                {webT("settings.projects.add.cloneFallbackDescription")}
+              </p>
+              {parsedClone.ok && (
+                <>
+                  <code
+                    data-clone-command=""
+                    style={{
+                      ...MONO_TEXT,
+                      ...text(11, INK),
+                      padding: "6px 8px",
+                      borderRadius: 6,
+                      border: "1px solid var(--goat2-border, #ECECEC)",
+                      backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                      overflowX: "auto",
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-all",
+                    }}
+                  >
+                    {parsedClone.target.gitCloneCommand}
+                  </code>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      data-clone-copy-command=""
+                      onClick={copyCloneCommand}
+                      style={SECONDARY_BUTTON}
+                    >
+                      {copiedCloneCmd
+                        ? webT("settings.projects.add.cloneCopied")
+                        : webT("settings.projects.add.cloneCopyCommand")}
+                    </button>
+                    <button
+                      type="button"
+                      data-use-cloned-folder=""
+                      onClick={useClonedFolder}
+                      style={PRIMARY_BUTTON}
+                    >
+                      {webT("settings.projects.add.cloneUseFolder")}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <label htmlFor="add-project-title-only-input" style={text(12, INK, 500)}>
-              Project title
+              {webT("settings.projects.add.titleLabel")}
             </label>
             <input
               id="add-project-title-only-input"
-              aria-label="New project title"
+              aria-label={webT("settings.projects.add.titleAria")}
               value={title}
               disabled={busy}
-              placeholder="My New Project"
+              placeholder={webT("settings.projects.add.titlePlaceholder")}
               onChange={(e) => {
                 setTitle(e.target.value);
                 setError(null);
@@ -300,8 +608,7 @@ export function AddProjectCard({
             />
           </div>
           <p style={{ ...text(12, MUTED), margin: 0 }}>
-            Creates a new git-initialized folder inside this host&apos;s projects directory. You can configure scripts and
-            defaults right after it is created.
+            {webT("settings.projects.add.titleHint")}
           </p>
         </div>
       )}
@@ -319,16 +626,26 @@ export function AddProjectCard({
           onClick={onCancel}
           style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
         >
-          Cancel
+          {webT("settings.projects.add.cancel")}
         </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void submit()}
-          style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
-        >
-          {busy ? "Adding…" : mode === "title" ? "Create project" : "Add project"}
-        </button>
+        {(mode !== "clone" || directCloneHandler !== null) && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void submit()}
+            style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
+          >
+            {busy
+              ? mode === "clone"
+                ? webT("settings.projects.add.cloning")
+                : webT("settings.projects.add.adding")
+              : mode === "title"
+                ? webT("settings.projects.add.createAction")
+                : mode === "clone"
+                  ? webT("settings.projects.add.cloneAction")
+                  : webT("settings.projects.add.addAction")}
+          </button>
+        )}
       </div>
     </section>
   );

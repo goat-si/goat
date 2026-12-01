@@ -203,54 +203,62 @@ afterEach(() => {
 
 describe("V1ThreadTimeline follow-scroll state machine", () => {
   it("starts following, releases immediately on upward wheel while streaming, and stays released across deltas", () => {
-    const threadId = "t-stream-wheel";
-    const baseLines = userTurnLines(threadId, 1);
-    const { host, rerender } = mountTimeline({
-      threadId,
-      lines: baseLines,
-      streaming: { a1: "Hello" },
-      onOpenThread: () => {},
-    });
-
-    expect(latestProps?.liveFollowEnabled).toBe(true);
-    const { scroller, onFollowReleased } = attachRealViewport({
-      scrollTop: 1200,
-      scrollHeight: 2000,
-      clientHeight: 800,
-    });
-    act(() => latestProps!.onContentOverflowChange?.(true));
-
-    // User wheels up while the provider streams.
-    act(() => {
-      scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
-    });
-    expect(latestProps?.liveFollowEnabled).toBe(false);
-    expect(onFollowReleased).toHaveBeenCalledTimes(1);
-
-    // Additional upward wheel ticks while already released do not repeatedly emit followReleased.
-    act(() => {
-      scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
-    });
-    expect(latestProps?.liveFollowEnabled).toBe(false);
-    expect(onFollowReleased).toHaveBeenCalledTimes(1);
-
-    // Viewport leaves end band; ScrollToEndButton appears.
-    scroller.setMetrics({ scrollTop: 900 });
-    act(() => latestProps!.onIsAtEndChange(false));
-    expect(host.querySelector("[data-scroll-to-end]")).not.toBeNull();
-
-    // Subsequent high-frequency streaming deltas MUST NOT re-enable liveFollowEnabled.
-    for (let i = 1; i <= 5; i++) {
-      scroller.setMetrics({ scrollHeight: 2000 + i * 120 });
-      rerender({
+    vi.useFakeTimers();
+    try {
+      const threadId = "t-stream-wheel";
+      const baseLines = userTurnLines(threadId, 1);
+      const { host, rerender } = mountTimeline({
         threadId,
         lines: baseLines,
-        streaming: { a1: `Hello ${"streaming chunk ".repeat(i)}` },
+        streaming: { a1: "Hello" },
         onOpenThread: () => {},
       });
+
+      expect(latestProps?.liveFollowEnabled).toBe(true);
+      const { scroller, onFollowReleased } = attachRealViewport({
+        scrollTop: 1200,
+        scrollHeight: 2000,
+        clientHeight: 800,
+      });
+      act(() => latestProps!.onContentOverflowChange?.(true));
+
+      // User wheels up while the provider streams.
+      act(() => {
+        scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+      });
       expect(latestProps?.liveFollowEnabled).toBe(false);
+      expect(onFollowReleased).toHaveBeenCalledTimes(1);
+
+      // Additional upward wheel ticks while already released do not repeatedly emit followReleased.
+      act(() => {
+        scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+      });
+      expect(latestProps?.liveFollowEnabled).toBe(false);
+      expect(onFollowReleased).toHaveBeenCalledTimes(1);
+
+      // Viewport leaves end band; ScrollToEndButton stays hidden during 150ms debounce, then appears.
+      scroller.setMetrics({ scrollTop: 900 });
+      act(() => latestProps!.onIsAtEndChange(false));
+      act(() => vi.advanceTimersByTime(149));
+      expect(host.querySelector("[data-scroll-to-end]")).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(host.querySelector("[data-scroll-to-end]")).not.toBeNull();
+
+      // Subsequent high-frequency streaming deltas MUST NOT re-enable liveFollowEnabled.
+      for (let i = 1; i <= 5; i++) {
+        scroller.setMetrics({ scrollHeight: 2000 + i * 120 });
+        rerender({
+          threadId,
+          lines: baseLines,
+          streaming: { a1: `Hello ${"streaming chunk ".repeat(i)}` },
+          onOpenThread: () => {},
+        });
+        expect(latestProps?.liveFollowEnabled).toBe(false);
+      }
+      expect(host.querySelector("[data-scroll-to-end]")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
     }
-    expect(host.querySelector("[data-scroll-to-end]")).not.toBeNull();
   });
 
   it("does not release follow on streaming isAtEnd flicker or upward wheel when already at scrollTop 0", () => {
@@ -289,54 +297,61 @@ describe("V1ThreadTimeline follow-scroll state machine", () => {
   });
 
   it("re-arms follow when scrolling back to bottom edge or clicking ScrollToEndButton", () => {
-    const threadId = "t-rearm";
-    const baseLines = userTurnLines(threadId, 1);
-    const { host } = mountTimeline({
-      threadId,
-      lines: baseLines,
-      streaming: { a1: "Chunk 1" },
-      onOpenThread: () => {},
-    });
-    const { scroller } = attachRealViewport({
-      scrollTop: 1200,
-      scrollHeight: 2000,
-      clientHeight: 800,
-    });
-    act(() => latestProps!.onContentOverflowChange?.(true));
+    vi.useFakeTimers();
+    try {
+      const threadId = "t-rearm";
+      const baseLines = userTurnLines(threadId, 1);
+      const { host } = mountTimeline({
+        threadId,
+        lines: baseLines,
+        streaming: { a1: "Chunk 1" },
+        onOpenThread: () => {},
+      });
+      const { scroller } = attachRealViewport({
+        scrollTop: 1200,
+        scrollHeight: 2000,
+        clientHeight: 800,
+      });
+      act(() => latestProps!.onContentOverflowChange?.(true));
 
-    // 1) Release via upward wheel, stay inside 40px end band -> reachedEnd must NOT prematurely re-arm.
-    act(() => {
-      scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true }));
-    });
-    expect(latestProps?.liveFollowEnabled).toBe(false);
-    act(() => latestProps!.onIsAtEndChange(true));
-    expect(latestProps?.liveFollowEnabled).toBe(false);
+      // 1) Release via upward wheel, stay inside 40px end band -> reachedEnd must NOT prematurely re-arm.
+      act(() => {
+        scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true }));
+      });
+      expect(latestProps?.liveFollowEnabled).toBe(false);
+      act(() => latestProps!.onIsAtEndChange(true));
+      expect(latestProps?.liveFollowEnabled).toBe(false);
 
-    // 2) Leave end band, then scroll back down to bottom -> re-arms follow!
-    scroller.setMetrics({ scrollTop: 800 });
-    act(() => latestProps!.onIsAtEndChange(false));
-    expect(latestProps?.liveFollowEnabled).toBe(false);
-    expect(host.querySelector("[data-scroll-to-end]")).not.toBeNull();
+      // 2) Leave end band, wait 150ms debounce, then scroll back down to bottom -> re-arms follow!
+      scroller.setMetrics({ scrollTop: 800 });
+      act(() => latestProps!.onIsAtEndChange(false));
+      expect(latestProps?.liveFollowEnabled).toBe(false);
+      act(() => vi.advanceTimersByTime(150));
+      expect(host.querySelector("[data-scroll-to-end]")).not.toBeNull();
 
-    scroller.setMetrics({ scrollTop: 1190 });
-    act(() => latestProps!.onIsAtEndChange(true));
-    expect(latestProps?.liveFollowEnabled).toBe(true);
-    expect(host.querySelector("[data-scroll-to-end]")).toBeNull();
+      scroller.setMetrics({ scrollTop: 1190 });
+      act(() => latestProps!.onIsAtEndChange(true));
+      expect(latestProps?.liveFollowEnabled).toBe(true);
+      expect(host.querySelector("[data-scroll-to-end]")).toBeNull();
 
-    // 3) Release again via scrollbar pointerdown, leave end, click ScrollToEndButton -> re-arms + scrolls to end!
-    act(() => {
-      scroller.node.dispatchEvent(new MouseEvent("pointerdown", { clientX: 795, bubbles: true }));
-    });
-    expect(latestProps?.liveFollowEnabled).toBe(false);
-    scroller.setMetrics({ scrollTop: 400 });
-    act(() => latestProps!.onIsAtEndChange(false));
-    const button = host.querySelector<HTMLButtonElement>("[data-scroll-to-end]");
-    expect(button).not.toBeNull();
+      // 3) Release again via scrollbar pointerdown, leave end, click ScrollToEndButton -> re-arms + scrolls to end!
+      act(() => {
+        scroller.node.dispatchEvent(new MouseEvent("pointerdown", { clientX: 795, bubbles: true }));
+      });
+      expect(latestProps?.liveFollowEnabled).toBe(false);
+      scroller.setMetrics({ scrollTop: 400 });
+      act(() => latestProps!.onIsAtEndChange(false));
+      act(() => vi.advanceTimersByTime(150));
+      const button = host.querySelector<HTMLButtonElement>("[data-scroll-to-end]");
+      expect(button).not.toBeNull();
 
-    act(() => button!.click());
-    expect(latestProps?.liveFollowEnabled).toBe(true);
-    expect(scrollToEndMock).toHaveBeenCalledTimes(1);
-    expect(host.querySelector("[data-scroll-to-end]")).toBeNull();
+      act(() => button!.click());
+      expect(latestProps?.liveFollowEnabled).toBe(true);
+      expect(scrollToEndMock).toHaveBeenCalledTimes(1);
+      expect(host.querySelector("[data-scroll-to-end]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("handles Order-B scroll race where onIsAtEndChange(false) fires before viewport scroll navigation", () => {
@@ -510,5 +525,81 @@ describe("V1ThreadTimeline follow-scroll state machine", () => {
       scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true }));
     });
     expect(latestProps?.liveFollowEnabled).toBe(false);
+  });
+
+  it("renders the parent history divider on forked threads and navigates on click (suppressed when parentThreadLink is set)", () => {
+    const onOpenThread = vi.fn();
+    const { host, rerender } = mountTimeline({
+      threadId: "t-fork-child",
+      lines: userTurnLines("t-fork-child", 1, { runFinished: true }),
+      streaming: {},
+      forkedFromLink: { threadId: "t-source-parent", title: "Original design thread" },
+      onOpenThread,
+    });
+
+    const divider = host.querySelector("[data-forked-from-divider]");
+    expect(divider).not.toBeNull();
+    expect(divider?.textContent).toContain("Forked from");
+    expect(divider?.textContent).toContain("Original design thread");
+
+    const openBtn = divider?.querySelector<HTMLButtonElement>('button[aria-label="Open parent thread"]');
+    expect(openBtn).not.toBeNull();
+    act(() => openBtn?.click());
+    expect(onOpenThread).toHaveBeenCalledWith("t-source-parent");
+
+    // When parentThreadLink is present (subagent thread), forkedFrom divider is not duplicated.
+    rerender({
+      threadId: "t-fork-child",
+      lines: userTurnLines("t-fork-child", 1, { runFinished: true }),
+      streaming: {},
+      parentThreadLink: { threadId: "t-subagent-parent", title: "Owner thread" },
+      forkedFromLink: { threadId: "t-source-parent", title: "Original design thread" },
+      onOpenThread,
+    });
+    expect(host.querySelector("[data-forked-from-divider]")).toBeNull();
+  });
+
+  it("keeps liveFollowEnabled released after PageUp during active streaming and shows ScrollToEndButton after 150ms", () => {
+    vi.useFakeTimers();
+    try {
+      const threadId = "t-stream-pageup";
+      const baseLines = userTurnLines(threadId, 1);
+      const { host, rerender } = mountTimeline({
+        threadId,
+        lines: baseLines,
+        streaming: { a1: "Initial" },
+        onOpenThread: () => {},
+      });
+      const { scroller } = attachRealViewport({
+        scrollTop: 1200,
+        scrollHeight: 2000,
+        clientHeight: 800,
+      });
+      act(() => latestProps!.onContentOverflowChange?.(true));
+
+      act(() => {
+        scroller.node.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+        scroller.setMetrics({ scrollTop: 700, scrollHeight: 2100 });
+        latestProps!.onIsAtEndChange(false);
+        latestProps!.onIsAtEndChange(true);
+      });
+      expect(latestProps?.liveFollowEnabled).toBe(false);
+
+      for (let i = 1; i <= 3; i++) {
+        scroller.setMetrics({ scrollHeight: 2100 + i * 100 });
+        rerender({
+          threadId,
+          lines: baseLines,
+          streaming: { a1: `Initial ${"delta ".repeat(i)}` },
+          onOpenThread: () => {},
+        });
+        expect(latestProps?.liveFollowEnabled).toBe(false);
+      }
+
+      act(() => vi.advanceTimersByTime(150));
+      expect(host.querySelector("[data-scroll-to-end]")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -255,6 +255,13 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 }
 /* G23 Item A: hide scrollbar chrome on short-window rail nav container. */
 [data-rail-nav-scroll=""]::-webkit-scrollbar { display: none; }
+[data-rail-threads=""]:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+[data-rail-threads=""]:hover:not([data-active="true"]) {
+  background-color: var(--goat2-surface-muted);
+}
 
 /* G23 Item B & C: resizable second sidebar (Threads, Bots & Settings) + narrow overlay drawer positioning. */
 [data-frame] [data-card=""] { position: relative; }

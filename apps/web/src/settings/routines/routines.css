@@ -1,0 +1,16 @@
+:is([data-routines-settings], [data-routine-creation-card]) :is(button, input, select, textarea, [role="switch"]):focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #2F6FED);
+  outline-offset: 2px;
+}
+
+:is([data-routines-settings], [data-routine-creation-card]) button[data-routine-btn="secondary"]:hover:not(:disabled) {
+  background-color: var(--goat2-surface-muted, #F3F3F3);
+}
+
+:is([data-routines-settings], [data-routine-creation-card]) button[data-routine-btn="danger"]:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
+}
+
+:is([data-routines-settings], [data-routine-creation-card]) button[data-routine-btn="link"]:hover:not(:disabled) {
+  text-decoration: underline;
+}

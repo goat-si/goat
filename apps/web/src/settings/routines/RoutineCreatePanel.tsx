@@ -1,0 +1,440 @@
+import { useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import type { WebLocale } from "../../i18n/index.ts";
+import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import {
+  CARD_STYLE,
+  CardHeader,
+  disabledStyle,
+  INPUT_STYLE,
+  PRIMARY_BUTTON,
+  SECONDARY_BUTTON,
+  SEGMENT_TRACK,
+  segmentButtonStyle,
+  SELECT_STYLE,
+} from "../projects/styles.tsx";
+import type { RoutinesCopy } from "./copy.ts";
+import {
+  getWeekdayLabels,
+  MIN_ROUTINE_INTERVAL_MS,
+  normalizeWeekdays,
+  validateTimeOfDay,
+  type CreateRoutineInput,
+  type RoutineEntry,
+  type RoutineNotificationPolicy,
+  type RoutineSchedule,
+  type RoutineScheduleType,
+  type RoutinesMutationResult,
+} from "./types.ts";
+
+const FIELD_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 5,
+  minWidth: 0,
+};
+
+const FORM_GRID: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+  gap: 12,
+};
+
+const ERROR_TEXT: CSSProperties = {
+  ...text(12, "var(--goat2-danger, #D83A3A)"),
+};
+
+const SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time", "webhook"];
+const NOTIFICATION_POLICIES: readonly RoutineNotificationPolicy[] = [
+  "important_updates",
+  "all_runs",
+  "failed_runs_only",
+];
+
+export interface RoutineCreatePanelProps {
+  readonly locale: WebLocale;
+  readonly copy: RoutinesCopy;
+  readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onCancel: () => void;
+}
+
+export function RoutineCreatePanel({ locale, copy, onSubmit, onCancel }: RoutineCreatePanelProps) {
+  const idPrefix = useId();
+  const titleId = `${idPrefix}-title`;
+  const promptId = `${idPrefix}-prompt`;
+  const intervalId = `${idPrefix}-interval`;
+  const timeId = `${idPrefix}-time`;
+  const webhookHeaderId = `${idPrefix}-webhook-header`;
+  const policyId = `${idPrefix}-policy`;
+
+  const [title, setTitle] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [scheduleType, setScheduleType] = useState<RoutineScheduleType>("interval");
+  const [intervalMinutes, setIntervalMinutes] = useState("30");
+  const [timeOfDay, setTimeOfDay] = useState("09:00");
+  const [weekdays, setWeekdays] = useState<readonly number[]>([]);
+  const [webhookHeader, setWebhookHeader] = useState("");
+  const [notificationPolicy, setNotificationPolicy] =
+    useState<RoutineNotificationPolicy>("important_updates");
+
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [promptError, setPromptError] = useState<string | null>(null);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const weekdayLabels = getWeekdayLabels(locale);
+
+  const toggleWeekday = (dayIndex: number) => {
+    setWeekdays((prev) =>
+      prev.includes(dayIndex) ? prev.filter((item) => item !== dayIndex) : [...prev, dayIndex],
+    );
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting || submittingRef.current) return;
+
+    const trimmedTitle = title.trim();
+    const trimmedPrompt = prompt.trim();
+    const nextTitleError = trimmedTitle.length === 0 ? copy.titleRequiredError : null;
+    const nextPromptError = trimmedPrompt.length === 0 ? copy.promptRequiredError : null;
+
+    let schedule: RoutineSchedule | null = null;
+    let nextScheduleError: string | null = null;
+
+    if (scheduleType === "interval") {
+      const parsedMinutes = Number(intervalMinutes.trim());
+      if (!Number.isFinite(parsedMinutes) || !Number.isInteger(parsedMinutes) || parsedMinutes < 1) {
+        nextScheduleError = copy.intervalInvalidError;
+      } else {
+        schedule = {
+          type: "interval",
+          everyMs: Math.max(MIN_ROUTINE_INTERVAL_MS, parsedMinutes * 60_000),
+        };
+      }
+    } else if (scheduleType === "fixed_time") {
+      const normalizedTime = validateTimeOfDay(timeOfDay);
+      if (!normalizedTime) {
+        nextScheduleError = copy.timeInvalidError;
+      } else {
+        const normalizedDays = normalizeWeekdays(weekdays);
+        schedule = {
+          type: "fixed_time",
+          timeOfDay: normalizedTime,
+          ...(normalizedDays ? { weekdays: normalizedDays } : {}),
+        };
+      }
+    } else {
+      const trimmedHeader = webhookHeader.trim();
+      schedule = {
+        type: "webhook",
+        signatureSet: trimmedHeader.length > 0,
+        ...(trimmedHeader.length > 0 ? { signatureHeader: trimmedHeader } : {}),
+      };
+    }
+
+    setTitleError(nextTitleError);
+    setPromptError(nextPromptError);
+    setScheduleError(nextScheduleError);
+    setFormError(null);
+
+    if (nextTitleError || nextPromptError || nextScheduleError || !schedule) {
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const result = await onSubmit({
+        title: trimmedTitle,
+        prompt: trimmedPrompt,
+        enabled: true,
+        schedule,
+        notificationPolicy,
+      });
+      if (result.ok) {
+        setTitle("");
+        setPrompt("");
+        setIntervalMinutes("30");
+        setTimeOfDay("09:00");
+        setWeekdays([]);
+        setWebhookHeader("");
+        setFormError(null);
+      } else {
+        setFormError(result.message || copy.genericCreateError);
+      }
+    } catch {
+      setFormError(copy.genericCreateError);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section aria-label={copy.createTitle} style={CARD_STYLE}>
+      <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
+      <form
+        onSubmit={(event) => void handleSubmit(event)}
+        noValidate
+        style={{ display: "flex", flexDirection: "column", gap: 14 }}
+      >
+        <div style={FORM_GRID}>
+          <div style={FIELD_STYLE}>
+            <label htmlFor={titleId} style={text(12, INK, 500)}>
+              {copy.titleFieldLabel}
+            </label>
+            <input
+              id={titleId}
+              name="routineTitle"
+              type="text"
+              value={title}
+              disabled={submitting}
+              placeholder={copy.titleFieldPlaceholder}
+              aria-invalid={titleError !== null}
+              aria-describedby={titleError ? `${titleId}-err` : undefined}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                if (titleError) setTitleError(null);
+              }}
+              style={INPUT_STYLE}
+            />
+            {titleError ? (
+              <div id={`${titleId}-err`} role="alert" style={ERROR_TEXT}>
+                {titleError}
+              </div>
+            ) : null}
+          </div>
+
+          <div style={FIELD_STYLE}>
+            <label htmlFor={policyId} style={text(12, INK, 500)}>
+              {copy.notificationPolicyFieldLabel}
+            </label>
+            <select
+              id={policyId}
+              name="notificationPolicy"
+              value={notificationPolicy}
+              disabled={submitting}
+              onChange={(event) =>
+                setNotificationPolicy(event.target.value as RoutineNotificationPolicy)
+              }
+              style={{ ...SELECT_STYLE, height: 32, padding: "5px 9px" }}
+            >
+              {NOTIFICATION_POLICIES.map((policy) => (
+                <option key={policy} value={policy}>
+                  {copy.notificationPolicies[policy]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div style={FIELD_STYLE}>
+          <label htmlFor={promptId} style={text(12, INK, 500)}>
+            {copy.promptFieldLabel}
+          </label>
+          <textarea
+            id={promptId}
+            name="routinePrompt"
+            rows={3}
+            value={prompt}
+            disabled={submitting}
+            placeholder={copy.promptFieldPlaceholder}
+            aria-invalid={promptError !== null}
+            aria-describedby={promptError ? `${promptId}-err` : undefined}
+            onChange={(event) => {
+              setPrompt(event.target.value);
+              if (promptError) setPromptError(null);
+            }}
+            style={{ ...INPUT_STYLE, resize: "vertical", minHeight: 72 }}
+          />
+          {promptError ? (
+            <div id={`${promptId}-err`} role="alert" style={ERROR_TEXT}>
+              {promptError}
+            </div>
+          ) : null}
+        </div>
+
+        <div style={FIELD_STYLE}>
+          <span style={text(12, INK, 500)}>{copy.scheduleTypeFieldLabel}</span>
+          <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} style={SEGMENT_TRACK}>
+            {SCHEDULE_TYPES.map((item) => {
+              const active = scheduleType === item;
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={submitting}
+                  onClick={() => {
+                    setScheduleType(item);
+                    setScheduleError(null);
+                  }}
+                  style={segmentButtonStyle(active)}
+                >
+                  {copy.scheduleTypes[item]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {scheduleType === "interval" ? (
+          <div style={FIELD_STYLE}>
+            <label htmlFor={intervalId} style={text(12, INK, 500)}>
+              {copy.intervalMinutesLabel}
+            </label>
+            <input
+              id={intervalId}
+              name="intervalMinutes"
+              type="number"
+              min={1}
+              step={1}
+              value={intervalMinutes}
+              disabled={submitting}
+              aria-invalid={scheduleError !== null}
+              aria-describedby={scheduleError ? `${intervalId}-err` : `${intervalId}-hint`}
+              onChange={(event) => {
+                setIntervalMinutes(event.target.value);
+                if (scheduleError) setScheduleError(null);
+              }}
+              style={{ ...INPUT_STYLE, maxWidth: 200, fontVariantNumeric: "tabular-nums" }}
+            />
+            {scheduleError ? (
+              <div id={`${intervalId}-err`} role="alert" style={ERROR_TEXT}>
+                {scheduleError}
+              </div>
+            ) : (
+              <div id={`${intervalId}-hint`} style={text(11, FAINT)}>
+                {copy.intervalMinutesHint}
+              </div>
+            )}
+          </div>
+        ) : scheduleType === "fixed_time" ? (
+          <div style={FORM_GRID}>
+            <div style={FIELD_STYLE}>
+              <label htmlFor={timeId} style={text(12, INK, 500)}>
+                {copy.timeOfDayLabel}
+              </label>
+              <input
+                id={timeId}
+                name="timeOfDay"
+                type="text"
+                inputMode="numeric"
+                value={timeOfDay}
+                disabled={submitting}
+                placeholder="09:30"
+                aria-invalid={scheduleError !== null}
+                aria-describedby={scheduleError ? `${timeId}-err` : `${timeId}-hint`}
+                onChange={(event) => {
+                  setTimeOfDay(event.target.value);
+                  if (scheduleError) setScheduleError(null);
+                }}
+                style={{ ...INPUT_STYLE, maxWidth: 180, fontVariantNumeric: "tabular-nums" }}
+              />
+              {scheduleError ? (
+                <div id={`${timeId}-err`} role="alert" style={ERROR_TEXT}>
+                  {scheduleError}
+                </div>
+              ) : (
+                <div id={`${timeId}-hint`} style={text(11, FAINT)}>
+                  {copy.timeOfDayHint}
+                </div>
+              )}
+            </div>
+
+            <div style={FIELD_STYLE}>
+              <span style={text(12, INK, 500)}>{copy.weekdaysLabel}</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                {weekdayLabels.map((label, index) => {
+                  const selected = weekdays.includes(index);
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={submitting}
+                      onClick={() => toggleWeekday(index)}
+                      style={{
+                        backgroundColor: selected
+                          ? INK
+                          : "var(--goat2-surface, #FFFFFF)",
+                        border: selected
+                          ? "1px solid transparent"
+                          : "1px solid var(--goat2-border-strong, #DADADA)",
+                        borderRadius: 6,
+                        cursor: submitting ? "default" : "pointer",
+                        padding: "4px 8px",
+                        ...text(
+                          12,
+                          selected ? "var(--goat2-primary-ink, #FFFFFF)" : MUTED,
+                          selected ? 500 : undefined,
+                        ),
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={text(11, FAINT)}>{copy.weekdaysHint}</div>
+            </div>
+          </div>
+        ) : (
+          <div style={FIELD_STYLE}>
+            <label htmlFor={webhookHeaderId} style={text(12, INK, 500)}>
+              {copy.webhookHeaderLabel}
+            </label>
+            <input
+              id={webhookHeaderId}
+              name="webhookHeader"
+              type="text"
+              value={webhookHeader}
+              disabled={submitting}
+              placeholder={copy.webhookHeaderPlaceholder}
+              onChange={(event) => setWebhookHeader(event.target.value)}
+              style={{ ...INPUT_STYLE, maxWidth: 320 }}
+            />
+            <div style={text(11, FAINT)}>{copy.webhookHint}</div>
+          </div>
+        )}
+
+        {formError ? (
+          <div
+            role="alert"
+            style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+              borderRadius: 8,
+              padding: "8px 10px",
+              ...ERROR_TEXT,
+            }}
+          >
+            {formError}
+          </div>
+        ) : null}
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
+          <button
+            type="button"
+            data-routine-btn="secondary"
+            disabled={submitting}
+            onClick={onCancel}
+            style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting) }}
+          >
+            {copy.cancelButton}
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            style={{ ...PRIMARY_BUTTON, ...disabledStyle(submitting) }}
+          >
+            {submitting ? copy.savingRoutineButton : copy.saveRoutineButton}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}

@@ -51,6 +51,12 @@ export interface Goat2SidebarCard {
     readonly runId?: string | null | undefined;
   } | null | undefined;
   readonly sideChatOf?: string | undefined;
+  readonly forkedFrom?: {
+    readonly threadId: string;
+    readonly epoch?: string | undefined;
+    readonly seq: number;
+    readonly runId: string | null;
+  } | null | undefined;
   readonly engine: { readonly providerInstanceId: string; readonly modelSelection: { readonly instanceId: string; readonly model: string }; readonly runtimeMode: string; readonly cwd: string };
   readonly status: string;
   readonly needsYou: { readonly kind: string; readonly summary: string } | null;
@@ -180,6 +186,15 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
   const opens = readLocalThreadOpens(card.id);
   const isSubagent = card.parent !== null;
   const launchedBy = wireLaunchedBy(card, cards);
+  const forkedFromThreadId = nonEmptyTrimmed(card.forkedFrom?.threadId);
+  const forkedFrom =
+    forkedFromThreadId !== null && card.forkedFrom != null
+      ? {
+          type: "run" as const,
+          threadId: forkedFromThreadId,
+          runId: nonEmptyTrimmed(card.forkedFrom.runId) ?? `fork-seq:${card.forkedFrom.seq}`,
+        }
+      : null;
   return {
     createdBy: isSubagent || launchedBy !== undefined ? "agent" : "user",
     creationSource: isSubagent || launchedBy !== undefined ? "mcp" : "web",
@@ -213,7 +228,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     ...(launchedBy !== undefined ? { launchedBy } : {}),
     ...(card.latestAnswerExcerpt.length > 0 ? { latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160) } : {}),
     sideChatOf: card.sideChatOf ?? null,
-    forkedFrom: null,
+    forkedFrom,
     activeProviderThreadId: null,
     latestRunId,
     latestRunStartedAt: latestRunId === null ? null : (live ? card.activeRunStartedAt : undefined) ?? card.updatedAt,

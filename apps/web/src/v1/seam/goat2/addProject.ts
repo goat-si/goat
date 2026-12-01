@@ -41,7 +41,7 @@ export async function addProject(deps: AddProjectDeps): Promise<void> {
     return;
   }
   if (!deps.pickFolder) {
-    deps.toastError("Failed to add project", "Choosing a folder needs the GOAT 2 app. Typing a folder path comes with a later update.");
+    deps.toastError("Failed to add project", "Choosing a folder needs the GOAT app. Typing a folder path comes with a later update.");
     return;
   }
   let folder: string | null;

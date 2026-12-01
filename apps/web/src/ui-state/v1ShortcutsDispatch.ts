@@ -97,6 +97,7 @@ export interface DailyShortcutDispatchDeps {
   readonly client: Pick<HostClient, "command">;
   readonly setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => void;
   readonly toggleSidebar: () => void;
+  readonly toggleSidebarActivity?: (() => void) | undefined;
   readonly toggleBotRightPanel?: (() => void) | undefined;
   readonly closeRightPanelOverlay?: (() => void) | undefined;
   readonly lookup?: DailyShortcutLookup | undefined;
@@ -202,6 +203,12 @@ export function dispatchDailyShortcut(
     case "toggle_sidebar":
       event.preventDefault();
       deps.toggleSidebar();
+      return true;
+
+    case "toggle_sidebar_activity":
+      if (cur.ui.mode !== "threads" || !deps.toggleSidebarActivity) return false;
+      event.preventDefault();
+      deps.toggleSidebarActivity();
       return true;
 
     case "new_thread":

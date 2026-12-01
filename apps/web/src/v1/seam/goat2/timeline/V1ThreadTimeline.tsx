@@ -15,6 +15,8 @@ import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTime
 import { useStableCallback } from "../../../hooks/useStableCallback.ts";
 import { HtmlRenderFrame } from "../../../components/chat/HtmlRenderFrame.tsx";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
+import { TimelineSystemDivider } from "../../../components/chat/TimelineSystemDivider.tsx";
+import { GitForkIcon } from "../../../components/solar/index.tsx";
 import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "../../../components/chat/timelineRowContext.ts";
 import { useComposerReplyTarget } from "../../../components/chat/composerReplyTarget.ts";
@@ -32,6 +34,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context.tsx";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread } from "./childSubagentRows.ts";
@@ -71,6 +74,7 @@ import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
   readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
+  readonly forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
   /** Visual variant: "thread" (full coding timeline) or "bot" (calm bot prose presentation). */
   readonly variant?: "thread" | "bot" | undefined;
   /** Rows after the last entry (GOAT 2's outbox: messages not yet confirmed by the host). */
@@ -216,6 +220,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     childCards: childCardsProp,
     onOpenThread,
     parentThreadLink,
+    forkedFromLink,
     variant = "thread",
     footer,
     history,
@@ -239,6 +244,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     botName,
     locale,
   } = props;
+  const webT = useWebT();
   const listRef = useRef<LegendListRef | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const composerFormRef = useRef<HTMLFormElement | null>(null);
@@ -463,7 +469,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   const {
     liveFollowEnabled,
-    isAtEnd,
+    showScrollToEnd,
     attachTimelineViewport,
     handleIsAtEndChange,
     handleToolOutputCollapsedAtEnd,
@@ -731,6 +737,17 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={connected}>
+          {!parentThreadLink && forkedFromLink ? (
+            <div data-forked-from-divider="" className="mx-auto w-full max-w-3xl px-5 pt-1 sm:pt-2">
+              <TimelineSystemDivider
+                label={webT("timeline.forkedFrom")}
+                detail={forkedFromLink.title}
+                icon={GitForkIcon}
+                actionLabel={webT("timeline.openParentThread")}
+                onAction={() => onOpenThread(forkedFromLink.threadId)}
+              />
+            </div>
+          ) : null}
           <MessagesTimeline
             isWorking={isWorking}
             activeTurnInProgress={isWorking}
@@ -820,7 +837,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             }
           />
           </ThreadFind>
-          {!liveFollowEnabled && !isAtEnd && contentOverflows ? (
+          {showScrollToEnd && contentOverflows ? (
             <ScrollToEndButton bottom={12} onScrollToEnd={handleScrollToEnd} />
           ) : null}
           {expandedImage ? (

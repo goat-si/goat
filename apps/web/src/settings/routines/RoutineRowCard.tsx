@@ -1,0 +1,376 @@
+import { useRef, useState, type CSSProperties } from "react";
+import type { WebLocale } from "../../i18n/index.ts";
+import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
+import {
+  CARD_STYLE,
+  disabledStyle,
+  MONO_TEXT,
+  SECONDARY_BUTTON,
+  StatusPill,
+  SUBTLE_BOX_STYLE,
+  type PillTone,
+} from "../projects/styles.tsx";
+import type { RoutinesCopy } from "./copy.ts";
+import {
+  formatRoutineSchedule,
+  formatRoutineTimestamp,
+  type RoutineEntry,
+  type RoutineLastRunStatus,
+  type RoutinesMutationResult,
+} from "./types.ts";
+
+const TABULAR_VALUE: CSSProperties = {
+  ...text(12, INK),
+  fontVariantNumeric: "tabular-nums",
+};
+
+const DANGER_BUTTON: CSSProperties = {
+  ...SECONDARY_BUTTON,
+  border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+  color: "var(--goat2-danger, #D83A3A)",
+};
+
+const INLINE_LINK_BUTTON: CSSProperties = {
+  background: "none",
+  border: "none",
+  padding: 0,
+  cursor: "pointer",
+  ...text(12, "var(--goat2-status-info, #2F6FED)", 500),
+};
+
+export function lastRunTone(status: RoutineLastRunStatus): PillTone {
+  switch (status) {
+    case "succeeded":
+      return "ready";
+    case "running":
+      return "info";
+    case "failed":
+      return "danger";
+    default:
+      return "muted";
+  }
+}
+
+export interface RoutineRowCardProps {
+  readonly routine: RoutineEntry;
+  readonly locale: WebLocale;
+  readonly copy: RoutinesCopy;
+  readonly onToggleEnabled: (
+    id: string,
+    enabled: boolean,
+  ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onRunNow: (id: string) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onDelete: (id: string) => Promise<RoutinesMutationResult>;
+  readonly onOpenThread?: (threadId: string) => void;
+}
+
+export function RoutineRowCard({
+  routine,
+  locale,
+  copy,
+  onToggleEnabled,
+  onRunNow,
+  onDelete,
+  onOpenThread,
+}: RoutineRowCardProps) {
+  const [togglePending, setTogglePending] = useState(false);
+  const [runPending, setRunPending] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletePending, setDeletePending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+
+  const busy = togglePending || runPending || deletePending;
+
+  const handleToggle = async (nextEnabled: boolean) => {
+    if (busy || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setTogglePending(true);
+    setActionError(null);
+    try {
+      const result = await onToggleEnabled(routine.id, nextEnabled);
+      if (!result.ok) {
+        setActionError(result.message || copy.genericToggleError);
+      }
+    } catch {
+      setActionError(copy.genericToggleError);
+    } finally {
+      inFlightRef.current = false;
+      setTogglePending(false);
+    }
+  };
+
+  const handleRunNow = async () => {
+    if (busy || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setRunPending(true);
+    setActionError(null);
+    try {
+      const result = await onRunNow(routine.id);
+      if (!result.ok) {
+        setActionError(result.message || copy.genericRunNowError);
+      }
+    } catch {
+      setActionError(copy.genericRunNowError);
+    } finally {
+      inFlightRef.current = false;
+      setRunPending(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (deletePending || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setDeletePending(true);
+    setActionError(null);
+    try {
+      const result = await onDelete(routine.id);
+      if (!result.ok) {
+        setActionError(result.message || copy.genericDeleteError);
+      }
+    } catch {
+      setActionError(copy.genericDeleteError);
+    } finally {
+      inFlightRef.current = false;
+      setDeletePending(false);
+    }
+  };
+
+  const scheduleSummary = formatRoutineSchedule(routine.schedule, locale);
+  const nextRunText = !routine.enabled
+    ? copy.pausedText
+    : routine.schedule.type === "webhook"
+      ? copy.webhookTriggerText
+      : formatRoutineTimestamp(routine.nextRunAt, locale);
+
+  return (
+    <article
+      aria-label={routine.title}
+      data-routine-row={routine.id}
+      style={{
+        ...CARD_STYLE,
+        gap: 10,
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "flex-start",
+          justifyContent: "space-between",
+          gap: 12,
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ flex: "1 1 320px", minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={text(14, INK, 600)}>{routine.title}</span>
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+                border: "1px solid var(--goat2-border, #ECECEC)",
+                borderRadius: 999,
+                padding: "2px 8px",
+                fontVariantNumeric: "tabular-nums",
+                ...text(11, INK, 500),
+              }}
+            >
+              {scheduleSummary}
+            </span>
+            {routine.projectTitle ? <StatusPill label={routine.projectTitle} tone="muted" /> : null}
+          </div>
+
+          <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{routine.prompt}</p>
+
+          {routine.createdBy === "agent" ? (
+            <div
+              data-routine-attribution={routine.id}
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", ...text(12, MUTED) }}
+            >
+              <span>{copy.createdByAgentPrefix}</span>
+              {routine.createdByThreadId ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    data-routine-btn="link"
+                    onClick={() => onOpenThread?.(routine.createdByThreadId ?? "")}
+                    style={INLINE_LINK_BUTTON}
+                  >
+                    {routine.createdByThreadTitle ?? copy.fallbackThreadLabel}
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0, flexWrap: "wrap" }}>
+          <Toggle
+            on={routine.enabled}
+            disabled={busy}
+            label={copy.toggleLabel(routine.title)}
+            onChange={(next) => void handleToggle(next)}
+          />
+          <button
+            type="button"
+            data-routine-btn="secondary"
+            disabled={busy || routine.lastRunStatus === "running"}
+            onClick={() => void handleRunNow()}
+            style={{
+              ...SECONDARY_BUTTON,
+              ...disabledStyle(busy || routine.lastRunStatus === "running"),
+            }}
+          >
+            {runPending ? copy.runningNowButton : copy.runNowButton}
+          </button>
+          <button
+            type="button"
+            data-routine-btn="danger"
+            disabled={busy}
+            onClick={() => {
+              setActionError(null);
+              setConfirmingDelete((prev) => !prev);
+            }}
+            style={{ ...DANGER_BUTTON, ...disabledStyle(busy) }}
+          >
+            {copy.deleteButton}
+          </button>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+          gap: "8px 16px",
+          paddingTop: 8,
+          borderTop: `1px solid ${LINE}`,
+        }}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+          <span style={text(11, FAINT, 500)}>{copy.nextRunLabel}</span>
+          <span style={{ ...TABULAR_VALUE, color: routine.enabled ? INK : MUTED }}>
+            {nextRunText}
+          </span>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+          <span style={text(11, FAINT, 500)}>{copy.lastRunLabel}</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <StatusPill
+              label={copy.lastRunStatuses[routine.lastRunStatus]}
+              tone={lastRunTone(routine.lastRunStatus)}
+              dot
+            />
+            {routine.lastRunAt ? (
+              <span style={{ ...TABULAR_VALUE, color: MUTED }}>
+                {formatRoutineTimestamp(routine.lastRunAt, locale)}
+              </span>
+            ) : null}
+            {routine.lastRunThreadId && onOpenThread ? (
+              <button
+                type="button"
+                data-routine-btn="link"
+                onClick={() => onOpenThread(routine.lastRunThreadId ?? "")}
+                style={INLINE_LINK_BUTTON}
+              >
+                {copy.openLastRunThreadButton}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+          <span style={text(11, FAINT, 500)}>{copy.notificationsLabel}</span>
+          <span style={text(12, MUTED)}>
+            {copy.notificationPolicies[routine.notificationPolicy]}
+          </span>
+        </div>
+      </div>
+
+      {routine.schedule.type === "webhook" ? (
+        <div style={{ ...SUBTLE_BOX_STYLE, gap: 4 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <StatusPill
+              label={
+                routine.schedule.signatureSet
+                  ? copy.webhookSignatureSet
+                  : copy.webhookSignatureNone
+              }
+              tone={routine.schedule.signatureSet ? "ready" : "muted"}
+              dot
+            />
+            {routine.schedule.signatureHeader ? (
+              <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>
+                {routine.schedule.signatureHeader}
+              </span>
+            ) : null}
+          </div>
+          {routine.schedule.webhookUrl ? (
+            <div style={{ ...text(12, INK), ...MONO_TEXT }}>{routine.schedule.webhookUrl}</div>
+          ) : routine.schedule.webhookUrlUnavailableReason ? (
+            <div style={{ ...text(12, MUTED), maxWidth: "65ch" }}>
+              {routine.schedule.webhookUrlUnavailableReason}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {routine.lastRunStatus === "failed" && routine.lastRunError ? (
+        <div
+          role="alert"
+          style={{
+            ...SUBTLE_BOX_STYLE,
+            border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+            ...text(12, "var(--goat2-danger, #D83A3A)"),
+          }}
+        >
+          {routine.lastRunError}
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
+          {actionError}
+        </div>
+      ) : null}
+
+      {confirmingDelete ? (
+        <div
+          role="region"
+          aria-label={copy.confirmDeleteButton}
+          style={{
+            ...SUBTLE_BOX_STYLE,
+            border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+          }}
+        >
+          <div style={{ ...text(12, INK), maxWidth: "65ch" }}>
+            {copy.deleteConfirmPrompt(routine.title)}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              data-routine-btn="danger"
+              disabled={deletePending}
+              onClick={() => void handleConfirmDelete()}
+              style={{ ...DANGER_BUTTON, ...disabledStyle(deletePending) }}
+            >
+              {deletePending ? copy.deletingButton : copy.confirmDeleteButton}
+            </button>
+            <button
+              type="button"
+              data-routine-btn="secondary"
+              disabled={deletePending}
+              onClick={() => setConfirmingDelete(false)}
+              style={{ ...SECONDARY_BUTTON, ...disabledStyle(deletePending) }}
+            >
+              {copy.cancelButton}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </article>
+  );
+}

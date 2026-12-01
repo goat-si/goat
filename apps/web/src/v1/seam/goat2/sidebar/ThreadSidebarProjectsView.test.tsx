@@ -1,0 +1,373 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProjectId, type ContextMenuItem } from "@goat/contracts";
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping.ts";
+import { setWebLocaleForTest } from "../../../../i18n/index.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
+
+const mocks = vi.hoisted(() => ({
+  showContextMenuFallback: vi.fn<
+    (items: ReadonlyArray<ContextMenuItem<string>>, position: { x: number; y: number }) => Promise<string | null>
+  >(async () => null),
+  targetNewThread: vi.fn(),
+  previewCount: 2,
+}));
+
+vi.mock("../../../contextMenuFallback.ts", () => ({
+  showContextMenuFallback: mocks.showContextMenuFallback,
+}));
+
+vi.mock("../newThreadDraft.ts", () => ({
+  targetNewThread: mocks.targetNewThread,
+  setNewThreadWorkspace: vi.fn(),
+}));
+
+vi.mock("../../hooks/useSettings.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../hooks/useSettings.ts")>();
+  return {
+    ...actual,
+    useClientSettings: (selector: (s: { sidebarThreadPreviewCount: number }) => unknown) =>
+      selector({ sidebarThreadPreviewCount: mocks.previewCount }),
+  };
+});
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeCard(id: string, patch: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard {
+  return {
+    id,
+    kind: "user",
+    title: `Thread ${id}`,
+    projectId: "proj-alpha",
+    parent: null,
+    engine: {
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt-6" },
+      runtimeMode: "full-access",
+      cwd: "/work/alpha",
+    },
+    status: "idle",
+    needsYou: null,
+    latestAnswerExcerpt: "",
+    archivedAt: null,
+    updatedAt: "2026-12-01T10:00:00.000Z",
+    ...patch,
+  };
+}
+
+function makeProjectGroup(id: string, displayName: string, workspaceRoot: string): SidebarProjectSnapshot {
+  return {
+    id: ProjectId.make(id),
+    environmentId: GOAT2_ENVIRONMENT_ID,
+    title: displayName,
+    workspaceRoot,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    projectKey: `repo:${id}`,
+    displayName,
+    groupedProjectCount: 1,
+    environmentPresence: "local-only",
+    allRemoteMembersAreDesktopLocal: true,
+    allRemoteMembersAreWsl: false,
+    memberProjects: [],
+    memberProjectRefs: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(id) }],
+    remoteEnvironmentLabels: [],
+    pinned: false,
+    archived: false,
+  } as unknown as SidebarProjectSnapshot;
+}
+
+const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
+  `${thread.environmentId}::${thread.id}`;
+
+function buildShells(cards: ReadonlyArray<Goat2SidebarCard>) {
+  const byId = Object.fromEntries(cards.map((c) => [c.id, c]));
+  const shells: EnvironmentThreadShell[] = [];
+  const cardByKey = new Map<string, Goat2SidebarCard>();
+  for (const card of cards) {
+    const shell = cardShell(card, byId);
+    if (!shell) throw new Error(`Failed to decode card ${card.id}`);
+    shells.push(shell);
+    cardByKey.set(keyOf(shell), card);
+  }
+  return { shells, cardByKey };
+}
+
+let cleanups: Array<() => void> = [];
+
+function mount(node: React.ReactElement) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(node));
+  cleanups.push(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+  return {
+    host,
+    rerender(next: React.ReactElement) {
+      act(() => root.render(next));
+    },
+  };
+}
+
+beforeEach(() => {
+  cleanups = [];
+  mocks.previewCount = 2;
+  mocks.showContextMenuFallback.mockReset().mockResolvedValue(null);
+  mocks.targetNewThread.mockReset();
+  window.localStorage.clear();
+  setWebLocaleForTest("en");
+});
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn();
+  window.localStorage.clear();
+  setWebLocaleForTest(null);
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+});
+
+describe("ThreadSidebarProjectsView", () => {
+  it("always surfaces running and needs-you threads when collapsed or beyond previewCount without duplicates", () => {
+    const cards = [
+      makeCard("idle-newest", { title: "Idle newest", updatedAt: "2026-12-01T15:00:00.000Z" }),
+      makeCard("idle-second", { title: "Idle second", updatedAt: "2026-12-01T14:00:00.000Z" }),
+      makeCard("idle-third", { title: "Idle third", updatedAt: "2026-12-01T13:00:00.000Z" }),
+      makeCard("running-older", { title: "Running older", status: "running", updatedAt: "2026-12-01T12:00:00.000Z" }),
+      makeCard("needs-older", {
+        title: "Needs approval older",
+        status: "needs_you",
+        needsYou: { kind: "approval", summary: "Run build" },
+        updatedAt: "2026-12-01T11:00:00.000Z",
+      }),
+    ];
+    const { shells, cardByKey } = buildShells(cards);
+    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+
+    const { host } = mount(
+      createElement(ThreadSidebarProjectsView, {
+        roots: shells,
+        pinnedRows: [],
+        projectGroups: groups,
+        scopedKeys: null,
+        cardByKey,
+        activeRootKey: null,
+        sidebarThreadSortOrder: "updated_at",
+        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+        keyOf,
+        sectionOf: () => "settled",
+        renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+      }),
+    );
+
+    // Expanded with previewCount=2: shows first 2 idle + running-older + needs-older (no duplicates), hiddenCount=1 (idle-third).
+    const rowIds = () => [...host.querySelectorAll<HTMLElement>("[data-row-id]")].map((el) => el.dataset.rowId);
+    expect(rowIds()).toEqual(["idle-newest", "idle-second", "running-older", "needs-older"]);
+    expect(host.querySelector('[data-project-show-more="repo:proj-alpha"]')?.textContent).toBe("Show 1 more");
+
+    // Collapsing Alpha Repo hides idle threads but KEEPS running-older and needs-older visible!
+    const toggleBtn = host.querySelector<HTMLButtonElement>('[data-project-group-toggle="repo:proj-alpha"]');
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+    act(() => toggleBtn?.click());
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(rowIds()).toEqual(["running-older", "needs-older"]);
+  });
+
+  it("folds snoozed threads into a single 'Snoozed · N' row at the bottom instead of dumping them into project buckets", () => {
+    const cards = [
+      makeCard("active-1", { title: "Active alpha", updatedAt: "2026-12-01T12:00:00.000Z" }),
+      makeCard("snoozed-1", {
+        title: "Snoozed task 1",
+        snoozedUntil: "2026-12-02T09:00:00.000Z",
+        updatedAt: "2026-12-01T11:00:00.000Z",
+      }),
+      makeCard("snoozed-2", {
+        title: "Snoozed task 2",
+        snoozedUntil: "2026-12-02T12:00:00.000Z",
+        updatedAt: "2026-12-01T10:00:00.000Z",
+      }),
+    ];
+    const { shells, cardByKey } = buildShells(cards);
+    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+    const onSnoozedOpenChange = vi.fn();
+
+    const makeProps = (snoozedOpen: boolean) => ({
+      roots: shells,
+      pinnedRows: [],
+      snoozedOpen,
+      onSnoozedOpenChange,
+      projectGroups: groups,
+      scopedKeys: null,
+      cardByKey,
+      activeRootKey: null,
+      sidebarThreadSortOrder: "updated_at" as const,
+      nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+      keyOf,
+      sectionOf: (t: EnvironmentThreadShell) => (t.id.startsWith("snoozed") ? ("snoozed" as const) : ("settled" as const)),
+      renderRow: (t: EnvironmentThreadShell, section: string) =>
+        createElement("li", { key: keyOf(t), "data-row-id": t.id, "data-row-section": section }, t.title),
+    });
+
+    const { host, rerender } = mount(createElement(ThreadSidebarProjectsView, makeProps(false)));
+
+    // Project group only lists active-1; snoozed threads are folded into Snoozed · 2.
+    const alphaGroup = host.querySelector('[data-project-group="repo:proj-alpha"]');
+    expect(alphaGroup?.textContent).toContain("Active alpha");
+    expect(alphaGroup?.textContent).not.toContain("Snoozed task 1");
+    expect(alphaGroup?.textContent).not.toContain("Snoozed task 2");
+
+    const snoozedToggle = host.querySelector<HTMLButtonElement>("[data-projects-snoozed-toggle]");
+    expect(snoozedToggle).not.toBeNull();
+    expect(snoozedToggle?.textContent).toContain("Snoozed · 2");
+    expect(snoozedToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector('[data-row-id="snoozed-1"]')).toBeNull();
+
+    act(() => snoozedToggle?.click());
+    expect(onSnoozedOpenChange).toHaveBeenCalledWith(true);
+
+    rerender(createElement(ThreadSidebarProjectsView, makeProps(true)));
+    expect(host.querySelector('[data-projects-snoozed-toggle]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-row-id="snoozed-1"]')?.getAttribute("data-row-section")).toBe("snoozed");
+    expect(host.querySelector('[data-row-id="snoozed-2"]')?.getAttribute("data-row-section")).toBe("snoozed");
+
+    // Korean locale shows natural "다시 알림 · 2".
+    act(() => setWebLocaleForTest("ko"));
+    expect(host.querySelector("[data-projects-snoozed-toggle]")?.textContent).toContain("다시 알림 · 2");
+  });
+
+  it("renders sibling '+' new thread and overflow buttons (zero nested buttons) and executes all project menu actions", async () => {
+    const cards = [makeCard("t1", { title: "Work item" })];
+    const { shells, cardByKey } = buildShells(cards);
+    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+    const onNewThreadInProject = vi.fn();
+    const onOpenProjectSettings = vi.fn();
+    const onSetScopeKeys = vi.fn();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+    const { host } = mount(
+      createElement(ThreadSidebarProjectsView, {
+        roots: shells,
+        pinnedRows: [],
+        projectGroups: groups,
+        scopedKeys: null,
+        activeScopeKeys: [],
+        cardByKey,
+        activeRootKey: null,
+        sidebarThreadSortOrder: "updated_at",
+        keyOf,
+        sectionOf: () => "settled",
+        renderRow: (t) => createElement("li", { key: keyOf(t) }, t.title),
+        onNewThreadInProject,
+        onOpenProjectSettings,
+        onSetScopeKeys,
+      }),
+    );
+
+    // Verify ZERO nested <button> inside <button>.
+    expect(host.querySelectorAll("button button").length).toBe(0);
+
+    // Click "+" button: targets project and invokes onNewThreadInProject.
+    const plusBtn = host.querySelector<HTMLButtonElement>('[data-project-new-thread="repo:proj-alpha"]');
+    expect(plusBtn?.getAttribute("aria-label")).toBe("New thread in Alpha Repo");
+    act(() => plusBtn?.click());
+    expect(mocks.targetNewThread).toHaveBeenCalledWith(
+      { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make("proj-alpha") },
+      "repo:proj-alpha",
+    );
+    expect(onNewThreadInProject).toHaveBeenCalledWith("proj-alpha", "repo:proj-alpha");
+
+    // Click overflow "⋯" -> Filter by project.
+    const overflowBtn = host.querySelector<HTMLButtonElement>('[data-project-overflow="repo:proj-alpha"]');
+    expect(overflowBtn?.getAttribute("aria-label")).toBe("More actions for Alpha Repo");
+
+    mocks.showContextMenuFallback.mockResolvedValueOnce("toggle-filter");
+    await act(async () => {
+      overflowBtn?.click();
+      await Promise.resolve();
+    });
+    expect(mocks.showContextMenuFallback).toHaveBeenCalledWith(
+      [
+        { id: "new-thread", label: "New thread in project" },
+        { id: "toggle-filter", label: "Filter by project" },
+        { id: "project-settings", label: "Project settings" },
+        { id: "copy-path", label: "Copy path" },
+      ],
+      expect.any(Object),
+    );
+    expect(onSetScopeKeys).toHaveBeenCalledWith(["repo:proj-alpha"]);
+
+    // Click overflow "⋯" -> Project settings.
+    mocks.showContextMenuFallback.mockResolvedValueOnce("project-settings");
+    await act(async () => {
+      overflowBtn?.click();
+      await Promise.resolve();
+    });
+    expect(onOpenProjectSettings).toHaveBeenCalledWith("proj-alpha");
+
+    // Click overflow "⋯" -> Copy path.
+    mocks.showContextMenuFallback.mockResolvedValueOnce("copy-path");
+    await act(async () => {
+      overflowBtn?.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith("/work/alpha");
+  });
+
+  it("renders empty state with explicit Add project CTA and footer Add project button when non-empty", () => {
+    const onAddProject = vi.fn();
+    const { host, rerender } = mount(
+      createElement(ThreadSidebarProjectsView, {
+        roots: [],
+        pinnedRows: [],
+        projectGroups: [],
+        scopedKeys: null,
+        cardByKey: new Map(),
+        activeRootKey: null,
+        sidebarThreadSortOrder: "updated_at",
+        keyOf,
+        sectionOf: () => "settled",
+        renderRow: () => null,
+        onAddProject,
+      }),
+    );
+
+    const emptyAdd = host.querySelector<HTMLButtonElement>("[data-projects-empty-add]");
+    expect(emptyAdd).not.toBeNull();
+    expect(emptyAdd?.textContent).toContain("Add project");
+    act(() => emptyAdd?.click());
+    expect(onAddProject).toHaveBeenCalledTimes(1);
+
+    const groups = [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")];
+    rerender(
+      createElement(ThreadSidebarProjectsView, {
+        roots: [],
+        pinnedRows: [],
+        projectGroups: groups,
+        scopedKeys: null,
+        cardByKey: new Map(),
+        activeRootKey: null,
+        sidebarThreadSortOrder: "updated_at",
+        keyOf,
+        sectionOf: () => "settled",
+        renderRow: () => null,
+        onAddProject,
+      }),
+    );
+
+    const footerAdd = host.querySelector<HTMLButtonElement>("[data-projects-footer-add]");
+    expect(footerAdd).not.toBeNull();
+    expect(footerAdd?.textContent).toContain("Add project");
+    act(() => footerAdd?.click());
+    expect(onAddProject).toHaveBeenCalledTimes(2);
+  });
+});

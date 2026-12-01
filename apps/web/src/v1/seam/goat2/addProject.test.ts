@@ -46,7 +46,11 @@ describe("addProject (v1 CommandPalette.tsx:1870-1975 over open_project_folder)"
   });
   it("a cancelled picker sends nothing; no desktop picker and a host refusal show v1's toast", async () => {
     expect(await run({ pickFolder: async () => null })).toEqual([]);
-    expect((await run({ pickFolder: undefined }))[0]?.[1]).toBe("Failed to add project");
+    const missingPickerCalls = await run({ pickFolder: undefined });
+    expect(missingPickerCalls[0]?.[1]).toBe("Failed to add project");
+    expect(missingPickerCalls[0]?.[2]).toBe(
+      "Choosing a folder needs the GOAT app. Typing a folder path comes with a later update.",
+    );
     expect(await run({ openProjectFolder: async () => ({ error: "Projects are not available yet." }) })).toEqual([["toast", "Failed to add project", "Projects are not available yet."]]);
     // The host refuses projects: the reason shows before any folder dialog (review P3-3).
     let picked = false;

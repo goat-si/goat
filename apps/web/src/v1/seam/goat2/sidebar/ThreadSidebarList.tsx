@@ -86,47 +86,33 @@ const SETTLED_TAIL_INITIAL_COUNT = 10;
 const SETTLED_TAIL_PAGE_COUNT = 25;
 
 export interface ThreadSidebarListProps {
-  /** Every thread card (bots and archived threads are left out here). */
   readonly cards: Readonly<Record<string, Goat2SidebarCard>>;
   readonly activeThreadId: string | null;
-  /** The Threads fold's open state (ui-state, collapsed by default). */
   readonly foldOpen: boolean;
   readonly onFoldOpenChange: (open: boolean) => void;
-  /** The Snoozed shelf's open state (ui-state, collapsed by default, as v1's SNOOZED_SHELF_EXPANDED_KEY). */
   readonly snoozedOpen: boolean;
   readonly onSnoozedOpenChange: (open: boolean) => void;
   readonly onOpenThread: (threadId: string) => void;
-  /** orderKey null: pin without a key (v1 topOfPinnedRunOrderKey gives none when existing keys are not v1 keys). */
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
-  /** A pinned row's new order key (host reorder_pinned_thread); false when the host refused it. */
   readonly onReorderPinned: (threadId: string, orderKey: string) => Promise<boolean>;
   readonly onRename: (threadId: string, title: string) => void;
-  /** The row menu's thread actions (host settle_thread, unsettle_thread, snooze_thread, unsnooze_thread,
-   * set_auto_settle, archive_thread). */
   readonly onSettle: (threadId: string) => void;
   readonly onUnsettle: (threadId: string) => void;
   readonly onSnooze: (threadId: string, snoozedUntil: string) => void;
   readonly onUnsnooze: (threadId: string) => void;
   readonly onSetAutoSettle: (threadId: string, enabled: boolean) => void;
   readonly onArchive: (threadId: string) => void;
-  /** The row menu's Regenerate title (host regenerate_thread_title). */
   readonly onRegenerateTitle: (threadId: string) => void;
-  /** The row menu's Delete (asks first, then host delete_thread). */
   readonly onDelete: (threadId: string) => void;
-  /** The row menu's Project settings: opens Settings › Projects with this project selected (null for ungrouped). */
   readonly onOpenProjectSettings?: (projectId: string | null) => void;
-  /** A menu action that failed on this screen (copy without a clipboard); shown where host refusals show. */
+  readonly onNewThreadInProject?: (projectId: string | null, logicalProjectKey: string) => void;
+  readonly onAddProject?: () => void;
   readonly onError: (message: string) => void;
-  /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
-  /** Marks one thread unread (optional override; defaults to dispatching goat2-mark-thread-unread). */
   readonly onMarkUnread?: ((threadId: string) => void) | undefined;
-  /** GOAT 2's provider list (providers frame), for each row's provider mark; null before it arrives. */
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
-  /** The host's projects (subscribe_projects), for the header's project scope; empty until the host serves them. */
   readonly projects?: ReadonlyArray<WireProject>;
-  /** Sidebar view mode: Activity (Priority/Pinned/Snoozed/Threads) or Projects (grouped by project folder). */
   readonly sidebarView?: "activity" | "projects" | undefined;
 }
 
@@ -566,7 +552,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       delegatedHandlersRef.current.contextMenu(ref, position),
   }));
 
-  // v1 Sidebar.tsx:2436-2690 (handleThreadContextMenu): build the menu, show it, run the picked action.
+  const openProjectSettings = (projectId: string | null) => {
+    if (props.onOpenProjectSettings) props.onOpenProjectSettings(projectId);
+    else void navigate({ to: "/settings/projects", search: projectId ? { projectId } : {} });
+  };
   const openMenu = (key: string, position: { x: number; y: number }, fromSearch = false) => {
     const card = cardByKey.get(key);
     if (!card) return;
@@ -581,10 +570,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       onRegenerateTitle: props.onRegenerateTitle, onMarkUnread: props.onMarkUnread,
       onDelete: props.onDelete, onArchive: props.onArchive,
       onError: props.onError,
-      onOpenProjectSettings: (projectId) => {
-        if (props.onOpenProjectSettings) props.onOpenProjectSettings(projectId);
-        else void navigate({ to: "/settings/projects", search: projectId ? { projectId } : {} });
-      },
+      onOpenProjectSettings: openProjectSettings,
     });
   };
 
@@ -920,14 +906,24 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           <ThreadSidebarProjectsView
             roots={fold.roots}
             pinnedRows={pinnedRows}
+            snoozedRows={snoozedRows}
+            snoozedOpen={props.snoozedOpen}
+            onSnoozedOpenChange={props.onSnoozedOpenChange}
+            urgentKeys={new Set([...rankOf.entries()].filter(([, r]) => r === 0 || r === 1).map(([k]) => k))}
             projectGroups={projectGroups}
             scopedKeys={scopedKeys}
+            activeScopeKeys={search.scopeKeys}
             cardByKey={cardByKey}
             activeRootKey={activeRootKey}
             sidebarThreadSortOrder={sidebarThreadSortOrder}
+            nowMs={nowMs}
             keyOf={keyOf}
             sectionOf={(thread) => sectionByKey.get(keyOf(thread)) ?? "settled"}
             renderRow={renderRow}
+            onNewThreadInProject={props.onNewThreadInProject}
+            onOpenProjectSettings={openProjectSettings}
+            onAddProject={props.onAddProject}
+            onError={props.onError}
           />
         ) : virtualModel !== null ? (
           <ThreadSidebarVirtualList

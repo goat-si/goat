@@ -42,6 +42,11 @@ export interface Goat2DesktopBridge {
   openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
   revealInFinder?(path: string): Promise<void>;
   pickFolder?(options?: { readonly initialPath?: string }): Promise<string | null>;
+  cloneRepository?(input: {
+    readonly url: string;
+    readonly destination: string;
+    readonly protocol: "https" | "ssh";
+  }): Promise<{ readonly ok: true; readonly cwd: string } | { readonly ok: false; readonly error: string }>;
   getPathForFile?(file: File): string;
   startFileDrag?(path: string): Promise<boolean>;
   setPowerSaveBlock?(key: string, mode: DesktopPowerSaveBlockMode | null): Promise<void>;

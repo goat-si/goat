@@ -9,6 +9,7 @@ import {
 } from "../../../components/chat/timelineViewport.ts";
 import { rememberTimelinePosition } from "../../../components/chat/timelineScrollAnchoring.ts";
 import {
+  SHOW_SCROLL_TO_END_DEBOUNCE_MS,
   useTimelineFollow,
   type UseTimelineFollowInput,
   type UseTimelineFollowResult,
@@ -509,5 +510,134 @@ describe("useTimelineFollow", () => {
     expect(hook.current.liveFollowEnabled).toBe(true);
     expect(receivedNavigations).toEqual([]);
     expect(hook.scrollToEndMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("debounces showScrollToEnd by 150ms and cancels cleanly when returning to end, switching threads, or unmounting", () => {
+    vi.useFakeTimers();
+    try {
+      const hook = mountHook({ threadKey: "hook-debounce" });
+      const { scroller } = hook.attachRealViewport({
+        scrollTop: 1200,
+        scrollHeight: 2000,
+        clientHeight: 800,
+      });
+
+      expect(SHOW_SCROLL_TO_END_DEBOUNCE_MS).toBe(150);
+      expect(hook.current.showScrollToEnd).toBe(false);
+
+      // Scroll up and leave end band -> pill must stay hidden before 150ms.
+      act(() => {
+        scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+      });
+      scroller.setMetrics({ scrollTop: 600 });
+      act(() => hook.current.handleIsAtEndChange(false));
+
+      expect(hook.current.liveFollowEnabled).toBe(false);
+      expect(hook.current.isAtEnd).toBe(false);
+      expect(hook.current.showScrollToEnd).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(149);
+      });
+      expect(hook.current.showScrollToEnd).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(hook.current.showScrollToEnd).toBe(true);
+
+      // Returning to end immediately hides the pill.
+      scroller.setMetrics({ scrollTop: 1200 });
+      act(() => hook.current.handleIsAtEndChange(true));
+      expect(hook.current.liveFollowEnabled).toBe(true);
+      expect(hook.current.showScrollToEnd).toBe(false);
+
+      // Leaving end and returning before 150ms cancels timer so pill never flashes.
+      act(() => {
+        scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+      });
+      scroller.setMetrics({ scrollTop: 500 });
+      act(() => hook.current.handleIsAtEndChange(false));
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(hook.current.showScrollToEnd).toBe(false);
+      scroller.setMetrics({ scrollTop: 1200 });
+      act(() => hook.current.handleIsAtEndChange(true));
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(hook.current.showScrollToEnd).toBe(false);
+
+      // Switching threadKey resets showScrollToEnd immediately and cancels pending timer.
+      act(() => {
+        scroller.node.dispatchEvent(new WheelEvent("wheel", { deltaY: -80, bubbles: true }));
+      });
+      scroller.setMetrics({ scrollTop: 500 });
+      act(() => hook.current.handleIsAtEndChange(false));
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      hook.rerender({ threadKey: "hook-debounce-other" });
+      expect(hook.current.showScrollToEnd).toBe(false);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(hook.current.showScrollToEnd).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles PageUp and PageDown during streaming without snapping back or double-emitting followReleased", () => {
+    vi.useFakeTimers();
+    try {
+      const hook = mountHook({ threadKey: "hook-pageup-streaming" });
+      const { scroller, onFollowReleased } = hook.attachRealViewport({
+        scrollTop: 1200,
+        scrollHeight: 2000,
+        clientHeight: 800,
+      });
+
+      // Synchronous PageUp + streaming jitter (leftEnd followed immediately by transient reachedEnd) MUST NOT snap back.
+      act(() => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+        scroller.setMetrics({ scrollTop: 900, scrollHeight: 2150 });
+        hook.current.handleIsAtEndChange(false);
+        hook.current.handleIsAtEndChange(true);
+      });
+      expect(hook.current.liveFollowEnabled).toBe(false);
+      expect(onFollowReleased).toHaveBeenCalledTimes(1);
+
+      // After 150ms debounce while still away from end, showScrollToEnd becomes true.
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(hook.current.showScrollToEnd).toBe(true);
+
+      // PageDown while still away from end keeps follow released across streaming growth.
+      scroller.setMetrics({ scrollTop: 950, scrollHeight: 2300 });
+      act(() => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+      });
+      expect(hook.current.liveFollowEnabled).toBe(false);
+      expect(onFollowReleased).toHaveBeenCalledTimes(1);
+
+      // Once PageDown actually brings viewport into the end band, onIsAtEndChange(true) cleanly re-arms follow.
+      scroller.setMetrics({ scrollTop: 1500, scrollHeight: 2300 });
+      act(() => hook.current.handleIsAtEndChange(true));
+      expect(hook.current.liveFollowEnabled).toBe(true);
+      expect(hook.current.showScrollToEnd).toBe(false);
+
+      // Window-level PageUp (when scrollNode is not directly focused) also releases follow reliably.
+      onFollowReleased.mockClear();
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
+      });
+      expect(hook.current.liveFollowEnabled).toBe(false);
+      expect(onFollowReleased).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

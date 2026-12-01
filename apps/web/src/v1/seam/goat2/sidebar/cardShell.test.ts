@@ -403,4 +403,43 @@ describe("cardShell machine environment mapping, cache invalidation, and cross-m
     expect(crossRemoteShell.source.launchedBy?.environmentId).toBe("peer-b");
     expect(crossRemoteShell.source.launchedBy?.threadTitle).toBe("Studio Orchestrator");
   });
+
+  it("preserves forkedFrom metadata with explicit runId or fork-seq fallback", () => {
+    const all = cards();
+    const base = Object.values(all).find((c) => c.kind === "user")!;
+
+    const forkedWithRun: Goat2SidebarCard = {
+      ...base,
+      id: "x-fork-run",
+      parent: null,
+      forkedFrom: { threadId: base.id, epoch: "e1", seq: 42, runId: "run-99" },
+    };
+    const withRunShell = cardShell(forkedWithRun, { ...all, [forkedWithRun.id]: forkedWithRun })!;
+    expect(withRunShell.forkedFrom).toEqual({
+      type: "run",
+      threadId: base.id,
+      runId: "run-99",
+    });
+
+    const forkedWithoutRun: Goat2SidebarCard = {
+      ...base,
+      id: "x-fork-seq",
+      parent: null,
+      forkedFrom: { threadId: base.id, seq: 17, runId: null },
+    };
+    const withoutRunShell = cardShell(forkedWithoutRun, { ...all, [forkedWithoutRun.id]: forkedWithoutRun })!;
+    expect(withoutRunShell.forkedFrom).toEqual({
+      type: "run",
+      threadId: base.id,
+      runId: "fork-seq:17",
+    });
+
+    const blankFork: Goat2SidebarCard = {
+      ...base,
+      id: "x-fork-blank",
+      parent: null,
+      forkedFrom: { threadId: "   ", seq: 1, runId: null },
+    };
+    expect(cardShell(blankFork, { ...all, [blankFork.id]: blankFork })!.forkedFrom).toBeNull();
+  });
 });

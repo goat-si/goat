@@ -1,0 +1,290 @@
+import { useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import {
+  CARD_STYLE,
+  CardHeader,
+  disabledStyle,
+  INPUT_STYLE,
+  PRIMARY_BUTTON,
+  SECONDARY_BUTTON,
+  SELECT_STYLE,
+} from "../projects/styles.tsx";
+import type { SecretsCopy } from "./copy.ts";
+import {
+  SECRET_SCOPES,
+  validateSecretDomain,
+  validateSecretName,
+  type CreateSecretInput,
+  type SecretScope,
+  type SecretsMutationResult,
+  type SecretEntry,
+} from "./types.ts";
+
+const FORM_GRID: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+  gap: 12,
+};
+
+const FIELD_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 5,
+  minWidth: 0,
+};
+
+const ERROR_TEXT: CSSProperties = {
+  ...text(12, "var(--goat2-danger, #D83A3A)"),
+};
+
+export interface SecretCreatePanelProps {
+  readonly copy: SecretsCopy;
+  readonly onSubmit: (input: CreateSecretInput) => Promise<SecretsMutationResult<SecretEntry>>;
+  readonly onCancel: () => void;
+}
+
+export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePanelProps) {
+  const idPrefix = useId();
+  const nameId = `${idPrefix}-name`;
+  const scopeId = `${idPrefix}-scope`;
+  const domainId = `${idPrefix}-domain`;
+  const descId = `${idPrefix}-desc`;
+  const valueId = `${idPrefix}-value`;
+
+  const [name, setName] = useState("");
+  const [scope, setScope] = useState<SecretScope>("global");
+  const [domain, setDomain] = useState("");
+  const [description, setDescription] = useState("");
+  const [value, setValue] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [domainError, setDomainError] = useState<string | null>(null);
+  const [valueError, setValueError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting || submittingRef.current) return;
+
+    const nameErrCode = validateSecretName(name);
+    const nextNameError = nameErrCode ? copy.nameValidation[nameErrCode] : null;
+    const nextDomainError = validateSecretDomain(domain) ? null : copy.domainInvalidError;
+    const nextValueError = value.trim().length === 0 ? copy.valueRequiredError : null;
+
+    setNameError(nextNameError);
+    setDomainError(nextDomainError);
+    setValueError(nextValueError);
+    setFormError(null);
+
+    if (nextNameError || nextDomainError || nextValueError) {
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const trimmedDomain = domain.trim();
+      const trimmedDesc = description.trim();
+      const result = await onSubmit({
+        name: name.trim(),
+        scope,
+        ...(trimmedDomain.length > 0 ? { domain: trimmedDomain } : {}),
+        ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
+        value,
+      });
+      if (result.ok) {
+        // Clear write-only secret material immediately from component state after saving.
+        setValue("");
+        setName("");
+        setDomain("");
+        setDescription("");
+        setScope("global");
+        setFormError(null);
+      } else {
+        setFormError(result.message || copy.genericSaveError);
+      }
+    } catch {
+      setFormError(copy.genericSaveError);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section aria-label={copy.createTitle} style={CARD_STYLE}>
+      <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
+      <form onSubmit={(event) => void handleSubmit(event)} noValidate style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={FORM_GRID}>
+          <div style={FIELD_STYLE}>
+            <label htmlFor={nameId} style={text(12, INK, 500)}>
+              {copy.nameLabel}
+            </label>
+            <input
+              id={nameId}
+              name="secretName"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={name}
+              disabled={submitting}
+              placeholder={copy.namePlaceholder}
+              aria-invalid={nameError !== null}
+              aria-describedby={nameError ? `${nameId}-err` : `${nameId}-hint`}
+              onChange={(event) => {
+                setName(event.target.value);
+                if (nameError) setNameError(null);
+              }}
+              style={INPUT_STYLE}
+            />
+            {nameError ? (
+              <div id={`${nameId}-err`} role="alert" style={ERROR_TEXT}>
+                {nameError}
+              </div>
+            ) : (
+              <div id={`${nameId}-hint`} style={text(11, MUTED)}>
+                {copy.nameHint}
+              </div>
+            )}
+          </div>
+
+          <div style={FIELD_STYLE}>
+            <label htmlFor={scopeId} style={text(12, INK, 500)}>
+              {copy.scopeLabel}
+            </label>
+            <select
+              id={scopeId}
+              name="secretScope"
+              value={scope}
+              disabled={submitting}
+              onChange={(event) => setScope(event.target.value as SecretScope)}
+              style={{ ...SELECT_STYLE, height: 32, padding: "5px 9px" }}
+            >
+              {SECRET_SCOPES.map((item) => (
+                <option key={item} value={item}>
+                  {copy.scopes[item]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div style={FIELD_STYLE}>
+            <label htmlFor={domainId} style={text(12, INK, 500)}>
+              {copy.domainLabel}
+            </label>
+            <input
+              id={domainId}
+              name="secretDomain"
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={domain}
+              disabled={submitting}
+              placeholder={copy.domainPlaceholder}
+              aria-invalid={domainError !== null}
+              aria-describedby={domainError ? `${domainId}-err` : undefined}
+              onChange={(event) => {
+                setDomain(event.target.value);
+                if (domainError) setDomainError(null);
+              }}
+              style={INPUT_STYLE}
+            />
+            {domainError ? (
+              <div id={`${domainId}-err`} role="alert" style={ERROR_TEXT}>
+                {domainError}
+              </div>
+            ) : null}
+          </div>
+
+          <div style={FIELD_STYLE}>
+            <label htmlFor={descId} style={text(12, INK, 500)}>
+              {copy.descriptionLabel}
+            </label>
+            <input
+              id={descId}
+              name="secretDescription"
+              type="text"
+              autoComplete="off"
+              value={description}
+              disabled={submitting}
+              placeholder={copy.descriptionPlaceholder}
+              onChange={(event) => setDescription(event.target.value)}
+              style={INPUT_STYLE}
+            />
+          </div>
+        </div>
+
+        <div style={FIELD_STYLE}>
+          <label htmlFor={valueId} style={text(12, INK, 500)}>
+            {copy.valueLabel}
+          </label>
+          <input
+            id={valueId}
+            name="secretValue"
+            type="password"
+            autoComplete="new-password"
+            spellCheck={false}
+            data-secret-input=""
+            value={value}
+            disabled={submitting}
+            placeholder={copy.valuePlaceholder}
+            aria-invalid={valueError !== null}
+            aria-describedby={valueError ? `${valueId}-err` : `${valueId}-hint`}
+            onCopy={(event) => event.preventDefault()}
+            onCut={(event) => event.preventDefault()}
+            onChange={(event) => {
+              setValue(event.target.value);
+              if (valueError) setValueError(null);
+            }}
+            style={INPUT_STYLE}
+          />
+          {valueError ? (
+            <div id={`${valueId}-err`} role="alert" style={ERROR_TEXT}>
+              {valueError}
+            </div>
+          ) : (
+            <div id={`${valueId}-hint`} style={text(11, FAINT)}>
+              {copy.valueWriteOnlyHint}
+            </div>
+          )}
+        </div>
+
+        {formError ? (
+          <div
+            role="alert"
+            style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+              border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+              borderRadius: 8,
+              padding: "8px 10px",
+              ...ERROR_TEXT,
+            }}
+          >
+            {formError}
+          </div>
+        ) : null}
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
+          <button
+            type="button"
+            data-secret-btn="secondary"
+            disabled={submitting}
+            onClick={onCancel}
+            style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting) }}
+          >
+            {copy.cancelButton}
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            style={{ ...PRIMARY_BUTTON, ...disabledStyle(submitting) }}
+          >
+            {submitting ? copy.savingSecretButton : copy.saveSecretButton}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}

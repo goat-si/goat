@@ -943,4 +943,19 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     expect(confirmFn).toHaveBeenCalledTimes(1);
     expect(commands).toEqual([]);
   });
+
+  it("resolves sidebar.toggleActivity (Opt+Cmd+U / Ctrl+Alt+U and custom rebind) with overlay, terminal, and IME guards", () => {
+    const linux = macCtx({ platform: "Linux x86_64" });
+    for (const lookup of [undefined, liveDailyShortcutLookup]) {
+      expect(resolveDailyShortcut(keyEvent("¨", { metaKey: true, altKey: true, code: "KeyU" }), macCtx(), lookup)).toEqual({ type: "toggle_sidebar_activity" });
+      expect(resolveDailyShortcut(keyEvent("u", { ctrlKey: true, altKey: true, code: "KeyU" }), linux, lookup)).toEqual({ type: "toggle_sidebar_activity" });
+      expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU" }), macCtx({ hasOverlay: true }), lookup)).toBeNull();
+      expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU" }), macCtx({ inTerminal: true }), lookup)).toBeNull();
+      expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU", isComposing: true }), macCtx(), lookup)).toBeNull();
+      expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU", keyCode: 229 }), macCtx(), lookup)).toBeNull();
+    }
+    setStoredCustomKeybindings([{ command: "sidebar.toggleActivity", key: "mod+shift+u" }]);
+    expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU" }), macCtx(), liveDailyShortcutLookup)).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("U", { metaKey: true, shiftKey: true, code: "KeyU" }), macCtx(), liveDailyShortcutLookup)).toEqual({ type: "toggle_sidebar_activity" });
+  });
 });

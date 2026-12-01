@@ -198,12 +198,26 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
       await Promise.resolve();
     });
 
-    // 1. Leftmost rail "Threads" button uses exact Mobile text.alignleft/IconAlignLeft icon (not Home/House)
-    const threadsBtn = host.querySelector<HTMLElement>("[data-rail-threads]");
+    // 1. In Bots mode, top-left Bell MUST NOT render (Bell is strictly Threads-only)
+    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+
+    // Leftmost rail "Threads" button is a semantic <button type="button"> with transparent inactive fill
+    const threadsBtn = host.querySelector<HTMLButtonElement>("[data-rail-threads]");
     expect(threadsBtn).not.toBeNull();
+    expect(threadsBtn?.tagName).toBe("BUTTON");
+    expect(threadsBtn?.getAttribute("type")).toBe("button");
+    expect(threadsBtn?.getAttribute("role")).toBeNull();
     expect(threadsBtn?.getAttribute("aria-label")).toBe("Threads");
+    expect(threadsBtn?.getAttribute("aria-current")).toBeNull();
+    expect(threadsBtn?.style.backgroundColor).toBe("transparent");
     expect(threadsBtn?.querySelector("svg")?.getAttribute("data-icon")).toBe("threads-align-left");
     expect(threadsBtn?.innerHTML).not.toContain("M15 21v-8");
+
+    // Opt+Cmd+U outside Threads mode must NOT flip Activity/Projects state
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", metaKey: true, altKey: true, bubbles: true }));
+      await Promise.resolve();
+    });
 
     // Switch to Threads mode via the rail Threads button
     await act(async () => {
@@ -211,6 +225,9 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
       await Promise.resolve();
     });
     expect(store.get().mode).toBe("threads");
+    const activeThreadsBtn = host.querySelector<HTMLButtonElement>("[data-rail-threads]");
+    expect(activeThreadsBtn?.getAttribute("aria-current")).toBe("page");
+    expect(activeThreadsBtn?.getAttribute("data-active")).toBe("true");
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
     // 2. Top-left Bell starts active (Activity view) with live needsYouCount=1
@@ -236,7 +253,7 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(projectsList?.textContent).toContain("Alpha feature work");
     expect(projectsList?.textContent).toContain("Beta bug fix");
 
-    // Collapsing a project group hides its threads; expanding brings them back
+    // Collapsing Alpha Repo (needs_you thread) KEEPS active/waiting work surfaced
     const alphaToggle = [...(projectsList?.querySelectorAll<HTMLButtonElement>("[data-project-group-toggle]") ?? [])]
       .find((el) => el.textContent?.includes("Alpha Repo"));
     expect(alphaToggle).toBeDefined();
@@ -245,12 +262,23 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
       alphaToggle?.click();
     });
     expect(alphaToggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(projectsList?.textContent).not.toContain("Alpha feature work");
-    await act(async () => {
-      alphaToggle?.click();
-    });
-    expect(alphaToggle?.getAttribute("aria-expanded")).toBe("true");
     expect(projectsList?.textContent).toContain("Alpha feature work");
+
+    // Collapsing Beta Repo (idle thread) hides its idle thread; expanding brings it back
+    const betaToggle = [...(projectsList?.querySelectorAll<HTMLButtonElement>("[data-project-group-toggle]") ?? [])]
+      .find((el) => el.textContent?.includes("Beta Repo"));
+    expect(betaToggle).toBeDefined();
+    expect(betaToggle?.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => {
+      betaToggle?.click();
+    });
+    expect(betaToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(projectsList?.textContent).not.toContain("Beta bug fix");
+    await act(async () => {
+      betaToggle?.click();
+    });
+    expect(betaToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(projectsList?.textContent).toContain("Beta bug fix");
 
     // Clicking Bell again returns to Activity view
     await act(async () => {
@@ -260,7 +288,7 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(bellBtn?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
-    // 3. Separate Inbox icon in leftmost rail still opens Inbox cleanly
+    // 3. Non-Threads modes (Inbox, Fleet, Settings) must NOT render the top-left Bell
     const railInboxBtn = host.querySelector<HTMLElement>('[data-rail-inbox] [role="button"]');
     expect(railInboxBtn).not.toBeNull();
     await act(async () => {
@@ -268,5 +296,18 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
       await Promise.resolve();
     });
     expect(store.get().mode).toBe("inbox");
+    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+
+    await act(async () => {
+      store.set({ mode: "fleet" });
+      await Promise.resolve();
+    });
+    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+
+    await act(async () => {
+      store.set({ mode: "settings", settingsPath: "/settings/general" });
+      await Promise.resolve();
+    });
+    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
   });
 });

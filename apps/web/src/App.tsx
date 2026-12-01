@@ -212,6 +212,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     railWidth: RAIL_WIDTH,
     bellCount: globalNeedsYouCount,
   });
+  const sidebarActivity = useSidebarActivityToggle();
+  const sidebarActivityShortcutLabel = useSidebarActivityShortcutLabel();
+  const sidebarActivityRef = useRef(sidebarActivity);
+  sidebarActivityRef.current = sidebarActivity;
   const expandedWithSidebar = responsiveSidebar.inlineOpen && modeHasSidebar;
   const shortcutStateRef = useRef({
     ui,
@@ -243,6 +247,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           const mode = shortcutStateRef.current.ui.mode;
           if (mode !== "inbox" && mode !== "usage") toggleSidebar();
         },
+        toggleSidebarActivity: () => {
+          void sidebarActivityRef.current.toggleActivity();
+        },
         toggleBotRightPanel,
         closeRightPanelOverlay,
       });
@@ -253,13 +260,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 
   const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
   const openGoatHome = () => setUi({ mode: "bots", botId: "main", panelThreadId: null });
-  const sidebarActivity = useSidebarActivityToggle();
-  const sidebarActivityShortcutLabel = useSidebarActivityShortcutLabel();
   const toggleSidebarActivity = () => {
+    if (shortcutStateRef.current.ui.mode !== "threads") return;
     void sidebarActivity.toggleActivity();
-    if (ui.mode !== "threads") {
-      setUi({ mode: "threads", sidebarOpen: true });
-    }
   };
   const toggleModeSidebar = () => {
     if (modeHasSidebar) toggleSidebar();
@@ -271,7 +274,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   ) : demo ? (
     <span data-demo-tag="" title={webT("app.demoTooltip")} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span>
   ) : null;
-  const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = expandedWithSidebar) => (
+  const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => (
     <TopBar
       lights={lights}
       sidebarOpen={modeHasSidebar && responsiveSidebar.effectiveOpen}
@@ -486,7 +489,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       main={main ? <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
         button={btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId, title: main.name })} /> : null}
       extra={railExtra}
-      home={<RailThreadsButton active={ui.mode === "threads"} button={btn(webT("nav.threads"), () => setUi({ mode: "threads" }), { "data-active": ui.mode === "threads", title: webT("nav.threads") })} />}
+      home={<RailThreadsButton active={ui.mode === "threads"} button={{ "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}
       more={<div ref={railMoreRef} style={{ position: "relative" }}>
         <P.RailMore button={btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch, title: webT("nav.moreCustomizeRail") })} />
         {railSearch && (
@@ -733,7 +736,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     );
   } else if (ui.mode === "inbox") {
     screen = (
-      <P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp, true)} rail={rail} sidebar={null}
+      <P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null}
         main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
           {/* An item opens where it is answered (docs/structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
           <V1InboxScreen onOpenThread={(threadId) => {

@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_UI, type UiState } from "./uiState.ts";
+import {
+  dispatchDailyShortcut,
+  liveDailyShortcutLookup,
+  type DispatchableKeyboardEvent,
+} from "./v1ShortcutsDispatch.ts";
+import type { ShortcutKeyEventLike } from "./shortcuts.ts";
+
+function makeEvent(
+  key: string,
+  patch: Partial<ShortcutKeyEventLike> = {},
+): DispatchableKeyboardEvent & { readonly prevented: () => boolean } {
+  let prevented = false;
+  return {
+    key,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...patch,
+    preventDefault() {
+      prevented = true;
+    },
+    prevented: () => prevented,
+  };
+}
+
+function makeDeps(mode: UiState["mode"], toggleSidebarActivity?: () => void) {
+  return {
+    state: {
+      ui: { ...DEFAULT_UI, mode },
+      rows: [],
+      main: null,
+      bot: null,
+      cards: {},
+      projects: [],
+    },
+    client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
+    setUi: vi.fn(),
+    toggleSidebar: vi.fn(),
+    toggleSidebarActivity,
+    lookup: liveDailyShortcutLookup,
+    doc: document,
+    platform: "MacIntel",
+    confirmDialogActive: false,
+  };
+}
+
+afterEach(() => {
+  localStorage.clear();
+  document.body.innerHTML = "";
+});
+
+describe("dispatchDailyShortcut -> sidebar.toggleActivity", () => {
+  it("dispatches Opt+Cmd+U / Ctrl+Alt+U only in Threads mode and prevents default", () => {
+    const toggle = vi.fn();
+    const macEvt = makeEvent("¨", { metaKey: true, altKey: true, code: "KeyU" });
+    expect(dispatchDailyShortcut(macEvt, makeDeps("threads", toggle))).toBe(true);
+    expect(macEvt.prevented()).toBe(true);
+    expect(toggle).toHaveBeenCalledTimes(1);
+
+    const linuxEvt = makeEvent("u", { ctrlKey: true, altKey: true, code: "KeyU" });
+    expect(
+      dispatchDailyShortcut(linuxEvt, {
+        ...makeDeps("threads", toggle),
+        platform: "Linux x86_64",
+      }),
+    ).toBe(true);
+    expect(linuxEvt.prevented()).toBe(true);
+    expect(toggle).toHaveBeenCalledTimes(2);
+  });
+
+  it("is a strict no-op outside Threads mode so Projects state never flips silently", () => {
+    const toggle = vi.fn();
+    for (const mode of ["bots", "settings", "fleet", "inbox", "usage"] as const) {
+      const evt = makeEvent("¨", { metaKey: true, altKey: true, code: "KeyU" });
+      expect(dispatchDailyShortcut(evt, makeDeps(mode, toggle))).toBe(false);
+      expect(evt.prevented()).toBe(false);
+    }
+    expect(toggle).not.toHaveBeenCalled();
+  });
+
+  it("returns false when toggleSidebarActivity handler is absent", () => {
+    const evt = makeEvent("¨", { metaKey: true, altKey: true, code: "KeyU" });
+    expect(dispatchDailyShortcut(evt, makeDeps("threads", undefined))).toBe(false);
+    expect(evt.prevented()).toBe(false);
+  });
+});

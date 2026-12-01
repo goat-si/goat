@@ -1,0 +1,564 @@
+import { useEffect, useId, useState, type CSSProperties } from "react";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useWebLocale } from "../i18n/index.ts";
+import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
+import {
+  CARD_STYLE,
+  INPUT_STYLE,
+  PAGE_SHELL,
+  PRIMARY_BUTTON,
+  SECONDARY_BUTTON,
+  SEGMENT_TRACK,
+  segmentButtonStyle,
+  SUBTLE_BOX_STYLE,
+} from "./projects/styles.tsx";
+import { getRoutinesCopy } from "./routines/copy.ts";
+import { createHostRoutinesStore } from "./routines/hostAdapter.ts";
+import { RoutineCreatePanel } from "./routines/RoutineCreatePanel.tsx";
+import { RoutineCreationCard, type RoutineCreationCardProps } from "./routines/RoutineCreationCard.tsx";
+import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
+import "./routines/routines.css";
+import {
+  filterRoutines,
+  formatRoutineSchedule,
+  MIN_ROUTINE_INTERVAL_MS,
+  summarizeRoutines,
+  validateTimeOfDay,
+  type CreateRoutineInput,
+  type RoutineCreatorKind,
+  type RoutineEntry,
+  type RoutineFixedTimeSchedule,
+  type RoutineIntervalSchedule,
+  type RoutineLastRunStatus,
+  type RoutineNotificationPolicy,
+  type RoutineSchedule,
+  type RoutineScheduleType,
+  type RoutinesListResult,
+  type RoutinesMutationResult,
+  type RoutinesStorePort,
+  type RoutineStatusFilter,
+  type RoutineWebhookSchedule,
+} from "./routines/types.ts";
+
+export const SETTINGS_ROUTINES_PATH = "/settings/routines";
+
+export {
+  createHostRoutinesStore,
+  formatRoutineSchedule,
+  MIN_ROUTINE_INTERVAL_MS,
+  RoutineCreationCard,
+  validateTimeOfDay,
+  type CreateRoutineInput,
+  type RoutineCreationCardProps,
+  type RoutineCreatorKind,
+  type RoutineEntry,
+  type RoutineFixedTimeSchedule,
+  type RoutineIntervalSchedule,
+  type RoutineLastRunStatus,
+  type RoutineNotificationPolicy,
+  type RoutineSchedule,
+  type RoutineScheduleType,
+  type RoutinesListResult,
+  type RoutinesMutationResult,
+  type RoutinesStorePort,
+  type RoutineStatusFilter,
+  type RoutineWebhookSchedule,
+};
+
+const WIDE_PAGE_COLUMN: CSSProperties = {
+  boxSizing: "border-box",
+  width: "100%",
+  maxWidth: 960,
+  padding: "28px 32px 48px",
+  display: "flex",
+  flexDirection: "column",
+  gap: 18,
+};
+
+const SUMMARY_GRID: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+  gap: 10,
+};
+
+const METRIC_CARD: CSSProperties = {
+  backgroundColor: "var(--goat2-surface, #FFFFFF)",
+  border: "1px solid var(--goat2-border, #ECECEC)",
+  borderRadius: 10,
+  padding: "12px 14px",
+  display: "flex",
+  flexDirection: "column",
+  gap: 4,
+};
+
+const STATUS_FILTERS: readonly RoutineStatusFilter[] = ["all", "active", "paused", "failed"];
+
+type LoadState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[]; readonly timeZone?: string | null }
+  | { readonly kind: "disconnected"; readonly message?: string }
+  | { readonly kind: "unavailable"; readonly message?: string }
+  | { readonly kind: "error"; readonly message?: string };
+
+export interface RoutinesSettingsMainProps {
+  readonly store?: RoutinesStorePort;
+  readonly onOpenThread?: (threadId: string) => void;
+}
+
+function RoutinesLoadingSkeleton({ label }: { readonly label: string }) {
+  return (
+    <div role="status" aria-live="polite" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <span style={text(12, MUTED)}>{label}</span>
+      {[0, 1, 2].map((index) => (
+        <div
+          key={index}
+          aria-hidden="true"
+          style={{
+            ...CARD_STYLE,
+            gap: 10,
+            opacity: 0.65,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+            <div
+              style={{
+                width: "38%",
+                height: 16,
+                borderRadius: 6,
+                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+              }}
+            />
+            <div
+              style={{
+                width: 150,
+                height: 22,
+                borderRadius: 6,
+                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+              }}
+            />
+          </div>
+          <div
+            style={{
+              width: "64%",
+              height: 12,
+              borderRadius: 6,
+              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+            }}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function RoutinesSettingsMain({ store, onOpenThread }: RoutinesSettingsMainProps = {}) {
+  const locale = useWebLocale();
+  const copy = getRoutinesCopy(locale);
+  const hostClient = useOptionalHostClient();
+  const searchId = useId();
+
+  const [loadState, setLoadState] = useState<LoadState>({ kind: "loading" });
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [statusFilter, setStatusFilter] = useState<RoutineStatusFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const activeStore = store ?? createHostRoutinesStore(hostClient);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- loads scheduled routines from the injected or host store on mount and retry
+  useEffect(() => {
+    let active = true;
+    const resolvedStore = store ?? createHostRoutinesStore(hostClient);
+    setLoadState({ kind: "loading" });
+    void resolvedStore
+      .listRoutines()
+      .then((result) => {
+        if (!active) return;
+        if (result.ok) {
+          setLoadState({
+            kind: "ready",
+            routines: result.routines,
+            ...(result.timeZone ? { timeZone: result.timeZone } : {}),
+          });
+        } else {
+          setLoadState({
+            kind: result.kind,
+            ...(result.message ? { message: result.message } : {}),
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        const message = error instanceof Error ? error.message : undefined;
+        setLoadState({ kind: "error", ...(message ? { message } : {}) });
+      });
+    return () => {
+      active = false;
+    };
+  }, [store, hostClient, reloadNonce]);
+
+  const handleCreateRoutine = async (
+    input: CreateRoutineInput,
+  ): Promise<RoutinesMutationResult<RoutineEntry>> => {
+    const result = await activeStore.createRoutine(input);
+    if (result.ok) {
+      if (result.routine) {
+        const created = result.routine;
+        setLoadState((prev) =>
+          prev.kind === "ready"
+            ? {
+                ...prev,
+                routines: [created, ...prev.routines.filter((item) => item.id !== created.id)],
+              }
+            : { kind: "ready", routines: [created] },
+        );
+      } else {
+        setReloadNonce((n) => n + 1);
+      }
+      setCreateOpen(false);
+      setStatusNotice(copy.statusCreated(input.title));
+    }
+    return result;
+  };
+
+  const handleToggleEnabled = async (
+    id: string,
+    enabled: boolean,
+  ): Promise<RoutinesMutationResult<RoutineEntry>> => {
+    const result = await activeStore.setRoutineEnabled(id, enabled);
+    if (result.ok) {
+      setLoadState((prev) => {
+        if (prev.kind !== "ready") return prev;
+        return {
+          ...prev,
+          routines: prev.routines.map((item) => {
+            if (item.id !== id) return item;
+            return result.routine ?? { ...item, enabled };
+          }),
+        };
+      });
+    }
+    return result;
+  };
+
+  const handleRunNow = async (id: string): Promise<RoutinesMutationResult<RoutineEntry>> => {
+    const result = await activeStore.runRoutineNow(id);
+    if (result.ok) {
+      let startedTitle = id;
+      setLoadState((prev) => {
+        if (prev.kind !== "ready") return prev;
+        return {
+          ...prev,
+          routines: prev.routines.map((item) => {
+            if (item.id !== id) return item;
+            startedTitle = result.routine?.title ?? item.title;
+            return result.routine ?? { ...item, lastRunStatus: "running" };
+          }),
+        };
+      });
+      setStatusNotice(copy.statusRunStarted(startedTitle));
+    }
+    return result;
+  };
+
+  const handleDelete = async (id: string): Promise<RoutinesMutationResult> => {
+    const result = await activeStore.deleteRoutine(id);
+    if (result.ok) {
+      let deletedTitle = id;
+      setLoadState((prev) => {
+        if (prev.kind !== "ready") return prev;
+        const found = prev.routines.find((item) => item.id === id);
+        if (found) deletedTitle = found.title;
+        return {
+          ...prev,
+          routines: prev.routines.filter((item) => item.id !== id),
+        };
+      });
+      setStatusNotice(copy.statusDeleted(deletedTitle));
+    }
+    return result;
+  };
+
+  const routines = loadState.kind === "ready" ? loadState.routines : [];
+  const summary = summarizeRoutines(routines);
+  const filteredRoutines = filterRoutines(routines, statusFilter, searchQuery);
+  const canCreate = loadState.kind === "ready";
+
+  const filterCounts: Readonly<Record<RoutineStatusFilter, number>> = {
+    all: summary.total,
+    active: summary.active,
+    paused: summary.paused,
+    failed: summary.failed,
+  };
+
+  return (
+    <main data-routines-settings="" aria-label={copy.pageTitle} style={PAGE_SHELL}>
+      <div style={WIDE_PAGE_COLUMN}>
+        <header
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+            gap: 16,
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{copy.pageTitle}</h1>
+            <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.pageSubtitle}</p>
+          </div>
+          {canCreate ? (
+            <button
+              type="button"
+              data-routine-btn={createOpen ? "secondary" : "primary"}
+              onClick={() => {
+                setStatusNotice(null);
+                setCreateOpen((prev) => !prev);
+              }}
+              style={createOpen ? SECONDARY_BUTTON : PRIMARY_BUTTON}
+            >
+              {createOpen ? copy.closeFormButton : copy.createRoutineButton}
+            </button>
+          ) : null}
+        </header>
+
+        {statusNotice ? (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              ...SUBTLE_BOX_STYLE,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: "8px 12px",
+            }}
+          >
+            <span style={text(12, INK)}>{statusNotice}</span>
+            <button
+              type="button"
+              data-routine-btn="secondary"
+              onClick={() => setStatusNotice(null)}
+              style={{ ...SECONDARY_BUTTON, padding: "2px 8px" }}
+            >
+              {copy.closeFormButton}
+            </button>
+          </div>
+        ) : null}
+
+        {createOpen && canCreate ? (
+          <RoutineCreatePanel
+            locale={locale}
+            copy={copy}
+            onSubmit={handleCreateRoutine}
+            onCancel={() => setCreateOpen(false)}
+          />
+        ) : null}
+
+        {loadState.kind === "loading" ? (
+          <RoutinesLoadingSkeleton label={copy.loadingLabel} />
+        ) : loadState.kind === "disconnected" ||
+          loadState.kind === "unavailable" ||
+          loadState.kind === "error" ? (
+          <section
+            role="alert"
+            style={{
+              ...CARD_STYLE,
+              border:
+                loadState.kind === "error"
+                  ? "1px solid var(--goat2-danger-border, #F2C9C9)"
+                  : "1px solid var(--goat2-border, #ECECEC)",
+            }}
+          >
+            <div style={text(14, INK, 600)}>
+              {loadState.kind === "disconnected"
+                ? copy.disconnectedTitle
+                : loadState.kind === "unavailable"
+                  ? copy.unavailableTitle
+                  : copy.errorTitle}
+            </div>
+            <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
+              {loadState.message ??
+                (loadState.kind === "disconnected"
+                  ? copy.disconnectedBody
+                  : copy.unavailableBody)}
+            </p>
+            <div>
+              <button
+                type="button"
+                data-routine-btn="secondary"
+                onClick={() => setReloadNonce((n) => n + 1)}
+                style={SECONDARY_BUTTON}
+              >
+                {copy.retryButton}
+              </button>
+            </div>
+          </section>
+        ) : (
+          <>
+            {routines.length > 0 ? (
+              <section aria-label={copy.summaryTotalLabel} style={SUMMARY_GRID}>
+                <div style={METRIC_CARD}>
+                  <span style={text(11, FAINT, 500)}>{copy.summaryActiveLabel}</span>
+                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
+                    {summary.active}
+                  </span>
+                </div>
+                <div style={METRIC_CARD}>
+                  <span style={text(11, FAINT, 500)}>{copy.summaryPausedLabel}</span>
+                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
+                    {summary.paused}
+                  </span>
+                </div>
+                <div style={METRIC_CARD}>
+                  <span style={text(11, FAINT, 500)}>{copy.summaryFailedLabel}</span>
+                  <span
+                    style={{
+                      ...text(
+                        18,
+                        summary.failed > 0 ? "var(--goat2-danger, #D83A3A)" : INK,
+                        600,
+                      ),
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {summary.failed}
+                  </span>
+                </div>
+                <div style={METRIC_CARD}>
+                  <span style={text(11, FAINT, 500)}>{copy.summaryTotalLabel}</span>
+                  <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
+                    {summary.total}
+                  </span>
+                </div>
+              </section>
+            ) : null}
+
+            {routines.length > 0 ? (
+              <section
+                aria-label={copy.statusFilterLabel}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div
+                  role="tablist"
+                  aria-label={copy.statusFilterLabel}
+                  style={{ ...SEGMENT_TRACK, flexWrap: "wrap" }}
+                >
+                  {STATUS_FILTERS.map((filterItem) => {
+                    const active = statusFilter === filterItem;
+                    return (
+                      <button
+                        key={filterItem}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setStatusFilter(filterItem)}
+                        style={{
+                          ...segmentButtonStyle(active),
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        <span>{copy.statusFilters[filterItem]}</span>
+                        <span style={text(11, active ? MUTED : FAINT)}>
+                          {filterCounts[filterItem]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ flex: "1 1 220px", maxWidth: 320, minWidth: 0 }}>
+                  <label
+                    htmlFor={searchId}
+                    style={{
+                      position: "absolute",
+                      width: 1,
+                      height: 1,
+                      overflow: "hidden",
+                      clipPath: "inset(50%)",
+                    }}
+                  >
+                    {copy.searchLabel}
+                  </label>
+                  <input
+                    id={searchId}
+                    type="search"
+                    value={searchQuery}
+                    placeholder={copy.searchPlaceholder}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    style={{ ...INPUT_STYLE, width: "100%" }}
+                  />
+                </div>
+              </section>
+            ) : null}
+
+            {routines.length === 0 ? (
+              <section style={{ ...CARD_STYLE, padding: "24px 20px" }}>
+                <div style={text(15, INK, 600)}>{copy.emptyTitle}</div>
+                <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.emptyBody}</p>
+                {!createOpen ? (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setCreateOpen(true)}
+                      style={PRIMARY_BUTTON}
+                    >
+                      {copy.createRoutineButton}
+                    </button>
+                  </div>
+                ) : null}
+              </section>
+            ) : filteredRoutines.length === 0 ? (
+              <section style={CARD_STYLE}>
+                <div style={text(14, INK, 600)}>{copy.filteredEmptyTitle}</div>
+                <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
+                  {copy.filteredEmptyBody}
+                </p>
+                <div>
+                  <button
+                    type="button"
+                    data-routine-btn="secondary"
+                    onClick={() => {
+                      setStatusFilter("all");
+                      setSearchQuery("");
+                    }}
+                    style={SECONDARY_BUTTON}
+                  >
+                    {copy.clearFiltersButton}
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {filteredRoutines.map((routine) => (
+                  <RoutineRowCard
+                    key={routine.id}
+                    routine={routine}
+                    locale={locale}
+                    copy={copy}
+                    onToggleEnabled={handleToggleEnabled}
+                    onRunNow={handleRunNow}
+                    onDelete={handleDelete}
+                    {...(onOpenThread ? { onOpenThread } : {})}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
+
+export const RoutinesSettingsPage = RoutinesSettingsMain;

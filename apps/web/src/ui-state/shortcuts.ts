@@ -8,6 +8,7 @@ import { isImeComposingEvent } from "./ime.ts";
 export type DailyShortcutAction =
   | { readonly type: "open_command_palette" }
   | { readonly type: "toggle_sidebar" }
+  | { readonly type: "toggle_sidebar_activity" }
   | { readonly type: "new_thread" }
   | { readonly type: "jump_slot"; readonly index: number }
   | { readonly type: "toggle_diff" }
@@ -117,6 +118,9 @@ export function resolveDailyShortcut(
           if (ctx.inContentEditable && isBareModB) return null;
           return { type: "toggle_sidebar" };
         }
+        case "sidebar.toggleActivity":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "toggle_sidebar_activity" };
         case "chat.new":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "new_thread" };
@@ -179,9 +183,13 @@ export function resolveDailyShortcut(
 
   if (!mod) return null;
 
-  // Cmd+Alt+B -> toggle right panel (v1 rightPanel.toggle).
+  // Cmd+Alt+B -> toggle right panel (v1 rightPanel.toggle); Cmd+Alt+U -> toggle Activity/Projects sidebar view.
   if (event.altKey) {
     if (!event.shiftKey && (key === "b" || event.code === "KeyB")) return { type: "toggle_right_panel" };
+    if (!event.shiftKey && (key === "u" || event.code === "KeyU")) {
+      if (ctx.hasOverlay || ctx.inTerminal) return null;
+      return { type: "toggle_sidebar_activity" };
+    }
     return null;
   }
 

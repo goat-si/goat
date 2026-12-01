@@ -1,0 +1,289 @@
+import type { HostClient } from "../../host/client.ts";
+import type { CommandBody, CommandResult } from "../../host/wire.ts";
+import {
+  MIN_ROUTINE_INTERVAL_MS,
+  normalizeWeekdays,
+  validateTimeOfDay,
+  type CreateRoutineInput,
+  type RoutineCreatorKind,
+  type RoutineEntry,
+  type RoutineLastRunStatus,
+  type RoutineNotificationPolicy,
+  type RoutineSchedule,
+  type RoutinesListResult,
+  type RoutinesMutationResult,
+  type RoutinesStorePort,
+} from "./types.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function asCommandPayload(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? value : null;
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function parseLastRunStatus(value: unknown): RoutineLastRunStatus {
+  if (value === "running" || value === "succeeded" || value === "failed" || value === "never") {
+    return value;
+  }
+  return "never";
+}
+
+function parseNotificationPolicy(value: unknown): RoutineNotificationPolicy {
+  if (value === "all_runs" || value === "failed_runs_only" || value === "important_updates") {
+    return value;
+  }
+  return "important_updates";
+}
+
+function parseCreatorKind(value: unknown): RoutineCreatorKind {
+  if (value === "agent") return "agent";
+  if (isRecord(value) && value.kind === "agent") return "agent";
+  return "user";
+}
+
+function parseSchedule(raw: unknown, taskRaw: Record<string, unknown>): RoutineSchedule | null {
+  if (!isRecord(raw)) return null;
+  if (raw.type === "interval") {
+    const everyMs = typeof raw.everyMs === "number" && Number.isFinite(raw.everyMs)
+      ? Math.max(MIN_ROUTINE_INTERVAL_MS, Math.round(raw.everyMs))
+      : MIN_ROUTINE_INTERVAL_MS;
+    return { type: "interval", everyMs };
+  }
+  if (raw.type === "fixed_time") {
+    const timeOfDay = typeof raw.timeOfDay === "string" ? validateTimeOfDay(raw.timeOfDay) : null;
+    if (!timeOfDay) return null;
+    const rawDays = Array.isArray(raw.weekdays)
+      ? raw.weekdays.filter((item): item is number => typeof item === "number")
+      : undefined;
+    const weekdays = normalizeWeekdays(rawDays);
+    return {
+      type: "fixed_time",
+      timeOfDay,
+      ...(weekdays ? { weekdays } : {}),
+    };
+  }
+  if (raw.type === "webhook") {
+    const sigObj = isRecord(raw.signature) ? raw.signature : null;
+    const signatureSet =
+      taskRaw.webhookSignature === "set" ||
+      sigObj?.secretSet === true ||
+      raw.signatureSet === true;
+    const signatureHeader = asString(sigObj?.header) ?? asString(raw.signatureHeader);
+    const webhookUrl = asString(taskRaw.webhookUrl) ?? asString(raw.webhookUrl);
+    const webhookUrlUnavailableReason =
+      asString(taskRaw.webhookUrlUnavailableReason) ?? asString(raw.webhookUrlUnavailableReason);
+    return {
+      type: "webhook",
+      signatureSet,
+      ...(signatureHeader ? { signatureHeader } : {}),
+      ...(webhookUrl ? { webhookUrl } : {}),
+      ...(webhookUrlUnavailableReason ? { webhookUrlUnavailableReason } : {}),
+    };
+  }
+  return null;
+}
+
+function parseRoutineEntry(raw: unknown): RoutineEntry | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.scheduledTaskId) ?? asString(raw.id);
+  const title = asString(raw.title);
+  const prompt = asString(raw.prompt);
+  const schedule = parseSchedule(raw.schedule, raw);
+  if (!id || !title || !prompt || !schedule) return null;
+
+  const lastRunRecord = isRecord(raw.lastRun) ? raw.lastRun : null;
+  const lastRunThreadId =
+    asString(raw.lastRunThreadId) ?? asString(lastRunRecord?.threadId);
+
+  const createdByActor = isRecord(raw.createdBy) ? raw.createdBy : null;
+  const createdBy = parseCreatorKind(raw.createdBy);
+  const createdByThreadId =
+    asString(raw.createdByThreadId) ??
+    asString(createdByActor?.threadId) ??
+    (createdBy === "agent" ? asString(raw.boundThreadId) ?? asString(raw.threadId) : null);
+  const createdByThreadTitle =
+    asString(raw.createdByThreadTitle) ?? asString(createdByActor?.threadTitle);
+
+  return {
+    id,
+    title,
+    prompt,
+    enabled: raw.enabled !== false,
+    schedule,
+    nextRunAt: asString(raw.nextRunAt),
+    lastRunAt: asString(raw.lastRunAt),
+    lastRunStatus: parseLastRunStatus(raw.lastRunStatus),
+    lastRunError: asString(raw.lastRunError),
+    lastRunThreadId,
+    ...(typeof raw.runCount === "number" ? { runCount: raw.runCount } : {}),
+    notificationPolicy: parseNotificationPolicy(raw.notificationPolicy),
+    projectTitle: asString(raw.projectTitle),
+    createdBy,
+    createdByThreadId,
+    createdByThreadTitle,
+    createdAt: asString(raw.createdAt) ?? new Date(0).toISOString(),
+  };
+}
+
+function isUnsupportedCommand(result: CommandResult): boolean {
+  const code = String(result.error?.code ?? "");
+  const reason = result.error?.reason ?? "";
+  const message = result.error?.message ?? "";
+  return (
+    reason === "unsupported_command" ||
+    reason === "not_available" ||
+    code === "unsupported" ||
+    /unsupported command/i.test(message) ||
+    /unknown command/i.test(message)
+  );
+}
+
+function isDisconnectedResult(result: CommandResult): boolean {
+  const reason = result.error?.reason ?? "";
+  return reason === "not_connected" || reason === "disconnected";
+}
+
+function sendRoutineCommand(
+  client: HostClient,
+  payload: Readonly<Record<string, unknown>>,
+): Promise<CommandResult> {
+  return client.command(payload as unknown as CommandBody);
+}
+
+/**
+ * Host-backed RoutinesStorePort adapter.
+ * Surfaces honest disconnected/unavailable states when no host is mounted or the
+ * connected host does not yet expose the scheduled tasks commands; never fakes persistence.
+ */
+export function createHostRoutinesStore(client: HostClient | null): RoutinesStorePort {
+  return {
+    async listRoutines(): Promise<RoutinesListResult> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, kind: "disconnected" };
+      }
+      const result = await sendRoutineCommand(client, { type: "list_scheduled_tasks" });
+      if (!result.ok) {
+        if (isDisconnectedResult(result)) return { ok: false, kind: "disconnected" };
+        if (isUnsupportedCommand(result)) {
+          return {
+            ok: false,
+            kind: "unavailable",
+            ...(result.error?.message ? { message: result.error.message } : {}),
+          };
+        }
+        return {
+          ok: false,
+          kind: "error",
+          ...(result.error?.message ? { message: result.error.message } : {}),
+        };
+      }
+      const valueRecord = asCommandPayload(result.value);
+      const rawTasks = valueRecord && Array.isArray(valueRecord.tasks) ? valueRecord.tasks : null;
+      if (!rawTasks) {
+        return { ok: false, kind: "unavailable" };
+      }
+      const routines: RoutineEntry[] = [];
+      for (const item of rawTasks) {
+        const parsed = parseRoutineEntry(item);
+        if (parsed) routines.push(parsed);
+      }
+      const timeZone = valueRecord ? asString(valueRecord.timeZone) : null;
+      return { ok: true, routines, ...(timeZone ? { timeZone } : {}) };
+    },
+
+    async createRoutine(input: CreateRoutineInput): Promise<RoutinesMutationResult<RoutineEntry>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "create_scheduled_task",
+        title: input.title,
+        prompt: input.prompt,
+        enabled: input.enabled,
+        schedule: input.schedule,
+        notificationPolicy: input.notificationPolicy,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? "Could not create routine.",
+          code: isUnsupportedCommand(result) ? "unavailable" : "error",
+        };
+      }
+      const valueRecord = asCommandPayload(result.value);
+      const parsed = valueRecord ? parseRoutineEntry(valueRecord.task) : null;
+      if (!parsed) {
+        return { ok: false, message: "Host returned an unexpected routine payload.", code: "error" };
+      }
+      return { ok: true, routine: parsed };
+    },
+
+    async setRoutineEnabled(
+      id: string,
+      enabled: boolean,
+    ): Promise<RoutinesMutationResult<RoutineEntry>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "set_scheduled_task_enabled",
+        id,
+        enabled,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? "Could not update routine.",
+          code: isUnsupportedCommand(result) ? "unavailable" : "error",
+        };
+      }
+      const valueRecord = asCommandPayload(result.value);
+      const parsed = valueRecord ? parseRoutineEntry(valueRecord.task) : null;
+      return parsed ? { ok: true, routine: parsed } : { ok: true };
+    },
+
+    async runRoutineNow(id: string): Promise<RoutinesMutationResult<RoutineEntry>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "run_scheduled_task_now",
+        id,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? "Could not start routine.",
+          code: isUnsupportedCommand(result) ? "unavailable" : "error",
+        };
+      }
+      const valueRecord = asCommandPayload(result.value);
+      const parsed = valueRecord ? parseRoutineEntry(valueRecord.task) : null;
+      return parsed ? { ok: true, routine: parsed } : { ok: true };
+    },
+
+    async deleteRoutine(id: string): Promise<RoutinesMutationResult> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: "Not connected to the host.", code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "delete_scheduled_task",
+        id,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? "Could not delete routine.",
+          code: isUnsupportedCommand(result) ? "unavailable" : "error",
+        };
+      }
+      return { ok: true };
+    },
+  };
+}

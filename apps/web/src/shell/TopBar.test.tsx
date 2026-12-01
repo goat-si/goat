@@ -122,6 +122,26 @@ describe("TopBar / SharedTitlebarControls bell -> Activity/Projects view toggle"
 
     view.unmount();
   });
+
+  it("omits the Bell toggle completely when showBell is false (non-Threads modes)", () => {
+    const view = mount(
+      <TopBar
+        lights={<div />}
+        sidebarOpen={true}
+        expandedWithSidebar={true}
+        showBell={false}
+        bellCount={4}
+        onToggleSidebar={vi.fn()}
+        onOpenGoat={vi.fn()}
+        onToggleActivity={vi.fn()}
+        activityActive={true}
+        title={<span>Settings</span>}
+      />,
+    );
+
+    expect(view.container.querySelector("[data-thread-sidebar-bell]")).toBeNull();
+    view.unmount();
+  });
 });
 
 describe("RailThreadsButton -> Mobile text.alignleft / IconAlignLeft glyph", () => {

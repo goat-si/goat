@@ -90,6 +90,112 @@ export function buildCreateProjectCommand(draft: CreateProjectDraft): CreateProj
   };
 }
 
+export type CloneProtocol = "https" | "ssh";
+
+export interface CloneRepositoryDraft {
+  readonly repository: string;
+  readonly protocol: CloneProtocol;
+  readonly destination: string;
+  readonly title: string;
+}
+
+export interface ResolvedCloneTarget {
+  readonly cloneUrl: string;
+  readonly repoName: string;
+  readonly destinationPath: string;
+  readonly projectTitle: string;
+  readonly gitCloneCommand: string;
+}
+
+export type ParseCloneRepositoryResult =
+  | { readonly ok: true; readonly target: ResolvedCloneTarget }
+  | { readonly ok: false; readonly reason: "invalid_repo" | "missing_destination" };
+
+const SHORTHAND_REPO_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\.git)?$/;
+const SCP_SSH_REPO_PATTERN = /^git@([A-Za-z0-9._-]+):([A-Za-z0-9._\-/~]+)$/;
+
+function stripGitSuffix(name: string): string {
+  return name.endsWith(".git") ? name.slice(0, -4) : name;
+}
+
+function quoteShellArg(arg: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(arg)) return arg;
+  return `'${arg.replaceAll("'", "'\\''")}'`;
+}
+
+function resolveRepositoryUrl(
+  rawRepo: string,
+  protocol: CloneProtocol,
+): { readonly cloneUrl: string; readonly repoName: string } | null {
+  const trimmed = rawRepo.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+
+  if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const cleanPath = parsed.pathname.replace(/^\/+|\/+$/g, "");
+      if (!parsed.hostname || !cleanPath) return null;
+      const segments = cleanPath.split("/").filter(Boolean);
+      const last = segments[segments.length - 1];
+      if (!last) return null;
+      const repoName = stripGitSuffix(last);
+      if (!repoName) return null;
+      return { cloneUrl: trimmed, repoName };
+    } catch {
+      return null;
+    }
+  }
+
+  const scpMatch = SCP_SSH_REPO_PATTERN.exec(trimmed);
+  if (scpMatch) {
+    const repoPath = scpMatch[2] ?? "";
+    const segments = repoPath.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    const last = segments[segments.length - 1];
+    if (!last) return null;
+    const repoName = stripGitSuffix(last);
+    if (!repoName) return null;
+    return { cloneUrl: trimmed, repoName };
+  }
+
+  if (SHORTHAND_REPO_PATTERN.test(trimmed)) {
+    const cleanSlug = stripGitSuffix(trimmed);
+    const slashIdx = cleanSlug.indexOf("/");
+    const repoName = slashIdx >= 0 ? cleanSlug.slice(slashIdx + 1) : cleanSlug;
+    if (!repoName) return null;
+    const cloneUrl =
+      protocol === "ssh"
+        ? `git@github.com:${cleanSlug}.git`
+        : `https://github.com/${cleanSlug}.git`;
+    return { cloneUrl, repoName };
+  }
+
+  return null;
+}
+
+export function parseCloneRepositoryInput(draft: CloneRepositoryDraft): ParseCloneRepositoryResult {
+  const resolved = resolveRepositoryUrl(draft.repository, draft.protocol);
+  if (!resolved) {
+    return { ok: false, reason: "invalid_repo" };
+  }
+  const destinationPath = draft.destination.trim();
+  if (!destinationPath) {
+    return { ok: false, reason: "missing_destination" };
+  }
+  const projectTitle =
+    draft.title.trim() || inferProjectTitleFromPath(destinationPath) || resolved.repoName;
+  const gitCloneCommand = `git clone ${quoteShellArg(resolved.cloneUrl)} ${quoteShellArg(destinationPath)}`;
+  return {
+    ok: true,
+    target: {
+      cloneUrl: resolved.cloneUrl,
+      repoName: resolved.repoName,
+      destinationPath,
+      projectTitle,
+      gitCloneCommand,
+    },
+  };
+}
+
 export function toClosedModelSelection(value: {
   readonly instanceId: string;
   readonly model: string;

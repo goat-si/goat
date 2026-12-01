@@ -1,18 +1,33 @@
-// GOAT 2 Projects view for ThreadSidebarList (1:1 parity with GOAT 1 LegacySidebar projects grouping).
-// Renders Pinned threads (if any) followed by collapsible project/repository folder groups containing
-// their threads, respecting sidebarProjectGroupingMode, sidebarProjectSortOrder, sidebarThreadSortOrder,
-// and sidebarThreadPreviewCount.
-import { useState, type ReactNode } from "react";
+// Projects view for ThreadSidebarList.
+// Renders Pinned threads, collapsible project/repository folder groups (always surfacing running &
+// needs-you threads even when collapsed or beyond previewCount), a single folded "Snoozed · N" row,
+// per-project "+" new-thread and overflow actions, and an "Add project" CTA.
+import { useState, type MouseEvent, type ReactNode } from "react";
+import type { ContextMenuItem, ScopedProjectRef } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { SidebarThreadSortOrder } from "@goat/contracts/settings";
+import { cardSnoozed } from "../../../../host/cardSnooze.ts";
+import { useWebT } from "../../../../i18n/index.ts";
+import { openCommandPalette } from "../../../commandPaletteBus.ts";
 import { ProjectMonogram } from "../../../components/ProjectMonogram.tsx";
-import { ChevronRightIcon } from "../../../components/solar/index.tsx";
+import {
+  ChevronRightIcon,
+  EllipsisIcon,
+  FolderPlusIcon,
+  MoonIcon,
+  PlusIcon,
+} from "../../../components/solar/index.tsx";
 import type { SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { deriveProjectIdentity } from "../../../projectIdentity.ts";
 import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping.ts";
 import { useClientSettings } from "../../hooks/useSettings.ts";
+import { targetNewThread } from "../newThreadDraft.ts";
+import { currentPalettePort } from "../palette/palettePort.ts";
 import { projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { sortSettledSidebarThreads } from "./sidebarProjects.ts";
+import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
+import { copySidebarText } from "./threadMenu.ts";
 
 const COLLAPSED_PROJECTS_STORAGE_KEY = "goat2:sidebar:collapsed-projects";
 
@@ -42,41 +57,99 @@ function writeCollapsedProjects(collapsed: ReadonlySet<string>): void {
   }
 }
 
+function wakeMsOf(thread: Pick<EnvironmentThreadShell, "snoozedUntil">): number {
+  const parsed = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+function isUrgentProjectThread(
+  key: string,
+  card: Goat2SidebarCard | undefined,
+  urgentKeys: ReadonlySet<string> | undefined,
+): boolean {
+  if (urgentKeys?.has(key)) return true;
+  if (!card) return false;
+  const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
+  if (isFenced) return false;
+  return (
+    card.status === "running" ||
+    card.status === "queued" ||
+    card.status === "needs_you" ||
+    card.needsYou !== null
+  );
+}
+
+type ProjectOverflowActionId = "new-thread" | "toggle-filter" | "project-settings" | "copy-path";
+
 interface ProjectFolderBucket {
   readonly key: string;
   readonly displayName: string;
   readonly groupedProjectCount: number;
+  readonly primaryProjectRef: ScopedProjectRef | null;
+  readonly primaryProjectId: string | null;
+  readonly workspaceRoot: string | null;
   readonly threads: EnvironmentThreadShell[];
 }
 
 export interface ThreadSidebarProjectsViewProps {
   readonly roots: ReadonlyArray<EnvironmentThreadShell>;
   readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozedRows?: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  readonly snoozedOpen?: boolean | undefined;
+  readonly onSnoozedOpenChange?: ((open: boolean) => void) | undefined;
+  readonly urgentKeys?: ReadonlySet<string> | undefined;
   readonly projectGroups: ReadonlyArray<SidebarProjectSnapshot>;
   readonly scopedKeys: ReadonlySet<string> | null;
+  readonly activeScopeKeys?: ReadonlyArray<string> | undefined;
   readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
   readonly activeRootKey: string | null;
   readonly sidebarThreadSortOrder: SidebarThreadSortOrder;
+  readonly nowMs?: number | undefined;
   readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
   readonly sectionOf: (thread: EnvironmentThreadShell) => SidebarSection;
   readonly renderRow: (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string) => ReactNode;
+  readonly onNewThreadInProject?: ((projectId: string | null, logicalProjectKey: string) => void) | undefined;
+  readonly onOpenProjectSettings?: ((projectId: string | null) => void) | undefined;
+  readonly onAddProject?: (() => void) | undefined;
+  readonly onSetScopeKeys?: ((keys: ReadonlyArray<string>) => void) | undefined;
+  readonly onError?: ((message: string) => void) | undefined;
 }
 
 export function ThreadSidebarProjectsView({
   roots,
   pinnedRows,
+  snoozedRows: snoozedRowsProp,
+  snoozedOpen: snoozedOpenProp,
+  onSnoozedOpenChange,
+  urgentKeys,
   projectGroups,
   scopedKeys,
+  activeScopeKeys = [],
   cardByKey,
   activeRootKey,
   sidebarThreadSortOrder,
+  nowMs: nowMsProp,
   keyOf,
   sectionOf,
   renderRow,
+  onNewThreadInProject,
+  onOpenProjectSettings,
+  onAddProject,
+  onSetScopeKeys,
+  onError,
 }: ThreadSidebarProjectsViewProps) {
+  const webT = useWebT();
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => readCollapsedProjects());
   const [expandedAllKeys, setExpandedAllKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [localSnoozedOpen, setLocalSnoozedOpen] = useState(false);
+
+  const snoozedOpen = snoozedOpenProp ?? localSnoozedOpen;
+  const toggleSnoozed = () => {
+    const next = !snoozedOpen;
+    if (onSnoozedOpenChange) onSnoozedOpenChange(next);
+    else setLocalSnoozedOpen(next);
+  };
 
   const toggleProject = (projectKey: string) => {
     setCollapsedKeys((current) => {
@@ -97,7 +170,61 @@ export function ThreadSidebarProjectsView({
     });
   };
 
+  const handleAddProject = () => {
+    if (onAddProject) onAddProject();
+    else openCommandPalette({ open: "add-project" });
+  };
+
+  const startNewThreadInBucket = (bucket: ProjectFolderBucket) => {
+    if (bucket.primaryProjectRef !== null) {
+      targetNewThread(bucket.primaryProjectRef, bucket.key);
+    }
+    if (onNewThreadInProject) {
+      onNewThreadInProject(bucket.primaryProjectId, bucket.key);
+    } else {
+      currentPalettePort()?.openNewThread();
+    }
+  };
+
+  const openProjectOverflow = (bucket: ProjectFolderBucket, event: MouseEvent<HTMLButtonElement>) => {
+    const isFiltered = activeScopeKeys.includes(bucket.key);
+    const items: ContextMenuItem<ProjectOverflowActionId>[] = [
+      { id: "new-thread", label: webT("sidebar.projects.menuNewThread") },
+      {
+        id: "toggle-filter",
+        label: isFiltered
+          ? webT("sidebar.projects.menuClearFilter")
+          : webT("sidebar.projects.menuFilterByProject"),
+      },
+      { id: "project-settings", label: webT("sidebar.projects.menuProjectSettings") },
+      ...(bucket.workspaceRoot
+        ? [{ id: "copy-path" as const, label: webT("sidebar.projects.menuCopyPath") }]
+        : []),
+    ];
+    const rect = event.currentTarget.getBoundingClientRect();
+    const position = {
+      x: rect.right || event.clientX,
+      y: rect.bottom || event.clientY,
+    };
+    const setScopeKeys = onSetScopeKeys ?? setThreadSidebarScopeKeys;
+    void showContextMenuFallback(items, position).then((picked) => {
+      if (picked === "new-thread") {
+        startNewThreadInBucket(bucket);
+      } else if (picked === "toggle-filter") {
+        setScopeKeys(isFiltered ? [] : [bucket.key]);
+      } else if (picked === "project-settings") {
+        onOpenProjectSettings?.(bucket.primaryProjectId);
+      } else if (picked === "copy-path" && bucket.workspaceRoot) {
+        copySidebarText(bucket.workspaceRoot, "path", onError ?? (() => {}));
+      }
+    });
+  };
+
+  const nowMs = nowMsProp ?? Date.now();
   const pinnedKeySet = new Set(pinnedRows.map(keyOf));
+  const snoozedKeySet = new Set<string>(snoozedRowsProp?.map(keyOf) ?? []);
+  const derivedSnoozed: EnvironmentThreadShell[] = [];
+
   const groupKeyByMemberRef = new Map<string, string>();
   const bucketsByKey = new Map<string, ProjectFolderBucket>();
 
@@ -106,10 +233,16 @@ export function ThreadSidebarProjectsView({
       scopedKeys === null ||
       group.memberProjectRefs.some((ref) => scopedKeys.has(`${ref.environmentId}:${ref.projectId}`));
     if (!inScope) continue;
+    const primaryRef = group.memberProjectRefs[0] ?? null;
+    const primaryProjectId = primaryRef ? String(primaryRef.projectId) : String(group.id);
+    const workspaceRoot = group.workspaceRoot?.trim() ? group.workspaceRoot : null;
     bucketsByKey.set(group.projectKey, {
       key: group.projectKey,
       displayName: group.displayName,
       groupedProjectCount: group.groupedProjectCount,
+      primaryProjectRef: primaryRef,
+      primaryProjectId,
+      workspaceRoot,
       threads: [],
     });
     for (const ref of group.memberProjectRefs) {
@@ -123,6 +256,17 @@ export function ThreadSidebarProjectsView({
     const key = keyOf(thread);
     if (pinnedKeySet.has(key)) continue;
     const card = cardByKey.get(key);
+    const isSnoozed =
+      snoozedKeySet.has(key) ||
+      (card !== undefined && cardSnoozed(card, nowMs)) ||
+      sectionOf(thread) === "snoozed";
+    if (isSnoozed) {
+      if (!snoozedKeySet.has(key)) {
+        snoozedKeySet.add(key);
+        derivedSnoozed.push(thread);
+      }
+      continue;
+    }
     const matchedGroupKey =
       card?.projectId != null ? groupKeyByMemberRef.get(`${thread.environmentId}:${card.projectId}`) : undefined;
     if (matchedGroupKey !== undefined) {
@@ -137,12 +281,23 @@ export function ThreadSidebarProjectsView({
     } else {
       fallbackBuckets.set(fallbackKey, {
         key: fallbackKey,
-        displayName: folder || "Other threads",
+        displayName: folder || webT("sidebar.projects.otherThreads"),
         groupedProjectCount: 1,
+        primaryProjectRef: null,
+        primaryProjectId: null,
+        workspaceRoot: null,
         threads: [thread],
       });
     }
   }
+
+  const snoozedList: ReadonlyArray<EnvironmentThreadShell> =
+    snoozedRowsProp !== undefined
+      ? snoozedRowsProp
+      : derivedSnoozed.toSorted((a, b) => wakeMsOf(a) - wakeMsOf(b));
+  const visibleSnoozed = snoozedOpen
+    ? snoozedList
+    : snoozedList.filter((thread) => keyOf(thread) === activeRootKey);
 
   const orderedBuckets: ProjectFolderBucket[] = [
     ...bucketsByKey.values(),
@@ -153,15 +308,26 @@ export function ThreadSidebarProjectsView({
     sortSettledSidebarThreads(bucket.threads, cardByKey, keyOf, sidebarThreadSortOrder);
   }
 
-  if (pinnedRows.length === 0 && orderedBuckets.length === 0) {
+  if (pinnedRows.length === 0 && orderedBuckets.length === 0 && snoozedList.length === 0) {
     return (
-      <p
-        role="status"
+      <div
+        data-goat2-thread-list=""
         data-sidebar-view="projects"
-        className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"
+        className="flex flex-1 flex-col items-center justify-center gap-3 px-3 py-8 text-center"
       >
-        No projects or threads yet
-      </p>
+        <p role="status" className="text-xs text-sidebar-muted-foreground">
+          {webT("sidebar.projects.empty")}
+        </p>
+        <button
+          type="button"
+          data-projects-empty-add=""
+          onClick={handleAddProject}
+          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+        >
+          <FolderPlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span>{webT("sidebar.projects.addProject")}</span>
+        </button>
+      </div>
     );
   }
 
@@ -174,7 +340,7 @@ export function ThreadSidebarProjectsView({
     >
       {pinnedRows.length > 0 ? (
         <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-          <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
+          <span className="text-xs font-medium text-sidebar-foreground">{webT("sidebar.projects.pinned")}</span>
         </li>
       ) : null}
       {pinnedRows.map((thread) => renderRow(thread, "pinned"))}
@@ -183,18 +349,31 @@ export function ThreadSidebarProjectsView({
         const expanded = !collapsedKeys.has(bucket.key);
         const showAll = expandedAllKeys.has(bucket.key);
         const identity = deriveProjectIdentity(bucket.displayName);
+        const urgentThreads = bucket.threads.filter((thread) => {
+          const key = keyOf(thread);
+          return isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
+        });
 
         let visibleThreads: EnvironmentThreadShell[] = [];
         if (expanded) {
           if (showAll || bucket.threads.length <= previewCount) {
             visibleThreads = bucket.threads;
           } else {
-            visibleThreads = bucket.threads.slice(0, previewCount);
-            if (activeRootKey !== null && !visibleThreads.some((t) => keyOf(t) === activeRootKey)) {
-              const activeThread = bucket.threads.find((t) => keyOf(t) === activeRootKey);
-              if (activeThread) visibleThreads = [...visibleThreads, activeThread];
+            const initial = bucket.threads.slice(0, previewCount);
+            const includedKeys = new Set(initial.map(keyOf));
+            const extras: EnvironmentThreadShell[] = [];
+            for (const thread of bucket.threads.slice(previewCount)) {
+              const key = keyOf(thread);
+              if (includedKeys.has(key)) continue;
+              if (key === activeRootKey || isUrgentProjectThread(key, cardByKey.get(key), urgentKeys)) {
+                includedKeys.add(key);
+                extras.push(thread);
+              }
             }
+            visibleThreads = extras.length > 0 ? [...initial, ...extras] : initial;
           }
+        } else if (urgentThreads.length > 0) {
+          visibleThreads = urgentThreads;
         }
         const hiddenCount = expanded ? Math.max(0, bucket.threads.length - visibleThreads.length) : 0;
 
@@ -204,68 +383,133 @@ export function ThreadSidebarProjectsView({
             data-project-group={bucket.key}
             className="list-none"
           >
-            <button
-              type="button"
-              aria-expanded={expanded}
-              data-project-group-toggle={bucket.key}
-              onClick={() => toggleProject(bucket.key)}
-              className="mx-0.5 flex h-8 w-[calc(100%-0.25rem)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium text-sidebar-foreground/90 hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-            >
-              <ChevronRightIcon
-                aria-hidden
-                className={`-ml-0.5 size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150 ${
-                  expanded ? "rotate-90" : ""
-                }`}
-              />
-              <ProjectMonogram text={identity.monogram} color={identity.color} className="size-4 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">{bucket.displayName}</span>
-              {bucket.groupedProjectCount > 1 ? (
-                <span className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
-                  {bucket.groupedProjectCount} projects
-                </span>
-              ) : null}
-              {bucket.threads.length > 0 ? (
-                <span className="shrink-0 text-xs font-normal tabular-nums text-sidebar-muted-foreground">
-                  {bucket.threads.length}
-                </span>
-              ) : null}
-            </button>
+            <div className="group/project-row mx-0.5 flex h-8 items-center gap-0.5 rounded-md pr-1 hover:bg-sidebar-accent">
+              <button
+                type="button"
+                aria-expanded={expanded}
+                data-project-group-toggle={bucket.key}
+                onClick={() => toggleProject(bucket.key)}
+                className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium text-sidebar-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+              >
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className={`-ml-0.5 size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150 ${
+                    expanded ? "rotate-90" : ""
+                  }`}
+                />
+                <ProjectMonogram text={identity.monogram} color={identity.color} className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{bucket.displayName}</span>
+                {bucket.groupedProjectCount > 1 ? (
+                  <span className="min-w-0 shrink-[100] truncate text-3xs text-secondary-label">
+                    {webT("sidebar.projects.groupedCount", { count: bucket.groupedProjectCount })}
+                  </span>
+                ) : null}
+                {bucket.threads.length > 0 ? (
+                  <span className="shrink-0 text-xs font-normal tabular-nums text-sidebar-muted-foreground">
+                    {bucket.threads.length}
+                  </span>
+                ) : null}
+              </button>
 
-            {expanded ? (
-              bucket.threads.length > 0 ? (
-                <ul role="presentation" className="flex flex-col gap-px pl-2">
-                  {visibleThreads.map((thread) => renderRow(thread, sectionOf(thread)))}
-                  {hiddenCount > 0 ? (
-                    <li className="mx-0.5 list-none">
-                      <button
-                        type="button"
-                        data-project-show-more={bucket.key}
-                        onClick={() => toggleShowAll(bucket.key)}
-                        className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-                      >
-                        Show {hiddenCount} more
-                      </button>
-                    </li>
-                  ) : showAll && bucket.threads.length > previewCount ? (
-                    <li className="mx-0.5 list-none">
-                      <button
-                        type="button"
-                        data-project-show-less={bucket.key}
-                        onClick={() => toggleShowAll(bucket.key)}
-                        className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-                      >
-                        Show less
-                      </button>
-                    </li>
-                  ) : null}
-                </ul>
-              ) : (
-                <p className="px-7 py-1 text-xs text-sidebar-muted-foreground">No threads</p>
-              )
+              {bucket.primaryProjectRef !== null ? (
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    data-project-new-thread={bucket.key}
+                    aria-label={webT("sidebar.projects.newThreadIn", { name: bucket.displayName })}
+                    onClick={() => startNewThreadInBucket(bucket)}
+                    className="flex size-6 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground transition-colors hover:bg-background/80 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+                  >
+                    <PlusIcon aria-hidden="true" className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-project-overflow={bucket.key}
+                    aria-label={webT("sidebar.projects.moreActionsFor", { name: bucket.displayName })}
+                    onClick={(event) => openProjectOverflow(bucket, event)}
+                    className="flex size-6 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground transition-colors hover:bg-background/80 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+                  >
+                    <EllipsisIcon aria-hidden="true" className="size-3.5" />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            {visibleThreads.length > 0 ? (
+              <ul role="presentation" className="flex flex-col gap-px pl-2">
+                {visibleThreads.map((thread) => renderRow(thread, sectionOf(thread)))}
+                {expanded && hiddenCount > 0 ? (
+                  <li className="mx-0.5 list-none">
+                    <button
+                      type="button"
+                      data-project-show-more={bucket.key}
+                      onClick={() => toggleShowAll(bucket.key)}
+                      className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+                    >
+                      {webT("sidebar.projects.showMore", { count: hiddenCount })}
+                    </button>
+                  </li>
+                ) : expanded && showAll && bucket.threads.length > previewCount ? (
+                  <li className="mx-0.5 list-none">
+                    <button
+                      type="button"
+                      data-project-show-less={bucket.key}
+                      onClick={() => toggleShowAll(bucket.key)}
+                      className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+                    >
+                      {webT("sidebar.projects.showLess")}
+                    </button>
+                  </li>
+                ) : null}
+              </ul>
+            ) : expanded ? (
+              <p className="px-7 py-1 text-xs text-sidebar-muted-foreground">
+                {webT("sidebar.projects.noThreads")}
+              </p>
             ) : null}
           </li>
         );
       })}
+
+      {snoozedList.length > 0 ? (
+        <li key="projects-snoozed-group" data-projects-snoozed="" className="mt-2 list-none">
+          <button
+            type="button"
+            data-projects-snoozed-toggle=""
+            aria-expanded={snoozedOpen}
+            onClick={toggleSnoozed}
+            className="mx-0.5 flex h-8 w-[calc(100%-0.25rem)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          >
+            <ChevronRightIcon
+              aria-hidden="true"
+              className={`-ml-0.5 size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150 ${
+                snoozedOpen ? "rotate-90" : ""
+              }`}
+            />
+            <MoonIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/70" />
+            <span className="min-w-0 flex-1 truncate">
+              {webT("sidebar.projects.snoozedRow", { count: snoozedList.length })}
+            </span>
+          </button>
+          {visibleSnoozed.length > 0 ? (
+            <ul role="presentation" className="flex flex-col gap-px pl-2">
+              {visibleSnoozed.map((thread) => renderRow(thread, "snoozed"))}
+            </ul>
+          ) : null}
+        </li>
+      ) : null}
+
+      <li key="projects-footer-add" className="mt-auto list-none pt-2">
+        <button
+          type="button"
+          data-projects-footer-add=""
+          onClick={handleAddProject}
+          className="mx-0.5 flex h-8 w-[calc(100%-0.25rem)] cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        >
+          <FolderPlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="truncate">{webT("sidebar.projects.addProject")}</span>
+        </button>
+      </li>
     </ul>
   );
 }

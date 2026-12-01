@@ -1,0 +1,327 @@
+import { useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import type { WebLocale } from "../../i18n/index.ts";
+import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
+import {
+  CARD_STYLE,
+  disabledStyle,
+  INPUT_STYLE,
+  MONO_TEXT,
+  PRIMARY_BUTTON,
+  SECONDARY_BUTTON,
+  StatusPill,
+  SUBTLE_BOX_STYLE,
+} from "../projects/styles.tsx";
+import { getScopeLabel, type SecretsCopy } from "./copy.ts";
+import {
+  formatSecretTimestamp,
+  MASKED_SECRET_DISPLAY,
+  type SecretEntry,
+  type SecretsMutationResult,
+} from "./types.ts";
+
+const TABULAR_META: CSSProperties = {
+  ...text(12, MUTED),
+  fontVariantNumeric: "tabular-nums",
+};
+
+const DANGER_BUTTON: CSSProperties = {
+  ...SECONDARY_BUTTON,
+  border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+  color: "var(--goat2-danger, #D83A3A)",
+};
+
+const MASK_CHIP: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+  border: "1px solid var(--goat2-border, #ECECEC)",
+  borderRadius: 6,
+  padding: "2px 8px",
+  userSelect: "none",
+  WebkitUserSelect: "none",
+  ...MONO_TEXT,
+  ...text(12, MUTED),
+  letterSpacing: "0.08em",
+};
+
+export interface SecretRowCardProps {
+  readonly entry: SecretEntry;
+  readonly locale: WebLocale;
+  readonly copy: SecretsCopy;
+  readonly onRotate: (id: string, value: string) => Promise<SecretsMutationResult<SecretEntry>>;
+  readonly onRevoke: (id: string) => Promise<SecretsMutationResult>;
+}
+
+export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: SecretRowCardProps) {
+  const idPrefix = useId();
+  const rotateInputId = `${idPrefix}-rotate`;
+
+  const [rotatingOpen, setRotatingOpen] = useState(false);
+  const [nextValue, setNextValue] = useState("");
+  const [rotatePending, setRotatePending] = useState(false);
+  const [rotateError, setRotateError] = useState<string | null>(null);
+
+  const [confirmingRevoke, setConfirmingRevoke] = useState(false);
+  const [revokePending, setRevokePending] = useState(false);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+
+  const handleOpenRotate = () => {
+    setConfirmingRevoke(false);
+    setRevokeError(null);
+    setRotateError(null);
+    setNextValue("");
+    setRotatingOpen(true);
+  };
+
+  const handleCloseRotate = () => {
+    setNextValue("");
+    setRotateError(null);
+    setRotatingOpen(false);
+  };
+
+  const handleSubmitRotate = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (rotatePending || inFlightRef.current) return;
+    if (nextValue.trim().length === 0) {
+      setRotateError(copy.valueRequiredError);
+      return;
+    }
+    inFlightRef.current = true;
+    setRotatePending(true);
+    setRotateError(null);
+    try {
+      const result = await onRotate(entry.id, nextValue);
+      if (result.ok) {
+        setNextValue("");
+        setRotatingOpen(false);
+      } else {
+        setRotateError(result.message || copy.genericRotateError);
+      }
+    } catch {
+      setRotateError(copy.genericRotateError);
+    } finally {
+      inFlightRef.current = false;
+      setRotatePending(false);
+    }
+  };
+
+  const handleConfirmRevoke = async () => {
+    if (revokePending || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setRevokePending(true);
+    setRevokeError(null);
+    try {
+      const result = await onRevoke(entry.id);
+      if (!result.ok) {
+        setRevokeError(result.message || copy.genericRevokeError);
+      }
+    } catch {
+      setRevokeError(copy.genericRevokeError);
+    } finally {
+      inFlightRef.current = false;
+      setRevokePending(false);
+    }
+  };
+
+  const sourceLabel = entry.providerHint
+    ? `${copy.sources[entry.source]} · ${entry.providerHint}`
+    : copy.sources[entry.source];
+
+  return (
+    <article
+      aria-label={entry.name}
+      data-secret-row={entry.id}
+      style={{
+        ...CARD_STYLE,
+        gap: 10,
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "flex-start",
+          justifyContent: "space-between",
+          gap: 12,
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ flex: "1 1 320px", minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ ...text(14, INK, 600), ...MONO_TEXT }}>{entry.name}</span>
+            <StatusPill label={getScopeLabel(copy, entry.scope)} tone="info" />
+            <StatusPill label={sourceLabel} tone="muted" />
+            {entry.projectTitle ? <StatusPill label={entry.projectTitle} tone="muted" /> : null}
+          </div>
+
+          {entry.description ? (
+            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{entry.description}</p>
+          ) : null}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
+          <span
+            aria-label={copy.maskLabel}
+            data-secret-mask={entry.id}
+            onCopy={(event) => event.preventDefault()}
+            onCut={(event) => event.preventDefault()}
+            style={MASK_CHIP}
+          >
+            {MASKED_SECRET_DISPLAY}
+          </span>
+          <button
+            type="button"
+            data-secret-btn="secondary"
+            disabled={rotatePending || revokePending}
+            onClick={rotatingOpen ? handleCloseRotate : handleOpenRotate}
+            style={{ ...SECONDARY_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+          >
+            {copy.rotateButton}
+          </button>
+          <button
+            type="button"
+            data-secret-btn="danger"
+            disabled={rotatePending || revokePending}
+            onClick={() => {
+              setRotatingOpen(false);
+              setNextValue("");
+              setRotateError(null);
+              setRevokeError(null);
+              setConfirmingRevoke((prev) => !prev);
+            }}
+            style={{ ...DANGER_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+          >
+            {copy.revokeButton}
+          </button>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+          gap: "6px 16px",
+          paddingTop: 8,
+          borderTop: `1px solid ${LINE}`,
+        }}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+          <span style={text(11, FAINT, 500)}>{copy.domainMetaLabel}</span>
+          <span style={{ ...text(12, entry.domain ? INK : MUTED), ...MONO_TEXT }}>
+            {entry.domain ?? "*"}
+          </span>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+          <span style={text(11, FAINT, 500)}>{copy.createdLabel}</span>
+          <span style={TABULAR_META}>{formatSecretTimestamp(entry.createdAt, locale)}</span>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+          <span style={text(11, FAINT, 500)}>{copy.rotatedLabel}</span>
+          <span style={TABULAR_META}>
+            {entry.rotatedAt
+              ? formatSecretTimestamp(entry.rotatedAt, locale)
+              : copy.notRotatedLabel}
+          </span>
+        </div>
+      </div>
+
+      {rotatingOpen ? (
+        <form
+          onSubmit={(event) => void handleSubmitRotate(event)}
+          noValidate
+          style={{ ...SUBTLE_BOX_STYLE, marginTop: 2 }}
+        >
+          <label htmlFor={rotateInputId} style={text(12, INK, 500)}>
+            {copy.rotateInputLabel}
+          </label>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <input
+              id={rotateInputId}
+              name="rotateSecretValue"
+              type="password"
+              autoComplete="new-password"
+              spellCheck={false}
+              data-secret-rotate-input={entry.id}
+              value={nextValue}
+              disabled={rotatePending}
+              placeholder={copy.rotateInputPlaceholder}
+              aria-invalid={rotateError !== null}
+              onCopy={(event) => event.preventDefault()}
+              onCut={(event) => event.preventDefault()}
+              onChange={(event) => {
+                setNextValue(event.target.value);
+                if (rotateError) setRotateError(null);
+              }}
+              style={{ ...INPUT_STYLE, flex: "1 1 240px", minWidth: 0 }}
+            />
+            <button
+              type="submit"
+              disabled={rotatePending}
+              style={{ ...PRIMARY_BUTTON, ...disabledStyle(rotatePending) }}
+            >
+              {rotatePending ? copy.savingRotationButton : copy.saveRotationButton}
+            </button>
+            <button
+              type="button"
+              data-secret-btn="secondary"
+              disabled={rotatePending}
+              onClick={handleCloseRotate}
+              style={{ ...SECONDARY_BUTTON, ...disabledStyle(rotatePending) }}
+            >
+              {copy.cancelButton}
+            </button>
+          </div>
+          {rotateError ? (
+            <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
+              {rotateError}
+            </div>
+          ) : null}
+        </form>
+      ) : null}
+
+      {confirmingRevoke ? (
+        <div
+          role="region"
+          aria-label={copy.confirmRevokeButton}
+          style={{
+            ...SUBTLE_BOX_STYLE,
+            border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+            marginTop: 2,
+          }}
+        >
+          <div style={{ ...text(12, INK), maxWidth: "65ch" }}>
+            {copy.revokeConfirmPrompt(entry.name)}
+          </div>
+          {revokeError ? (
+            <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
+              {revokeError}
+            </div>
+          ) : null}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              data-secret-btn="danger"
+              disabled={revokePending}
+              onClick={() => void handleConfirmRevoke()}
+              style={{ ...DANGER_BUTTON, ...disabledStyle(revokePending) }}
+            >
+              {revokePending ? copy.revokingButton : copy.confirmRevokeButton}
+            </button>
+            <button
+              type="button"
+              data-secret-btn="secondary"
+              disabled={revokePending}
+              onClick={() => {
+                setConfirmingRevoke(false);
+                setRevokeError(null);
+              }}
+              style={{ ...SECONDARY_BUTTON, ...disabledStyle(revokePending) }}
+            >
+              {copy.cancelButton}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </article>
+  );
+}

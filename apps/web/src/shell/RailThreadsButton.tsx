@@ -1,28 +1,44 @@
 // Leftmost rail "Threads" button using GOAT Mobile's exact Threads icon
 // (iOS SF Symbol "text.alignleft" / Android Tabler IconAlignLeft) without hand-editing generated paper/parts.tsx.
+import type { ButtonHTMLAttributes } from "react";
 import type * as P from "../paper/parts.tsx";
 
 export interface RailThreadsButtonProps {
   readonly active: boolean;
-  readonly button: P.El;
+  readonly button: ButtonHTMLAttributes<HTMLButtonElement> | P.El;
 }
 
 export function RailThreadsButton({ active, button }: RailThreadsButtonProps) {
+  const {
+    role: _role,
+    tabIndex: _tabIndex,
+    onKeyDown: _onKeyDown,
+    ...rest
+  } = button as ButtonHTMLAttributes<HTMLButtonElement>;
   const stroke = active ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div
+    <button
+      {...rest}
+      type="button"
       data-rail-threads=""
-      {...button}
+      data-active={active}
+      aria-current={active ? "page" : undefined}
       style={{
         alignItems: "center",
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+        backgroundColor: active
+          ? "var(--goat2-row-selected, var(--goat2-surface-muted, #F3F3F3))"
+          : "transparent",
+        border: "none",
         borderRadius: "8px",
         boxSizing: "border-box",
+        cursor: "pointer",
         display: "flex",
         flexShrink: "0",
         height: "30px",
         justifyContent: "center",
+        padding: 0,
         width: "30px",
+        ...(rest.style ?? {}),
       }}
     >
       <svg
@@ -39,6 +55,6 @@ export function RailThreadsButton({ active, button }: RailThreadsButtonProps) {
         <path d="M4 12h10" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M4 18h14" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
-    </div>
+    </button>
   );
 }
