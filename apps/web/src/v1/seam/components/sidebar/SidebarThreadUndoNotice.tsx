@@ -1,6 +1,7 @@
 // Seam (lane F, wp8 / thread sidebar): replaces v1 apps/web/src/components/sidebar/SidebarThreadUndoNotice.tsx @916b5cc.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState } from "react";
+import { useWebT } from "../../../../i18n/index.ts";
 import { cn } from "../../../lib/utils";
 import {
   clearSidebarUndo,
@@ -21,6 +22,7 @@ export {
 };
 
 export function SidebarThreadUndoNotice({ className }: { readonly className?: string }) {
+  const webT = useWebT();
   const entry = useSidebarUndo();
   const [undoingId, setUndoingId] = useState<string | null>(null);
 
@@ -35,6 +37,8 @@ export function SidebarThreadUndoNotice({ className }: { readonly className?: st
     setUndoingId(targetId);
     try {
       await undoAction();
+    } catch {
+      // Callers report undo failures via their own error state; still clear the toast below.
     } finally {
       setUndoingId((current) => (current === targetId ? null : current));
       clearSidebarUndo(targetId);
@@ -59,16 +63,16 @@ export function SidebarThreadUndoNotice({ className }: { readonly className?: st
           onClick={() => void handleUndo()}
           className="inline-flex cursor-pointer items-center rounded-md border border-border/80 bg-background px-1.5 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {isUndoing ? "Undoing..." : "Undo"}
+          {isUndoing ? webT("sidebarUndo.undoing") : webT("sidebarUndo.undo")}
         </button>
         <button
           type="button"
-          aria-label="Dismiss"
+          aria-label={webT("sidebarUndo.dismiss")}
           disabled={isUndoing}
           onClick={() => clearSidebarUndo(entry.id)}
           className="inline-flex cursor-pointer items-center rounded-md px-1 py-0.5 text-2xs text-sidebar-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
-          Dismiss
+          {webT("sidebarUndo.dismiss")}
         </button>
       </div>
     </div>

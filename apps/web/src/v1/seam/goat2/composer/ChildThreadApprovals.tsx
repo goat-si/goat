@@ -1,6 +1,7 @@
 // Composer banner surfacing child/subagent threads waiting for user approval or input.
 import type { ThreadCard } from "@goat2/contracts-rs";
 import type { AgentEntry } from "../../../../agents/model.ts";
+import { useWebT, webT } from "../../../../i18n/index.ts";
 
 export interface ChildThreadApprovalEntry {
   readonly threadId: string;
@@ -28,16 +29,21 @@ function cardNeedsInput(card: ThreadCard): boolean {
 function defaultSummaryForKind(kind: string): string {
   switch (kind) {
     case "approval":
-      return "Waiting for approval";
+      return webT("childApprovals.summary.approval");
     case "question":
-      return "Waiting for an answer";
+      return webT("childApprovals.summary.question");
     case "decision":
-      return "Waiting for a decision";
+      return webT("childApprovals.summary.decision");
     case "signin":
-      return "Sign-in required";
+      return webT("childApprovals.summary.signin");
     default:
-      return "Waiting for input";
+      return webT("childApprovals.summary.default");
   }
+}
+
+function isChildOrLaunchedOf(card: ThreadCard, parentThreadId: string): boolean {
+  if (card.id === parentThreadId) return false;
+  return card.parent?.threadId === parentThreadId || card.launchedBy?.threadId === parentThreadId;
 }
 
 export function deriveChildThreadApprovals(
@@ -48,7 +54,7 @@ export function deriveChildThreadApprovals(
   if (!parentThreadId) return [];
   const entriesByThreadId = new Map<string, ChildThreadApprovalEntry>();
   const cardList = Object.values(cards)
-    .filter((card) => card.parent?.threadId === parentThreadId && cardNeedsInput(card))
+    .filter((card) => isChildOrLaunchedOf(card, parentThreadId) && cardNeedsInput(card))
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
 
   for (const card of cardList) {
@@ -91,13 +97,14 @@ export function ChildThreadApprovals({
   agents,
   onOpenThread,
 }: ChildThreadApprovalsProps) {
+  const t = useWebT();
   const entries = deriveChildThreadApprovals(parentThreadId, cards, agents);
   if (entries.length === 0) return null;
 
   return (
     <section
       role="region"
-      aria-label="Subagent requests waiting for input"
+      aria-label={t("childApprovals.regionAria")}
       data-child-thread-approvals=""
       className="flex flex-col gap-1.5 rounded-xl border border-border/80 bg-card/80 px-2.5 py-2 text-xs text-foreground"
     >
@@ -108,8 +115,8 @@ export function ChildThreadApprovals({
             className="inline-block size-1.5 shrink-0 rounded-full bg-warning"
           />
           {entries.length === 1
-            ? "1 subagent waiting for input"
-            : `${entries.length} subagents waiting for input`}
+            ? t("childApprovals.waitingOne")
+            : t("childApprovals.waitingOther", { count: entries.length })}
         </span>
       </div>
       <ul className="m-0 flex list-none flex-col gap-1 p-0">
@@ -126,11 +133,11 @@ export function ChildThreadApprovals({
             <button
               type="button"
               data-open-child-thread={entry.threadId}
-              aria-label={`Open ${entry.title} to respond`}
+              aria-label={t("childApprovals.openAria", { title: entry.title })}
               onClick={() => onOpenThread(entry.threadId)}
               className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md border border-border bg-background px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Open
+              {t("childApprovals.open")}
             </button>
           </li>
         ))}

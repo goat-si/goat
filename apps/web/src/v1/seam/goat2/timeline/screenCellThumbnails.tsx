@@ -8,6 +8,7 @@ import { isKnownTurnItem, type ScreenCellImageRef } from "@goat2/contracts-rs";
 import type { AssetResource } from "@goat/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
+import { useWebT } from "../../../../i18n/index.ts";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -72,6 +73,7 @@ function skeletonAspectRatio(image: ScreenCellImageRef): string {
 
 /** The thumbnails under a goat_screen_run row; nothing for any other row. */
 export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined }) {
+  const t = useWebT();
   const images = use(ScreenCellImagesContext).get(itemId ?? "") ?? [];
   const client = useOptionalHostClient();
   const threadId = useTimelineThreadId();
@@ -214,7 +216,10 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={`Screen ${activeLightboxIndex + 1} of ${imageCount}`}
+        aria-label={t("screenCell.dialogAria", {
+          current: activeLightboxIndex + 1,
+          total: imageCount,
+        })}
         data-screen-cell-lightbox=""
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
         onClick={(event) => {
@@ -225,7 +230,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
           <div className="flex items-center justify-between gap-3 border-b border-border/60 px-4 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-sm font-medium">
-                Screen {activeLightboxIndex + 1}
+                {t("screenCell.screenLabel", { index: activeLightboxIndex + 1 })}
               </span>
               <span
                 data-screen-cell-counter=""
@@ -237,7 +242,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
             <button
               ref={closeButtonRef}
               type="button"
-              aria-label="Close preview"
+              aria-label={t("screenCell.closePreviewAria")}
               onClick={() => setLightboxIndex(null)}
               className="inline-flex size-7 items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
@@ -248,7 +253,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
             {imageCount > 1 ? (
               <button
                 type="button"
-                aria-label="Previous screenshot"
+                aria-label={t("screenCell.previousAria")}
                 onClick={() => setLightboxIndex((activeLightboxIndex - 1 + imageCount) % imageCount)}
                 className="absolute left-3 z-10 inline-flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
               >
@@ -262,21 +267,21 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
                 className="flex flex-col items-center gap-2 px-6 py-8 text-center text-xs text-muted-foreground"
               >
                 <TriangleAlertIcon aria-hidden="true" className="size-4" />
-                <span>Screenshot unavailable</span>
+                <span>{t("screenCell.unavailable")}</span>
                 <button
                   type="button"
                   onClick={() => handleRetry(activeImage.attachmentId)}
                   className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <RefreshCwIcon aria-hidden="true" className="size-3" />
-                  <span>Retry</span>
+                  <span>{t("screenCell.retry")}</span>
                 </button>
               </div>
             ) : (
               <img
                 key={`${activeImage.attachmentId}:full:${retryCounts[activeImage.attachmentId] ?? 0}`}
                 src={activeResolved.safeSrc}
-                alt={`Screen ${activeLightboxIndex + 1}`}
+                alt={t("screenCell.screenLabel", { index: activeLightboxIndex + 1 })}
                 onError={() => markFailed(activeImage.attachmentId)}
                 className="max-h-[72vh] max-w-[82vw] rounded-lg border border-border/60 object-contain"
               />
@@ -285,7 +290,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
             {imageCount > 1 ? (
               <button
                 type="button"
-                aria-label="Next screenshot"
+                aria-label={t("screenCell.nextAria")}
                 onClick={() => setLightboxIndex((activeLightboxIndex + 1) % imageCount)}
                 className="absolute right-3 z-10 inline-flex size-8 items-center justify-center rounded-full border border-border bg-background/90 text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
               >
@@ -309,7 +314,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
               <div
                 key={image.attachmentId}
                 role="status"
-                aria-label="Loading screenshot"
+                aria-label={t("screenCell.loadingAria")}
                 data-screen-cell-skeleton=""
                 style={{ aspectRatio: skeletonAspectRatio(image) }}
                 className="h-28 max-h-40 min-w-[7rem] max-w-[16rem] animate-pulse rounded-md border border-border/70 bg-muted/60"
@@ -327,14 +332,14 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
                 className="flex h-28 max-h-40 min-w-[9rem] max-w-[16rem] flex-col items-center justify-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-3 text-center text-xs text-muted-foreground"
               >
                 <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span>Screenshot unavailable</span>
+                <span>{t("screenCell.unavailable")}</span>
                 <button
                   type="button"
                   onClick={() => handleRetry(image.attachmentId)}
                   className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <RefreshCwIcon aria-hidden="true" className="size-3" />
-                  <span>Retry</span>
+                  <span>{t("screenCell.retry")}</span>
                 </button>
               </div>
             );
@@ -344,7 +349,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
             <button
               key={image.attachmentId}
               type="button"
-              aria-label={`Open screen ${index + 1} preview`}
+              aria-label={t("screenCell.openPreviewAria", { index: index + 1 })}
               data-screen-cell-thumb=""
               onClick={() => setLightboxIndex(index)}
               className="group/screen-thumb relative block cursor-zoom-in overflow-hidden rounded-md border border-border bg-background transition-colors hover:border-foreground/30 focus-visible:outline-2 focus-visible:outline-ring"
@@ -352,7 +357,7 @@ export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined })
               <img
                 key={`${image.attachmentId}:${attempt}`}
                 src={safeSrc}
-                alt={`Screen ${index + 1}`}
+                alt={t("screenCell.screenLabel", { index: index + 1 })}
                 width={image.width}
                 height={image.height}
                 loading="lazy"

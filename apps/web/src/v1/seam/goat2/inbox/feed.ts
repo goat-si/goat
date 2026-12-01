@@ -45,13 +45,26 @@ function feedItem(id: string, from: FeedItem["from"], title: string, createdAt: 
 
 /** The asking thread and the thread that launched it (v1 DecisionItem.from). */
 function fromOf(card: Card, cards: Goat2InboxSource["cards"]): FeedItem["from"] {
-  const parentId = card.parent?.threadId;
-  const parent = parentId ? cards[parentId] : undefined;
+  const directParentId = card.parent?.threadId || undefined;
+  const launchedParentId =
+    card.launchedBy?.threadId && card.launchedBy.threadId !== card.id
+      ? card.launchedBy.threadId
+      : undefined;
+  const parentId = directParentId ?? launchedParentId;
+  const parentTitle = parentId
+    ? cards[parentId]?.title ??
+      (directParentId ? undefined : card.launchedBy?.threadTitle || undefined)
+    : undefined;
   return {
     environmentId: GOAT2_ENVIRONMENT_ID,
     threadId: card.id,
     threadTitle: card.title,
-    ...(parentId ? { parentThreadId: parentId, ...(parent ? { parentThreadTitle: parent.title } : {}) } : {}),
+    ...(parentId
+      ? {
+          parentThreadId: parentId,
+          ...(parentTitle !== undefined ? { parentThreadTitle: parentTitle } : {}),
+        }
+      : {}),
   } as FeedItem["from"];
 }
 

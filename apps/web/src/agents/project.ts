@@ -1,9 +1,22 @@
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import { type HostState } from '../host/store.ts'
 import { deriveThreadCached } from '../host/HostProvider.tsx'
-import type { TurnItem } from '../host/wire.ts'
+import type { ThreadCard, TurnItem } from '../host/wire.ts'
 import { cardNeedsYouCount } from '../requests/needsYouCount.ts'
 import type { AgentEntry, AgentLifecycle, AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
+
+const isRemoteDelegatedChildOf = (card: ThreadCard, parentThreadId: string): boolean => {
+  if (card.id === parentThreadId || card.parent !== null) return false
+  const launcher = card.launchedBy
+  if (!launcher || launcher.threadId !== parentThreadId || launcher.via !== 'delegate_task') return false
+  return launcher.kind === undefined || launcher.kind === null || launcher.kind === 'launch'
+}
+const peerLabelOf = (card: ThreadCard): string | null => {
+  const name = card.machine?.name?.trim()
+  if (name) return name
+  const nodeId = card.machine?.nodeId?.trim()
+  return nodeId || null
+}
 
 const time = (value: string | null | undefined): number | null => {
   if (!value) return null
@@ -69,7 +82,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       }
     }
   }
-  const entries: AgentEntry[] = Object.values(state.cards).filter(card => card.parent?.threadId === parentThreadId).map(card => {
+  const toAppEntry = (card: ThreadCard, remote: boolean): AgentEntry => {
     const detail = details.get(card.id)
     const archived = card.archivedAt !== null
     // C5-9: absent is unknown on old cards and no active run once the current store has refreshed them.
@@ -78,16 +91,29 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       : activeRunId ? 'running'
       : card.status === 'needs_you' ? 'unknown'
       : card.status === 'idle' ? card.latestRunOutcome ?? detail?.status ?? 'unknown' : card.status
+    const remotePeerLabel = remote ? peerLabelOf(card) : null
     return { key: `thread:${card.id}`, origin: 'app_owned', parentThreadId, childThreadId: card.id, itemId: null, runId: activeRunId || null,
       driver: childDrivers.get(card.id) ?? (card.engine.providerInstanceId || null), subagentId: null,
       title: card.title, task: detail?.task ?? null, providerInstanceId: card.engine.providerInstanceId, model: card.engine.modelSelection.model,
       effort: null, lifecycle: lifecycle(status), needsYou: !archived && cardNeedsYouCount(card) > 0, createdAt: detail?.at ?? null,
-      updatedAt: time(card.updatedAt), summary: detail?.summary ?? card.latestAnswerExcerpt ?? null, canOpen: true, canStop: !archived && !card.fenced && !!activeRunId, canOpenDetail: true }
-  })
+      updatedAt: time(card.updatedAt), summary: detail?.summary ?? card.latestAnswerExcerpt ?? null, canOpen: true, canStop: !archived && !card.fenced && !!activeRunId, canOpenDetail: true,
+      ...(remotePeerLabel ? { remotePeerLabel } : {}) }
+  }
+  const allCards = Object.values(state.cards)
+  const localEntries: AgentEntry[] = allCards.filter(card => card.parent?.threadId === parentThreadId).map(card => toAppEntry(card, false))
+  const remoteEntries: AgentEntry[] = allCards.filter(card => isRemoteDelegatedChildOf(card, parentThreadId)).map(card => toAppEntry(card, true))
+  const entries: AgentEntry[] = [...localEntries, ...remoteEntries]
   const parentCounts = state.cards[parentThreadId]?.children
-  const appCounts = extendedChildCounts(parentCounts) ? parentCounts : {
-    total: parentCounts?.total ?? entries.length, running: parentCounts?.running ?? entries.filter(e => e.lifecycle === 'running').length, needsYou: entries.filter(e => e.needsYou).length,
-    failed: entries.filter(e => e.lifecycle === 'failed').length, done: entries.filter(e => e.lifecycle === 'done').length,
+  const localAppCounts = extendedChildCounts(parentCounts) ? parentCounts : {
+    total: parentCounts?.total ?? localEntries.length, running: parentCounts?.running ?? localEntries.filter(e => e.lifecycle === 'running').length, needsYou: localEntries.filter(e => e.needsYou).length,
+    failed: localEntries.filter(e => e.lifecycle === 'failed').length, done: localEntries.filter(e => e.lifecycle === 'done').length,
+  }
+  const appCounts = {
+    total: localAppCounts.total + remoteEntries.length,
+    running: localAppCounts.running + remoteEntries.filter(e => e.lifecycle === 'running').length,
+    needsYou: localAppCounts.needsYou + remoteEntries.filter(e => e.needsYou).length,
+    failed: localAppCounts.failed + remoteEntries.filter(e => e.lifecycle === 'failed').length,
+    done: localAppCounts.done + remoteEntries.filter(e => e.lifecycle === 'done').length,
   }
   const appEntryCount = entries.length
   const cards = new Set(entries.map(entry => entry.childThreadId))

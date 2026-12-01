@@ -23,6 +23,7 @@ export interface AgentEntry {
   canOpen: boolean
   canStop: boolean
   canOpenDetail: boolean
+  remotePeerLabel?: string | null
 }
 
 export interface NativeAgentRecord {

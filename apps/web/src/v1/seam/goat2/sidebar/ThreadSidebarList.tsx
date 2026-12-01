@@ -50,6 +50,7 @@ import { delegatedChildMenuItems, openSidebarThreadMenu, stopDelegatedChildThrea
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
+import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
 import {
   buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow,
   SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, ThreadSidebarVirtualSearchList,
@@ -967,6 +968,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             key="settled-shelf-header"
             marker="settled-header"
             className="mt-auto"
+            hostsUndoNotice
             label="Threads"
             count={shelf.count}
             toggle={{ expanded: props.foldOpen, onToggle: () => props.onFoldOpenChange(!props.foldOpen) }}
@@ -987,7 +989,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       </SortableContext>
       )}
     </DndContext>
-    {/* v1 mounts the custom snooze dialog once (CustomSnoozeDialogHost); the row menu's Custom… asks it. */}
+    {isSearching || isProjectsView ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     <CustomSnoozeDialogHost />
     </InThreadSidebar>
   );

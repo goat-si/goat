@@ -58,6 +58,7 @@ export function ThreadDetailsThreadPrRows(props: ThreadDetailsThreadPrRowsProps)
       {...(props.project ? { project: props.project } : {})}
       {...(cwd ? { cwd } : {})}
       {...(props.pullRequests ? { pullRequests: props.pullRequests } : {})}
+      {...(shell?.branch ? { currentBranch: shell.branch } : {})}
       links={links}
       currentLink={primaryLink}
       {...(number !== undefined ? { number } : {})}

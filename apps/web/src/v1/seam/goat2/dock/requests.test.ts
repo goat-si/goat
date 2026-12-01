@@ -11,7 +11,9 @@ import {
   dockRequests,
   resolveBody,
   DECISION_QUESTION_ID,
+  HANDOFF_QUESTION_ID,
   RESEND_QUESTION_ID,
+  SECRET_QUESTION_ID,
   SIGNIN_QUESTION_ID,
 } from "./requests.ts";
 
@@ -518,5 +520,76 @@ describe("dockRequests", () => {
       requestId: "cua_resume_9012",
       summary: "Paused, you used the screen",
     });
+  });
+
+  it("classifies secret and handoff requests as interactive dock entries without flattening to unloaded", () => {
+    const d = dockRequests(
+      [
+        {
+          requestId: "sec-1",
+          runId: "r1",
+          itemId: null,
+          kind: "secret",
+          summary: "Need API key",
+          at: T,
+          secret: {
+            kind: "secret",
+            label: "Staging API key",
+            reason: "Used for staging verification",
+            siteOrigin: "https://staging.example.com",
+          },
+        },
+        {
+          requestId: "ho-1",
+          runId: "r1",
+          itemId: null,
+          kind: "handoff",
+          summary: "Complete browser login",
+          at: T,
+          handoff: {
+            target: { kind: "browser", tabId: "tab-9" },
+            title: "Finish sign-in in browser",
+            location: "The agent's browser tab",
+          },
+        },
+        {
+          requestId: "sec-missing",
+          runId: "r1",
+          itemId: null,
+          kind: "secret",
+          summary: "Missing secret payload",
+          at: T,
+        },
+        {
+          requestId: "ho-missing",
+          runId: "r1",
+          itemId: null,
+          kind: "handoff",
+          summary: "Missing handoff payload",
+          at: T,
+        },
+      ],
+      {},
+    );
+
+    expect(d.secretRequests.has("sec-1")).toBe(true);
+    expect(d.secretRequests.get("sec-1")?.secret.label).toBe("Staging API key");
+    expect(d.handoffRequests.has("ho-1")).toBe(true);
+    expect(d.handoffRequests.get("ho-1")?.handoff.title).toBe("Finish sign-in in browser");
+    expect(d.unloaded.has("sec-1")).toBe(false);
+    expect(d.unloaded.has("ho-1")).toBe(false);
+    expect(d.unloaded.has("sec-missing")).toBe(true);
+    expect(d.unloaded.has("ho-missing")).toBe(true);
+
+    expect(d.userInputs.map((u) => [u.requestId, u.responseCapability, u.questions[0]?.id])).toEqual([
+      ["sec-1", "live", SECRET_QUESTION_ID],
+      ["ho-1", "live", HANDOFF_QUESTION_ID],
+      ["sec-missing", "not_resumable", "unloaded:sec-missing"],
+      ["ho-missing", "not_resumable", "unloaded:ho-missing"],
+    ]);
+
+    // Neither secret nor handoff requests may ever emit resolve_request.answers payloads.
+    expect(resolveBody("sec-1", { [SECRET_QUESTION_ID]: "super-secret" }, d)).toBeNull();
+    expect(resolveBody("ho-1", { [HANDOFF_QUESTION_ID]: "done" }, d)).toBeNull();
   });
 });

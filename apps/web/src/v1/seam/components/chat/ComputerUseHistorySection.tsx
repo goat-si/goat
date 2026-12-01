@@ -2,11 +2,12 @@
 // Renders computer-use input/action history inside thread details and expanded work rows,
 // respecting hideWithoutPermission and reading CUA capability and thread log actions from HostClient.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
+import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { ChevronDownIcon, ClockIcon, HistoryIcon } from "../../../components/solar";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
 import { Badge } from "../../../components/ui/badge";
@@ -28,6 +29,8 @@ export interface ComputerUseHistorySectionProps {
   readonly hideWithoutPermission?: boolean;
   /** Optional explicit history items (used by tests or future host history feeds). */
   readonly entries?: ReadonlyArray<ComputerUseHistoryItem>;
+  /** Optional explicit heading DOM id; defaults to a per-instance useId() so multiple sections never collide. */
+  readonly headingId?: string;
 }
 
 const CUA_TOOL_PATTERN =
@@ -38,7 +41,7 @@ const EMPTY_LINES: ReadonlyArray<LogLine> = [];
 
 function normalizeActionLabel(raw: string): string {
   const cleaned = raw.trim().replaceAll("_", " ");
-  if (!cleaned) return "Screen action";
+  if (!cleaned) return webT("computerUse.history.defaultAction");
   return `${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}`;
 }
 
@@ -107,12 +110,12 @@ export function extractComputerUseHistory(
 }
 
 const STATUS_BADGE: Readonly<
-  Record<ComputerUseHistoryItem["status"], { readonly label: string; readonly variant: "success" | "error" | "secondary" | "info" }>
+  Record<ComputerUseHistoryItem["status"], { readonly labelKey: WebTranslationKey; readonly variant: "success" | "error" | "secondary" | "info" }>
 > = {
-  completed: { label: "Done", variant: "success" },
-  failed: { label: "Failed", variant: "error" },
-  stopped: { label: "Stopped", variant: "secondary" },
-  running: { label: "Running", variant: "info" },
+  completed: { labelKey: "computerUse.history.status.completed", variant: "success" },
+  failed: { labelKey: "computerUse.history.status.failed", variant: "error" },
+  stopped: { labelKey: "computerUse.history.status.stopped", variant: "secondary" },
+  running: { labelKey: "computerUse.history.status.running", variant: "info" },
 };
 
 export function ComputerUseHistorySection(props: ComputerUseHistorySectionProps) {
@@ -128,8 +131,12 @@ function ComputerUseHistoryContent({
   threadId,
   hideWithoutPermission = false,
   entries: explicitEntries,
+  headingId,
 }: ComputerUseHistorySectionProps) {
   const client = useOptionalHostClient();
+  const t = useWebT();
+  const generatedHeadingId = useId();
+  const resolvedHeadingId = headingId ?? `computer-use-history-heading-${generatedHeadingId}`;
   const [capability, setCapability] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
 
@@ -161,8 +168,10 @@ function ComputerUseHistoryContent({
 
   const countLabel =
     entries.length === 0
-      ? "No actions"
-      : `${entries.length} ${entries.length === 1 ? "action" : "actions"}`;
+      ? t("computerUse.history.noActions")
+      : entries.length === 1
+        ? t("computerUse.history.actionOne", { count: entries.length })
+        : t("computerUse.history.actionOther", { count: entries.length });
 
   const body = (
     <div className="min-w-0">
@@ -178,7 +187,9 @@ function ComputerUseHistoryContent({
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <HistoryIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="truncate font-medium text-foreground/85">Input history</span>
+          <span className="truncate font-medium text-foreground/85">
+            {t("computerUse.history.inputHistory")}
+          </span>
           <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
             · {countLabel}
           </span>
@@ -193,7 +204,7 @@ function ComputerUseHistoryContent({
         <div data-computer-use-history-list="" className="mt-1.5 space-y-1 px-1">
           {entries.length === 0 ? (
             <p className="px-2 py-1 text-xs text-muted-foreground">
-              No computer-use actions recorded in this thread.
+              {t("computerUse.history.empty")}
             </p>
           ) : (
             <ol className="space-y-1">
@@ -213,7 +224,7 @@ function ComputerUseHistoryContent({
                           {entry.action}
                         </span>
                         <Badge size="sm" variant={badge.variant}>
-                          {badge.label}
+                          {t(badge.labelKey)}
                         </Badge>
                       </div>
                       {entry.target ? (
@@ -243,8 +254,8 @@ function ComputerUseHistoryContent({
     return (
       <ThreadDetailsSection
         data-computer-use-history-section=""
-        headingId="thread-details-computer-use-history-heading"
-        title="Computer use history"
+        headingId={resolvedHeadingId}
+        title={t("computerUse.history.title")}
       >
         {body}
       </ThreadDetailsSection>
@@ -253,7 +264,7 @@ function ComputerUseHistoryContent({
 
   return (
     <section
-      aria-label="Computer use history"
+      aria-label={t("computerUse.history.title")}
       data-computer-use-history-section=""
       className="min-w-0"
     >

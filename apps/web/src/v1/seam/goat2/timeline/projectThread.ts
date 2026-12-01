@@ -18,7 +18,7 @@ import { ItemIdOwners } from "./itemKeys.ts";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
-import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
+import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
 import {
   createComputerUseHistoryTracker,
@@ -227,12 +227,42 @@ export function projectGoat2Lines(
       },
     } as Encoded);
   };
+  // One quiet line per ask (structure/70): waiting, then the resolution; answering is the dock's.
+  // Secret requests never surface answer payloads or free text into the timeline.
+  const formatAskNotice = (r: RequestOpened, resolved?: LineOf<"request.resolved">): string => {
+    const firstLine = (r.summary.split("\n")[0] ?? "").trim();
+    if (r.kind === "secret") {
+      const label = (r.secret?.label?.trim() || firstLine).trim();
+      if (!resolved) return `Secret requested: ${label} · waiting`;
+      let status = "closed";
+      if (resolved.outcome === "saved" || resolved.outcome === "accept") status = "saved";
+      else if (resolved.outcome === "decline") status = "declined";
+      else if (resolved.outcome === "cancel") status = "cancelled";
+      else if (resolved.outcome === "expired") status = "expired";
+      else if (resolved.outcome === "withdrawn") status = "withdrawn";
+      return `Secret requested: ${label} · ${status}`;
+    }
+    if (r.kind === "handoff") {
+      const title = (r.handoff?.title?.trim() || firstLine).trim();
+      if (!resolved) return `Handoff: ${title} · waiting`;
+      let status = "closed";
+      if (resolved.outcome === "accept" || resolved.outcome === "answered" || resolved.outcome === "completed") {
+        status = "completed";
+      } else if (resolved.outcome === "decline") status = "declined";
+      else if (resolved.outcome === "cancel") status = "cancelled";
+      else if (resolved.outcome === "expired") status = "expired";
+      else if (resolved.outcome === "withdrawn") status = "withdrawn";
+      return `Handoff: ${title} · ${status}`;
+    }
+    return resolved
+      ? `Asked: ${r.summary.split("\n")[0] ?? ""} · ${askAnswer(r, resolved)}`
+      : `Asked: ${r.summary.split("\n")[0] ?? ""} · waiting`;
+  };
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
   const ask = (r: RequestOpened, at: string) => {
     if (isComputerUseTimelineRequest(r)) return;
     if (asks.has(r.requestId)) return;
-    const summary = r.summary.split("\n")[0] ?? "";
-    const entry = { ...base(threadId, `ask:${r.requestId}`, r.runId, at, "completed", ordinal++), type: "system_notice", message: `Asked: ${summary} · waiting`, severity: "info" } as Encoded;
+    const entry = { ...base(threadId, `ask:${r.requestId}`, r.runId, at, "completed", ordinal++), type: "system_notice", message: formatAskNotice(r), severity: "info" } as Encoded;
     asks.set(r.requestId, { opened: r, entry });
     place(entry);
   };
@@ -454,8 +484,7 @@ export function projectGoat2Lines(
         }
         const a = asks.get(line.requestId);
         if (a) {
-          const summary = a.opened.summary.split("\n")[0] ?? "";
-          a.entry["message"] = `Asked: ${summary} · ${askAnswer(a.opened, line)}`;
+          a.entry["message"] = formatAskNotice(a.opened, line);
           a.entry["updatedAt"] = line.at;
         }
         break;

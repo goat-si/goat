@@ -10,6 +10,7 @@ import { OfflineTransport } from "../../../../host/transport.ts";
 import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../../../../ui-state/shortcuts.ts";
 import { dismissContextMenu } from "../../../contextMenuFallback.ts";
 import { V1I18n } from "../i18n.tsx";
+import { clearSidebarUndo, pushSidebarUndo } from "../../components/sidebar/sidebarUndoStore.ts";
 import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
 import { clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
 import { SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
@@ -236,6 +237,7 @@ afterEach(() => {
   dismissContextMenu(false);
   cleanup?.();
   cleanup = null;
+  clearSidebarUndo();
   clearThreadSidebarSearch();
   clearPalettePortStateForTests();
   document.body.innerHTML = "";
@@ -612,5 +614,89 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
       input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     expect(opened).toEqual(["match-001"]);
+  });
+
+  it("mounts SidebarThreadUndoNotice once on the first bottom shelf in non-virtualized mode and executes Undo", async () => {
+    const onUndo = vi.fn();
+    const baseCards: Record<string, Goat2SidebarCard> = {
+      "t-1": makeCard("t-1", "Active thread", 0, { status: "running" }),
+      "t-2": makeCard("t-2", "Settled thread", 1),
+    };
+    const view = renderList({ cards: baseCards, foldOpen: true });
+
+    act(() => {
+      pushSidebarUndo({
+        kind: "archive",
+        summary: "Archived Fix parser",
+        onUndo,
+        ttlMs: 0,
+      });
+    });
+
+    // Without Snoozed rows, Threads shelf hosts the single undo notice.
+    const notices = view.container.querySelectorAll('[data-sidebar-undo-notice="archive"]');
+    expect(notices).toHaveLength(1);
+    expect(view.container.querySelector('[data-testid="sidebar-settled-header"] [data-sidebar-undo-notice="archive"]')).not.toBeNull();
+
+    // A Snoozed row sits below Threads (S25 folded row), so the Threads shelf keeps hosting the single notice.
+    const snoozedCards: Record<string, Goat2SidebarCard> = {
+      ...baseCards,
+      "snz-1": makeCard("snz-1", "Snoozed thread", 2, {
+        snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+        snoozedAt: new Date(Date.now() - 60_000).toISOString(),
+      }),
+    };
+    view.rerender({ cards: snoozedCards });
+    expect(view.container.querySelectorAll('[data-sidebar-undo-notice="archive"]')).toHaveLength(1);
+    expect(view.container.querySelector('[data-testid="sidebar-settled-header"] [data-sidebar-undo-notice="archive"]')).not.toBeNull();
+
+    const undoBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent === "Undo",
+    );
+    expect(undoBtn).toBeDefined();
+    await act(async () => {
+      undoBtn!.click();
+    });
+    expect(onUndo).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector("[data-sidebar-undo-notice]")).toBeNull();
+  });
+
+  it("mounts SidebarThreadUndoNotice once in virtualized mode even when shelf headers are scrolled off-screen, and in Projects view", async () => {
+    const onUndo = vi.fn();
+    const cards: Record<string, Goat2SidebarCard> = {};
+    for (let i = 0; i < SIDEBAR_VIRTUALIZE_THRESHOLD + 50; i++) {
+      const id = `p-${String(i).padStart(3, "0")}`;
+      cards[id] = makeCard(id, `Priority ${i}`, i, { status: "running" });
+    }
+    const view = renderList({ cards, foldOpen: true });
+    expect(view.container.querySelector('[data-goat2-thread-list]')?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
+    // Shelf header is virtualized off-screen beyond the 250 Priority rows, yet the undo notice still mounts once.
+    expect(view.container.querySelector('[data-testid="sidebar-settled-header"]')).toBeNull();
+
+    act(() => {
+      pushSidebarUndo({
+        kind: "archive",
+        summary: "Archived Priority 0",
+        onUndo,
+        ttlMs: 0,
+      });
+    });
+
+    const virtualNotices = view.container.querySelectorAll('[data-sidebar-undo-notice="archive"]');
+    expect(virtualNotices).toHaveLength(1);
+    expect(virtualNotices[0]?.textContent).toContain("Archived Priority 0");
+
+    // Switching to Projects view still keeps exactly one undo notice mounted.
+    view.rerender({ sidebarView: "projects" });
+    expect(view.container.querySelectorAll('[data-sidebar-undo-notice="archive"]')).toHaveLength(1);
+
+    const undoBtn = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent === "Undo",
+    );
+    await act(async () => {
+      undoBtn!.click();
+    });
+    expect(onUndo).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector("[data-sidebar-undo-notice]")).toBeNull();
   });
 });

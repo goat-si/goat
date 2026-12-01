@@ -11,6 +11,7 @@ import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMar
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
 import type { SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { ChevronDownIcon, ChevronRightIcon } from "../../../components/solar/index.tsx";
+import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice.tsx";
 
 /** Minimum expanded sidebar item count before switching from plain DOM list to LegendList virtualization. */
 export const SIDEBAR_VIRTUALIZE_THRESHOLD = 200;
@@ -454,6 +455,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
                   marker="settled-header"
                   label="Threads"
                   count={item.count}
+                  hostsUndoNotice={false}
                   toggle={{ expanded: item.expanded, onToggle: props.onToggleFold }}
                 />
               </ul>
@@ -471,6 +473,8 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
           );
         }}
       />
+      {/* Mounted once at the bottom of the virtualized viewport so LegendList never virtualizes it away or clips it. */}
+      <SidebarThreadUndoNotice className="absolute inset-x-0.5 bottom-1 z-20 bg-sidebar surface-grain" />
     </div>
   );
 }

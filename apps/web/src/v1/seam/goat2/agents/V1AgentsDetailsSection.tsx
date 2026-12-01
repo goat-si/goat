@@ -9,6 +9,7 @@ import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { useWebT } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context";
 import { useAgents } from "../../../../agents/useAgents";
 import { agentName as agentTitleName } from "../../../../agents/agentTitle";
@@ -61,11 +62,37 @@ interface LaunchedRow {
   readonly updatedAt: string;
 }
 
-function readLaunchedBy(card: ThreadCard): CardLaunchedBy | null {
+function readRawLaunchedBy(card: ThreadCard): CardLaunchedBy | null {
   const raw = (card as ThreadCardWithLauncher).launchedBy;
   if (!raw || typeof raw.threadId !== "string" || raw.threadId.length === 0) return null;
-  if (raw.via === "delegate_task") return null;
   return raw;
+}
+
+function readLaunchedBy(card: ThreadCard): CardLaunchedBy | null {
+  const raw = readRawLaunchedBy(card);
+  if (!raw || raw.via === "delegate_task") return null;
+  return raw;
+}
+
+function readDelegatedFrom(card: ThreadCard): CardLaunchedBy | null {
+  if (card.parent !== null) return null;
+  const raw = readRawLaunchedBy(card);
+  if (!raw || raw.via !== "delegate_task") return null;
+  if (raw.kind !== undefined && raw.kind !== null && raw.kind !== "launch") return null;
+  return raw;
+}
+
+function isRemoteDelegatedChildOf(candidate: ThreadCard, parentThreadId: string): boolean {
+  if (candidate.id === parentThreadId) return false;
+  const delegatedFrom = readDelegatedFrom(candidate);
+  return delegatedFrom !== null && delegatedFrom.threadId === parentThreadId;
+}
+
+function peerLabelOf(card: ThreadCard): string | null {
+  const name = card.machine?.name?.trim();
+  if (name) return name;
+  const nodeId = card.machine?.nodeId?.trim();
+  return nodeId || null;
 }
 
 // GOAT 1 1:1 (launchFold.ts:74-95, threadLaunchState.ts:55-85): only a top-level thread whose launchedBy names this
@@ -292,6 +319,7 @@ function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): Ag
       break;
   }
   const updatedMs = Date.parse(child.updatedAt);
+  const remotePeerLabel = readDelegatedFrom(child) !== null ? peerLabelOf(child) : null;
   return {
     key: `thread:${child.id}`,
     origin: "app_owned",
@@ -314,7 +342,20 @@ function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): Ag
     canOpen: true,
     canStop: !archived && !child.fenced && Boolean(activeRunId),
     canOpenDetail: true,
+    ...(remotePeerLabel ? { remotePeerLabel } : {}),
   };
+}
+
+function AgentPeerPill({ label }: { readonly label: string | null | undefined }) {
+  if (!label) return null;
+  return (
+    <span
+      data-agent-peer-pill=""
+      className="inline-flex max-w-24 shrink-0 items-center truncate rounded-full border border-border/60 bg-muted/50 px-1.5 py-0.5 text-[10px] font-normal leading-none text-muted-foreground"
+    >
+      {label}
+    </span>
+  );
 }
 
 function ActiveAgentRow({
@@ -348,10 +389,11 @@ function ActiveAgentRow({
             className="absolute -right-1 -bottom-1 size-2 rounded-full border-2 border-card bg-info"
           />
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate text-left text-sm font-medium leading-4 text-foreground/85">
             {name}
           </span>
+          <AgentPeerPill label={agent.remotePeerLabel} />
         </span>
         {agent.needsYou ? (
           <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-info">
@@ -406,10 +448,11 @@ function PreviousAgentRow({
             )}
           />
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-left text-sm font-medium leading-4 text-foreground/85">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate text-left text-sm font-medium leading-4 text-foreground/85">
             {name}
           </span>
+          <AgentPeerPill label={agent.remotePeerLabel} />
         </span>
         <ArrowRightIcon
           aria-hidden
@@ -453,6 +496,7 @@ export function V1AgentsDetailsSection({
     onClose?.();
     closePopover();
   };
+  const webT = useWebT();
   const client = useOptionalHostClient();
   const providers = useProviderEntries();
   const projection = useAgents(client, threadId);
@@ -485,7 +529,11 @@ export function V1AgentsDetailsSection({
         (entry) => !(entry.childThreadId !== null && launchedIds.has(entry.childThreadId)),
       )
     : Object.values(cards)
-        .filter((child) => child.parent?.threadId === threadId && !launchedIds.has(child.id))
+        .filter(
+          (child) =>
+            (child.parent?.threadId === threadId || isRemoteDelegatedChildOf(child, threadId)) &&
+            !launchedIds.has(child.id),
+        )
         .map((child) => cardToFallbackAgentEntry(child, threadId));
 
   const activeAgents = subagentEntries
@@ -502,6 +550,14 @@ export function V1AgentsDetailsSection({
 
   const parentRef = card.parent;
   const parentCard = parentRef ? cards[parentRef.threadId] : undefined;
+  const delegatedFrom = readDelegatedFrom(card);
+  const delegatedFromCard = delegatedFrom ? cards[delegatedFrom.threadId] : undefined;
+  const delegatedFromTitle =
+    delegatedFromCard?.title ??
+    delegatedFrom?.title ??
+    delegatedFrom?.threadTitle ??
+    delegatedFrom?.threadId ??
+    "";
   const launchedBy = readLaunchedBy(card);
   const showLaunchedBy = launchedBy !== null && launchedBy.threadId !== parentRef?.threadId;
   const launcherCard = launchedBy ? cards[launchedBy.threadId] : undefined;
@@ -531,6 +587,41 @@ export function V1AgentsDetailsSection({
       title={runningCount > 0 ? `Lineage · ${runningCount} running` : "Lineage"}
       data-thread-relationships-panel=""
     >
+      {delegatedFrom ? (
+        <ul aria-label={webT("agents.delegatedFromFallback")} data-lineage-delegated-from="" className="m-0 list-none p-0">
+          <li className="group relative flex items-center rounded-lg">
+            <ThreadDetailsControl
+              size="sm"
+              variant="ghost"
+              part="row"
+              multiline
+              aria-label={webT("agents.delegatedFromAria", { title: delegatedFromTitle })}
+              onClick={() => openThreadAndClose(delegatedFrom.threadId)}
+            >
+              <StatusBadgedIcon
+                icon={CornerLeftUpIcon}
+                status={delegatedFromCard ? cardLineageStatus(delegatedFromCard) : null}
+              />
+              <span className="min-w-0 flex-1 text-left">
+                <span className="block text-2xs text-muted-foreground">{webT("agents.delegatedFrom")}</span>
+                <span className="block truncate text-sm font-medium leading-4 text-foreground/85">
+                  {delegatedFromTitle}
+                </span>
+                {delegatedFrom.environmentLabel ? (
+                  <span className="block truncate text-2xs text-muted-foreground">
+                    {delegatedFrom.environmentLabel}
+                  </span>
+                ) : null}
+              </span>
+              <ArrowRightIcon
+                aria-hidden
+                className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+              />
+            </ThreadDetailsControl>
+          </li>
+        </ul>
+      ) : null}
+
       {showLaunchedBy && launchedBy ? (
         <ul aria-label="Launcher thread" className="m-0 list-none p-0">
           <li className="group relative flex items-center rounded-lg">

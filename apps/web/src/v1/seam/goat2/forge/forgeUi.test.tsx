@@ -24,6 +24,8 @@ import { V1GitActionsControl } from "./V1GitActionsControl.tsx";
 import { V1ThreadPrChip } from "./V1ThreadPrChip.tsx";
 import { V1PullRequestsSurface } from "./V1PullRequestsSurface.tsx";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
+import { ThreadDetailsPrRows } from "../../components/chat/ThreadDetailsPrRows.tsx";
+import { ThreadId, EnvironmentId } from "@goat/contracts";
 import { useRightPanelStore } from "../../../rightPanelStore.ts";
 import {
   openThreadPullRequestsList,
@@ -959,5 +961,87 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     expect(container.querySelector("[data-pr-detail-body]")).toBeNull();
     expect(container.textContent).toContain("No description provided.");
+  });
+
+  it("renders multi-PR #123 · +2 chip with current-branch-first ordering, single worst-state dot, popover switcher, and multi-PR list/details rows", async () => {
+    const pr1: PullRequestSummary = { ...PR_OPEN, number: 121, title: "Base PR", headBranch: "feat/base", checksState: "passing", reviewDecision: "approved" };
+    const pr2: PullRequestSummary = { ...PR_OPEN, number: 123, title: "Current branch PR", headBranch: "feat/current", checksState: "passing", reviewDecision: "approved" };
+    const pr3: PullRequestSummary = { ...PR_OPEN, number: 125, title: "Failing sibling PR", headBranch: "feat/sibling", checksState: "failing", reviewDecision: "review-required" };
+    const opened: PullRequestSummary[] = [];
+    const basePort = createTestForgePort({ enabled: true });
+
+    installForgePort({
+      ...basePort,
+      getThreadPullRequest: async () => ({ pullRequest: pr1, pullRequests: [pr1, pr2, pr3] }),
+      getPullRequest: async ({ pullRequest }) => {
+        const match = [pr1, pr2, pr3].find((item) => item.number === pullRequest.number) ?? pr2;
+        return {
+          summary: match,
+          detail: {
+            summary: match,
+            checks: [{ name: `check-${match.number}`, status: match.checksState === "failing" ? "failure" : "success", description: null, url: null }],
+          },
+        };
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <V1ThreadPrChip threadId="t-multi" cwd="/repo" currentBranch="feat/current" onOpenPullRequest={(pr) => opened.push(pr)} />
+          <V1PullRequestsSurface threadId="t-multi" cwd="/repo" visible onSelectPullRequest={(pr) => opened.push(pr)} />
+          <ThreadDetailsPrRows threadRef={{ environmentId: EnvironmentId.make("goat2"), threadId: ThreadId.make("t-multi") }} currentBranch="feat/current" />
+        </V1Boundary>,
+      );
+    });
+    await flush();
+
+    // Chip renders current-branch PR #123 first with `· +2`, single worst-state dot (`destructive` from #125), and descriptive aria-label.
+    const chip = container.querySelector("[data-thread-pr-chip]");
+    expect(chip?.textContent).toContain("#123");
+    expect(chip?.textContent).toContain("· +2");
+    expect(container.querySelector("[data-thread-pr-worst-dot]")?.getAttribute("data-thread-pr-worst-dot")).toBe("destructive");
+    const checksTrigger = container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]");
+    expect(checksTrigger?.getAttribute("aria-label")).toContain("#123");
+    expect(checksTrigger?.getAttribute("aria-label")).toContain("3 total");
+    expect(checksTrigger?.getAttribute("aria-label")).toContain("Checks failing");
+
+    // Popover switcher lists all 3 linked PRs, switches active checks preview, and opens PR detail directly.
+    await act(async () => {
+      checksTrigger?.click();
+    });
+    await flush();
+    expect(document.body.querySelector("[data-thread-pr-switcher]")).not.toBeNull();
+    expect(document.body.textContent).toContain("check-123");
+
+    const switchTo125 = document.body.querySelector<HTMLButtonElement>('[data-thread-pr-switcher-item="125"]');
+    await act(async () => {
+      switchTo125?.click();
+    });
+    await flush();
+    expect(document.body.textContent).toContain("check-125");
+
+    const open121 = document.body.querySelector<HTMLButtonElement>('[data-thread-pr-switcher-open="121"]');
+    await act(async () => {
+      open121?.click();
+    });
+    expect(opened.map((pr) => pr.number)).toEqual([121]);
+
+    // V1PullRequestsSurface renders all 3 linked PRs.
+    expect(container.querySelector('[data-pr-list-row="123"]')).not.toBeNull();
+    expect(container.querySelector('[data-pr-list-row="121"]')).not.toBeNull();
+    expect(container.querySelector('[data-pr-list-row="125"]')).not.toBeNull();
+
+    // ThreadDetailsPrRows renders primary #123 + "Show 2 more" expanding to #121 and #125.
+    expect(container.querySelector('[data-thread-details-pr-row="123"]')).not.toBeNull();
+    const showMoreBtn = [...container.querySelectorAll<HTMLButtonElement>("[data-thread-details-pr-rows] button")].find(
+      (btn) => btn.textContent?.includes("Show 2 more"),
+    );
+    expect(showMoreBtn).not.toBeNull();
+    await act(async () => {
+      showMoreBtn?.click();
+    });
+    expect(container.querySelector('[data-thread-details-pr-row="121"]')).not.toBeNull();
+    expect(container.querySelector('[data-thread-details-pr-row="125"]')).not.toBeNull();
   });
 });

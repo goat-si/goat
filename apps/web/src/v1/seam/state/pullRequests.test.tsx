@@ -21,9 +21,11 @@ import { timelineHostAtom } from "../goat2/timeline/hostItems";
 import {
   linkedPullRequestDetailAtom,
   pullRequestEnvironment,
+  recordThreadPullRequestObservations,
   resetPullRequestObservationsForTests,
   useSharedPullRequestSummary,
 } from "./pullRequests";
+import { useSupportsMultiplePullRequests } from "../hooks/useSupportsMultiplePullRequests";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -326,5 +328,47 @@ describe("pullRequests seam", () => {
     } finally {
       unmount();
     }
+  });
+
+  it("enables useSupportsMultiplePullRequests and hydrates observations for all pullRequests[]", async () => {
+    expect(useSupportsMultiplePullRequests(GOAT2_ENVIRONMENT_ID)).toBe(true);
+
+    const prSecondary: WirePullRequestSummary = {
+      ...PR_OPEN,
+      number: 7713,
+      url: "https://github.com/goat-si/goat/pull/7713",
+      title: "Second linked PR",
+      headBranch: "goat2_stream_7_b",
+      checksState: "passing",
+    };
+
+    const recorded = recordThreadPullRequestObservations(
+      {
+        pullRequest: PR_OPEN,
+        pullRequests: [PR_OPEN, prSecondary],
+      },
+      { cwd: "/repo", currentBranch: "goat2_stream_7_b" },
+    );
+    expect(recorded.map((pr) => pr.number)).toEqual([7713, 7712]);
+
+    let observedSecond: V1PullRequestSummary | null = null;
+    function Harness() {
+      observedSecond = useSharedPullRequestSummary(GOAT2_ENVIRONMENT_ID, {
+        projectId: ProjectId.make("forge"),
+        host: "github.com",
+        repository: "goat-si/goat",
+        number: 7713,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    expect(observedSecond).toMatchObject({
+      number: 7713,
+      title: "Second linked PR",
+      checksState: "passing",
+    });
   });
 });

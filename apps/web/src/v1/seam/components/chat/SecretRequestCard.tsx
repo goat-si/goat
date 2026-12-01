@@ -11,6 +11,7 @@ import type {
 } from "@goat/contracts";
 import type { SecretRequestAnswer } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import {
   CheckIcon,
   EyeIcon,
@@ -22,6 +23,7 @@ import {
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
+import { cn } from "../../../lib/utils";
 
 export type SecretRequestTurnItem = Extract<OrchestrationV2TurnItem, { type: "secret_request" }>;
 
@@ -29,6 +31,8 @@ export interface SecretRequestCardProps {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestTurnItem;
   readonly visibility?: OrchestrationV2ProjectedTurnItem["visibility"];
+  readonly layout?: "dock";
+  readonly disabled?: boolean;
   readonly onSubmit?: (answer: SecretRequestAnswer) => Promise<void> | void;
   readonly onDecline?: () => Promise<void> | void;
 }
@@ -41,31 +45,27 @@ const EMPTY_CARD = {
   name: "",
 };
 
-const CARD_FIELDS = [
-  ["number", "Card number", true],
-  ["expiryMonth", "Expiry month", false],
-  ["expiryYear", "Expiry year", false],
-  ["cvc", "CVC", true],
-  ["name", "Name on card", false],
-] as const;
+const CARD_FIELDS: ReadonlyArray<readonly [keyof typeof EMPTY_CARD, WebTranslationKey, boolean]> = [
+  ["number", "secret.field.cardNumber", true],
+  ["expiryMonth", "secret.field.expiryMonth", false],
+  ["expiryYear", "secret.field.expiryYear", false],
+  ["cvc", "secret.field.cvc", true],
+  ["name", "secret.field.nameOnCard", false],
+];
 
 type ResolvedOutcome = "saved" | "declined" | "cancelled";
 
-function resolvedLabel(outcome: ResolvedOutcome): string {
-  if (outcome === "saved") return "Saved securely";
-  if (outcome === "declined") return "Declined";
-  return "Cancelled";
-}
+const RESOLVED_LABEL_KEYS: Readonly<Record<ResolvedOutcome, WebTranslationKey>> = {
+  saved: "secret.resolved.saved",
+  declined: "secret.resolved.declined",
+  cancelled: "secret.resolved.cancelled",
+};
 
-function privacyNote(item: SecretRequestTurnItem): string {
-  if (item.delivery === "file") {
-    return "Stored in an owner-only file and never logged in the transcript.";
-  }
-  if (item.siteOrigin) {
-    return `Scoped to ${item.siteOrigin} and never written to the transcript.`;
-  }
-  return "Value is masked and never written to the conversation transcript.";
-}
+const RESOLVED_BADGE_KEYS: Readonly<Record<ResolvedOutcome, WebTranslationKey>> = {
+  saved: "secret.badge.saved",
+  declined: "secret.badge.declined",
+  cancelled: "secret.badge.cancelled",
+};
 
 export function SecretRequestCard(props: SecretRequestCardProps) {
   return (
@@ -79,10 +79,13 @@ export function SecretRequestCard(props: SecretRequestCardProps) {
 function SecretRequestCardContent({
   item,
   visibility = "local",
+  layout,
+  disabled = false,
   onSubmit,
   onDecline,
 }: SecretRequestCardProps) {
   const client = useOptionalHostClient();
+  const t = useWebT();
   const [localOutcome, setLocalOutcome] = useState<ResolvedOutcome | null>(null);
   const [secret, setSecret] = useState("");
   const [showSecret, setShowSecret] = useState(false);
@@ -125,6 +128,13 @@ function SecretRequestCardContent({
     }
   };
 
+  const privacyText =
+    item.delivery === "file"
+      ? t("secret.privacy.file")
+      : item.siteOrigin
+        ? t("secret.privacy.siteOrigin", { origin: item.siteOrigin })
+        : t("secret.privacy.default");
+
   const resolvedOutcome: ResolvedOutcome | null =
     localOutcome ?? (item.secretStatus !== "pending" ? item.secretStatus : null);
 
@@ -146,10 +156,10 @@ function SecretRequestCardContent({
           )}
           <span className="min-w-0 truncate font-medium text-foreground/90">{item.label}</span>
           <span aria-hidden="true">·</span>
-          <span>{resolvedLabel(resolvedOutcome)}</span>
+          <span>{t(RESOLVED_LABEL_KEYS[resolvedOutcome])}</span>
         </div>
         <Badge size="sm" variant={isSaved ? "success" : "secondary"}>
-          {isSaved ? "Saved" : resolvedOutcome === "declined" ? "Declined" : "Cancelled"}
+          {t(RESOLVED_BADGE_KEYS[resolvedOutcome])}
         </Badge>
       </section>
     );
@@ -167,14 +177,14 @@ function SecretRequestCardContent({
         <LockIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate font-medium text-foreground/90">{item.label}</span>
         <span aria-hidden="true">·</span>
-        <span>Pending in original thread</span>
+        <span>{t("secret.pendingElsewhere")}</span>
       </section>
     );
   }
 
   const isLogin = item.requestKind === "login";
   const isCard = item.requestKind === "card";
-  const canInteract = Boolean(onSubmit || onDecline || client);
+  const canInteract = !disabled && Boolean(onSubmit || onDecline || client);
 
   const buildAnswer = (): SecretRequestAnswer | null => {
     if (isCard) {
@@ -203,8 +213,25 @@ function SecretRequestCardContent({
 
   const canSubmit = !submitting && canInteract && buildAnswer() !== null;
 
+  const sendViaHost = (answer: SecretRequestAnswer) => {
+    if (!client) return null;
+    if (typeof client.answerSecretRequest === "function") {
+      return client.answerSecretRequest({
+        threadId: item.threadId,
+        requestId: item.id,
+        answer,
+      });
+    }
+    return client.command({
+      type: "answer_secret_request",
+      threadId: item.threadId,
+      requestId: item.id,
+      answer,
+    });
+  };
+
   const dispatchSubmit = async (answer: SecretRequestAnswer) => {
-    if (inFlightRef.current) return;
+    if (inFlightRef.current || disabled) return;
     inFlightRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -214,15 +241,10 @@ function SecretRequestCardContent({
           await onDecline();
         } else if (onSubmit) {
           await onSubmit(answer);
-        } else if (client) {
-          const result = await client.command({
-            type: "answer_secret_request",
-            threadId: item.threadId,
-            requestId: item.id,
-            answer,
-          });
-          if (!result.ok) {
-            setError("Could not decline secret request. Try again.");
+        } else {
+          const result = await sendViaHost(answer);
+          if (result && !result.ok) {
+            setError(t("secret.error.decline"));
             return;
           }
         }
@@ -233,15 +255,10 @@ function SecretRequestCardContent({
 
       if (onSubmit) {
         await onSubmit(answer);
-      } else if (client) {
-        const result = await client.command({
-          type: "answer_secret_request",
-          threadId: item.threadId,
-          requestId: item.id,
-          answer,
-        });
-        if (!result.ok) {
-          setError("Could not save secret securely. Try again.");
+      } else {
+        const result = await sendViaHost(answer);
+        if (result && !result.ok) {
+          setError(t("secret.error.save"));
           return;
         }
       }
@@ -250,9 +267,7 @@ function SecretRequestCardContent({
     } catch {
       // Never surface raw thrown error text here so a typed secret can never echo back into UI state.
       setError(
-        answer.type === "decline"
-          ? "Could not decline secret request. Try again."
-          : "Could not submit secret request. Try again.",
+        answer.type === "decline" ? t("secret.error.decline") : t("secret.error.submit"),
       );
     } finally {
       inFlightRef.current = false;
@@ -277,7 +292,12 @@ function SecretRequestCardContent({
       data-secret-request-status="pending"
       data-v2-item-type="secret_request"
       onSubmit={handleFormSubmit}
-      className="min-w-0 space-y-2.5 rounded-xl border border-border/70 bg-card/50 px-3.5 py-3 text-foreground shadow-xs"
+      className={cn(
+        "min-w-0 space-y-2.5 text-foreground",
+        layout === "dock"
+          ? "w-full px-3 py-2.5"
+          : "rounded-xl border border-border/70 bg-card/50 px-3.5 py-3 shadow-xs",
+      )}
     >
       <div className="flex items-start gap-2.5">
         <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground">
@@ -289,7 +309,11 @@ function SecretRequestCardContent({
               {item.label}
             </label>
             <Badge size="sm" variant="info">
-              {isCard ? "Card" : isLogin ? "Credentials" : "Secret"}
+              {isCard
+                ? t("secret.badge.card")
+                : isLogin
+                  ? t("secret.badge.login")
+                  : t("secret.badge.secret")}
             </Badge>
           </div>
           {item.reason.trim() ? (
@@ -300,10 +324,10 @@ function SecretRequestCardContent({
 
       {isCard ? (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {CARD_FIELDS.map(([key, label, masked]) => (
+          {CARD_FIELDS.map(([key, labelKey, masked]) => (
             <div key={key} className={key === "number" || key === "name" ? "sm:col-span-2" : undefined}>
               <label htmlFor={`${secretId}-${key}`} className="mb-1 block text-xs text-muted-foreground">
-                {label}
+                {t(labelKey)}
               </label>
               <Input
                 id={`${secretId}-${key}`}
@@ -329,7 +353,7 @@ function SecretRequestCardContent({
         <div className="flex min-w-0 flex-col gap-2">
           <div>
             <label htmlFor={usernameId} className="mb-1 block text-xs text-muted-foreground">
-              Username
+              {t("secret.field.username")}
             </label>
             <Input
               id={usernameId}
@@ -348,7 +372,7 @@ function SecretRequestCardContent({
           </div>
           <div>
             <label htmlFor={secretId} className="mb-1 block text-xs text-muted-foreground">
-              Password
+              {t("secret.field.password")}
             </label>
             <div className="flex items-center gap-1.5">
               <div className="min-w-0 flex-1">
@@ -373,7 +397,7 @@ function SecretRequestCardContent({
                 type="button"
                 size="xs"
                 variant="outline"
-                aria-label={showSecret ? "Hide secret" : "Show secret"}
+                aria-label={showSecret ? t("secret.action.hideSecretAria") : t("secret.action.showSecretAria")}
                 aria-pressed={showSecret}
                 disabled={submitting}
                 onClick={() => setShowSecret((prev) => !prev)}
@@ -383,13 +407,13 @@ function SecretRequestCardContent({
                 ) : (
                   <EyeIcon aria-hidden="true" className="size-3.5" />
                 )}
-                <span>{showSecret ? "Hide" : "Show"}</span>
+                <span>{showSecret ? t("secret.action.hide") : t("secret.action.show")}</span>
               </Button>
             </div>
           </div>
           <div>
             <label htmlFor={setupKeyId} className="mb-1 block text-xs text-muted-foreground">
-              Authenticator setup key (optional)
+              {t("secret.field.authenticatorSetupKey")}
             </label>
             <Input
               id={setupKeyId}
@@ -420,7 +444,7 @@ function SecretRequestCardContent({
               data-1p-ignore
               data-lpignore="true"
               data-bwignore
-              placeholder={item.placeholder ?? "Enter secret value"}
+              placeholder={item.placeholder ?? t("secret.field.placeholder")}
               value={secret}
               disabled={!canInteract || submitting}
               aria-invalid={error !== null || undefined}
@@ -432,7 +456,7 @@ function SecretRequestCardContent({
             type="button"
             size="xs"
             variant="outline"
-            aria-label={showSecret ? "Hide secret" : "Show secret"}
+            aria-label={showSecret ? t("secret.action.hideSecretAria") : t("secret.action.showSecretAria")}
             aria-pressed={showSecret}
             disabled={submitting}
             onClick={() => setShowSecret((prev) => !prev)}
@@ -442,7 +466,7 @@ function SecretRequestCardContent({
             ) : (
               <EyeIcon aria-hidden="true" className="size-3.5" />
             )}
-            <span>{showSecret ? "Hide" : "Show"}</span>
+            <span>{showSecret ? t("secret.action.hide") : t("secret.action.show")}</span>
           </Button>
         </div>
       )}
@@ -456,7 +480,7 @@ function SecretRequestCardContent({
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         <p id={privacyId} className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
           <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span>{privacyNote(item)}</span>
+          <span>{privacyText}</span>
         </p>
         <div className="flex shrink-0 items-center gap-1.5">
           {isCard ? (
@@ -464,12 +488,12 @@ function SecretRequestCardContent({
               type="button"
               size="xs"
               variant="ghost-muted"
-              aria-label={showSecret ? "Hide sensitive fields" : "Show sensitive fields"}
+              aria-label={showSecret ? t("secret.action.hideFieldsAria") : t("secret.action.showFieldsAria")}
               aria-pressed={showSecret}
               disabled={submitting}
               onClick={() => setShowSecret((prev) => !prev)}
             >
-              {showSecret ? "Hide" : "Show"}
+              {showSecret ? t("secret.action.hide") : t("secret.action.show")}
             </Button>
           ) : null}
           <Button
@@ -479,10 +503,10 @@ function SecretRequestCardContent({
             disabled={!canInteract || submitting}
             onClick={() => void dispatchSubmit({ type: "decline" })}
           >
-            Decline
+            {t("secret.action.decline")}
           </Button>
           <Button type="submit" size="xs" variant="outline" disabled={!canSubmit}>
-            {submitting ? "Submitting..." : "Save securely"}
+            {submitting ? t("secret.action.submitting") : t("secret.action.save")}
           </Button>
         </div>
       </div>

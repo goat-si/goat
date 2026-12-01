@@ -2,8 +2,10 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { item } from "../../../../host/fakeHost.ts";
-import type { TurnItem } from "../../../../host/wire.ts";
+import type { CommandResult, TurnItem } from "../../../../host/wire.ts";
 import {
   useV1RequestDock,
   type Goat2ResolveRequest,
@@ -32,6 +34,13 @@ interface HarnessState {
   draft: string;
 }
 
+function setNativeInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  if (setter) setter.call(input, value);
+  else input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function mountDock(props: {
   openRequests: ReadonlyArray<Goat2OpenRequest>;
   requestItems?: Readonly<Record<string, TurnItem>>;
@@ -39,6 +48,8 @@ function mountDock(props: {
   resolve?: (body: Goat2ResolveRequest) => Promise<string | null>;
   isRunning?: boolean;
   onInterrupt?: () => void;
+  onImplementPlanInNewThread?: () => void;
+  client?: HostClient | null;
 }) {
   const resolved: Goat2ResolveRequest[] = [];
   const state: HarnessState = { dock: null, draft: props.initialDraft ?? "" };
@@ -61,6 +72,9 @@ function mountDock(props: {
       resolve: resolveFn,
       ...(props.isRunning !== undefined ? { isRunning: props.isRunning } : {}),
       ...(props.onInterrupt ? { onInterrupt: props.onInterrupt } : {}),
+      ...(props.onImplementPlanInNewThread
+        ? { onImplementPlanInNewThread: props.onImplementPlanInNewThread }
+        : {}),
     });
     state.dock = dock;
     return (
@@ -80,8 +94,15 @@ function mountDock(props: {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  const tree = props.client ? (
+    <HostProvider value={{ client: props.client, now: () => new Date(), desktop: false, build: null }}>
+      <Harness />
+    </HostProvider>
+  ) : (
+    <Harness />
+  );
   act(() => {
-    root?.render(<Harness />);
+    root?.render(tree);
   });
   return { state, resolved, container };
 }
@@ -279,5 +300,145 @@ describe("useV1RequestDock", () => {
       onInterrupt,
     });
     expect(state.dock?.primary).not.toBeNull();
+  });
+
+  it("renders a masked secret form in the composer dock, submits via answerSecretRequest, declines via cancel, and preserves composer draft", async () => {
+    const answerSecretRequest = vi.fn().mockResolvedValue({
+      type: "command_result",
+      reqId: "r-sec",
+      ok: true,
+    } satisfies CommandResult);
+    const mockClient = {
+      answerSecretRequest,
+      command: vi.fn(),
+      getSnapshot: () => ({ state: { cards: {} }, connection: "open" }),
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    const secretRequest: Goat2OpenRequest = {
+      requestId: "sec-dock-1",
+      runId: "r1",
+      itemId: null,
+      kind: "secret",
+      summary: "Need deploy token",
+      at: T,
+      secret: {
+        kind: "secret",
+        label: "Deploy Token",
+        reason: "Used for release upload",
+      },
+    };
+
+    const { state, resolved, container: host } = mountDock({
+      initialDraft: "keep my unsent message",
+      openRequests: [secretRequest],
+      client: mockClient,
+    });
+
+    expect(state.dock?.active).toBe("question");
+    expect(state.dock?.inputDisabled).toBe(true);
+    expect(state.draft).toBe("keep my unsent message");
+    expect(host.querySelector("[data-chat-composer-secret-drawer]")).not.toBeNull();
+
+    const secretInput = host.querySelector<HTMLInputElement>('[data-secret-request-card] input');
+    expect(secretInput?.type).toBe("password");
+
+    act(() => {
+      if (secretInput) setNativeInputValue(secretInput, "tok-secret-999");
+    });
+    // Composer draft must stay completely untouched by secret typing.
+    expect(state.draft).toBe("keep my unsent message");
+
+    await act(async () => {
+      host.querySelector<HTMLFormElement>("[data-secret-request-card]")?.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+
+    expect(answerSecretRequest).toHaveBeenCalledWith({
+      threadId: "t-1",
+      requestId: "sec-dock-1",
+      answer: { type: "save", secret: "tok-secret-999" },
+    });
+    // Secret value must NEVER travel through resolve_request.
+    expect(resolved).toEqual([]);
+    expect(state.draft).toBe("keep my unsent message");
+
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    // Declining sends resolve_request { outcome: "cancel" } without any answers payload.
+    const declineMount = mountDock({
+      openRequests: [{ ...secretRequest, requestId: "sec-dock-decline" }],
+      client: mockClient,
+    });
+    const declineBtn = [...declineMount.container.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Decline",
+    );
+    await act(async () => {
+      declineBtn?.click();
+    });
+    expect(declineMount.resolved).toEqual([{ requestId: "sec-dock-decline", outcome: "cancel" }]);
+  });
+
+  it("renders a handoff card in the composer dock with Take over, Mark complete, and Dismiss while preserving draft", async () => {
+    const handoffTakeOver = vi.fn().mockResolvedValue({
+      type: "command_result",
+      reqId: "r-ho",
+      ok: true,
+    } satisfies CommandResult);
+    const mockClient = {
+      handoffTakeOver,
+      command: vi.fn(),
+      getSnapshot: () => ({ state: { cards: {} }, connection: "open" }),
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    const handoffRequest: Goat2OpenRequest = {
+      requestId: "ho-dock-1",
+      runId: "r1",
+      itemId: null,
+      kind: "handoff",
+      summary: "Sign in to staging",
+      at: T,
+      handoff: {
+        target: { kind: "browser", tabId: "tab-42" },
+        title: "Finish sign-in in browser",
+        location: "The agent's browser tab",
+      },
+    };
+
+    const { state, resolved, container: host } = mountDock({
+      initialDraft: "draft stays safe",
+      openRequests: [handoffRequest],
+      client: mockClient,
+    });
+
+    expect(state.dock?.active).toBe("question");
+    expect(state.dock?.inputDisabled).toBe(true);
+    expect(state.draft).toBe("draft stays safe");
+    expect(host.querySelector("[data-chat-composer-handoff-drawer]")).not.toBeNull();
+    expect(host.textContent).toContain("Finish sign-in in browser");
+    expect(host.textContent).toContain("The agent's browser tab");
+
+    const takeOverBtn = host.querySelector<HTMLButtonElement>("[data-handoff-take-over]");
+    expect(takeOverBtn).not.toBeNull();
+
+    await act(async () => {
+      takeOverBtn?.click();
+    });
+    expect(handoffTakeOver).toHaveBeenCalledWith({ threadId: "t-1", requestId: "ho-dock-1" });
+    expect(resolved).toEqual([]);
+
+    const completeBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Mark complete",
+    );
+    await act(async () => {
+      completeBtn?.click();
+    });
+    expect(resolved).toEqual([{ requestId: "ho-dock-1", outcome: "accept" }]);
+    expect(state.draft).toBe("draft stays safe");
   });
 });

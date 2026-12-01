@@ -1,6 +1,10 @@
 // GOAT 2 seam (lane F, docs/PROVENANCE.md bridge table): v1 components/chat/ThreadAutomationsPanel.tsx @916b5ccc1b2.
 import { useState, useSyncExternalStore } from "react";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import type { LogLine } from "../../../../host/wire.ts";
+import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { CalendarClockIcon, PlayIcon, Settings2Icon } from "../../../components/solar";
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
@@ -33,8 +37,266 @@ export interface ThreadAutomationsPanelProps {
 }
 
 const EMPTY_AUTOMATIONS: ReadonlyArray<ThreadAutomationItem> = [];
+const EMPTY_LINES: ReadonlyArray<LogLine> = [];
+const NO_SUBSCRIBE = () => () => {};
 const automationsByThread = new Map<string, ReadonlyArray<ThreadAutomationItem>>();
 const listeners = new Set<() => void>();
+
+const GOAT_CALL_TOOL_RE =
+  /^(?:(?:mcp[-_]{1,2})?goat(?:__|[-_.:/ ]|\s*·\s*)|goat-\S+_)?goat[._]call$/iu;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function formatCadence(rawSchedule: unknown, fallbackCadence: string | null): string {
+  if (fallbackCadence) return fallbackCadence;
+  if (typeof rawSchedule === "string" && rawSchedule.trim()) return rawSchedule.trim();
+  const obj = asRecord(rawSchedule);
+  if (!obj) return webT("automations.cadence.scheduled");
+  const kind = readString(obj.type)?.toLowerCase();
+  if (kind === "interval") {
+    const everyMs = typeof obj.everyMs === "number" && Number.isFinite(obj.everyMs) ? obj.everyMs : null;
+    if (everyMs !== null && everyMs > 0) {
+      if (everyMs >= 86_400_000) {
+        const days = Math.round(everyMs / 86_400_000);
+        return days === 1
+          ? webT("automations.cadence.everyDay")
+          : webT("automations.cadence.everyDays", { count: days });
+      }
+      if (everyMs >= 3_600_000) {
+        return webT("automations.cadence.everyHours", { count: Math.round(everyMs / 3_600_000) });
+      }
+      if (everyMs >= 60_000) {
+        return webT("automations.cadence.everyMinutes", { count: Math.round(everyMs / 60_000) });
+      }
+      return webT("automations.cadence.everySeconds", { count: Math.max(1, Math.round(everyMs / 1000)) });
+    }
+  }
+  const cron = readString(obj.cron) ?? readString(obj.expression);
+  if (cron) return cron;
+  const at = readString(obj.timeOfDay) ?? readString(obj.at) ?? readString(obj.runAt);
+  if (at) return at;
+  return webT("automations.cadence.scheduled");
+}
+
+function mapAutomationStatus(raw: unknown): ThreadAutomationStatus {
+  if (typeof raw !== "string") return "idle";
+  const lower = raw.toLowerCase();
+  if (lower === "running" || lower === "in_progress") return "running";
+  if (lower === "success" || lower === "succeeded" || lower === "completed" || lower === "active") {
+    return "success";
+  }
+  if (lower === "error" || lower === "failed") return "error";
+  if (lower === "paused" || lower === "disabled") return "paused";
+  return "idle";
+}
+
+function classifyScheduleAction(
+  toolName: string,
+  rawInput: Record<string, unknown> | null,
+): { readonly op: "create" | "list" | "update" | "delete" | "run"; readonly args: Record<string, unknown> | null } | null {
+  const direct = toolName.trim().toLowerCase();
+  const resolveOp = (name: string): "create" | "list" | "update" | "delete" | "run" | null => {
+    if (name.includes("schedule.create") || name.includes("schedule_create") || name.includes("create_scheduled_task")) {
+      return "create";
+    }
+    if (name.includes("schedule.list") || name.includes("schedule_list") || name.includes("list_scheduled_tasks")) {
+      return "list";
+    }
+    if (name.includes("schedule.update") || name.includes("schedule_update") || name.includes("update_scheduled_task")) {
+      return "update";
+    }
+    if (
+      name.includes("schedule.delete") ||
+      name.includes("schedule_delete") ||
+      name.includes("schedule.cancel") ||
+      name.includes("schedule_cancel") ||
+      name.includes("delete_scheduled_task")
+    ) {
+      return "delete";
+    }
+    if (name.includes("schedule.run") || name.includes("schedule_run") || name.includes("run_scheduled_task")) {
+      return "run";
+    }
+    return null;
+  };
+  const directOp = resolveOp(direct);
+  if (directOp) return { op: directOp, args: rawInput };
+  if (GOAT_CALL_TOOL_RE.test(toolName.trim())) {
+    const path = readString(rawInput?.path)?.toLowerCase();
+    if (path) {
+      const pathOp = resolveOp(path);
+      if (pathOp) {
+        return { op: pathOp, args: asRecord(rawInput?.args) ?? rawInput };
+      }
+    }
+  }
+  return null;
+}
+
+function unwrapOutputPayload(output: unknown): Record<string, unknown> | null {
+  const root = asRecord(output);
+  if (!root) return null;
+  if (root.status === "error" || root.isError === true) return null;
+  const structured = asRecord(root.structuredContent);
+  if (structured) {
+    if (structured.status === "error") return null;
+    return asRecord(structured.value) ?? asRecord(structured.result) ?? structured;
+  }
+  return asRecord(root.value) ?? asRecord(root.result) ?? root;
+}
+
+function taskRecordToItem(
+  task: Record<string, unknown>,
+  fallbackArgs: Record<string, unknown> | null,
+  fallbackId: string,
+): ThreadAutomationItem | null {
+  const id =
+    readString(task.scheduledTaskId) ??
+    readString(task.id) ??
+    readString(fallbackArgs?.scheduledTaskId) ??
+    fallbackId;
+  const title =
+    readString(task.title) ??
+    readString(fallbackArgs?.title) ??
+    readString(task.prompt) ??
+    readString(fallbackArgs?.prompt);
+  if (!title) return null;
+  const cadence = formatCadence(
+    task.schedule ?? fallbackArgs?.schedule,
+    readString(task.cadence) ?? readString(fallbackArgs?.cadence),
+  );
+  const enabled =
+    typeof task.enabled === "boolean"
+      ? task.enabled
+      : typeof fallbackArgs?.enabled === "boolean"
+        ? fallbackArgs.enabled
+        : true;
+  const nextRunLabel = readString(task.nextRunLabel) ?? readString(task.nextRunAt);
+  const status = mapAutomationStatus(task.lastRunStatus ?? task.status);
+  return {
+    id,
+    title,
+    cadence,
+    ...(nextRunLabel ? { nextRunLabel } : {}),
+    status,
+    enabled,
+  };
+}
+
+/** Extracts active thread automations from live host schedule.* tool invocations in thread log lines. */
+export function extractThreadAutomationsFromLines(
+  lines: ReadonlyArray<LogLine>,
+  threadId?: string,
+): ReadonlyArray<ThreadAutomationItem> {
+  if (lines.length === 0) return EMPTY_AUTOMATIONS;
+  const byId = new Map<string, ThreadAutomationItem>();
+  for (const line of lines) {
+    if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
+    const item = line.item;
+    if (item.type !== "dynamic_tool" || !item.toolName || item.status === "failed") continue;
+    const rawInput = asRecord(item.input);
+    const classified = classifyScheduleAction(item.toolName, rawInput);
+    if (!classified) continue;
+    const payload = unwrapOutputPayload(item.output);
+    const rawOutput = asRecord(item.output);
+    if (rawOutput && (rawOutput.status === "error" || rawOutput.isError === true)) continue;
+
+    if (classified.op === "delete") {
+      const targetId =
+        readString(payload?.scheduledTaskId) ??
+        readString(payload?.id) ??
+        readString(classified.args?.scheduledTaskId) ??
+        readString(classified.args?.id);
+      if (targetId) byId.delete(targetId);
+      continue;
+    }
+
+    if (classified.op === "list") {
+      const list = Array.isArray(payload?.tasks)
+        ? payload.tasks
+        : Array.isArray(payload?.automations)
+          ? payload.automations
+          : null;
+      if (!list) continue;
+      for (let i = 0; i < list.length; i += 1) {
+        const taskRec = asRecord(list[i]);
+        if (!taskRec) continue;
+        const bound = readString(taskRec.boundThreadId);
+        if (threadId && bound && bound !== threadId) continue;
+        const mapped = taskRecordToItem(taskRec, null, `${item.id}:${i}`);
+        if (mapped) byId.set(mapped.id, mapped);
+      }
+      continue;
+    }
+
+    if (classified.op === "run") {
+      const targetId =
+        readString(payload?.scheduledTaskId) ??
+        readString(classified.args?.scheduledTaskId);
+      if (targetId) {
+        const existing = byId.get(targetId);
+        if (existing) {
+          byId.set(targetId, {
+            ...existing,
+            status: mapAutomationStatus(payload?.lastRunStatus ?? payload?.status ?? "running"),
+          });
+        }
+      }
+      continue;
+    }
+
+    // create or update
+    const taskObj = asRecord(payload?.task) ?? payload ?? {};
+    const bound = readString(taskObj.boundThreadId);
+    if (threadId && bound && bound !== threadId) continue;
+    const targetId =
+      readString(taskObj.scheduledTaskId) ??
+      readString(taskObj.id) ??
+      readString(classified.args?.scheduledTaskId) ??
+      item.id;
+    const existing = byId.get(targetId);
+    if (classified.op === "update" && existing) {
+      const nextEnabled =
+        typeof taskObj.enabled === "boolean"
+          ? taskObj.enabled
+          : typeof classified.args?.enabled === "boolean"
+            ? classified.args.enabled
+            : existing.enabled;
+      const nextTitle =
+        readString(taskObj.title) ?? readString(classified.args?.title) ?? existing.title;
+      const nextCadence =
+        taskObj.schedule !== undefined || classified.args?.schedule !== undefined
+          ? formatCadence(taskObj.schedule ?? classified.args?.schedule, readString(taskObj.cadence))
+          : existing.cadence;
+      const nextRunLabel =
+        readString(taskObj.nextRunLabel) ?? readString(taskObj.nextRunAt) ?? existing.nextRunLabel;
+      const nextStatus =
+        taskObj.lastRunStatus !== undefined || taskObj.status !== undefined
+          ? mapAutomationStatus(taskObj.lastRunStatus ?? taskObj.status)
+          : existing.status;
+      byId.set(targetId, {
+        ...existing,
+        title: nextTitle,
+        cadence: nextCadence,
+        enabled: nextEnabled,
+        ...(nextRunLabel !== undefined ? { nextRunLabel } : {}),
+        ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+      });
+    } else {
+      const mapped = taskRecordToItem(taskObj, classified.args, targetId);
+      if (mapped) byId.set(mapped.id, mapped);
+    }
+  }
+  return byId.size > 0 ? [...byId.values()] : EMPTY_AUTOMATIONS;
+}
 
 function notifyListeners() {
   for (const listener of listeners) listener();
@@ -86,12 +348,12 @@ const STATUS_DOT_CLASS: Record<ThreadAutomationStatus, string> = {
   paused: "bg-muted-foreground/35",
 };
 
-const STATUS_LABEL: Record<ThreadAutomationStatus, string> = {
-  idle: "Ready",
-  running: "Running",
-  success: "Active",
-  error: "Failed",
-  paused: "Paused",
+const STATUS_LABEL_KEY: Record<ThreadAutomationStatus, WebTranslationKey> = {
+  idle: "automations.status.idle",
+  running: "automations.status.running",
+  success: "automations.status.success",
+  error: "automations.status.error",
+  paused: "automations.status.paused",
 };
 
 function resolvedStatus(item: ThreadAutomationItem): ThreadAutomationStatus {
@@ -99,16 +361,32 @@ function resolvedStatus(item: ThreadAutomationItem): ThreadAutomationStatus {
   return item.status ?? "idle";
 }
 
-function scheduleSubtitle(item: ThreadAutomationItem): string {
-  if (!item.enabled) return `${item.cadence} · paused`;
-  if (item.nextRunLabel) return `${item.cadence} · next ${item.nextRunLabel}`;
-  return item.cadence;
-}
-
 export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
+  const t = useWebT();
+  const client = useOptionalHostClient();
   const threadKey = typeof props.threadId === "string" ? props.threadId : undefined;
   const storedItems = useStoredThreadAutomations(threadKey);
-  const items = props.automations ?? storedItems;
+
+  const canReadSnapshot =
+    client !== null &&
+    threadKey !== undefined &&
+    typeof client.subscribe === "function" &&
+    typeof client.getSnapshot === "function";
+
+  const liveLines = useSyncExternalStore(
+    canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
+    () =>
+      canReadSnapshot
+        ? (client.getSnapshot().state.threads[threadKey]?.lines ?? EMPTY_LINES)
+        : EMPTY_LINES,
+    () => EMPTY_LINES,
+  );
+
+  const liveItems =
+    props.automations === undefined && storedItems.length === 0
+      ? extractThreadAutomationsFromLines(liveLines, threadKey)
+      : EMPTY_AUTOMATIONS;
+  const items = props.automations ?? (storedItems.length > 0 ? storedItems : liveItems);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -118,6 +396,14 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     return null;
   }
 
+  const scheduleSubtitle = (item: ThreadAutomationItem): string => {
+    if (!item.enabled) return t("automations.cadence.paused", { cadence: item.cadence });
+    if (item.nextRunLabel) {
+      return t("automations.cadence.next", { cadence: item.cadence, next: item.nextRunLabel });
+    }
+    return item.cadence;
+  };
+
   const handleToggle = async (item: ThreadAutomationItem) => {
     if (!props.onToggleEnabled || busyId !== null) return;
     setBusyId(item.id);
@@ -125,7 +411,7 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     try {
       await props.onToggleEnabled(item.id, !item.enabled);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not update automation.");
+      setActionError(error instanceof Error ? error.message : t("automations.error.update"));
     } finally {
       setBusyId(null);
     }
@@ -138,7 +424,7 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
     try {
       await props.onRunNow(item.id);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not run automation.");
+      setActionError(error instanceof Error ? error.message : t("automations.error.run"));
     } finally {
       setBusyId(null);
     }
@@ -147,7 +433,7 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
   return (
     <ThreadDetailsSection
       headingId="thread-details-automations-heading"
-      title="Automations"
+      title={t("automations.title")}
       data-thread-automations-panel=""
       actions={
         props.onManage ? (
@@ -155,7 +441,7 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
             size="icon-xs"
             variant="ghost"
             part="icon"
-            aria-label="Manage automations"
+            aria-label={t("automations.manageAria")}
             onClick={props.onManage}
           >
             <Settings2Icon className="size-3.5" aria-hidden />
@@ -179,9 +465,9 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
             aria-hidden
           />
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-foreground/80">No automations configured</p>
+            <p className="text-xs font-medium text-foreground/80">{t("automations.emptyTitle")}</p>
             <p className="mt-0.5 text-2xs text-muted-foreground">
-              Automations run scheduled tasks on this thread.
+              {t("automations.emptyDescription")}
             </p>
           </div>
         </div>
@@ -218,7 +504,7 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
                       data-automation-status={status}
                       className="shrink-0 rounded-md border border-border/70 px-1.5 py-px text-[10px] font-medium text-muted-foreground"
                     >
-                      {STATUS_LABEL[status]}
+                      {t(STATUS_LABEL_KEY[status])}
                     </span>
                   </div>
                   <p className="truncate text-2xs text-muted-foreground">
@@ -232,7 +518,7 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
                       variant="ghost"
                       part="icon"
                       disabled={busy || !item.enabled}
-                      aria-label={`Run ${item.title} now`}
+                      aria-label={t("automations.action.runNowAria", { title: item.title })}
                       onClick={() => void handleRunNow(item)}
                     >
                       <PlayIcon className="size-3" aria-hidden />
@@ -243,7 +529,11 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
                       type="button"
                       role="switch"
                       aria-checked={item.enabled}
-                      aria-label={`${item.enabled ? "Pause" : "Enable"} ${item.title}`}
+                      aria-label={
+                        item.enabled
+                          ? t("automations.action.pauseAria", { title: item.title })
+                          : t("automations.action.enableAria", { title: item.title })
+                      }
                       disabled={busy}
                       onClick={() => void handleToggle(item)}
                       className={cn(

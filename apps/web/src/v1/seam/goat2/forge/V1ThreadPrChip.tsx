@@ -1,22 +1,28 @@
-// GOAT 2 seam: thread header PR status chip with lazy checks popover and live
-// `subscribe_pull_request` / `pull_request_changed` updates.
+// GOAT 2 seam: thread header PR status chip (`#123` or `#123 · +2`) with single worst-state dot,
+// multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
 // Strictly gated on host forge capability (`host_status.forge === true`).
 import { useEffect, useRef, useState } from "react";
 import type { PullRequestDetail, PullRequestSummary } from "@goat2/contracts-rs";
-import { ChevronDownIcon, ExternalLinkIcon } from "../../../components/solar";
+import { ArrowUpRightIcon, ChevronDownIcon, ExternalLinkIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 import { V1Boundary } from "../../V1Boundary";
-import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
+import {
+  pullRequestKey,
+  resolveThreadCurrentBranch,
+  resolveThreadPullRequests,
+  summaryToRef,
+  useForgePort,
+} from "./forgePort.ts";
 import {
   deriveChecksState,
+  deriveWorstPullRequestStatus,
   PullRequestChecksList,
   pullRequestChecksStatePresentation,
-  PullRequestConflictGlyph,
-  PullRequestReviewDecisionGlyph,
   resolvePrStatePresentation,
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
@@ -24,38 +30,92 @@ import {
 export interface V1ThreadPrChipProps {
   readonly threadId: string;
   readonly cwd: string | null;
+  readonly currentBranch?: string | null;
   readonly onOpenPullRequest: (summary: PullRequestSummary) => void;
 }
 
-export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrChipProps) {
+interface ChipPrEntry {
+  readonly scope: string;
+  readonly pullRequests: ReadonlyArray<PullRequestSummary>;
+}
+
+function replaceSummaryInList(
+  list: ReadonlyArray<PullRequestSummary>,
+  updated: PullRequestSummary,
+): PullRequestSummary[] {
+  const targetKey = pullRequestKey(summaryToRef(updated));
+  let replaced = false;
+  const next = list.map((item) => {
+    if (pullRequestKey(summaryToRef(item)) === targetKey) {
+      replaced = true;
+      return updated;
+    }
+    return item;
+  });
+  return replaced ? next : [updated, ...next];
+}
+
+export function V1ThreadPrChip({
+  threadId,
+  cwd,
+  currentBranch: explicitCurrentBranch,
+  onOpenPullRequest,
+}: V1ThreadPrChipProps) {
+  const webT = useWebT();
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
   const currentScope = `${threadId}\u0000${cwd ?? ""}`;
-  const [summaryEntry, setSummaryEntry] = useState<{
+  const workspaceBranch = explicitCurrentBranch ?? resolveThreadCurrentBranch(client, threadId);
+  const [gitStatusBranch, setGitStatusBranch] = useState<{
     readonly scope: string;
-    readonly summary: PullRequestSummary | null;
-  }>({ scope: currentScope, summary: null });
+    readonly branch: string | null;
+  }>({ scope: currentScope, branch: null });
+  const [prEntry, setPrEntry] = useState<ChipPrEntry>({ scope: currentScope, pullRequests: [] });
+  const [selectedKeyEntry, setSelectedKeyEntry] = useState<{
+    readonly scope: string;
+    readonly key: string | null;
+  }>({ scope: currentScope, key: null });
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const [detail, setDetail] = useState<PullRequestDetail | null>(null);
+  const [detailsByKey, setDetailsByKey] = useState<Readonly<Record<string, PullRequestDetail>>>({});
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const scopeRef = useRef(currentScope);
-  const scopeMatches = summaryEntry.scope === currentScope;
-  const summary = scopeMatches ? summaryEntry.summary : null;
+  const scopeMatches = prEntry.scope === currentScope;
+  const effectiveCurrentBranch =
+    workspaceBranch ?? (gitStatusBranch.scope === currentScope ? gitStatusBranch.branch : null);
+  const rawPullRequests = scopeMatches ? prEntry.pullRequests : [];
+  const linkedPullRequests =
+    rawPullRequests.length > 0
+      ? resolveThreadPullRequests(
+          {
+            pullRequest: rawPullRequests[0] ?? null,
+            pullRequests: [...rawPullRequests],
+          },
+          effectiveCurrentBranch,
+        )
+      : [];
+  const primarySummary = linkedPullRequests[0] ?? null;
+  const requestedKey = selectedKeyEntry.scope === currentScope ? selectedKeyEntry.key : null;
+  const inspectedSummary =
+    (requestedKey
+      ? linkedPullRequests.find((pr) => pullRequestKey(summaryToRef(pr)) === requestedKey)
+      : undefined) ?? primarySummary;
   const activePopoverOpen = scopeMatches && popoverOpen;
 
-  // ratchet-allow react-effect-hooks -- resets cross-thread PR state and fetches linked PR summary via thread_pull_request when forge is enabled
+  // ratchet-allow react-effect-hooks -- resets cross-thread PR state and fetches all linked PRs via thread_pull_request when forge is enabled
   useEffect(() => {
     if (scopeRef.current !== currentScope) {
       scopeRef.current = currentScope;
-      setSummaryEntry({ scope: currentScope, summary: null });
-      setDetail(null);
+      setPrEntry({ scope: currentScope, pullRequests: [] });
+      setGitStatusBranch({ scope: currentScope, branch: null });
+      setSelectedKeyEntry({ scope: currentScope, key: null });
+      setDetailsByKey({});
       setDetailError(null);
       setPopoverOpen(false);
     }
     if (!enabled) {
-      setSummaryEntry({ scope: currentScope, summary: null });
-      setDetail(null);
+      setPrEntry({ scope: currentScope, pullRequests: [] });
+      setDetailsByKey({});
       setDetailError(null);
       setPopoverOpen(false);
       return;
@@ -65,59 +125,68 @@ export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrC
       .getThreadPullRequest({ threadId })
       .then((res) => {
         if (cancelled) return;
-        const nextSummary = res.pullRequest;
-        setSummaryEntry({ scope: currentScope, summary: nextSummary });
-        if (
-          res.detail &&
-          nextSummary &&
-          pullRequestKey(summaryToRef(res.detail.summary)) === pullRequestKey(summaryToRef(nextSummary))
-        ) {
-          setDetail(res.detail);
-        } else {
-          setDetail((prev) =>
-            prev && nextSummary && pullRequestKey(summaryToRef(prev.summary)) === pullRequestKey(summaryToRef(nextSummary))
-              ? prev
-              : null,
-          );
+        const resolved = resolveThreadPullRequests(res, workspaceBranch);
+        setPrEntry({ scope: currentScope, pullRequests: resolved });
+        if (res.detail) {
+          const detailKey = pullRequestKey(summaryToRef(res.detail.summary));
+          const detail = res.detail;
+          setDetailsByKey((prev) => ({ ...prev, [detailKey]: detail }));
+        }
+        if (resolved.length > 1 && workspaceBranch === null && cwd) {
+          void port
+            .getGitStatus({ cwd, threadId })
+            .then((status) => {
+              if (!cancelled && status.refName) {
+                setGitStatusBranch({ scope: currentScope, branch: status.refName });
+              }
+            })
+            .catch(() => {
+              // Keep existing order when git_status is unavailable.
+            });
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setSummaryEntry({ scope: currentScope, summary: null });
-          setDetail(null);
+          setPrEntry({ scope: currentScope, pullRequests: [] });
+          setDetailsByKey({});
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [enabled, threadId, cwd, currentScope, version, port]);
+  }, [enabled, threadId, cwd, currentScope, version, port, workspaceBranch]);
 
-  const summaryHost = summary?.host ?? null;
-  const summaryRepo = summary?.repository ?? null;
-  const summaryNumber = summary?.number ?? null;
+  const inspectedHost = inspectedSummary?.host ?? null;
+  const inspectedRepo = inspectedSummary?.repository ?? null;
+  const inspectedNumber = inspectedSummary?.number ?? null;
 
-  // ratchet-allow react-effect-hooks -- subscribes to live pull_request_changed frames while a linked PR is shown in the header
+  // ratchet-allow react-effect-hooks -- subscribes to live pull_request_changed frames for the active PR
   useEffect(() => {
-    if (!enabled || !cwd || !summaryHost || !summaryRepo || summaryNumber === null) return;
-    const reference = { host: summaryHost, repository: summaryRepo, number: summaryNumber };
+    if (!enabled || !cwd || !inspectedHost || !inspectedRepo || inspectedNumber === null) return;
+    const reference = { host: inspectedHost, repository: inspectedRepo, number: inspectedNumber };
     const expectedKey = pullRequestKey(reference);
     return port.subscribePullRequest(
       { cwd, pullRequest: reference, threadId },
       (nextDetail) => {
-        if (pullRequestKey(summaryToRef(nextDetail.summary)) !== expectedKey) return;
-        setSummaryEntry({ scope: currentScope, summary: nextDetail.summary });
-        setDetail(nextDetail);
+        const incomingKey = pullRequestKey(summaryToRef(nextDetail.summary));
+        if (incomingKey !== expectedKey) return;
+        setPrEntry((prev) =>
+          prev.scope === currentScope
+            ? { scope: currentScope, pullRequests: replaceSummaryInList(prev.pullRequests, nextDetail.summary) }
+            : prev,
+        );
+        setDetailsByKey((prev) => ({ ...prev, [incomingKey]: nextDetail }));
       },
     );
-  }, [enabled, cwd, threadId, currentScope, summaryHost, summaryRepo, summaryNumber, port]);
+  }, [enabled, cwd, threadId, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
 
-  // ratchet-allow react-effect-hooks -- lazily loads PR checks via pull_request_get when checks popover opens (v1 PullRequestChecksPopover.tsx:30-54)
+  // ratchet-allow react-effect-hooks -- lazily loads PR checks via pull_request_get when popover opens or inspected PR switches
   useEffect(() => {
-    if (!enabled || !activePopoverOpen || !cwd || !summaryHost || !summaryRepo || summaryNumber === null) {
+    if (!enabled || !activePopoverOpen || !cwd || !inspectedHost || !inspectedRepo || inspectedNumber === null) {
       return;
     }
     let cancelled = false;
-    const reference = { host: summaryHost, repository: summaryRepo, number: summaryNumber };
+    const reference = { host: inspectedHost, repository: inspectedRepo, number: inspectedNumber };
     const expectedKey = pullRequestKey(reference);
     setDetailLoading(true);
     setDetailError(null);
@@ -125,9 +194,17 @@ export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrC
       .getPullRequest({ cwd, pullRequest: reference, includeDetail: true })
       .then((loaded) => {
         if (cancelled) return;
-        if (pullRequestKey(summaryToRef(loaded.summary)) !== expectedKey) return;
-        setSummaryEntry({ scope: currentScope, summary: loaded.summary });
-        if (loaded.detail) setDetail(loaded.detail);
+        const loadedKey = pullRequestKey(summaryToRef(loaded.summary));
+        if (loadedKey !== expectedKey) return;
+        setPrEntry((prev) =>
+          prev.scope === currentScope
+            ? { scope: currentScope, pullRequests: replaceSummaryInList(prev.pullRequests, loaded.summary) }
+            : prev,
+        );
+        if (loaded.detail) {
+          const loadedDetail = loaded.detail;
+          setDetailsByKey((prev) => ({ ...prev, [loadedKey]: loadedDetail }));
+        }
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -139,30 +216,56 @@ export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrC
     return () => {
       cancelled = true;
     };
-  }, [enabled, activePopoverOpen, cwd, currentScope, summaryHost, summaryRepo, summaryNumber, port]);
+  }, [enabled, activePopoverOpen, cwd, currentScope, inspectedHost, inspectedRepo, inspectedNumber, port]);
 
-  if (!enabled || !summary) return null;
+  if (!enabled || !primarySummary || !inspectedSummary) return null;
 
-  const summaryKey = pullRequestKey(summaryToRef(summary));
-  const matchingDetail =
-    detail !== null && pullRequestKey(summaryToRef(detail.summary)) === summaryKey ? detail : null;
-  const activeSummary = matchingDetail?.summary ?? summary;
-  const statePresentation = resolvePrStatePresentation({
-    state: activeSummary.state,
-    isDraft: activeSummary.isDraft,
+  const extraCount = linkedPullRequests.length - 1;
+  const worstStatus = deriveWorstPullRequestStatus(linkedPullRequests, detailsByKey);
+  const inspectedKey = pullRequestKey(summaryToRef(inspectedSummary));
+  const matchingDetail = detailsByKey[inspectedKey] ?? null;
+  const activeSummary = matchingDetail?.summary ?? inspectedSummary;
+  const primaryKey = pullRequestKey(summaryToRef(primarySummary));
+  const primaryEffective = detailsByKey[primaryKey]?.summary ?? primarySummary;
+  const primaryStatePresentation = resolvePrStatePresentation({
+    state: primaryEffective.state,
+    isDraft: primaryEffective.isDraft,
   });
-  const effectiveChecksState =
+  const activeChecksState =
     (matchingDetail?.checks ? deriveChecksState(matchingDetail.checks) : null) ??
     activeSummary.checksState ??
     null;
-  const checksPresentation = effectiveChecksState
-    ? pullRequestChecksStatePresentation(effectiveChecksState)
+  const activeChecksPresentation = activeChecksState
+    ? pullRequestChecksStatePresentation(activeChecksState)
     : null;
+  const primaryChecksState =
+    (detailsByKey[primaryKey]?.checks ? deriveChecksState(detailsByKey[primaryKey].checks) : null) ??
+    primaryEffective.checksState ??
+    null;
+  const primaryChecksPresentation = primaryChecksState
+    ? pullRequestChecksStatePresentation(primaryChecksState)
+    : null;
+
+  const chipStatusText =
+    extraCount > 0
+      ? worstStatus.label
+      : (primaryChecksPresentation?.shortLabel ?? primaryStatePresentation.label);
+  const openChipAriaLabel =
+    extraCount > 0
+      ? `Open PR #${primaryEffective.number} (${linkedPullRequests.length} linked pull requests, ${worstStatus.label})`
+      : `Open PR #${primaryEffective.number}: ${primaryEffective.title} (${worstStatus.label})`;
+  const checksTriggerAriaLabel =
+    extraCount > 0
+      ? `PR #${primaryEffective.number} and ${extraCount} more linked pull requests (${linkedPullRequests.length} total, ${worstStatus.label})`
+      : primaryChecksPresentation
+        ? `PR #${primaryEffective.number} ${primaryChecksPresentation.shortLabel}`
+        : `PR #${primaryEffective.number} status and checks (${worstStatus.label})`;
 
   return (
     <V1Boundary style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
       <div
         data-thread-pr-chip=""
+        data-thread-pr-count={String(linkedPullRequests.length)}
         className="inline-flex shrink-0 items-center overflow-hidden rounded-full border border-border/70 bg-muted/40 text-xs text-foreground"
       >
         <Tooltip>
@@ -171,28 +274,31 @@ export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrC
               <button
                 type="button"
                 data-thread-pr-chip-open=""
-                onClick={() => onOpenPullRequest(activeSummary)}
+                aria-label={openChipAriaLabel}
+                onClick={() => onOpenPullRequest(primaryEffective)}
                 className="inline-flex h-6 cursor-pointer items-center gap-1.5 px-2 transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               />
             }
           >
-            <statePresentation.Icon
-              aria-hidden
-              className={cn("size-3.5 shrink-0", statePresentation.toneClassName)}
+            <span
+              aria-hidden="true"
+              data-thread-pr-worst-dot={worstStatus.tone}
+              className={cn("size-2 shrink-0 rounded-full", worstStatus.dotClassName)}
             />
-            <span className="font-mono tabular-nums font-medium">#{activeSummary.number}</span>
-            {activeSummary.reviewDecision ? (
-              <PullRequestReviewDecisionGlyph decision={activeSummary.reviewDecision} />
+            <span className="font-mono tabular-nums font-medium">#{primaryEffective.number}</span>
+            {extraCount > 0 ? (
+              <span
+                data-thread-pr-extra-count={String(extraCount)}
+                className="font-mono tabular-nums text-muted-foreground"
+              >
+                · +{extraCount}
+              </span>
             ) : null}
-            <PullRequestConflictGlyph
-              state={activeSummary.state}
-              isDraft={activeSummary.isDraft}
-              mergeability={activeSummary.mergeability}
-              baseBranch={activeSummary.baseBranch}
-            />
           </TooltipTrigger>
           <TooltipPopup side="bottom">
-            Open PR #{activeSummary.number}: {activeSummary.title}
+            {extraCount > 0
+              ? `PR #${primaryEffective.number} + ${extraCount} more (${worstStatus.label})`
+              : `Open PR #${primaryEffective.number}: ${primaryEffective.title}`}
           </TooltipPopup>
         </Tooltip>
 
@@ -204,34 +310,85 @@ export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrC
               <button
                 type="button"
                 data-thread-pr-checks-trigger=""
-                aria-label={
-                  checksPresentation
-                    ? `PR #${activeSummary.number} ${checksPresentation.shortLabel}`
-                    : `PR #${activeSummary.number} status and checks`
-                }
+                aria-label={checksTriggerAriaLabel}
                 className="inline-flex h-6 cursor-pointer items-center gap-1 px-2 transition-colors hover:bg-accent/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               />
             }
           >
-            {checksPresentation ? (
-              <>
-                <checksPresentation.Icon
-                  aria-hidden
-                  className={cn("size-3.5 shrink-0", checksPresentation.toneClassName)}
-                />
-                <span className="hidden sm:inline whitespace-nowrap text-muted-foreground">
-                  {checksPresentation.shortLabel}
-                </span>
-              </>
-            ) : (
-              <span className="whitespace-nowrap text-muted-foreground">
-                {statePresentation.label}
-              </span>
-            )}
+            <span className="hidden sm:inline whitespace-nowrap text-muted-foreground">
+              {chipStatusText}
+            </span>
             <ChevronDownIcon aria-hidden className="size-3 text-muted-foreground" />
           </PopoverTrigger>
           <PopoverPopup align="end" width="md" side="bottom" data-thread-pr-popover="">
             <div className="space-y-3">
+              {linkedPullRequests.length > 1 ? (
+                <div
+                  data-thread-pr-switcher=""
+                  className="space-y-1 border-b border-border/60 pb-2"
+                >
+                  <p className="font-medium text-2xs uppercase tracking-wide text-muted-foreground">
+                    {webT("threadPr.linkedHeading", { count: linkedPullRequests.length })}
+                  </p>
+                  <div className="space-y-0.5">
+                    {linkedPullRequests.map((pr) => {
+                      const itemKey = pullRequestKey(summaryToRef(pr));
+                      const isSelected = itemKey === inspectedKey;
+                      const itemStatus = deriveWorstPullRequestStatus([pr], detailsByKey);
+                      const isCurrentBranch =
+                        effectiveCurrentBranch !== null && pr.headBranch === effectiveCurrentBranch;
+                      return (
+                        <div
+                          key={itemKey}
+                          className={cn(
+                            "flex items-center gap-1 rounded-md transition-colors",
+                            isSelected ? "bg-accent/70" : "hover:bg-accent/40",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            data-thread-pr-switcher-item={String(pr.number)}
+                            aria-pressed={isSelected}
+                            onClick={() =>
+                              setSelectedKeyEntry({ scope: currentScope, key: itemKey })
+                            }
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-1.5 py-1 text-left text-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={cn("size-2 shrink-0 rounded-full", itemStatus.dotClassName)}
+                            />
+                            <span className="shrink-0 font-mono tabular-nums font-medium">
+                              #{pr.number}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-foreground">
+                              {pr.title}
+                            </span>
+                            {isCurrentBranch ? (
+                              <span className="shrink-0 text-2xs text-muted-foreground">
+                                {webT("threadPr.currentBranch")}
+                              </span>
+                            ) : null}
+                          </button>
+                          <button
+                            type="button"
+                            data-thread-pr-switcher-open={String(pr.number)}
+                            aria-label={webT("threadPr.openDetailsAria", { number: pr.number })}
+                            onClick={() => {
+                              setPopoverOpen(false);
+                              onOpenPullRequest(pr);
+                            }}
+                            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <ArrowUpRightIcon aria-hidden className="size-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="truncate font-medium text-sm">
@@ -254,7 +411,7 @@ export function V1ThreadPrChip({ threadId, cwd, onOpenPullRequest }: V1ThreadPrC
 
               <div className="space-y-1.5 border-t border-border/60 pt-2">
                 <p className="font-medium text-xs">
-                  {checksPresentation?.label ?? "Checks"}
+                  {activeChecksPresentation?.label ?? "Checks"}
                 </p>
                 {matchingDetail?.checks ? (
                   <p className="text-muted-foreground text-xs">

@@ -1,34 +1,43 @@
-// Seam (lane F, wp8 / thread sidebar; wired to GOAT 2 Forge git_status): replaces v1 apps/web/src/state/vcs.ts @916b5cc.
+// Seam (lane F, wp8 / thread sidebar; wired to GOAT 2 Forge git status & branch commands):
 // - `status` and `branch` read live `git_status` through the connected HostClient (gated on `host_status.forge === true`),
 //   refreshing on workspace mutations and reconnects, and degrading cleanly when disconnected or forge is unavailable.
-// - `readRefs` and `listRefs` read the host's `list_refs` (lane R-REF, goat2 63cd19e) through `setGoat2RefsClient`.
-// - `createRef` / `switchRef` / `refreshLocalStatusForPicker` stay honestly refused until the host implements ref switching.
+// - `readRefs` and `listRefs` read the host's `list_refs` through `setGoat2RefsClient`.
+// - `createRef`, `switchRef`, `deleteRef`, and `refreshLocalStatusForPicker` call `git_create_branch`,
+//   `git_checkout_branch`, `git_delete_branch`, and `git_status` on the connected HostClient.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AtomCommand } from "@goat/client-runtime/state/runtime";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import type {
   EnvironmentId,
   VcsBranchStatus,
+  VcsCreateRefInput,
   VcsCreateRefResult,
   VcsListRefsInput,
   VcsListRefsResult,
+  VcsRef,
   VcsRefreshStatusResult,
   VcsStatusInput,
   VcsStatusResult,
   VcsStatusSubscriptionInput,
+  VcsSwitchRefInput,
   VcsSwitchRefResult,
 } from "@goat/contracts";
-import type { GitStatusResult } from "@goat2/contracts-rs";
+import type {
+  GitCheckoutBranchResult,
+  GitCreateBranchResult,
+  GitDeleteBranchResult,
+  GitStatusResult,
+} from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../host/client.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { subscribeWorkspaceMutation } from "../goat2/forge/forgePort";
+import { notifyWorkspaceMutation, subscribeWorkspaceMutation } from "../goat2/forge/forgePort";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 
-/** Why the toolbar cannot change refs on this host yet (switch, create, status refresh). */
-export const GOAT2_REFS_UNAVAILABLE = "Switching or creating branches is not available yet on this host";
+/** Fallback message when no host client is connected for branch mutations. */
+export const GOAT2_REFS_UNAVAILABLE = "Not connected to GOAT host.";
 
 const VCS_STATUS_IDLE_TTL_MS = 10_000;
 
@@ -72,13 +81,155 @@ export function subscribeGoat2Refs(listener: () => void): () => void {
 export function goat2RefsRevision(): number {
   return refsRevision;
 }
+/** Resolves the active HostClient used for VCS reads and branch mutations. */
+export function resolveGoat2VcsClient(): HostClient | null {
+  return refsClient ?? appAtomRegistry.get(timelineHostAtom);
+}
+
 /** One list_refs read: v1's input, v1's result, or the host's error. */
 export async function listGoat2Refs(input: VcsListRefsInput): Promise<VcsListRefsResult> {
-  const client = refsClient ?? appAtomRegistry.get(timelineHostAtom);
-  if (client === null) throw new Error("Not connected to GOAT host.");
+  const client = resolveGoat2VcsClient();
+  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
   const answer = await client.listRefs(input as unknown as Parameters<HostClient["listRefs"]>[0]);
   if (!answer.ok) throw new Error(answer.error.message);
   return answer.value as unknown as VcsListRefsResult;
+}
+
+export interface CreateGoat2BranchInput {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly startPoint?: string;
+  readonly checkout?: boolean;
+  readonly threadId?: string;
+}
+
+/** Creates a local Git branch via `git_create_branch`, bumping ref & workspace mutation revisions. */
+export async function createGoat2Branch(
+  input: CreateGoat2BranchInput,
+): Promise<GitCreateBranchResult> {
+  const client = resolveGoat2VcsClient();
+  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  const answer = await client.gitCreateBranch({
+    cwd: input.cwd,
+    branch: input.branch,
+    ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
+    ...(input.checkout !== undefined ? { checkout: input.checkout } : {}),
+    ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+  });
+  if (!answer.ok) {
+    throw new Error(answer.error?.message ?? `Failed to create branch '${input.branch}'.`);
+  }
+  const created = answer.value?.gitCreateBranch;
+  if (!created) {
+    throw new Error("Invalid git_create_branch response from host.");
+  }
+  bumpGoat2Refs();
+  notifyWorkspaceMutation(input.cwd);
+  return created;
+}
+
+export interface CheckoutGoat2BranchInput {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly threadId?: string;
+}
+
+/** Checks out a local or remote-tracking Git branch via `git_checkout_branch`, refreshing refs & status. */
+export async function checkoutGoat2Branch(
+  input: CheckoutGoat2BranchInput,
+): Promise<GitCheckoutBranchResult> {
+  const client = resolveGoat2VcsClient();
+  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  const answer = await client.gitCheckoutBranch({
+    cwd: input.cwd,
+    branch: input.branch,
+    ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+  });
+  if (!answer.ok) {
+    throw new Error(answer.error?.message ?? `Failed to switch to branch '${input.branch}'.`);
+  }
+  const checkedOut = answer.value?.gitCheckoutBranch;
+  if (!checkedOut) {
+    throw new Error("Invalid git_checkout_branch response from host.");
+  }
+  bumpGoat2Refs();
+  notifyWorkspaceMutation(input.cwd);
+  return checkedOut;
+}
+
+export interface DeleteGoat2BranchInput {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly force?: boolean;
+  readonly threadId?: string;
+}
+
+/** Deletes a local Git branch via `git_delete_branch` (safe `-d` by default, `-D` when `force: true`). */
+export async function deleteGoat2Branch(
+  input: DeleteGoat2BranchInput,
+): Promise<GitDeleteBranchResult> {
+  const client = resolveGoat2VcsClient();
+  if (client === null) throw new Error(GOAT2_REFS_UNAVAILABLE);
+  const answer = await client.gitDeleteBranch({
+    cwd: input.cwd,
+    branch: input.branch,
+    ...(input.force !== undefined ? { force: input.force } : {}),
+    ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+  });
+  if (!answer.ok) {
+    throw new Error(answer.error?.message ?? `Failed to delete branch '${input.branch}'.`);
+  }
+  const deleted = answer.value?.gitDeleteBranch;
+  if (!deleted) {
+    throw new Error("Invalid git_delete_branch response from host.");
+  }
+  bumpGoat2Refs();
+  notifyWorkspaceMutation(input.cwd);
+  return deleted;
+}
+
+/**
+ * Returns true only for local branches that may be deleted from the UI.
+ * Never allows deleting the current branch, default branch (`isDefault`, `main`, `master`), or remote refs.
+ */
+export function isBranchEligibleForDelete(
+  ref: Pick<VcsRef, "name" | "current" | "isDefault" | "isRemote">,
+  currentBranch?: string | null,
+): boolean {
+  if (ref.current) return false;
+  if (currentBranch && ref.name === currentBranch) return false;
+  if (ref.isDefault) return false;
+  if (ref.name === "main" || ref.name === "master") return false;
+  if (ref.isRemote) return false;
+  return true;
+}
+
+export interface UnmergedBranchErrorInfo {
+  readonly isUnmerged: boolean;
+  readonly unmergedCount: number | null;
+}
+
+/** Detects host `git_delete_branch` unmerged-branch refusals and parses commit count if present. */
+export function parseUnmergedBranchError(error: unknown): UnmergedBranchErrorInfo {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const isUnmerged = /not fully merged|unmerged commit/i.test(message);
+  if (!isUnmerged) {
+    return { isUnmerged: false, unmergedCount: null };
+  }
+  const countMatch = /(\d+)\s+unmerged\s+commit/i.exec(message);
+  const parsed = countMatch?.[1] ? Number.parseInt(countMatch[1], 10) : Number.NaN;
+  return {
+    isUnmerged: true,
+    unmergedCount: Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+  };
+}
+
+/** Formats the unmerged-branch confirmation label (`"3 unmerged commits"` or `"Unmerged commits"`). */
+export function formatUnmergedDeletePrompt(unmergedCount: number | null): string {
+  if (unmergedCount !== null && unmergedCount > 0) {
+    return `${unmergedCount} unmerged ${unmergedCount === 1 ? "commit" : "commits"}`;
+  }
+  return "Unmerged commits";
 }
 
 function normalizePrState(state: string): "open" | "closed" | "merged" {
@@ -262,9 +413,6 @@ const branchFamily = Atom.family((cwd: string) =>
 );
 
 type Target = { readonly environmentId: EnvironmentId; readonly input: unknown };
-function refused<A>(label: string): AtomCommand<Target, A, Error> {
-  return { label, run: async () => AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE))) };
-}
 const listRefsFamily = Atom.family((key: string) => {
   const input = JSON.parse(key) as VcsListRefsInput;
   return Atom.make(Effect.tryPromise({ try: () => listGoat2Refs(input), catch: (e) => (e instanceof Error ? e : new Error(String(e))) }));
@@ -305,11 +453,84 @@ export const vcsEnvironment = {
   } satisfies AtomCommand<Target, VcsListRefsResult, Error>,
   refreshLocalStatusForPicker: {
     label: "environment-data:vcs:refresh-local-status-for-picker",
-    run: async () => {
+    run: async (_registry, target) => {
       bumpGoat2Refs();
-      return AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE)));
+      const client = resolveGoat2VcsClient();
+      const input = target.input as { readonly cwd?: string; readonly localOnly?: boolean } | null;
+      const cwd = typeof input?.cwd === "string" ? input.cwd.trim() : "";
+      if (client === null || typeof client.gitStatus !== "function") {
+        return AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE)));
+      }
+      if (cwd.length === 0) {
+        return AsyncResult.failure(Cause.fail(new Error("Workspace path is required.")));
+      }
+      try {
+        const status = await readGoat2GitStatus(client, {
+          cwd,
+          includePr: input?.localOnly === true ? false : true,
+        });
+        return AsyncResult.success(toVcsStatusResult(status));
+      } catch (e) {
+        return AsyncResult.failure(Cause.fail(e instanceof Error ? e : new Error(String(e))));
+      }
     },
   } satisfies AtomCommand<Target, VcsRefreshStatusResult, Error>,
-  createRef: refused<VcsCreateRefResult>("environment-data:vcs:create-ref"),
-  switchRef: refused<VcsSwitchRefResult>("environment-data:vcs:switch-ref"),
+  createRef: {
+    label: "environment-data:vcs:create-ref",
+    run: async (_registry, target) => {
+      try {
+        const input = target.input as VcsCreateRefInput & {
+          readonly startPoint?: string;
+          readonly threadId?: string;
+        };
+        const created = await createGoat2Branch({
+          cwd: input.cwd,
+          branch: input.refName,
+          ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
+          checkout: input.switchRef ?? false,
+          ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+        });
+        return AsyncResult.success({
+          refName: created.branch as VcsCreateRefResult["refName"],
+        });
+      } catch (e) {
+        return AsyncResult.failure(Cause.fail(e instanceof Error ? e : new Error(String(e))));
+      }
+    },
+  } satisfies AtomCommand<Target, VcsCreateRefResult, Error>,
+  switchRef: {
+    label: "environment-data:vcs:switch-ref",
+    run: async (_registry, target) => {
+      try {
+        const input = target.input as VcsSwitchRefInput & { readonly threadId?: string };
+        const switched = await checkoutGoat2Branch({
+          cwd: input.cwd,
+          branch: input.refName,
+          ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+        });
+        return AsyncResult.success({
+          refName: switched.branch as VcsSwitchRefResult["refName"],
+        });
+      } catch (e) {
+        return AsyncResult.failure(Cause.fail(e instanceof Error ? e : new Error(String(e))));
+      }
+    },
+  } satisfies AtomCommand<Target, VcsSwitchRefResult, Error>,
+  deleteRef: {
+    label: "environment-data:vcs:delete-ref",
+    run: async (_registry, target) => {
+      try {
+        const input = target.input as DeleteGoat2BranchInput;
+        return AsyncResult.success(await deleteGoat2Branch(input));
+      } catch (e) {
+        return AsyncResult.failure(Cause.fail(e instanceof Error ? e : new Error(String(e))));
+      }
+    },
+  } satisfies AtomCommand<Target, GitDeleteBranchResult, Error>,
 };
+
+export {
+  BranchPickerDeletableItem,
+  showBranchDeletedUndoToast,
+  useCommandPaletteDeleteBranchItem,
+} from "../goat2/palette/branchDelete.tsx";

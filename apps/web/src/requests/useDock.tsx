@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from "@v1/surfaces";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
+import { webT } from "../i18n/index.ts";
 
 export interface ComposerDock {
   readonly active: "approval" | "question" | null;
@@ -41,11 +42,21 @@ export function useComposerDock(input: {
   onOpenComputerUseSettings?: () => void;
   /** Optional locale override ("en" | "ko") for Computer Use dock copy. */
   locale?: "en" | "ko";
+  /** Optional handler to implement a proposed plan in a new thread (defaults to forking the active thread). */
+  onImplementPlanInNewThread?: () => void;
 }): ComposerDock {
   const client = useClient();
   const connection = useHostSelector((s) => s.connection, Object.is);
+  const { threadId, hasOlder } = input;
+  const onImplementPlanInNewThread =
+    input.onImplementPlanInNewThread ??
+    (threadId !== null
+      ? () => {
+          void client.command({ type: "fork_thread", threadId });
+        }
+      : undefined);
   const dock = useV1RequestDock({
-    threadId: input.threadId,
+    threadId,
     openRequests: input.openRequests,
     requestItems: input.requestItems,
     draft: input.draft,
@@ -57,14 +68,15 @@ export function useComposerDock(input: {
       ? { onOpenComputerUseSettings: input.onOpenComputerUseSettings }
       : {}),
     ...(input.locale !== undefined ? { locale: input.locale } : {}),
+    ...(onImplementPlanInNewThread ? { onImplementPlanInNewThread } : {}),
     resolve: async (body) => {
-      if (!input.threadId) return "This thread has no host thread yet.";
-      const r = await client.command({ type: "resolve_request", threadId: input.threadId, ...body });
-      return r.ok ? null : (r.error?.message ?? "The host did not take this answer.");
+      if (!threadId) return webT("dock.error.noHostThread");
+      const r = await client.command({ type: "resolve_request", threadId, ...body });
+      return r.ok ? null : (r.error?.message ?? webT("dock.error.hostRefused"));
     },
   });
   // A request's waiting item may sit in an older page: load pages until it is here (the dock fails closed meanwhile).
-  const { threadId, hasOlder } = input;
+  // ratchet-allow react-effect-hooks -- Loads older thread pages while an open request's waiting item is not yet in memory.
   useEffect(() => {
     if (dock.missingItems && hasOlder && threadId) client.readOlder(threadId);
   }, [dock.missingItems, hasOlder, threadId, client, input.requestItems]);

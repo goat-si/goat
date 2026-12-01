@@ -11,7 +11,7 @@ import { HostCapabilityFeed } from "../../../../host/computerUsePermissions.ts";
 import { HostClient } from "../../../../host/client.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
-import { createHostForgePort } from "./forgePort.ts";
+import { createHostForgePort, resolveThreadPullRequests } from "./forgePort.ts";
 import { getWorkspaceMutationRevision } from "../files/hostFiles.ts";
 
 const SAMPLE_PR: PullRequestSummary = {
@@ -313,6 +313,107 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     stopSub();
     // Refused subscription is already closed on the host; cleanup must not send an orphan unsubscribe.
     expect(h.sent.filter((f) => f.type === "unsubscribe")).toHaveLength(unsubBefore);
+    unsub();
+  });
+
+  it("resolveThreadPullRequests deduplicates pullRequests[] + pullRequest and orders current branch first", () => {
+    const prA: PullRequestSummary = { ...SAMPLE_PR, number: 101, headBranch: "feat/a" };
+    const prB: PullRequestSummary = { ...SAMPLE_PR, number: 202, headBranch: "feat/b" };
+    const prC: PullRequestSummary = { ...SAMPLE_PR, number: 303, headBranch: "feat/c" };
+
+    const ordered = resolveThreadPullRequests(
+      { pullRequest: prA, pullRequests: [prA, prB, prC, prB] },
+      "feat/b",
+    );
+    expect(ordered.map((pr) => pr.number)).toEqual([202, 101, 303]);
+
+    const fallback = resolveThreadPullRequests(
+      { pullRequest: prA, pullRequests: [prB, prC] },
+      "feat/nonexistent",
+    );
+    expect(fallback.map((pr) => pr.number)).toEqual([101, 202, 303]);
+  });
+
+  it("preserves all linked pullRequests[] in threadCache across pull_request_changed and pull_request_get updates", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const unsub = port.subscribe(() => {});
+    const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+    if (statusSub?.type === "subscribe_host_status") {
+      h.emit({ type: "host_status", subId: statusSub.subId, forge: true } as HostFrame);
+    }
+
+    const pr1: PullRequestSummary = { ...SAMPLE_PR, number: 123, headBranch: "feat/one", checksState: "passing" };
+    const pr2: PullRequestSummary = { ...SAMPLE_PR, number: 124, headBranch: "feat/two", checksState: "pending" };
+    const pr3: PullRequestSummary = { ...SAMPLE_PR, number: 125, headBranch: "feat/three", checksState: "passing" };
+
+    const tprPromise = port.getThreadPullRequest({ threadId: "t-multi" });
+    const tprFrame = h.sent.find((f) => f.type === "thread_pull_request");
+    expect(tprFrame).toBeDefined();
+    if (tprFrame?.type === "thread_pull_request") {
+      h.emit({
+        type: "command_result",
+        reqId: tprFrame.reqId,
+        ok: true,
+        value: {
+          threadPullRequest: {
+            pullRequest: pr1,
+            pullRequests: [pr1, pr2, pr3],
+          },
+        },
+      });
+    }
+    const initial = await tprPromise;
+    expect(initial.pullRequests?.map((pr) => pr.number)).toEqual([123, 124, 125]);
+
+    // Live pull_request_changed for PR #124 updates PR #124 while preserving #123 and #125.
+    const stopSub = port.subscribePullRequest(
+      { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 124 }, threadId: "t-multi" },
+      () => {},
+    );
+    const subFrame = h.sent.find((f) => f.type === "subscribe_pull_request");
+    if (subFrame?.type === "subscribe_pull_request") {
+      h.emit({
+        type: "pull_request_changed",
+        subId: subFrame.subId,
+        detail: { summary: { ...pr2, checksState: "failing" } },
+      });
+    }
+
+    const afterLive = await port.getThreadPullRequest({ threadId: "t-multi" });
+    expect(afterLive.pullRequest?.number).toBe(123);
+    expect(afterLive.pullRequests?.map((pr) => `${pr.number}:${pr.checksState}`)).toEqual([
+      "123:passing",
+      "124:failing",
+      "125:passing",
+    ]);
+
+    // pull_request_get refresh for PR #125 updates PR #125 inside cached threadPullRequest too.
+    const getPromise = port.getPullRequest({
+      cwd: "/repo",
+      pullRequest: { host: "github.com", repository: "goat-si/goat", number: 125 },
+      refresh: true,
+    });
+    const getFrame = h.sent.find((f) => f.type === "pull_request_get");
+    if (getFrame?.type === "pull_request_get") {
+      h.emit({
+        type: "command_result",
+        reqId: getFrame.reqId,
+        ok: true,
+        value: { pullRequest: { ...pr3, state: "merged" } },
+      });
+    }
+    await getPromise;
+
+    const afterGet = await port.getThreadPullRequest({ threadId: "t-multi" });
+    expect(afterGet.pullRequests?.map((pr) => `${pr.number}:${pr.state}`)).toEqual([
+      "123:open",
+      "124:open",
+      "125:merged",
+    ]);
+
+    stopSub();
     unsub();
   });
 });

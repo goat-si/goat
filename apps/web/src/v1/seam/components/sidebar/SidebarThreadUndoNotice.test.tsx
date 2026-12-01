@@ -103,4 +103,42 @@ describe("SidebarThreadUndoNotice", () => {
     });
     expect(host.querySelector("[data-sidebar-undo-notice]")).toBeNull();
   });
+
+  it("clears cleanly if onUndo rejects and supports snooze and settle kinds", async () => {
+    const failingUndo = vi.fn(async () => {
+      throw new Error("host unavailable");
+    });
+    const host = mountNotice();
+
+    act(() => {
+      pushSidebarUndo({
+        kind: "snooze",
+        summary: "Snoozed Release notes",
+        onUndo: failingUndo,
+        ttlMs: 0,
+      });
+    });
+
+    const notice = host.querySelector<HTMLElement>('[data-sidebar-undo-notice="snooze"]');
+    expect(notice?.textContent).toContain("Snoozed Release notes");
+
+    const undoButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button[type="button"]')).find(
+      (btn) => btn.textContent === "Undo",
+    );
+    await act(async () => {
+      undoButton?.click();
+    });
+    expect(failingUndo).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("[data-sidebar-undo-notice]")).toBeNull();
+
+    act(() => {
+      pushSidebarUndo({
+        kind: "settle",
+        summary: "Settled Backlog triage",
+        onUndo: vi.fn(),
+        ttlMs: 0,
+      });
+    });
+    expect(host.querySelector('[data-sidebar-undo-notice="settle"]')).not.toBeNull();
+  });
 });

@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { isHandoffPending, type EnvironmentId, type Handoff, type HandoffKind } from "@goat/contracts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import {
   CheckIcon,
   LockIcon,
@@ -27,25 +28,27 @@ export interface HandoffCardProps {
   readonly inherited: boolean;
   readonly layout?: "dock";
   readonly offline?: boolean;
+  readonly location?: string | null;
+  readonly onTakeOver?: () => Promise<void> | void;
   readonly onResolve?: (outcome: HandoffResolveAction) => Promise<void> | void;
 }
 
 type DisplayState = Handoff["state"] | "withdrawn";
 
 interface StatusMeta {
-  readonly label: string;
+  readonly labelKey: WebTranslationKey;
   readonly variant: "info" | "success" | "warning" | "error" | "secondary";
 }
 
 const STATUS_META: Readonly<Record<DisplayState, StatusMeta>> = {
-  pending: { label: "Pending", variant: "info" },
-  opened: { label: "In progress", variant: "info" },
-  completed: { label: "Completed", variant: "success" },
-  declined: { label: "Dismissed", variant: "secondary" },
-  withdrawn: { label: "Withdrawn", variant: "secondary" },
-  cancelled: { label: "Withdrawn", variant: "secondary" },
-  expired: { label: "Expired", variant: "warning" },
-  failed: { label: "Failed", variant: "error" },
+  pending: { labelKey: "handoff.status.pending", variant: "info" },
+  opened: { labelKey: "handoff.status.opened", variant: "info" },
+  completed: { labelKey: "handoff.status.completed", variant: "success" },
+  declined: { labelKey: "handoff.status.declined", variant: "secondary" },
+  withdrawn: { labelKey: "handoff.status.withdrawn", variant: "secondary" },
+  cancelled: { labelKey: "handoff.status.cancelled", variant: "secondary" },
+  expired: { labelKey: "handoff.status.expired", variant: "warning" },
+  failed: { labelKey: "handoff.status.failed", variant: "error" },
 };
 
 const KIND_ICON: Readonly<Record<HandoffKind, IconComponent>> = {
@@ -57,30 +60,18 @@ const KIND_ICON: Readonly<Record<HandoffKind, IconComponent>> = {
   mfa: UserCheckIcon,
 };
 
-const KIND_LABEL: Readonly<Record<HandoffKind, string>> = {
-  oauth: "Sign-in handoff",
-  device_code: "Device verification",
-  terminal: "Terminal handoff",
-  secret: "Secret handoff",
-  approval: "Approval handoff",
-  mfa: "Verification handoff",
+const KIND_LABEL_KEY: Readonly<Record<HandoffKind, WebTranslationKey>> = {
+  oauth: "handoff.kind.oauth",
+  device_code: "handoff.kind.device_code",
+  terminal: "handoff.kind.terminal",
+  secret: "handoff.kind.secret",
+  approval: "handoff.kind.approval",
+  mfa: "handoff.kind.mfa",
 };
-
-function statusMetaFor(state: string): StatusMeta {
-  if (state in STATUS_META) {
-    return STATUS_META[state as DisplayState];
-  }
-  return { label: state, variant: "secondary" };
-}
 
 function outcomeToDisplayState(outcome: HandoffResolveAction): DisplayState {
   if (outcome === "accept") return "completed";
   return "declined";
-}
-
-function outcomeFeedbackMessage(outcome: HandoffResolveAction): string {
-  if (outcome === "accept") return "Handoff marked complete.";
-  return "Handoff dismissed.";
 }
 
 export function HandoffCard(props: HandoffCardProps) {
@@ -97,16 +88,21 @@ function HandoffCardContent({
   inherited,
   layout,
   offline = false,
+  location,
+  onTakeOver,
   onResolve,
 }: HandoffCardProps) {
   const client = useOptionalHostClient();
+  const t = useWebT();
   const [resolvedState, setResolvedState] = useState<DisplayState | null>(null);
-  const [pendingAction, setPendingAction] = useState<HandoffResolveAction | null>(null);
+  const [pendingAction, setPendingAction] = useState<HandoffResolveAction | "take_over" | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const effectiveState: DisplayState = resolvedState ?? handoff.state;
-  const statusMeta = statusMetaFor(effectiveState);
+  const knownStatus = effectiveState in STATUS_META ? STATUS_META[effectiveState] : null;
+  const statusLabel = knownStatus ? t(knownStatus.labelKey) : effectiveState;
+  const statusVariant = knownStatus?.variant ?? "secondary";
   const isPending =
     resolvedState === null && isHandoffPending(handoff.state);
   const canAct = Boolean(onResolve || client);
@@ -114,7 +110,24 @@ function HandoffCardContent({
     handoff.target.path === "computer_use.grant"
       ? MonitorIcon
       : (KIND_ICON[handoff.kind] ?? UserCheckIcon);
-  const kindLabel = KIND_LABEL[handoff.kind] ?? "Human handoff";
+  const kindLabel = t(KIND_LABEL_KEY[handoff.kind] ?? "handoff.kind.default");
+
+  const handleTakeOver = async () => {
+    if (!onTakeOver || pendingAction !== null || offline) return;
+    setPendingAction("take_over");
+    setError(null);
+    setFeedback(null);
+    try {
+      await onTakeOver();
+      setFeedback(t("handoff.feedback.takenOver"));
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error && err.message.trim() ? err.message : t("handoff.error.takeOver"),
+      );
+    } finally {
+      setPendingAction(null);
+    }
+  };
 
   const handleAction = async (outcome: HandoffResolveAction) => {
     if (pendingAction !== null || offline || !canAct) return;
@@ -132,14 +145,16 @@ function HandoffCardContent({
           outcome,
         });
         if (!result.ok) {
-          setError(result.error?.message || "Could not update handoff.");
+          setError(result.error?.message || t("handoff.error.update"));
           return;
         }
       }
       setResolvedState(outcomeToDisplayState(outcome));
-      setFeedback(outcomeFeedbackMessage(outcome));
+      setFeedback(
+        outcome === "accept" ? t("handoff.feedback.completed") : t("handoff.feedback.dismissed"),
+      );
     } catch (err: unknown) {
-      setError(err instanceof Error && err.message.trim() ? err.message : "Could not update handoff.");
+      setError(err instanceof Error && err.message.trim() ? err.message : t("handoff.error.update"));
     } finally {
       setPendingAction(null);
     }
@@ -147,6 +162,7 @@ function HandoffCardContent({
 
   const apps = handoff.apps ?? [];
   const reasonText = handoff.reason.trim();
+  const locationText = location?.trim() ?? "";
   const resultNote = feedback ?? (handoff.resultMessage?.trim() || null);
 
   return (
@@ -157,8 +173,10 @@ function HandoffCardContent({
       data-handoff-state={effectiveState}
       data-v2-item-type="human_handoff"
       className={cn(
-        "min-w-0 rounded-xl border border-border/70 bg-card/50 text-foreground",
-        layout === "dock" ? "px-3 py-2.5" : "px-3.5 py-3 shadow-xs",
+        "min-w-0 text-foreground",
+        layout === "dock"
+          ? "w-full px-3 py-2.5"
+          : "rounded-xl border border-border/70 bg-card/50 px-3.5 py-3 shadow-xs",
       )}
     >
       <div className="flex items-start gap-2.5">
@@ -174,8 +192,8 @@ function HandoffCardContent({
             <h3 className="min-w-0 truncate text-sm font-medium text-foreground">
               {handoff.title}
             </h3>
-            <Badge size="sm" variant={statusMeta.variant} data-handoff-status-badge="">
-              {statusMeta.label}
+            <Badge size="sm" variant={statusVariant} data-handoff-status-badge="">
+              {statusLabel}
             </Badge>
             <span className="text-2xs text-muted-foreground">{kindLabel}</span>
           </div>
@@ -185,7 +203,13 @@ function HandoffCardContent({
               data-handoff-inherited=""
               className="text-2xs text-muted-foreground"
             >
-              Inherited from parent thread
+              {t("handoff.inherited")}
+            </p>
+          ) : null}
+
+          {locationText && locationText !== reasonText ? (
+            <p data-handoff-location="" className="text-xs text-muted-foreground">
+              {locationText}
             </p>
           ) : null}
 
@@ -197,7 +221,7 @@ function HandoffCardContent({
 
           {handoff.computerUseForeground?.purpose ? (
             <p className="text-xs text-muted-foreground">
-              Desktop access: {handoff.computerUseForeground.purpose}
+              {t("handoff.desktopAccess", { purpose: handoff.computerUseForeground.purpose })}
             </p>
           ) : null}
 
@@ -221,7 +245,7 @@ function HandoffCardContent({
               className="flex items-center gap-1.5 rounded-lg border border-warning/30 bg-warning/8 px-2.5 py-1.5 text-xs text-warning-foreground"
             >
               <WifiOffIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              <span>Host is offline. Handoff actions wait for reconnection.</span>
+              <span>{t("handoff.offline")}</span>
             </div>
           ) : null}
 
@@ -237,26 +261,48 @@ function HandoffCardContent({
             </p>
           ) : null}
 
-          {isPending && canAct ? (
+          {isPending && (canAct || onTakeOver) ? (
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={offline || pendingAction !== null}
-                onClick={() => void handleAction("accept")}
-              >
-                {pendingAction === "accept" ? "Completing..." : "Mark complete"}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={offline || pendingAction !== null}
-                onClick={() => void handleAction("cancel")}
-              >
-                {pendingAction === "cancel" ? "Dismissing..." : "Dismiss"}
-              </Button>
+              {onTakeOver ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  data-handoff-take-over=""
+                  disabled={offline || pendingAction !== null}
+                  onClick={() => void handleTakeOver()}
+                >
+                  {pendingAction === "take_over"
+                    ? t("handoff.action.takingOver")
+                    : t("handoff.action.takeOver")}
+                </Button>
+              ) : null}
+              {canAct ? (
+                <>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={offline || pendingAction !== null}
+                    onClick={() => void handleAction("accept")}
+                  >
+                    {pendingAction === "accept"
+                      ? t("handoff.action.completing")
+                      : t("handoff.action.complete")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={offline || pendingAction !== null}
+                    onClick={() => void handleAction("cancel")}
+                  >
+                    {pendingAction === "cancel"
+                      ? t("handoff.action.dismissing")
+                      : t("handoff.action.dismiss")}
+                  </Button>
+                </>
+              ) : null}
             </div>
           ) : null}
         </div>

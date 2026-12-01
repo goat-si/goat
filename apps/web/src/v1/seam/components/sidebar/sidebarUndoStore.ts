@@ -1,7 +1,7 @@
 // Lightweight reactive undo store for sidebar thread actions (archive, delete, hide, unpin).
 import { useSyncExternalStore } from "react";
 
-export type SidebarUndoActionKind = "archive" | "delete" | "hide" | "unpin";
+export type SidebarUndoActionKind = "archive" | "delete" | "hide" | "unpin" | "snooze" | "settle";
 
 export interface SidebarUndoEntry {
   readonly id: string;

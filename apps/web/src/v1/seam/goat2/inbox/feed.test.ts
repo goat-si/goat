@@ -49,4 +49,54 @@ describe("GOAT 2 inbox feed", () => {
     };
     expect(goat2InboxFeed(source).items[0]?.from).toMatchObject({ threadId: "kid", parentThreadId: "dad", parentThreadTitle: "Reviewer" });
   });
+  it("falls back to launchedBy threadId and threadTitle when parent is absent", () => {
+    const withLoadedOrigin: Goat2InboxSource = {
+      connected: true,
+      waiting: ["remote-kid"],
+      cards: {
+        "remote-kid": card("remote-kid", {
+          parent: null,
+          launchedBy: {
+            kind: "launch",
+            threadId: "origin-1",
+            environmentId: "peer-a",
+            environmentLabel: "Origin Host",
+            threadTitle: "Snapshot Title",
+            via: "delegate_task",
+          },
+        } as Partial<Card>),
+        "origin-1": card("origin-1", { title: "Live Coordinator Title" } as Partial<Card>),
+      },
+      threads: { "remote-kid": { open: [approval("req-1", "2026-11-29T00:00:00Z")], items: {}, caughtUp: true } },
+    };
+    expect(goat2InboxFeed(withLoadedOrigin).items[0]?.from).toMatchObject({
+      threadId: "remote-kid",
+      parentThreadId: "origin-1",
+      parentThreadTitle: "Live Coordinator Title",
+    });
+
+    const withoutLoadedOrigin: Goat2InboxSource = {
+      connected: true,
+      waiting: ["remote-kid"],
+      cards: {
+        "remote-kid": card("remote-kid", {
+          parent: null,
+          launchedBy: {
+            kind: "launch",
+            threadId: "origin-2",
+            environmentId: "peer-a",
+            environmentLabel: "Origin Host",
+            threadTitle: "Origin Snapshot Title",
+            via: "thread_launch",
+          },
+        } as Partial<Card>),
+      },
+      threads: { "remote-kid": { open: [approval("req-2", "2026-11-29T00:00:00Z")], items: {}, caughtUp: true } },
+    };
+    expect(goat2InboxFeed(withoutLoadedOrigin).items[0]?.from).toMatchObject({
+      threadId: "remote-kid",
+      parentThreadId: "origin-2",
+      parentThreadTitle: "Origin Snapshot Title",
+    });
+  });
 });

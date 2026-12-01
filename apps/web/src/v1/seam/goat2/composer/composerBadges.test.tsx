@@ -106,6 +106,89 @@ describe("ChildThreadApprovals", () => {
     });
     expect(onOpenThread).toHaveBeenCalledWith("childA");
   });
+
+  it("includes waiting remote task.create and thread.launch children via launchedBy and deduplicates by card id", () => {
+    const onOpenThread = vi.fn();
+    const cards: Record<string, ThreadCard> = {
+      parent: makeCard("parent", {
+        status: "needs_you",
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: null,
+          environmentLabel: null,
+          threadTitle: null,
+          via: "thread_launch",
+        },
+      }),
+      remoteTask: makeCard("remoteTask", {
+        title: "Remote build worker",
+        parent: null,
+        machine: { nodeId: "peer-b", name: "Mac Studio" },
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: "peer-a",
+          environmentLabel: "Origin Host",
+          threadTitle: "Parent",
+          via: "delegate_task",
+        },
+        status: "needs_you",
+        openAsks: 1,
+        needsYou: { kind: "approval", summary: "Approve remote deploy?" },
+        updatedAt: "2026-12-01T12:01:00.000Z",
+      }),
+      launchedLane: makeCard("launchedLane", {
+        title: "Launched feature lane",
+        parent: null,
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: null,
+          environmentLabel: null,
+          threadTitle: "Parent",
+          via: "thread_launch",
+        },
+        status: "needs_you",
+        needsYou: { kind: "question", summary: "Which branch target?" },
+        updatedAt: "2026-12-01T12:02:00.000Z",
+      }),
+      bothLinks: makeCard("bothLinks", {
+        title: "Dual-linked worker",
+        parent: { threadId: "parent", byItemId: "i-both" },
+        launchedBy: {
+          kind: "launch",
+          threadId: "parent",
+          environmentId: null,
+          environmentLabel: null,
+          threadTitle: "Parent",
+          via: "delegate_task",
+        },
+        status: "needs_you",
+        needsYou: { kind: "decision", summary: "Pick migration path" },
+        updatedAt: "2026-12-01T12:03:00.000Z",
+      }),
+    };
+
+    const entries = deriveChildThreadApprovals("parent", cards, [
+      { childThreadId: "remoteTask", title: "Remote build worker", needsYou: true, summary: "dup" },
+    ]);
+    expect(entries.map((entry) => entry.threadId)).toEqual(["remoteTask", "launchedLane", "bothLinks"]);
+
+    const host = render(
+      <ChildThreadApprovals parentThreadId="parent" cards={cards} onOpenThread={onOpenThread} />,
+    );
+    expect(host.textContent).toContain("3 subagents waiting for input");
+    expect(host.textContent).toContain("Remote build worker");
+    expect(host.textContent).toContain("Launched feature lane");
+    expect(host.textContent).toContain("Dual-linked worker");
+
+    const openRemoteBtn = host.querySelector<HTMLButtonElement>('[data-open-child-thread="remoteTask"]');
+    act(() => {
+      openRemoteBtn?.click();
+    });
+    expect(onOpenThread).toHaveBeenCalledWith("remoteTask");
+  });
 });
 
 describe("ComposerTasksBadge", () => {

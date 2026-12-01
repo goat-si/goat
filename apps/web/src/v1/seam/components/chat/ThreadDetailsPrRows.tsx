@@ -3,6 +3,7 @@ import { useEffect, useState, type MouseEvent } from "react";
 import type { ScopedThreadRef, ThreadPullRequestLink } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT, webT } from "../../../../i18n/index.ts";
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -13,7 +14,11 @@ import {
 import { ThreadDetailsControl } from "../../../components/chat/ThreadDetailsControl";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "../../../components/chat/threadDetailsPanelStyles";
 import { cn } from "../../../lib/utils";
-import { useForgePort } from "../../goat2/forge/forgePort.ts";
+import {
+  resolveThreadCurrentBranch,
+  resolveThreadPullRequests,
+  useForgePort,
+} from "../../goat2/forge/forgePort.ts";
 
 type NormalizedPrState = "open" | "draft" | "merged" | "closed";
 
@@ -31,6 +36,7 @@ export interface ThreadDetailsPrRowsProps {
   readonly links?: ReadonlyArray<ThreadPullRequestLink>;
   readonly currentLink?: ThreadPullRequestLink | null;
   readonly pullRequests?: ReadonlyArray<PullRequestSummary>;
+  readonly currentBranch?: string | null;
   readonly cwd?: string | null;
   readonly number?: number;
   readonly label?: string;
@@ -62,13 +68,13 @@ function normalizeState(state?: string | null, isDraft?: boolean): NormalizedPrS
 function stateBadgeLabel(state: NormalizedPrState): string {
   switch (state) {
     case "draft":
-      return "Draft";
+      return webT("threadPr.state.draft");
     case "merged":
-      return "Merged";
+      return webT("threadPr.state.merged");
     case "closed":
-      return "Closed";
+      return webT("threadPr.state.closed");
     default:
-      return "Open";
+      return webT("threadPr.state.open");
   }
 }
 
@@ -161,36 +167,57 @@ function collectPropRows(props: ThreadDetailsPrRowsProps): ThreadDetailsPrRowIte
 }
 
 export function ThreadDetailsPrRows(props: ThreadDetailsPrRowsProps) {
+  const t = useWebT();
   const [expanded, setExpanded] = useState(false);
-  const [livePr, setLivePr] = useState<PullRequestSummary | null>(null);
+  const [livePrs, setLivePrs] = useState<ReadonlyArray<PullRequestSummary>>([]);
   const client = useOptionalHostClient();
   const { port, enabled: forgeEnabled, version: forgeVersion } = useForgePort(client);
 
   const propRows = collectPropRows(props);
   const resolvedThreadId = props.threadRef?.threadId ?? null;
-  const shouldFetchLive = propRows.length === 0 && forgeEnabled && Boolean(resolvedThreadId);
+  const currentBranch = props.currentBranch ?? resolveThreadCurrentBranch(client, resolvedThreadId);
+  const hasExplicitPullRequests = (props.pullRequests?.length ?? 0) > 0;
+  const shouldFetchLive = !hasExplicitPullRequests && forgeEnabled && Boolean(resolvedThreadId);
 
-  // ratchet-allow react-effect-hooks -- subscribes to host ForgePort thread PR status when no PR rows were supplied via props
+  // ratchet-allow react-effect-hooks -- subscribes to host ForgePort thread PR status for all linked PRs when explicit summaries were not supplied
   useEffect(() => {
     if (!shouldFetchLive || !resolvedThreadId) {
-      setLivePr(null);
+      setLivePrs([]);
       return;
     }
     let cancelled = false;
     void port
       .getThreadPullRequest({ threadId: resolvedThreadId })
       .then((result) => {
-        if (!cancelled) setLivePr(result.pullRequest ?? null);
+        if (!cancelled) setLivePrs(resolveThreadPullRequests(result, currentBranch));
       })
       .catch(() => {
-        if (!cancelled) setLivePr(null);
+        if (!cancelled) setLivePrs([]);
       });
     return () => {
       cancelled = true;
     };
-  }, [shouldFetchLive, resolvedThreadId, port, forgeVersion]);
+  }, [shouldFetchLive, resolvedThreadId, currentBranch, port, forgeVersion]);
 
-  const rows = propRows.length > 0 ? propRows : livePr ? [fromSummary(livePr)] : [];
+  const rows = (() => {
+    if (hasExplicitPullRequests || livePrs.length === 0) return propRows;
+    const seenUrls = new Set<string>();
+    const seenNumbers = new Set<number>();
+    const merged: ThreadDetailsPrRowItem[] = [];
+    for (const summary of livePrs) {
+      const item = fromSummary(summary);
+      if (item.url) seenUrls.add(item.url);
+      seenNumbers.add(item.number);
+      merged.push(item);
+    }
+    for (const row of propRows) {
+      if ((row.url && seenUrls.has(row.url)) || seenNumbers.has(row.number)) continue;
+      if (row.url) seenUrls.add(row.url);
+      seenNumbers.add(row.number);
+      merged.push(row);
+    }
+    return merged;
+  })();
   if (rows.length === 0) return null;
 
   const [primary, ...rest] = rows;
@@ -265,7 +292,11 @@ export function ThreadDetailsPrRows(props: ThreadDetailsPrRowsProps) {
           ) : (
             <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
           )}
-          {expanded ? "Show less" : `Show ${rest.length} more`}
+          {expanded
+            ? t("threadPr.showLess")
+            : rest.length === 1
+              ? t("threadPr.showMoreOne")
+              : t("threadPr.showMoreOther", { count: rest.length })}
         </ThreadDetailsControl>
       ) : null}
     </div>

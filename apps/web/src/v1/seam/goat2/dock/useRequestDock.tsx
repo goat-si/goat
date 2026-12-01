@@ -16,8 +16,18 @@
 //   is never answered (requests.ts unloaded).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./dock.css";
+import * as DateTime from "effect/DateTime";
 import { decodeMsg } from "gt-react";
-import type { ProviderApprovalDecision, RuntimeRequestId } from "@goat/contracts";
+import {
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type Handoff,
+  type ProviderApprovalDecision,
+  type RuntimeRequestId,
+} from "@goat/contracts";
+import type { SecretRequestAnswer } from "@goat2/contracts-rs";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -26,6 +36,7 @@ import {
 } from "@goat/client-runtime/state/user-input-draft";
 import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
 import { ComposerBanner } from "../../../components/chat/ComposerBanner.tsx";
@@ -35,7 +46,8 @@ import { ComposerPendingUserInputPanel } from "../../../components/chat/Composer
 import { ComposerPrimaryActions } from "../../../components/chat/ComposerPrimaryActions.tsx";
 import { ExternalLinkIcon, LockIcon, ShieldIcon } from "../../../components/solar/index.tsx";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { ThreadId } from "@goat/contracts";
+import { HandoffCard, type HandoffResolveAction } from "../../components/chat/HandoffCard.tsx";
+import { SecretRequestCard, type SecretRequestTurnItem } from "../../components/chat/SecretRequestCard.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   ComputerUseApprovalDock,
@@ -49,12 +61,101 @@ import {
   dockRequests,
   KNOWN_APPROVAL_DECISIONS,
   resolveBody,
+  type Goat2DockHandoffEntry,
+  type Goat2DockSecretEntry,
   type Goat2OpenRequest,
   type Goat2Resolve,
 } from "./requests.ts";
 import type { TurnItem } from "../../../../host/wire.ts";
 
 const noop = () => {};
+
+function safeDateTime(value: string | null | undefined): DateTime.Utc {
+  if (typeof value === "string" && value.trim().length > 0) {
+    try {
+      return DateTime.makeUnsafe(value);
+    } catch {
+      // Fall through to epoch sentinel for unparseable timestamps.
+    }
+  }
+  return DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
+}
+
+function toDockSecretItem(
+  threadId: string,
+  entry: Goat2DockSecretEntry,
+  fallbackLabel: string,
+): SecretRequestTurnItem {
+  const { request, secret } = entry;
+  const at = safeDateTime(request.at);
+  const requestKind =
+    secret.kind === "login" ? "login" : secret.kind === "card" ? "card" : undefined;
+  return {
+    id: TurnItemId.make(request.requestId),
+    threadId: ThreadId.make(threadId),
+    runId: request.runId ? RunId.make(request.runId) : null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "pending",
+    title: null,
+    startedAt: at,
+    completedAt: null,
+    updatedAt: at,
+    type: "secret_request",
+    label: secret.label.trim() || request.summary.trim() || fallbackLabel,
+    reason: secret.reason,
+    secretStatus: "pending",
+    ...(secret.placeholder !== undefined ? { placeholder: secret.placeholder } : {}),
+    ...(secret.delivery === "file" ? { delivery: "file" as const } : {}),
+    ...(secret.siteOrigin !== undefined ? { siteOrigin: secret.siteOrigin } : {}),
+    ...(requestKind !== undefined ? { requestKind } : {}),
+  };
+}
+
+function toDockHandoff(
+  threadId: string,
+  entry: Goat2DockHandoffEntry,
+  fallbackTitle: string,
+): Handoff {
+  const { request, handoff } = entry;
+  const isDesktop = handoff.target.kind === "desktop";
+  const path = isDesktop ? "computer_use.grant" : "handoff.browser";
+  const title = handoff.title.trim() || request.summary.trim() || fallbackTitle;
+  const summary = request.summary.trim();
+  const reason = request.context?.trim() || (summary && summary !== title ? summary : "");
+  let expiresAt: DateTime.Utc | null = null;
+  if (request.expiresAt) {
+    try {
+      expiresAt = DateTime.makeUnsafe(request.expiresAt);
+    } catch {
+      expiresAt = null;
+    }
+  }
+  return {
+    handoffId: TurnItemId.make(request.requestId),
+    kind: isDesktop ? "approval" : "oauth",
+    title,
+    reason,
+    requestedBy: {
+      threadId: ThreadId.make(threadId),
+      providerInstanceId: ProviderInstanceId.make("goat"),
+      path,
+    },
+    target: {
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      path,
+    },
+    dedupeKey: request.requestId,
+    state: "pending",
+    expiresAt,
+    createdAt: safeDateTime(request.at),
+    actor: { type: "server" },
+  };
+}
 
 function extractSafeHttpsUrl(text: string): string | null {
   const match = /https:\/\/[^\s<>()]+/u.exec(text);
@@ -144,6 +245,7 @@ function openDefaultComputerUseSettings(): void {
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
   const hostClient = useOptionalHostClient();
+  const t = useWebT();
   const suspended = input.suspended === true;
   const dock = dockRequests(input.openRequests, input.requestItems);
   const [drafts, setDrafts] = useState<Drafts>({});
@@ -160,6 +262,11 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const cuaApprovalMeta = approval ? (dock.computerUseApprovals.get(approval.requestId) ?? null) : null;
   const userInput = permissionRequest || resumeRequest || approval ? null : (dock.userInputs[0] ?? null);
   const isSignin = userInput !== null && dock.signinRequests.has(userInput.requestId);
+  const secretEntry = userInput !== null ? (dock.secretRequests.get(userInput.requestId) ?? null) : null;
+  const handoffEntry = userInput !== null ? (dock.handoffRequests.get(userInput.requestId) ?? null) : null;
+  const isSecret = secretEntry !== null;
+  const isHandoff = handoffEntry !== null;
+  const isSpecialDrawer = isSignin || isSecret || isHandoff;
   const requestKey = userInput?.requestId ?? null;
   const answersOf = (d: Drafts, key: string, questions: NonNullable<typeof userInput>["questions"]) =>
     seedUserInputDraftAnswers(questions, d[key] ?? {}) as Record<string, PendingUserInputDraftAnswer>;
@@ -170,9 +277,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const activeRequestId = permissionRequest?.requestId ?? resumeRequest?.requestId ?? approval?.requestId ?? requestKey;
 
   // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
-  // for now (suspended or sign-in confirmation). Entering a question keeps the message aside; leaving brings it back.
+  // for now (suspended, sign-in confirmation, masked secret form, or handoff drawer). Entering a question keeps the
+  // message aside; leaving brings it back; secret and handoff drawers never touch the composer draft.
   const mode =
-    suspended || isSignin
+    suspended || isSpecialDrawer
       ? "suspended"
       : requestKey && activeQuestion
         ? `${requestKey}:${activeQuestion.id}`
@@ -215,7 +323,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const onInput = (text: string) => {
-    if (isSignin) return;
+    if (isSpecialDrawer) return;
     setDraft(text);
     if (suspended || !userInput || !activeQuestion) return;
     const key = userInput.requestId;
@@ -270,7 +378,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const onAdvance = () => {
-    if (!userInput || !progress) return;
+    if (!userInput || !progress || isSpecialDrawer) return;
     const latestAnswers = answersOf(draftsRef.current, userInput.requestId, userInput.questions);
     const latestProgress = derivePendingUserInputProgress(
       userInput.questions,
@@ -305,6 +413,71 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     await send({ requestId: userInput.requestId, outcome: "accept" });
   };
 
+  const submitSecretAnswer = async (answer: SecretRequestAnswer) => {
+    if (!userInput || !secretEntry || disabled) {
+      throw new Error(t("dock.error.secretUnavailable"));
+    }
+    if (!threadId || !hostClient) {
+      throw new Error(t("dock.error.secretUnavailable"));
+    }
+    const result =
+      typeof hostClient.answerSecretRequest === "function"
+        ? await hostClient.answerSecretRequest({
+            threadId,
+            requestId: userInput.requestId,
+            answer,
+          })
+        : await hostClient.command({
+            type: "answer_secret_request",
+            threadId,
+            requestId: userInput.requestId,
+            answer,
+          });
+    if (!result.ok) {
+      throw new Error(t("dock.error.secretUnavailable"));
+    }
+  };
+
+  const declineSecretRequest = async () => {
+    if (!userInput || !secretEntry || disabled) {
+      throw new Error(t("secret.error.decline"));
+    }
+    const ok = await send({ requestId: userInput.requestId, outcome: "cancel" });
+    if (!ok) {
+      throw new Error(t("secret.error.decline"));
+    }
+  };
+
+  const takeOverHandoff = async () => {
+    if (!userInput || !handoffEntry || disabled || !threadId || !hostClient) {
+      throw new Error(t("dock.error.handoffTakeOverFailed"));
+    }
+    const result =
+      typeof hostClient.handoffTakeOver === "function"
+        ? await hostClient.handoffTakeOver({
+            threadId,
+            requestId: userInput.requestId,
+          })
+        : await hostClient.command({
+            type: "handoff_take_over",
+            threadId,
+            requestId: userInput.requestId,
+          });
+    if (!result.ok) {
+      throw new Error(result.error?.message || t("dock.error.handoffTakeOverFailed"));
+    }
+  };
+
+  const resolveHandoff = async (outcome: HandoffResolveAction) => {
+    if (!userInput || !handoffEntry || disabled) {
+      throw new Error(t("handoff.error.update"));
+    }
+    const ok = await send({ requestId: userInput.requestId, outcome });
+    if (!ok) {
+      throw new Error(t("handoff.error.update"));
+    }
+  };
+
   const hostRunning =
     threadId !== null &&
     hostClient !== null &&
@@ -318,10 +491,23 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
           void hostClient.command({ type: "stop_thread", threadId });
         }
       : undefined);
+  const effectiveImplementPlanInNewThread =
+    input.onImplementPlanInNewThread ??
+    (threadId !== null && hostClient !== null && typeof hostClient.command === "function"
+      ? () => {
+          void hostClient.command({ type: "fork_thread", threadId });
+        }
+      : undefined);
 
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
-  const signinPrompt = activeQuestion?.question ?? "Sign in to continue";
+  const signinPrompt = activeQuestion?.question ?? t("dock.signin.defaultPrompt");
   const signinUrl = isSignin ? extractSafeHttpsUrl(signinPrompt) : null;
+  const canTakeOverHandoff = Boolean(
+    handoffEntry &&
+      threadId !== null &&
+      hostClient !== null &&
+      (typeof hostClient.handoffTakeOver === "function" || typeof hostClient.command === "function"),
+  );
   const resolvedBotName = input.botName && input.botName.trim().length > 0 ? input.botName.trim() : "GOAT";
 
   const drawer = permissionRequest ? (
@@ -424,6 +610,45 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         </ComposerBanner.Row>
       </ComposerBanner.Root>
     </ComposerBanner.Attachment>
+  ) : userInput && secretEntry ? (
+    <ComposerBanner.Attachment>
+      <ComposerBanner.Root
+        data-chat-composer-top-drawer="true"
+        data-chat-composer-secret-drawer="true"
+        variant="info"
+        density="spacious"
+      >
+        <SecretRequestCard
+          environmentId={GOAT2_ENVIRONMENT_ID}
+          item={toDockSecretItem(threadId ?? "pending", secretEntry, t("dock.secret.header"))}
+          visibility="local"
+          layout="dock"
+          disabled={disabled}
+          onSubmit={submitSecretAnswer}
+          onDecline={declineSecretRequest}
+        />
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
+  ) : userInput && handoffEntry ? (
+    <ComposerBanner.Attachment>
+      <ComposerBanner.Root
+        data-chat-composer-top-drawer="true"
+        data-chat-composer-handoff-drawer="true"
+        variant="info"
+        density="spacious"
+      >
+        <HandoffCard
+          environmentId={GOAT2_ENVIRONMENT_ID}
+          handoff={toDockHandoff(threadId ?? "pending", handoffEntry, t("dock.handoff.header"))}
+          inherited={false}
+          layout="dock"
+          offline={disabled}
+          location={handoffEntry.handoff.location}
+          {...(canTakeOverHandoff ? { onTakeOver: takeOverHandoff } : {})}
+          onResolve={resolveHandoff}
+        />
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
   ) : userInput && isSignin ? (
     <ComposerBanner.Attachment>
       <ComposerBanner.Root
@@ -438,7 +663,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               <LockIcon className="size-4" aria-hidden />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-foreground">Sign-in needed</p>
+              <p className="text-xs font-medium text-foreground">{t("dock.signin.header")}</p>
               <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted-foreground">
                 {signinPrompt}
               </p>
@@ -454,7 +679,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ExternalLinkIcon className="size-3.5" aria-hidden />
-                <span>Open sign-in page</span>
+                <span>{t("dock.signin.openPage")}</span>
               </a>
             ) : null}
             <button
@@ -464,7 +689,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               onClick={() => void acceptSignin()}
               className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-foreground bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {isResponding ? "Continuing..." : "Continue"}
+              {isResponding ? t("dock.signin.continuing") : t("dock.signin.continue")}
             </button>
             <button
               type="button"
@@ -473,7 +698,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               onClick={() => onDismiss(userInput.requestId)}
               className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Cancel
+              {t("dock.signin.cancel")}
             </button>
           </div>
         </div>
@@ -498,24 +723,28 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     </ComposerBanner.Attachment>
   ) : null;
 
-  const placeholder = isSignin
-    ? "Confirm or cancel sign-in above to continue"
-    : approval || activeQuestion
-      ? decodeMsg(
-          composerPlaceholder({
-            approval: approval ? { supportsFeedback: approval.supportsFeedback ?? false } : null,
-            question: activeQuestion,
-            planFollowUp: false,
-            projectSelectionRequired: false,
-            showProviderUnavailable: false,
-          }),
-        )
-      : null;
+  const placeholder = isSecret
+    ? t("dock.secret.placeholder")
+    : isHandoff
+      ? t("dock.handoff.placeholder")
+      : isSignin
+        ? t("dock.signin.placeholder")
+        : approval || activeQuestion
+          ? decodeMsg(
+              composerPlaceholder({
+                approval: approval ? { supportsFeedback: approval.supportsFeedback ?? false } : null,
+                question: activeQuestion,
+                planFollowUp: false,
+                projectSelectionRequired: false,
+                showProviderUnavailable: false,
+              }),
+            )
+          : null;
 
   // v1's primary button is type="submit": v1 ChatComposer's <form onSubmit> runs onSubmitMessage. GOAT 2's composer has no
   // form, so the dock brings one (display: contents, no box) around the actions.
   const primary =
-    userInput && progress && !isSignin ? (
+    userInput && progress && !isSpecialDrawer ? (
       <form
         style={{ display: "contents" }}
         onSubmit={(event) => {
@@ -551,7 +780,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
           }}
           onPreviousPendingQuestion={onPrevious}
           onInterrupt={effectiveInterrupt ?? noop}
-          onImplementPlanInNewThread={input.onImplementPlanInNewThread ?? noop}
+          onImplementPlanInNewThread={effectiveImplementPlanInNewThread ?? noop}
         />
       </form>
     ) : null;
@@ -569,6 +798,9 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       // Typing while an approval is open declines it and redirects the agent with the typed text.
       if (text.trim().length === 0 || disabled) return false;
       return send({ requestId: approval.requestId, outcome: "decline" });
+    }
+    if (isSecret || isHandoff) {
+      return false;
     }
     if (isSignin) {
       if (!disabled) await acceptSignin();
@@ -593,7 +825,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     active: permissionRequest || resumeRequest || approval ? "approval" : userInput ? "question" : null,
     drawer,
     placeholder,
-    inputDisabled: isSignin || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),
+    inputDisabled: isSpecialDrawer || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),
     primary,
     onInput,
     submit,

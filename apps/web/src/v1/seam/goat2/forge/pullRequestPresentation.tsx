@@ -7,9 +7,11 @@ import type {
   PullRequestCheck,
   PullRequestCheckStatus,
   PullRequestChecksState,
+  PullRequestDetail,
   PullRequestMergeability,
   PullRequestReviewDecision,
   PullRequestState,
+  PullRequestSummary,
 } from "@goat2/contracts-rs";
 import {
   CircleCheckIcon,
@@ -377,6 +379,123 @@ export function PullRequestChecksList({
         </Button>
       ) : null}
     </div>
+  );
+}
+
+export type WorstPullRequestTone = "destructive" | "warning" | "success" | "info" | "muted";
+
+export interface WorstPullRequestStatus {
+  readonly tone: WorstPullRequestTone;
+  readonly dotClassName: string;
+  readonly label: string;
+  readonly severity: number;
+}
+
+function prKeyForStatus(summary: PullRequestSummary): string {
+  return `${summary.host.toLowerCase()}/${summary.repository.toLowerCase()}#${summary.number}`;
+}
+
+function classifySinglePrStatus(
+  summary: PullRequestSummary,
+  detail?: PullRequestDetail,
+): WorstPullRequestStatus {
+  const effective = detail?.summary ?? summary;
+  const checksState =
+    (detail?.checks ? deriveChecksState(detail.checks) : null) ?? effective.checksState ?? null;
+
+  if (checksState === "failing") {
+    return {
+      tone: "destructive",
+      dotClassName: "bg-destructive",
+      label: "Checks failing",
+      severity: 50,
+    };
+  }
+  if (effective.state === "open" && !effective.isDraft && effective.mergeability === "conflicting") {
+    return {
+      tone: "destructive",
+      dotClassName: "bg-destructive",
+      label: "Merge conflict",
+      severity: 45,
+    };
+  }
+  if (effective.state === "open" && effective.reviewDecision === "changes-requested") {
+    return {
+      tone: "destructive",
+      dotClassName: "bg-destructive",
+      label: "Changes requested",
+      severity: 40,
+    };
+  }
+  if (checksState === "pending") {
+    return {
+      tone: "warning",
+      dotClassName: "bg-warning",
+      label: "Checks pending",
+      severity: 30,
+    };
+  }
+  if (effective.state === "open" && !effective.isDraft) {
+    const label =
+      checksState === "passing"
+        ? "Checks passing"
+        : effective.reviewDecision === "approved"
+          ? "Approved"
+          : "Open";
+    return {
+      tone: "success",
+      dotClassName: "bg-success",
+      label,
+      severity: 20,
+    };
+  }
+  if (effective.state === "merged") {
+    return {
+      tone: "info",
+      dotClassName: "bg-info",
+      label: "Merged",
+      severity: 10,
+    };
+  }
+  if (effective.isDraft) {
+    return {
+      tone: "muted",
+      dotClassName: "bg-muted-foreground",
+      label: "Draft",
+      severity: 5,
+    };
+  }
+  return {
+    tone: "muted",
+    dotClassName: "bg-muted-foreground",
+    label: "Closed",
+    severity: 1,
+  };
+}
+
+/**
+ * Summarizes the single worst state across all linked PRs for the compact header chip dot.
+ * Severity order: failing checks / merge conflict / changes requested -> pending checks ->
+ * open/approved/passing -> merged -> draft/closed.
+ */
+export function deriveWorstPullRequestStatus(
+  pullRequests: ReadonlyArray<PullRequestSummary>,
+  detailsByKey?: Readonly<Record<string, PullRequestDetail>>,
+): WorstPullRequestStatus {
+  let worst: WorstPullRequestStatus | null = null;
+  for (const pr of pullRequests) {
+    const candidate = classifySinglePrStatus(pr, detailsByKey?.[prKeyForStatus(pr)]);
+    if (worst === null || candidate.severity > worst.severity) {
+      worst = candidate;
+    }
+  }
+  return (
+    worst ?? {
+      tone: "muted",
+      dotClassName: "bg-muted-foreground",
+      label: "No pull requests",
+      severity: 0,
+    }
   );
 }
 

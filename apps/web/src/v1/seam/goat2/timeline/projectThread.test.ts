@@ -79,6 +79,71 @@ describe("projectGoat2Thread", () => {
     expect(notices(p)).toEqual(["Asked: Merge PR #7712? · Answered: Merge", "Asked: Tag the release? · Dismissed"]);
   });
 
+  it("projects quiet one-line status rows for secret and handoff requests without leaking values", () => {
+    const notices = (p: ReturnType<typeof project>) =>
+      p.visibleTurnItems
+        .filter((r) => r.item.type === "system_notice")
+        .map((r) => (r.item as { message: string }).message);
+    const openedLines: LogLine[] = [
+      accepted(1, "i1", "deploy"),
+      started(2, "r1", ["i1"]),
+      line(3, at(3), {
+        type: "request.opened",
+        requestId: "sec-1",
+        runId: "r1",
+        itemId: null,
+        kind: "secret",
+        summary: "Need deploy token",
+        secret: { kind: "secret", label: "Deploy API Token", reason: "Authenticates release" },
+      }),
+      line(4, at(4), {
+        type: "request.opened",
+        requestId: "ho-1",
+        runId: "r1",
+        itemId: null,
+        kind: "handoff",
+        summary: "Complete sign-in",
+        handoff: {
+          target: { kind: "browser", tabId: "tab-1" },
+          title: "Finish sign-in in staging",
+          location: "The agent's browser tab",
+        },
+      }),
+    ];
+    expect(notices(project(openedLines))).toEqual([
+      "Secret requested: Deploy API Token · waiting",
+      "Handoff: Finish sign-in in staging · waiting",
+    ]);
+
+    const resolvedSaved = project([
+      ...openedLines,
+      line(5, at(5), {
+        type: "request.resolved",
+        requestId: "sec-1",
+        outcome: "saved",
+        text: "DO-NOT-LEAK-SECRET-VALUE",
+        answers: { secret: "DO-NOT-LEAK-SECRET-VALUE" },
+      }),
+      line(6, at(6), { type: "request.resolved", requestId: "ho-1", outcome: "accept" }),
+    ]);
+    expect(resolvedSaved.undecodable).toEqual([]);
+    expect(notices(resolvedSaved)).toEqual([
+      "Secret requested: Deploy API Token · saved",
+      "Handoff: Finish sign-in in staging · completed",
+    ]);
+    expect(JSON.stringify(notices(resolvedSaved))).not.toContain("DO-NOT-LEAK-SECRET-VALUE");
+
+    const resolvedCancelled = project([
+      ...openedLines,
+      line(5, at(5), { type: "request.resolved", requestId: "sec-1", outcome: "cancel" }),
+      line(6, at(6), { type: "request.resolved", requestId: "ho-1", outcome: "cancel" }),
+    ]);
+    expect(notices(resolvedCancelled)).toEqual([
+      "Secret requested: Deploy API Token · cancelled",
+      "Handoff: Finish sign-in in staging · cancelled",
+    ]);
+  });
+
   it("decodes user, tool and assistant items with v1's schema", () => {
     const p = project([accepted(1, "i1", "hello"), started(2, "r1", ["i1"]), command(3, "r1", "c1", "ls"), answer(4, "r1", "a1", "done"), finished(5, "r1")]);
     expect(p.undecodable).toEqual([]);

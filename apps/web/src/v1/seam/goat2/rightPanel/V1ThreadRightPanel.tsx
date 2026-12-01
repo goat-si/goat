@@ -69,7 +69,11 @@ import { useTerminalContextInserter } from "../terminal/terminalContextInsert";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
 import { V1FilesSurface } from "../files/V1FilesSurface";
 import { V1ChangesSurface } from "../changes/V1ChangesSurface";
-import { useForgePort } from "../forge/forgePort";
+import {
+  resolveThreadCurrentBranch,
+  resolveThreadPullRequests,
+  useForgePort,
+} from "../forge/forgePort";
 import { V1PullRequestsSurface } from "../forge/V1PullRequestsSurface";
 import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface";
 import { SpacesChip } from "../preview/SpacesChip";
@@ -355,33 +359,40 @@ function PresentRightPanel(
   const client = useOptionalHostClient();
   const { port: forgePort, enabled: forgeEnabled, version: forgeVersion } = useForgePort(client);
   const linkedPrScope = `${props.threadId ?? ""}\u0000${props.cwd ?? ""}`;
+  const currentBranch = resolveThreadCurrentBranch(client, props.threadId);
   const [linkedPrEntry, setLinkedPrEntry] = useState<{
     readonly scope: string;
-    readonly pr: PullRequestSummary | null;
-  }>({ scope: linkedPrScope, pr: null });
-  const linkedPr = linkedPrEntry.scope === linkedPrScope ? linkedPrEntry.pr : null;
-  // ratchet-allow react-effect-hooks -- resolves thread-linked PR for launcher availability only while right panel is open and forge capability is active
+    readonly prs: ReadonlyArray<PullRequestSummary>;
+  }>({ scope: linkedPrScope, prs: [] });
+  const linkedPrs = linkedPrEntry.scope === linkedPrScope ? linkedPrEntry.prs : [];
+  const linkedPr = linkedPrs[0] ?? null;
+  // ratchet-allow react-effect-hooks -- resolves all thread-linked PRs for launcher availability only while right panel is open and forge capability is active
   useEffect(() => {
     if (!forgeEnabled || !open || props.threadId === null) {
-      setLinkedPrEntry({ scope: linkedPrScope, pr: null });
+      setLinkedPrEntry({ scope: linkedPrScope, prs: [] });
       return;
     }
     setLinkedPrEntry((prev) =>
-      prev.scope === linkedPrScope ? prev : { scope: linkedPrScope, pr: null },
+      prev.scope === linkedPrScope ? prev : { scope: linkedPrScope, prs: [] },
     );
     let cancelled = false;
     void forgePort
       .getThreadPullRequest({ threadId: props.threadId })
       .then((res) => {
-        if (!cancelled) setLinkedPrEntry({ scope: linkedPrScope, pr: res.pullRequest });
+        if (!cancelled) {
+          setLinkedPrEntry({
+            scope: linkedPrScope,
+            prs: resolveThreadPullRequests(res, currentBranch),
+          });
+        }
       })
       .catch(() => {
-        if (!cancelled) setLinkedPrEntry({ scope: linkedPrScope, pr: null });
+        if (!cancelled) setLinkedPrEntry({ scope: linkedPrScope, prs: [] });
       });
     return () => {
       cancelled = true;
     };
-  }, [forgeEnabled, open, props.threadId, props.cwd, linkedPrScope, forgeVersion, forgePort]);
+  }, [forgeEnabled, open, props.threadId, props.cwd, linkedPrScope, currentBranch, forgeVersion, forgePort]);
   // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
   // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
   const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);

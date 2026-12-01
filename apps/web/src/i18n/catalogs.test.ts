@@ -270,4 +270,17 @@ describe("web i18n live rendering in English and Korean", () => {
     expect(projectsBellButton?.getAttribute("aria-label")).toBe("활동 보기");
     projectsBellView.unmount();
   });
+
+  it("translates MCP-5 dock, card, and panel keys cleanly in both English and Korean", () => {
+    expect(t("dock.secret.header", undefined, "en")).toBe("Secret");
+    expect(t("dock.secret.header", undefined, "ko")).toBe("보안 정보");
+    expect(t("dock.handoff.header", undefined, "en")).toBe("Handoff");
+    expect(t("dock.handoff.header", undefined, "ko")).toBe("직접 처리");
+    expect(t("handoff.action.takeOver", undefined, "en")).toBe("Take over");
+    expect(t("handoff.action.takeOver", undefined, "ko")).toBe("직접 제어");
+    expect(t("automations.title", undefined, "en")).toBe("Automations");
+    expect(t("automations.title", undefined, "ko")).toBe("자동화");
+    expect(t("mcpApp.fullscreen", undefined, "en")).toBe("Full screen");
+    expect(t("mcpApp.fullscreen", undefined, "ko")).toBe("전체 화면");
+  });
 });

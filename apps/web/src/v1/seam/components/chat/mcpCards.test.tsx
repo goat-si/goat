@@ -22,7 +22,7 @@ import { TimelineThreadContext } from "../../goat2/timeline/threadContext.ts";
 import { ComputerUseHistorySection } from "./ComputerUseHistorySection.tsx";
 import { ComputerUseRunCard } from "./ComputerUseRunCard.tsx";
 import { HandoffCard } from "./HandoffCard.tsx";
-import { McpAppFrame, sanitizeMcpAppUrl } from "./McpAppFrame.tsx";
+import { McpAppFrame, isAllowedMcpAppMessageOrigin, sanitizeMcpAppUrl } from "./McpAppFrame.tsx";
 import { SecretRequestCard, type SecretRequestTurnItem } from "./SecretRequestCard.tsx";
 import { UserMessageTurnMemory } from "./TurnMemoryDetails.tsx";
 
@@ -66,15 +66,19 @@ function mount(node: React.ReactElement, client: HostClient | null = null): { co
 function makeMockClient(opts: {
   capability?: boolean | null;
   threadLines?: Record<string, ReadonlyArray<LogLine>>;
+  connection?: "open" | "closed";
 } = {}) {
   const command = vi.fn<(body: CommandBody, clientRequestId?: string) => Promise<CommandResult>>();
+  const mcpAppRequest = vi.fn<
+    (input: Omit<Extract<CommandBody, { type: "mcp_app_request" }>, "type">) => Promise<CommandResult>
+  >();
   const capability = opts.capability ?? null;
   const threads: Record<string, { lines: ReadonlyArray<LogLine> }> = {};
   for (const [id, lines] of Object.entries(opts.threadLines ?? {})) {
     threads[id] = { lines };
   }
   const snapshot = {
-    connection: "open",
+    connection: opts.connection ?? "open",
     fromCache: false,
     outbox: [],
     demo: null,
@@ -83,6 +87,7 @@ function makeMockClient(opts: {
 
   const client = {
     command,
+    mcpAppRequest,
     subscribe: () => () => {},
     getSnapshot: () => snapshot,
     watchComputerUseAppsCapability: (cb: (enabled: boolean | null) => void) => {
@@ -92,7 +97,7 @@ function makeMockClient(opts: {
     setDocumentHidden: () => {},
   } as unknown as HostClient;
 
-  return { client, command };
+  return { client, command, mcpAppRequest };
 }
 
 function setNativeInputValue(input: HTMLInputElement, value: string) {
@@ -434,6 +439,34 @@ describe("ComputerUseRunCard", () => {
     expect(stepsText).toContain("Focus Safari window");
     expect(stepsText).toContain("Click Sign in button");
   });
+
+  it("produces distinct heading IDs when multiple ComputerUseRunCard instances render with history", () => {
+    const { client } = makeMockClient({ capability: true });
+    const { container } = mount(
+      <div>
+        <ComputerUseRunCard
+          environmentId={ENV_ID}
+          run={{ tool: "run_steps", summary: "First action", target: "Safari" }}
+          status="succeeded"
+          projectedItem={makeProjectedToolItem({ id: TurnItemId.make("tool-a") })}
+        />
+        <ComputerUseRunCard
+          environmentId={ENV_ID}
+          run={{ tool: "run_steps", summary: "Second action", target: "Terminal" }}
+          status="succeeded"
+          projectedItem={makeProjectedToolItem({ id: TurnItemId.make("tool-b") })}
+        />
+      </div>,
+      client,
+    );
+
+    const headings = [...container.querySelectorAll("[data-computer-use-history-section] [id]")];
+    expect(headings.length).toBe(2);
+    const ids = headings.map((el) => el.id);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBeTruthy();
+    expect(new Set(ids).size).toBe(2);
+  });
 });
 
 describe("ComputerUseHistorySection", () => {
@@ -590,6 +623,78 @@ describe("UserMessageTurnMemory", () => {
     });
     expect(container.textContent).toContain("Query: deploy policy");
   });
+
+  it("recognizes goat_call and memory_recall invocations from HostClient thread lines", () => {
+    const lines: LogLine[] = [
+      fakeLine(1, "2026-12-01T10:00:01.000Z", {
+        type: "item.completed",
+        runId: "run-mem-1",
+        engineLocator: null,
+        item: fakeItem(THREAD_ID, "run-mem-1", "gc-recall", "2026-12-01T10:00:01.000Z", {
+          type: "dynamic_tool",
+          toolName: "mcp__goat__goat_call",
+          input: { path: "memory.recall", args: { query: "ship checklist", scope: "project" } },
+          output: null,
+        } as never),
+      }),
+      fakeLine(2, "2026-12-01T10:00:02.000Z", {
+        type: "item.completed",
+        runId: "run-mem-1",
+        engineLocator: null,
+        item: fakeItem(THREAD_ID, "run-mem-1", "gc-read", "2026-12-01T10:00:02.000Z", {
+          type: "dynamic_tool",
+          toolName: "goat_call",
+          input: { path: "memory.read", args: { path: "MEMORY.md" } },
+          output: null,
+        } as never),
+      }),
+      fakeLine(3, "2026-12-01T10:00:03.000Z", {
+        type: "item.completed",
+        runId: "run-mem-1",
+        engineLocator: null,
+        item: fakeItem(THREAD_ID, "run-mem-1", "gc-write", "2026-12-01T10:00:03.000Z", {
+          type: "dynamic_tool",
+          toolName: "goat.call",
+          input: {
+            path: "memory.write",
+            args: { path: "USER.md", sentence: "Prefers brief replies." },
+          },
+          output: null,
+        } as never),
+      }),
+      fakeLine(4, "2026-12-01T10:00:04.000Z", {
+        type: "item.completed",
+        runId: "run-mem-1",
+        engineLocator: null,
+        item: fakeItem(THREAD_ID, "run-mem-1", "direct-recall", "2026-12-01T10:00:04.000Z", {
+          type: "dynamic_tool",
+          toolName: "memory_recall",
+          input: { query: "lint rules" },
+          output: null,
+        } as never),
+      }),
+    ];
+
+    const { client } = makeMockClient({ threadLines: { [THREAD_ID]: lines } });
+    const { container } = mount(
+      <TimelineThreadContext.Provider value={THREAD_ID}>
+        <UserMessageTurnMemory row={makeUserRow()} />
+      </TimelineThreadContext.Provider>,
+      client,
+    );
+
+    const trigger = container.querySelector<HTMLButtonElement>("[data-turn-memory-trigger]");
+    expect(trigger?.textContent).toContain("Memory · 2 recalled · 1 read · 1 saved");
+    act(() => {
+      trigger?.click();
+    });
+    const panelText = container.querySelector("[data-turn-memory-panel]")?.textContent ?? "";
+    expect(panelText).toContain("Query: ship checklist");
+    expect(panelText).toContain("MEMORY.md");
+    expect(panelText).toContain("USER.md");
+    expect(panelText).toContain("Prefers brief replies.");
+    expect(panelText).toContain("Query: lint rules");
+  });
 });
 
 describe("McpAppFrame", () => {
@@ -652,5 +757,212 @@ describe("McpAppFrame", () => {
     const { container } = mount(<McpAppFrame />);
     expect(container.querySelector("iframe")).toBeNull();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("unavailable");
+  });
+
+  it("bridges JSON-RPC 2.0 messages to HostClient, clamps size changes, forwards ui/message, and rejects forged origins/sources", async () => {
+    expect(
+      isAllowedMcpAppMessageOrigin({
+        eventOrigin: "null",
+        resolvedSrc: null,
+        resolvedHtml: "<html></html>",
+        sandbox: "allow-scripts",
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedMcpAppMessageOrigin({
+        eventOrigin: "https://evil.example",
+        resolvedSrc: null,
+        resolvedHtml: "<html></html>",
+        sandbox: "allow-scripts",
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedMcpAppMessageOrigin({
+        eventOrigin: "null",
+        resolvedSrc: "https://app.example.com/view",
+        resolvedHtml: null,
+        sandbox: "allow-scripts allow-same-origin",
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedMcpAppMessageOrigin({
+        eventOrigin: "https://app.example.com",
+        resolvedSrc: "https://app.example.com/view",
+        resolvedHtml: null,
+        sandbox: "allow-scripts allow-same-origin",
+      }),
+    ).toBe(true);
+
+    const { client, mcpAppRequest } = makeMockClient();
+    const onSendMessage = vi.fn().mockResolvedValue(undefined);
+    mcpAppRequest
+      .mockResolvedValueOnce({
+        type: "command_result",
+        reqId: "r1",
+        ok: true,
+        value: { mcpCallTool: { content: [{ type: "text", text: "ok-tool" }] } },
+      })
+      .mockResolvedValueOnce({
+        type: "command_result",
+        reqId: "r2",
+        ok: true,
+        value: { mcpToolInfo: { callable: true, readOnly: true, title: "Query" } },
+      })
+      .mockResolvedValueOnce({
+        type: "command_result",
+        reqId: "r3",
+        ok: true,
+        value: { mcpReadResource: { contents: [{ uri: "ui://a", text: "body" }] } },
+      })
+      .mockResolvedValueOnce({
+        type: "command_result",
+        reqId: "r4",
+        ok: true,
+        value: {},
+      })
+      .mockResolvedValueOnce({
+        type: "command_result",
+        reqId: "r5",
+        ok: false,
+        error: { code: "failed", reason: "tool_blocked", message: "Blocked by policy", retryable: false },
+      });
+
+    const { container } = mount(
+      <McpAppFrame
+        threadId={THREAD_ID}
+        conversationThreadId={THREAD_ID}
+        itemId={TurnItemId.make("item-app-1")}
+        title="Metrics App"
+        src="https://app.example.com/metrics"
+        onSendMessage={onSendMessage}
+      />,
+      client,
+    );
+
+    const iframe = container.querySelector("iframe") as HTMLIFrameElement;
+    const replies: Array<{ message: unknown; targetOrigin: string }> = [];
+    const fakeContentWindow = {
+      postMessage: (message: unknown, targetOrigin: string) => {
+        replies.push({ message, targetOrigin });
+      },
+    } as unknown as Window;
+    Object.defineProperty(iframe, "contentWindow", {
+      configurable: true,
+      value: fakeContentWindow,
+    });
+
+    const sendFromFrame = async (data: unknown, origin = "https://app.example.com", source: unknown = fakeContentWindow) => {
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data,
+            origin,
+            source: source as MessageEventSource | null,
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    // Forged source and forged cross-origin messages must be silently ignored.
+    await sendFromFrame({ jsonrpc: "2.0", id: "forged-src", method: "ui/initialize" }, "https://app.example.com", window);
+    await sendFromFrame({ jsonrpc: "2.0", id: "forged-org", method: "ui/initialize" }, "https://evil.example", fakeContentWindow);
+    expect(replies).toHaveLength(0);
+
+    // 1. ui/initialize
+    await sendFromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { protocolVersion: "2026-01-26" } });
+    expect(replies.at(-1)?.targetOrigin).toBe("https://app.example.com");
+    expect(replies.at(-1)?.message).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { protocolVersion: "2026-01-26", hostCapabilities: { serverTools: {}, serverResources: {} } },
+    });
+
+    // 2. tools/call
+    await sendFromFrame({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "run_query", arguments: { q: "cpu" } } });
+    expect(mcpAppRequest).toHaveBeenNthCalledWith(1, {
+      threadId: THREAD_ID,
+      itemId: "item-app-1",
+      request: { op: "call_tool", name: "run_query", arguments: { q: "cpu" } },
+    });
+    expect(replies.at(-1)?.message).toEqual({
+      jsonrpc: "2.0",
+      id: 2,
+      result: { content: [{ type: "text", text: "ok-tool" }] },
+    });
+
+    // 3. tools/info
+    await sendFromFrame({ jsonrpc: "2.0", id: 3, method: "tools/info", params: { name: "run_query" } });
+    expect(mcpAppRequest).toHaveBeenNthCalledWith(2, {
+      threadId: THREAD_ID,
+      itemId: "item-app-1",
+      request: { op: "tool_info", name: "run_query" },
+    });
+    expect(replies.at(-1)?.message).toEqual({
+      jsonrpc: "2.0",
+      id: 3,
+      result: { callable: true, readOnly: true, title: "Query" },
+    });
+
+    // 4. resources/read
+    await sendFromFrame({ jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: "ui://a" } });
+    expect(mcpAppRequest).toHaveBeenNthCalledWith(3, {
+      threadId: THREAD_ID,
+      itemId: "item-app-1",
+      request: { op: "read_resource", uri: "ui://a" },
+    });
+    expect(replies.at(-1)?.message).toEqual({
+      jsonrpc: "2.0",
+      id: 4,
+      result: { contents: [{ uri: "ui://a", text: "body" }] },
+    });
+
+    // 5. ui/update-model-context
+    await sendFromFrame({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "ui/update-model-context",
+      params: { structuredContent: { selectedRow: 3 } },
+    });
+    expect(mcpAppRequest).toHaveBeenNthCalledWith(4, {
+      threadId: THREAD_ID,
+      itemId: "item-app-1",
+      request: {
+        op: "update_model_context",
+        conversationThreadId: THREAD_ID,
+        structuredContent: { selectedRow: 3 },
+      },
+    });
+    expect(replies.at(-1)?.message).toEqual({ jsonrpc: "2.0", id: 5, result: {} });
+
+    // 6. Host error includes error.reason with code -32000
+    await sendFromFrame({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "blocked_tool" } });
+    expect(replies.at(-1)?.message).toMatchObject({
+      jsonrpc: "2.0",
+      id: 6,
+      error: { code: -32000, message: expect.stringContaining("tool_blocked") },
+    });
+
+    // 7. Invalid params (-32602) & unknown method (-32601)
+    await sendFromFrame({ jsonrpc: "2.0", id: 7, method: "resources/read", params: {} });
+    expect(replies.at(-1)?.message).toMatchObject({ jsonrpc: "2.0", id: 7, error: { code: -32602 } });
+    await sendFromFrame({ jsonrpc: "2.0", id: 8, method: "unknown/method" });
+    expect(replies.at(-1)?.message).toMatchObject({ jsonrpc: "2.0", id: 8, error: { code: -32601 } });
+
+    // 8. ui/size-changed clamps height
+    await sendFromFrame({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 520 } });
+    const frameWrapper = iframe.parentElement as HTMLElement;
+    expect(frameWrapper.style.height).toBe("520px");
+
+    // 9. ui/message forwards text to onSendMessage
+    await sendFromFrame({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "ui/message",
+      params: { role: "user", content: [{ type: "text", text: "Apply filter" }] },
+    });
+    expect(onSendMessage).toHaveBeenCalledWith("Apply filter");
+    expect(replies.at(-1)?.message).toEqual({ jsonrpc: "2.0", id: 9, result: {} });
   });
 });

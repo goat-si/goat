@@ -6,6 +6,7 @@ import { useState, useSyncExternalStore } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
+import { useWebT, webT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { BrainIcon, ChevronDownIcon } from "../../../components/solar";
 import { Badge } from "../../../components/ui/badge";
 import type { TimelineRow } from "../../../components/chat/timelineRowContext";
@@ -52,7 +53,7 @@ function readScopeLabel(scope: unknown): string | null {
   if (kind === "project") {
     const projectKey = asRecord(obj.projectKey);
     const key = readString(projectKey?.groupingKey) ?? readString(projectKey?.sharedProjectId);
-    return key ? `project: ${key}` : "project";
+    return key ? webT("turnMemory.scopeProject", { key }) : webT("turnMemory.scopeProjectDefault");
   }
   return kind;
 }
@@ -165,6 +166,25 @@ function extractFromContainer(container: Record<string, unknown> | null, prefix:
   return { entries, truncated, incomplete };
 }
 
+const GOAT_CALL_TOOL_RE =
+  /^(?:(?:mcp[-_]{1,2})?goat(?:__|[-_.:/ ]|\s*·\s*)|goat-\S+_)?goat[._]call$/iu;
+
+function classifyMemoryToolName(name: string): TurnMemoryEntryKind | null {
+  const lower = name.toLowerCase();
+  if (
+    lower.includes("memory_search") ||
+    lower.includes("memory.search") ||
+    lower.includes("memory_recall") ||
+    lower.includes("memory.recall")
+  ) {
+    return "recalled";
+  }
+  if (lower.includes("memory_read") || lower.includes("memory.read")) return "read";
+  if (lower.includes("memory_write") || lower.includes("memory.write")) return "write";
+  if (lower.includes("memory_forget") || lower.includes("memory.forget")) return "forgotten";
+  return null;
+}
+
 function extractFromLogLines(lines: ReadonlyArray<LogLine>, runId: string | null | undefined): TurnMemoryEntry[] {
   if (!runId || lines.length === 0) return [];
   const entries: TurnMemoryEntry[] = [];
@@ -173,21 +193,34 @@ function extractFromLogLines(lines: ReadonlyArray<LogLine>, runId: string | null
     const item = line.item;
     if ((item.runId ?? line.runId) !== runId) continue;
     if (item.type !== "dynamic_tool" || !item.toolName) continue;
-    const lower = item.toolName.toLowerCase();
-    let kind: TurnMemoryEntryKind | null = null;
-    if (lower.includes("memory_search") || lower.includes("memory.search")) kind = "recalled";
-    else if (lower.includes("memory_read") || lower.includes("memory.read")) kind = "read";
-    else if (lower.includes("memory_write") || lower.includes("memory.write")) kind = "write";
-    else if (lower.includes("memory_forget") || lower.includes("memory.forget")) kind = "forgotten";
+    const rawInput = asRecord(item.input);
+    let kind = classifyMemoryToolName(item.toolName);
+    let effectiveName = item.toolName;
+    let isGoatCall = false;
+    if (!kind && GOAT_CALL_TOOL_RE.test(item.toolName.trim())) {
+      const invokedPath = readString(rawInput?.path);
+      if (invokedPath) {
+        const pathKind = classifyMemoryToolName(invokedPath);
+        if (pathKind) {
+          kind = pathKind;
+          effectiveName = invokedPath;
+          isGoatCall = true;
+        }
+      }
+    }
     if (!kind) continue;
-    const args = asRecord(item.input);
+    const innerArgs = isGoatCall ? asRecord(rawInput?.args) : rawInput;
+    const readArg = (field: string): string | null =>
+      readString(innerArgs?.[field]) ??
+      (isGoatCall && field === "path" ? null : readString(rawInput?.[field]));
+    const scopeValue = innerArgs?.scope ?? rawInput?.scope;
     entries.push({
       id: item.id,
       kind,
-      query: readString(args?.query),
-      scope: readScopeLabel(args?.scope),
-      source: readString(args?.path) ?? readString(args?.memoryId) ?? item.toolName,
-      excerpt: readString(args?.sentence) ?? null,
+      query: readArg("query"),
+      scope: readScopeLabel(scopeValue),
+      source: readArg("path") ?? readArg("memoryId") ?? effectiveName,
+      excerpt: readArg("sentence") ?? null,
     });
   }
   return entries;
@@ -236,29 +269,38 @@ export function extractTurnMemoryProvenance(
   return { entries, truncated, incomplete };
 }
 
-const ENTRY_KIND_LABEL: Readonly<Record<TurnMemoryEntryKind, string>> = {
-  recalled: "Recalled",
-  provided: "Provided",
-  read: "Read",
-  write: "Saved",
-  forgotten: "Forgotten",
+const ENTRY_KIND_LABEL_KEY: Readonly<Record<TurnMemoryEntryKind, WebTranslationKey>> = {
+  recalled: "turnMemory.kind.recalled",
+  provided: "turnMemory.kind.provided",
+  read: "turnMemory.kind.read",
+  write: "turnMemory.kind.write",
+  forgotten: "turnMemory.kind.forgotten",
 };
 
-function summaryLabelFor(provenance: TurnMemoryProvenance): string {
+function summaryLabelFor(
+  provenance: TurnMemoryProvenance,
+  t: (key: WebTranslationKey, vars?: Readonly<Record<string, string | number>>) => string,
+): string {
   const recalledCount = provenance.entries.filter(
     (entry) => entry.kind === "recalled" || entry.kind === "provided",
   ).length;
   const readCount = provenance.entries.filter((entry) => entry.kind === "read").length;
   const writeCount = provenance.entries.filter((entry) => entry.kind === "write").length;
   const parts: string[] = [];
-  if (recalledCount > 0) parts.push(`${recalledCount} recalled`);
-  if (readCount > 0) parts.push(`${readCount} read`);
-  if (writeCount > 0) parts.push(`${writeCount} saved`);
+  if (recalledCount > 0) parts.push(t("turnMemory.summary.recalled", { count: recalledCount }));
+  if (readCount > 0) parts.push(t("turnMemory.summary.read", { count: readCount }));
+  if (writeCount > 0) parts.push(t("turnMemory.summary.saved", { count: writeCount }));
   if (parts.length === 0) {
     const total = provenance.entries.length;
-    parts.push(total === 0 ? "activity recorded" : `${total} ${total === 1 ? "entry" : "entries"}`);
+    parts.push(
+      total === 0
+        ? t("turnMemory.summary.activityRecorded")
+        : total === 1
+          ? t("turnMemory.summary.entryOne", { count: total })
+          : t("turnMemory.summary.entryOther", { count: total }),
+    );
   }
-  return `Memory · ${parts.join(" · ")}`;
+  return `${t("turnMemory.title")} · ${parts.join(" · ")}`;
 }
 
 export function UserMessageTurnMemory({
@@ -266,6 +308,7 @@ export function UserMessageTurnMemory({
 }: {
   readonly row: Extract<TimelineRow, { kind: "message" }>;
 }) {
+  const t = useWebT();
   const [open, setOpen] = useState(false);
   const client = useOptionalHostClient();
   const timelineThreadId = useTimelineThreadId();
@@ -284,7 +327,7 @@ export function UserMessageTurnMemory({
   const provenance = extractTurnMemoryProvenance(row, logLines);
   if (provenance === null) return null;
 
-  const triggerLabel = summaryLabelFor(provenance);
+  const triggerLabel = summaryLabelFor(provenance, t);
 
   return (
     <div
@@ -313,7 +356,7 @@ export function UserMessageTurnMemory({
         >
           {provenance.entries.length === 0 ? (
             <p className="text-muted-foreground">
-              Some memory activity could not be shown or recorded.
+              {t("turnMemory.empty")}
             </p>
           ) : (
             <ul className="space-y-1.5">
@@ -325,7 +368,7 @@ export function UserMessageTurnMemory({
                 >
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge size="sm" variant="secondary">
-                      {ENTRY_KIND_LABEL[entry.kind]}
+                      {t(ENTRY_KIND_LABEL_KEY[entry.kind])}
                     </Badge>
                     {entry.scope ? (
                       <span
@@ -346,7 +389,9 @@ export function UserMessageTurnMemory({
                     ) : null}
                   </div>
                   {entry.query ? (
-                    <p className="text-2xs text-muted-foreground">Query: {entry.query}</p>
+                    <p className="text-2xs text-muted-foreground">
+                      {t("turnMemory.query", { query: entry.query })}
+                    </p>
                   ) : null}
                   {entry.excerpt ? (
                     <p className="leading-relaxed text-foreground/90">{entry.excerpt}</p>
@@ -358,12 +403,12 @@ export function UserMessageTurnMemory({
 
           {provenance.truncated ? (
             <p className="text-2xs text-muted-foreground">
-              Only the first recorded memory entries are shown.
+              {t("turnMemory.truncated")}
             </p>
           ) : null}
           {provenance.incomplete ? (
             <p className="text-2xs text-muted-foreground">
-              Some memory activity could not be recorded.
+              {t("turnMemory.incomplete")}
             </p>
           ) : null}
         </div>

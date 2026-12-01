@@ -1998,6 +1998,54 @@ export class HostClient {
     };
   }
 
+  /** Create a local Git branch, optionally checking it out. */
+  gitCreateBranch(
+    input: Omit<CommandBody<"git_create_branch">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "git_create_branch", ...input }, clientRequestId);
+  }
+
+  /** Switch to a local or remote Git branch. */
+  gitCheckoutBranch(
+    input: Omit<CommandBody<"git_checkout_branch">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "git_checkout_branch", ...input }, clientRequestId);
+  }
+
+  /** Delete a local Git branch (safe delete by default, force when requested). */
+  gitDeleteBranch(
+    input: Omit<CommandBody<"git_delete_branch">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "git_delete_branch", ...input }, clientRequestId);
+  }
+
+  /** Forward an MCP App iframe request to the host. */
+  mcpAppRequest(
+    input: Omit<CommandBody<"mcp_app_request">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "mcp_app_request", ...input }, clientRequestId);
+  }
+
+  /** Answer an open secret request without logging its value to the transcript. */
+  answerSecretRequest(
+    input: Omit<CommandBody<"answer_secret_request">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "answer_secret_request", ...input }, clientRequestId);
+  }
+
+  /** Take over an active handoff target (browser tab or desktop). */
+  handoffTakeOver(
+    input: Omit<CommandBody<"handoff_take_over">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "handoff_take_over", ...input }, clientRequestId);
+  }
+
   close() {
     this.intentionallyClosed = true;
     this.lastAgentCursors.clear();

@@ -5,13 +5,13 @@
 import { useState } from "react";
 import * as DateTime from "effect/DateTime";
 import {
-  COMPUTER_USE_RUN_STATUS_LABELS,
   computerUseItemResult,
   computerUseObservedTarget,
   type ComputerUseRun,
   type ComputerUseRunStatus,
 } from "@goat/client-runtime/work-log/computer-use";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { ChevronDownIcon, ClockIcon, MonitorIcon } from "../../../components/solar";
 import { Badge } from "../../../components/ui/badge";
 import { cn } from "../../../lib/utils";
@@ -37,6 +37,15 @@ const STATUS_VARIANT: Readonly<Record<ComputerUseRunStatus, "info" | "success" |
   failed: "error",
   denied: "warning",
   stopped: "secondary",
+};
+
+const STATUS_LABEL_KEY: Readonly<Record<ComputerUseRunStatus, WebTranslationKey>> = {
+  running: "computerUse.status.running",
+  succeeded: "computerUse.status.succeeded",
+  unsettled: "computerUse.status.unsettled",
+  failed: "computerUse.status.failed",
+  denied: "computerUse.status.denied",
+  stopped: "computerUse.status.stopped",
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -153,6 +162,7 @@ function extractActionSteps(
 }
 
 export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
+  const t = useWebT();
   const [stepsOpen, setStepsOpen] = useState(false);
   const wireItem = props.projectedItem.item;
   const wireOutput = wireItem.type === "dynamic_tool" ? wireItem.output : undefined;
@@ -184,7 +194,7 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
           <MonitorIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
           {status !== null ? (
             <Badge size="sm" variant={STATUS_VARIANT[status]} data-computer-use-status={status}>
-              {COMPUTER_USE_RUN_STATUS_LABELS[status]}
+              {t(STATUS_LABEL_KEY[status])}
             </Badge>
           ) : null}
           {summaryText ? (
@@ -223,7 +233,9 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
             onClick={() => setStepsOpen((open) => !open)}
           >
             <span>
-              {steps.length} {steps.length === 1 ? "action step" : "action steps"}
+              {steps.length === 1
+                ? t("computerUse.actionStepOne", { count: steps.length })
+                : t("computerUse.actionStepOther", { count: steps.length })}
             </span>
             <ChevronDownIcon
               aria-hidden="true"

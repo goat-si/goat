@@ -21,6 +21,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/to
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
   deriveChecksState,
@@ -45,10 +46,10 @@ export interface V1PullRequestDetailSurfaceProps {
   readonly onOpenDiffTab?: (() => void) | undefined;
 }
 
-const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly label: string }> = [
-  { id: "summary", label: "Summary" },
-  { id: "timeline", label: "Timeline" },
-  { id: "code", label: "Code" },
+const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly labelKey: WebTranslationKey }> = [
+  { id: "summary", labelKey: "threadPr.tab.summary" },
+  { id: "timeline", labelKey: "threadPr.tab.timeline" },
+  { id: "code", labelKey: "threadPr.tab.code" },
 ];
 
 export function V1PullRequestDetailSurface({
@@ -61,6 +62,7 @@ export function V1PullRequestDetailSurface({
   onBackToList,
   onOpenDiffTab,
 }: V1PullRequestDetailSurfaceProps) {
+  const webT = useWebT();
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
   const [detail, setDetail] = useState<PullRequestDetail | null>(null);
@@ -279,7 +281,7 @@ export function V1PullRequestDetailSurface({
                     : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
                 )}
               >
-                {tab.label}
+                {webT(tab.labelKey)}
               </button>
             );
           })}

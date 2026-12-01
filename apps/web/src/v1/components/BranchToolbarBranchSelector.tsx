@@ -44,7 +44,7 @@ import { useEnvironmentQuery } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
-import { vcsEnvironment } from "../state/vcs";
+import { BranchPickerDeletableItem, vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
 import { ThreadDetailsPrRows } from "./chat/ThreadDetailsPrRows";
@@ -78,7 +78,7 @@ import {
 import { ComboboxItem, ComboboxTrigger } from "./ui/combobox";
 import { ComposerControl } from "./chat/ComposerControl";
 import { MiddleTruncate } from "./ui/middle-truncate";
-import { BranchPicker, BranchPickerRefItem } from "./BranchPicker";
+import { BranchPicker } from "./BranchPicker";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { noteDraftWorkspacePick } from "../lib/draftWorkspacePicks";
 
@@ -842,9 +842,13 @@ export function BranchToolbarBranchSelector({
     if (!refName) return null;
 
     return (
-      <BranchPickerRefItem
+      <BranchPickerDeletableItem
         branch={refName}
         projectCwd={activeProjectCwd}
+        branchCwd={branchCwd}
+        currentBranch={resolvedActiveBranch ?? currentGitBranch}
+        threadId={activeThreadId ?? null}
+        canWriteSourceControl={canWriteSourceControl && !sshSelected}
         index={index}
         value={itemValue}
         disabled={
@@ -862,6 +866,7 @@ export function BranchToolbarBranchSelector({
         }
         onClick={() => selectPickerItem(itemValue)}
         onContextMenu={(event) => handleBranchContextMenu(event, itemValue)}
+        onDeleted={() => branchRefState.refresh()}
       />
     );
   }

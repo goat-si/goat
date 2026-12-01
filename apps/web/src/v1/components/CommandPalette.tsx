@@ -140,6 +140,7 @@ import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
+import { useCommandPaletteDeleteBranchItem } from "../state/vcs";
 import {
   readEnvironmentProxiedByHub,
   readEnvironmentScope,
@@ -734,6 +735,14 @@ function OpenCommandPaletteDialog(props: {
   const currentThreadActionItems = useCommandPaletteThreadActions({
     threadRef: activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
     projectCwd: currentProjectCwd,
+  });
+  const deleteBranchItem = useCommandPaletteDeleteBranchItem({
+    open: props.open,
+    cwd: currentProjectCwd,
+    threadId: activeThread?.id ?? null,
+    isInDeleteBranchSubmenu: currentView?.groups[0]?.value === "git-delete-branch",
+    onClose: () => setOpen(false),
+    onEnterDeleteBranchSubmenu: (view) => dispatchSearch({ type: "push", view }),
   });
   const currentProjectCwdForBrowse =
     browseEnvironmentId && currentProjectEnvironmentId === browseEnvironmentId
@@ -1495,6 +1504,7 @@ function OpenCommandPaletteDialog(props: {
   }
 
   actionItems.push(...currentThreadActionItems);
+  if (deleteBranchItem !== null) actionItems.push(deleteBranchItem);
 
   actionItems.push({
     kind: "action",
@@ -1815,7 +1825,9 @@ function OpenCommandPaletteDialog(props: {
         ? (changeThemeItem?.groups ?? changeAppearanceItem.groups)
         : currentView?.groups[0]?.value === "appearance"
           ? changeAppearanceItem.groups
-          : (currentView?.groups ?? rootGroups);
+          : currentView?.groups[0]?.value === "git-delete-branch"
+            ? (deleteBranchItem?.groups ?? rootGroups)
+            : (currentView?.groups ?? rootGroups);
 
   const botTaskSearch = useGoatBotTaskSearch(goatBots, query, props.open && !currentView, navigate);
   const isLinkedThreadSearch =

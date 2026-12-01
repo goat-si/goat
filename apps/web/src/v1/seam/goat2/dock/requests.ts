@@ -14,8 +14,9 @@
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
 // dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat/contracts";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
 import type { ThreadPendingApproval, ThreadPendingUserInput, ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
+import { webT } from "../../../../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
 
@@ -49,6 +50,16 @@ export interface ComputerUseResumeDockItem {
   readonly detail: string | null;
 }
 
+export interface Goat2DockSecretEntry {
+  readonly request: Goat2OpenRequest;
+  readonly secret: RequestSecret;
+}
+
+export interface Goat2DockHandoffEntry {
+  readonly request: Goat2OpenRequest;
+  readonly handoff: RequestHandoff;
+}
+
 export interface Goat2DockRequests {
   readonly approvals: ReadonlyArray<ThreadPendingApproval>;
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
@@ -66,6 +77,10 @@ export interface Goat2DockRequests {
   readonly resendRequests: ReadonlySet<string>;
   /** Provider sign-in asks (confirmed with outcome accept or cancelled with outcome cancel; never sends answers). */
   readonly signinRequests: ReadonlySet<string>;
+  /** Secret asks answered strictly via answer_secret_request or cancelled with outcome cancel. */
+  readonly secretRequests: ReadonlyMap<string, Goat2DockSecretEntry>;
+  /** Handoff asks supporting Take over plus accept / cancel outcomes without answers payloads. */
+  readonly handoffRequests: ReadonlyMap<string, Goat2DockHandoffEntry>;
   /** Requests whose waiting item is not loaded: shown, dismissible, never answered. */
   readonly unloaded: ReadonlySet<string>;
 }
@@ -81,6 +96,8 @@ export const KNOWN_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
 ]);
 export const RESEND_QUESTION_ID = "resend";
 export const SIGNIN_QUESTION_ID = "signin";
+export const SECRET_QUESTION_ID = "secret";
+export const HANDOFF_QUESTION_ID = "handoff";
 const RESEND_LABEL = "Resend";
 const DROP_LABEL = "Drop";
 export const SIGNIN_ACCEPT_LABEL = "Continue";
@@ -112,10 +129,8 @@ const SITE_TARGET_PATTERN = /^https?:\/\/|^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(
 function knownOptions(
   options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
 ): ReadonlyArray<ProviderApprovalOption> {
-  const known = options.filter((o) =>
-    KNOWN_APPROVAL_DECISIONS.has(o.decision),
-  ) as unknown as ReadonlyArray<ProviderApprovalOption>;
-  return known.length > 0 ? known : [{ decision: "cancel", label: "Dismiss" }];
+  const known = options.filter((o) => KNOWN_APPROVAL_DECISIONS.has(o.decision)) as unknown as ReadonlyArray<ProviderApprovalOption>;
+  return known.length > 0 ? known : [{ decision: "cancel", label: webT("dock.approval.dismiss") }];
 }
 
 function question(q: {
@@ -238,6 +253,8 @@ export function dockRequests(
   const decisionRequiredProfiles = new Map<string, string>();
   const resendRequests = new Set<string>();
   const signinRequests = new Set<string>();
+  const secretRequests = new Map<string, Goat2DockSecretEntry>();
+  const handoffRequests = new Map<string, Goat2DockHandoffEntry>();
   const unloaded = new Set<string>();
 
   const notLoaded = (requestId: RuntimeRequestId, createdAt: string, header: string, summary: string) => {
@@ -319,7 +336,7 @@ export function dockRequests(
           });
           continue;
         }
-        notLoaded(requestId, createdAt, "Approval", r.summary);
+        notLoaded(requestId, createdAt, webT("dock.approval.header"), r.summary);
         continue;
       }
       const permCombined = `${r.summary} ${a.prompt ?? ""} ${a.reason ?? ""}`;
@@ -361,7 +378,7 @@ export function dockRequests(
     } else if (r.kind === "question") {
       const q = item && isKnownTurnItem(item) && item.type === "user_input_request" ? item : null;
       if (!q) {
-        notLoaded(requestId, createdAt, "Question", r.summary);
+        notLoaded(requestId, createdAt, webT("dock.question.header"), r.summary);
         continue;
       }
       userInputs.push({
@@ -387,13 +404,18 @@ export function dockRequests(
         questions: [
           question({
             id: DECISION_QUESTION_ID,
-            header: requiredProfile ? `Decision · ${requiredProfile}` : "Decision",
+            header: requiredProfile
+              ? webT("dock.decision.headerProfile", { profile: requiredProfile })
+              : webT("dock.decision.header"),
             question: r.context ? `${r.summary}\n\n${r.context}` : r.summary,
             // The option id is the answer (v1 option value), so two options with one label stay apart.
             options: options.map((o) => ({
               label: o.label,
               value: o.id,
-              description: o.id === r.recommended ? `${o.consequence} (Recommended)` : o.consequence,
+              description:
+                o.id === r.recommended
+                  ? webT("dock.decision.recommended", { consequence: o.consequence })
+                  : o.consequence,
             })),
             allowCustomAnswer: false,
           }),
@@ -409,11 +431,11 @@ export function dockRequests(
         questions: [
           question({
             id: RESEND_QUESTION_ID,
-            header: "Message not confirmed",
+            header: webT("dock.resend.header"),
             question: r.summary,
             options: [
-              { label: RESEND_LABEL, description: "Send the message again" },
-              { label: DROP_LABEL, description: "Leave it unsent" },
+              { label: RESEND_LABEL, description: webT("dock.resend.resendDescription") },
+              { label: DROP_LABEL, description: webT("dock.resend.dropDescription") },
             ],
             allowCustomAnswer: false,
           }),
@@ -429,12 +451,54 @@ export function dockRequests(
         questions: [
           question({
             id: SIGNIN_QUESTION_ID,
-            header: "Sign-in needed",
+            header: webT("dock.signin.header"),
             question: r.context ? `${r.summary}\n\n${r.context}` : r.summary,
             options: [
-              { label: SIGNIN_ACCEPT_LABEL, description: "Confirm sign-in and resume" },
-              { label: SIGNIN_CANCEL_LABEL, description: "Cancel this sign-in request" },
+              { label: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
+              { label: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },
             ],
+            allowCustomAnswer: false,
+          }),
+        ],
+        responseCapability: "live",
+        dismissible: true,
+      });
+    } else if (r.kind === "secret") {
+      if (!r.secret) {
+        notLoaded(requestId, createdAt, webT("dock.secret.header"), r.summary);
+        continue;
+      }
+      secretRequests.set(r.requestId, { request: r, secret: r.secret });
+      userInputs.push({
+        requestId,
+        createdAt,
+        questions: [
+          question({
+            id: SECRET_QUESTION_ID,
+            header: webT("dock.secret.header"),
+            question: r.secret.label.trim() || r.summary,
+            options: [],
+            allowCustomAnswer: false,
+          }),
+        ],
+        responseCapability: "live",
+        dismissible: true,
+      });
+    } else if (r.kind === "handoff") {
+      if (!r.handoff) {
+        notLoaded(requestId, createdAt, webT("dock.handoff.header"), r.summary);
+        continue;
+      }
+      handoffRequests.set(r.requestId, { request: r, handoff: r.handoff });
+      userInputs.push({
+        requestId,
+        createdAt,
+        questions: [
+          question({
+            id: HANDOFF_QUESTION_ID,
+            header: webT("dock.handoff.header"),
+            question: r.handoff.title.trim() || r.summary,
+            options: [],
             allowCustomAnswer: false,
           }),
         ],
@@ -443,7 +507,7 @@ export function dockRequests(
       });
     } else {
       // A request kind from a newer host: shown with its summary, can only be dismissed (cancel), never answered.
-      notLoaded(requestId, createdAt, "Request", r.summary);
+      notLoaded(requestId, createdAt, webT("dock.request.header"), r.summary);
     }
   }
   return {
@@ -456,6 +520,8 @@ export function dockRequests(
     decisionRequiredProfiles,
     resendRequests,
     signinRequests,
+    secretRequests,
+    handoffRequests,
     unloaded,
   };
 }
@@ -473,6 +539,10 @@ export function resolveBody(
   dock: Goat2DockRequests,
 ): Goat2Resolve | null {
   if (dock.unloaded.has(requestId)) return null;
+  // Secret values must never travel in resolve_request.answers; they use answer_secret_request or cancel.
+  if (dock.secretRequests.has(requestId)) return null;
+  // Handoffs resolve directly via accept / cancel outcomes, never through resolve_request.answers.
+  if (dock.handoffRequests.has(requestId)) return null;
   if (dock.signinRequests.has(requestId)) {
     // Sign-in requests never carry answers in resolve_request (actor.rs writes answers to the thread log
     // and passes answers: None to the engine). Only explicit accept/cancel confirmation is permitted.

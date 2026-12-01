@@ -1,6 +1,7 @@
 // Composer badge and expandable checklist showing the active thread's latest plan / todo steps.
 import { useId, useState } from "react";
 import { isKnownTurnItem, type LogLine, type PlanStep, type TurnItem } from "@goat2/contracts-rs";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 
 export type ComposerTaskStatus = "completed" | "in_progress" | "pending";
 
@@ -25,10 +26,10 @@ export interface ComposerTasksBadgeProps {
   readonly isRunning?: boolean;
 }
 
-const STATUS_LABELS: Record<ComposerTaskStatus, string> = {
-  completed: "Completed",
-  in_progress: "In progress",
-  pending: "Pending",
+const STATUS_LABEL_KEYS: Record<ComposerTaskStatus, WebTranslationKey> = {
+  completed: "composerTasks.status.completed",
+  in_progress: "composerTasks.status.in_progress",
+  pending: "composerTasks.status.pending",
 };
 
 function normalizePlanStepStatus(status: string): ComposerTaskStatus {
@@ -144,6 +145,7 @@ function TaskStatusIcon({ status }: { readonly status: ComposerTaskStatus }) {
 }
 
 export function ComposerTasksBadge({ lines, running, steps, isRunning = true }: ComposerTasksBadgeProps) {
+  const t = useWebT();
   const [expanded, setExpanded] = useState(false);
   const panelId = useId();
   const snapshot =
@@ -154,8 +156,16 @@ export function ComposerTasksBadge({ lines, running, steps, isRunning = true }: 
   if (!snapshot) return null;
   if (!isRunning && snapshot.completedCount === snapshot.totalCount) return null;
 
-  const taskNoun = snapshot.totalCount === 1 ? "task" : "tasks";
-  const countLabel = `${snapshot.completedCount}/${snapshot.totalCount} ${taskNoun}`;
+  const countLabel =
+    snapshot.totalCount === 1
+      ? t("composerTasks.countOne", {
+          completed: snapshot.completedCount,
+          total: snapshot.totalCount,
+        })
+      : t("composerTasks.countOther", {
+          completed: snapshot.completedCount,
+          total: snapshot.totalCount,
+        });
 
   return (
     <div
@@ -174,7 +184,11 @@ export function ComposerTasksBadge({ lines, running, steps, isRunning = true }: 
           data-composer-tasks-badge=""
           aria-expanded={expanded}
           aria-controls={panelId}
-          aria-label={`${expanded ? "Hide tasks" : "Show tasks"}: ${countLabel}. Current: ${snapshot.currentStep}`}
+          aria-label={
+            expanded
+              ? t("composerTasks.hideAria", { count: countLabel, current: snapshot.currentStep })
+              : t("composerTasks.showAria", { count: countLabel, current: snapshot.currentStep })
+          }
           onClick={() => setExpanded((prev) => !prev)}
           className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-full border border-border/80 bg-background px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
@@ -225,7 +239,7 @@ export function ComposerTasksBadge({ lines, running, steps, isRunning = true }: 
         <div
           id={panelId}
           role="region"
-          aria-label={`Task checklist, ${countLabel}`}
+          aria-label={t("composerTasks.panelAria", { count: countLabel })}
           data-composer-tasks-panel=""
           className="max-h-52 overflow-y-auto rounded-xl border border-border/80 bg-card/90 px-3 py-2 text-xs text-foreground shadow-xs"
         >
@@ -246,7 +260,7 @@ export function ComposerTasksBadge({ lines, running, steps, isRunning = true }: 
                         : "min-w-0 flex-1 text-foreground/80"
                   }
                 >
-                  <span className="sr-only">{STATUS_LABELS[step.status]}: </span>
+                  <span className="sr-only">{t(STATUS_LABEL_KEYS[step.status])}: </span>
                   {step.text}
                 </span>
               </li>

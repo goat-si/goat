@@ -12,7 +12,14 @@ import { ScrollArea } from "../../../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import {
+  pullRequestKey,
+  resolveThreadCurrentBranch,
+  resolveThreadPullRequests,
+  summaryToRef,
+  useForgePort,
+} from "./forgePort.ts";
 import {
   formatShortRelativeTime,
   pullRequestChecksStatePresentation,
@@ -31,11 +38,11 @@ export interface V1PullRequestsSurfaceProps {
 
 type StateFilter = PullRequestState | "all";
 
-const STATE_FILTERS: ReadonlyArray<{ readonly id: StateFilter; readonly label: string }> = [
-  { id: "open", label: "Open" },
-  { id: "merged", label: "Merged" },
-  { id: "closed", label: "Closed" },
-  { id: "all", label: "All" },
+const STATE_FILTERS: ReadonlyArray<{ readonly id: StateFilter; readonly labelKey: WebTranslationKey }> = [
+  { id: "open", labelKey: "threadPr.state.open" },
+  { id: "merged", labelKey: "threadPr.state.merged" },
+  { id: "closed", labelKey: "threadPr.state.closed" },
+  { id: "all", labelKey: "threadPr.state.all" },
 ];
 
 function PullRequestRow({
@@ -153,6 +160,7 @@ export function V1PullRequestsSurface({
   visible,
   onSelectPullRequest,
 }: V1PullRequestsSurfaceProps) {
+  const webT = useWebT();
   const client = useOptionalHostClient();
   const { port, enabled, version } = useForgePort(client);
   const currentScope = `${threadId ?? ""}\u0000${cwd ?? ""}`;
@@ -160,35 +168,36 @@ export function V1PullRequestsSurface({
   const [query, setQuery] = useState("");
   const [threadPrEntry, setThreadPrEntry] = useState<{
     readonly scope: string;
-    readonly pr: PullRequestSummary | null;
+    readonly prs: ReadonlyArray<PullRequestSummary>;
     readonly error: string | null;
-  }>({ scope: currentScope, pr: null, error: null });
+  }>({ scope: currentScope, prs: [], error: null });
   const [loading, setLoading] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const lastForcedRefreshRef = useRef(0);
   const scopeRef = useRef(currentScope);
   const scopeMatches = threadPrEntry.scope === currentScope;
-  const threadPr = scopeMatches ? threadPrEntry.pr : null;
+  const linkedPrs = scopeMatches ? threadPrEntry.prs : [];
   const error = scopeMatches ? threadPrEntry.error : null;
+  const currentBranch = resolveThreadCurrentBranch(client, threadId);
 
-  // ratchet-allow react-effect-hooks -- loads thread-linked pull request via thread_pull_request only while tab is visible and forge capability is active
+  // ratchet-allow react-effect-hooks -- loads all thread-linked pull requests via thread_pull_request only while tab is visible and forge capability is active
   useEffect(() => {
     const forceRefresh = refreshTick !== lastForcedRefreshRef.current;
     lastForcedRefreshRef.current = refreshTick;
     if (scopeRef.current !== currentScope) {
       scopeRef.current = currentScope;
-      setThreadPrEntry({ scope: currentScope, pr: null, error: null });
+      setThreadPrEntry({ scope: currentScope, prs: [], error: null });
     }
     if (!enabled || !visible) return;
     if (!threadId) {
-      setThreadPrEntry({ scope: currentScope, pr: null, error: null });
+      setThreadPrEntry({ scope: currentScope, prs: [], error: null });
       setLoading(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
     setThreadPrEntry((prev) =>
-      prev.scope === currentScope ? { ...prev, error: null } : { scope: currentScope, pr: null, error: null },
+      prev.scope === currentScope ? { ...prev, error: null } : { scope: currentScope, prs: [], error: null },
     );
     void port
       .getThreadPullRequest({
@@ -197,13 +206,17 @@ export function V1PullRequestsSurface({
       })
       .then((res) => {
         if (cancelled) return;
-        setThreadPrEntry({ scope: currentScope, pr: res.pullRequest, error: null });
+        setThreadPrEntry({
+          scope: currentScope,
+          prs: resolveThreadPullRequests(res, currentBranch),
+          error: null,
+        });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         setThreadPrEntry({
           scope: currentScope,
-          pr: null,
+          prs: [],
           error: err instanceof Error ? err.message : "Could not load pull requests.",
         });
       })
@@ -214,9 +227,8 @@ export function V1PullRequestsSurface({
     return () => {
       cancelled = true;
     };
-  }, [enabled, visible, threadId, cwd, currentScope, version, refreshTick, port]);
+  }, [enabled, visible, threadId, cwd, currentScope, currentBranch, version, refreshTick, port]);
 
-  const linkedPrs = threadPr ? [threadPr] : [];
   const filteredThreadPrs = linkedPrs.filter(
     (pr) => (stateFilter === "all" || pr.state === stateFilter) && matchesSearch(pr, query),
   );
@@ -261,7 +273,7 @@ export function V1PullRequestsSurface({
                     : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
                 )}
               >
-                {filter.label}
+                {webT(filter.labelKey)}
               </button>
             );
           })}

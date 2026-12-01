@@ -742,4 +742,221 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     const toggleBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
     expect(toggleBtn?.textContent).toBe("1");
   });
+
+  it("shows remote task.create delegated workers in Running / Previous agents with peer pills and keeps them out of Launched", async () => {
+    const parentCard = blankCard("t-origin", "user", "Local coordinator", AT, {
+      model: "gpt-5",
+      cwd: "/repo",
+    });
+    const remoteRunning = {
+      ...blankCard("t-remote-run", "worker", "Studio build check", AT, {
+        botId: null,
+        parent: null,
+        model: "gpt-5",
+        cwd: "/repo",
+      }),
+      epoch: "epoch-remote",
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      launchedBy: {
+        kind: "launch" as const,
+        threadId: "t-origin",
+        environmentId: "peer-a",
+        environmentLabel: "Origin MacBook",
+        threadTitle: "Local coordinator",
+        via: "delegate_task" as const,
+      },
+      status: "running" as const,
+      activeRunId: "run-remote-1",
+    } as ThreadCard;
+    const remoteDone = {
+      ...blankCard("t-remote-done", "worker", "Linux bench audit", AT, {
+        botId: null,
+        parent: null,
+        model: "gpt-5",
+        cwd: "/repo",
+      }),
+      epoch: "epoch-remote",
+      machine: { nodeId: "peer-c", name: "Linux Runner" },
+      launchedBy: {
+        kind: "launch" as const,
+        threadId: "t-origin",
+        environmentId: "peer-a",
+        environmentLabel: "Origin MacBook",
+        threadTitle: "Local coordinator",
+        via: "delegate_task" as const,
+      },
+      status: "failed" as const,
+      activeRunId: undefined,
+      latestRunOutcome: "failed" as const,
+    } as ThreadCard;
+    const regularLaunched = {
+      ...blankCard("t-launch-lane", "user", "Feature thread launch", AT, {
+        botId: null,
+        parent: null,
+        model: "gpt-5",
+        cwd: "/repo",
+      }),
+      epoch: "epoch-remote",
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      launchedBy: {
+        kind: "launch" as const,
+        threadId: "t-origin",
+        environmentId: "peer-a",
+        environmentLabel: "Origin MacBook",
+        threadTitle: "Local coordinator",
+        via: "thread_launch" as const,
+      },
+      status: "idle" as const,
+      latestRunOutcome: "completed" as const,
+    } as ThreadCard;
+
+    const parentLines = [
+      line(1, AT, {
+        type: "thread.created",
+        kind: parentCard.kind,
+        title: parentCard.title,
+        projectId: null,
+        botId: null,
+        parent: null,
+        engine: parentCard.engine,
+        followUpMode: parentCard.followUpMode,
+      }),
+    ];
+    const threads: Record<string, { card: ThreadCard; lines: ReturnType<typeof line>[] }> = {
+      "t-origin": {
+        card: {
+          ...parentCard,
+          epoch: "epoch-remote",
+          status: "idle",
+          appliedSeq: parentLines.length,
+          children: { total: 0, running: 0 },
+        } as ThreadCard,
+        lines: parentLines,
+      },
+      "t-remote-run": { card: remoteRunning, lines: [] },
+      "t-remote-done": { card: remoteDone, lines: [] },
+      "t-launch-lane": { card: regularLaunched, lines: [] },
+    };
+    const fake = new FakeHost(
+      { epoch: "epoch-remote", threads, bots: [], projects: [] },
+      { runStepMs: 60_000 },
+    );
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const unwatch = client.watchThread("t-origin");
+
+    const cards: Record<string, ThreadCard> = {};
+    for (const [id, entry] of Object.entries(threads)) cards[id] = entry.card;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenThread = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement(V1AgentsDetailsSection, {
+            threadId: "t-origin",
+            card: threads["t-origin"].card,
+            cards,
+            onOpenThread,
+            onClose,
+          }),
+        ),
+      );
+    });
+    cleanup = () => {
+      unwatch();
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+    };
+
+    await vi.waitFor(() => {
+      expect(container.querySelector("#thread-details-lineage-heading")?.textContent).toBe(
+        "Lineage · 1 running",
+      );
+    });
+
+    // Running remote delegated worker appears in Running agents with its quiet peer pill.
+    const activeRow = container.querySelector('[data-lineage-active-agent="thread:t-remote-run"]');
+    expect(activeRow).not.toBeNull();
+    expect(activeRow?.querySelector('[data-agent-peer-pill=""]')?.textContent).toBe("Mac Studio");
+
+    // Previous agents has count = 1, 1 failed, and shows the remote failed worker with its peer pill.
+    const prevToggle = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
+    expect(prevToggle?.textContent).toBe("1");
+    expect(container.querySelector('[data-lineage-previous-open=""]')?.textContent).toContain("1 failed");
+    act(() => {
+      prevToggle?.click();
+    });
+    const prevRow = container.querySelector('[data-lineage-previous-agent="thread:t-remote-done"]');
+    expect(prevRow).not.toBeNull();
+    expect(prevRow?.querySelector('[data-agent-peer-pill=""]')?.textContent).toBe("Linux Runner");
+
+    // Launched ▾ strictly contains only the thread_launch card, never remote task.create workers.
+    const launchedGroup = container.querySelector('[data-lineage-launched-group=""]');
+    expect(launchedGroup?.querySelectorAll("li")).toHaveLength(1);
+    expect(launchedGroup?.textContent).toContain("Feature thread launch");
+    expect(launchedGroup?.textContent).not.toContain("Studio build check");
+    expect(launchedGroup?.textContent).not.toContain("Linux bench audit");
+  });
+
+  it("renders a Delegated from back-link (distinct from Launched by) on a remote task.create worker's own Details view", () => {
+    const remoteWorker = makeCard("t-worker-remote", {
+      title: "Remote delegated task",
+      kind: "worker",
+      parent: null,
+      launchedBy: {
+        kind: "launch",
+        threadId: "t-origin-parent",
+        environmentId: "peer-a",
+        environmentLabel: "Origin Studio",
+        threadTitle: "Origin Coordinator",
+        via: "delegate_task",
+      },
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenThread = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(V1AgentsDetailsSection, {
+          threadId: "t-worker-remote",
+          card: remoteWorker,
+          cards: { "t-worker-remote": remoteWorker },
+          onOpenThread,
+          onClose,
+        }),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const delegatedSection = container.querySelector('[data-lineage-delegated-from=""]');
+    expect(delegatedSection).not.toBeNull();
+    expect(delegatedSection?.textContent).toContain("Delegated from");
+    expect(delegatedSection?.textContent).toContain("Origin Coordinator");
+    expect(delegatedSection?.textContent).toContain("Origin Studio");
+    // Must not render "Launched by" for remote task.create workers.
+    expect(container.querySelector('[aria-label^="Launched by:"]')).toBeNull();
+
+    const delegatedBtn = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Delegated from: Origin Coordinator"]',
+    );
+    expect(delegatedBtn).not.toBeNull();
+    act(() => {
+      delegatedBtn?.click();
+    });
+    expect(onOpenThread).toHaveBeenCalledWith("t-origin-parent");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

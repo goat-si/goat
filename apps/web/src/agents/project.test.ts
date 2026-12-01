@@ -295,6 +295,105 @@ describe('projectAgents', () => {
     })
     expect(staleEpoch.entries[0]?.driver).toBe('claude-work')
   })
+
+  it('includes remote task.create delegated workers with peer labels and accurate counts while excluding thread_launch', () => {
+    const s = state()
+    const parent = {
+      ...blankCard('p', 'user', 'Coordinator', at, { botId: null, parent: null, model: 'm', cwd: '/' }),
+      epoch: 'e',
+      children: { total: 1, running: 0, needsYou: 0, failed: 0, done: 1 },
+    }
+    const localDone = {
+      ...blankCard('local-1', 'worker', 'Local worker', at, { botId: null, parent: { threadId: 'p', byItemId: 'i-local' }, model: 'm', cwd: '/' }),
+      status: 'idle' as const,
+      latestRunOutcome: 'completed' as const,
+    }
+    const remoteRunning = {
+      ...blankCard('remote-run', 'worker', 'Remote build', at, { botId: null, parent: null, model: 'm', cwd: '/' }),
+      machine: { nodeId: 'peer-studio', name: 'Mac Studio' },
+      launchedBy: {
+        kind: 'launch' as const,
+        threadId: 'p',
+        environmentId: 'peer-a',
+        environmentLabel: 'Origin Laptop',
+        threadTitle: 'Coordinator',
+        via: 'delegate_task' as const,
+      },
+      status: 'running' as const,
+      activeRunId: 'run-remote-1',
+    }
+    const remoteFailedNeedsYou = {
+      ...blankCard('remote-fail', 'worker', 'Remote lint', at, { botId: null, parent: null, model: 'm', cwd: '/' }),
+      machine: { nodeId: 'peer-linux', name: '   ' },
+      launchedBy: {
+        kind: 'launch' as const,
+        threadId: 'p',
+        environmentId: 'peer-a',
+        environmentLabel: 'Origin Laptop',
+        threadTitle: 'Coordinator',
+        via: 'delegate_task' as const,
+      },
+      status: 'failed' as const,
+      latestRunOutcome: 'failed' as const,
+      openAsks: 1,
+    }
+    const threadLaunched = {
+      ...blankCard('launched-1', 'user', 'Launched lane', at, { botId: null, parent: null, model: 'm', cwd: '/' }),
+      machine: { nodeId: 'peer-studio', name: 'Mac Studio' },
+      launchedBy: {
+        kind: 'launch' as const,
+        threadId: 'p',
+        environmentId: 'peer-a',
+        environmentLabel: 'Origin Laptop',
+        threadTitle: 'Coordinator',
+        via: 'thread_launch' as const,
+      },
+      status: 'running' as const,
+      activeRunId: 'run-launched',
+    }
+    const promoted = {
+      ...blankCard('promoted-1', 'user', 'Promoted thread', at, { botId: null, parent: null, model: 'm', cwd: '/' }),
+      launchedBy: {
+        kind: 'promotion' as const,
+        threadId: 'p',
+        environmentId: 'peer-a',
+        environmentLabel: null,
+        threadTitle: 'Coordinator',
+        via: 'delegate_task' as const,
+      },
+      status: 'idle' as const,
+    }
+
+    const result = project(
+      {
+        ...s,
+        cards: {
+          p: parent,
+          'local-1': localDone,
+          'remote-run': remoteRunning,
+          'remote-fail': remoteFailedNeedsYou,
+          'launched-1': threadLaunched,
+          'promoted-1': promoted,
+        },
+      },
+      snapshot([]),
+    )
+
+    expect(result.entries.map(e => e.key)).toEqual(['thread:local-1', 'thread:remote-run', 'thread:remote-fail'])
+    expect(result.entries.find(e => e.key === 'thread:local-1')?.remotePeerLabel).toBeUndefined()
+    expect(result.entries.find(e => e.key === 'thread:remote-run')).toMatchObject({
+      lifecycle: 'running',
+      remotePeerLabel: 'Mac Studio',
+      canStop: true,
+    })
+    expect(result.entries.find(e => e.key === 'thread:remote-fail')).toMatchObject({
+      lifecycle: 'failed',
+      needsYou: true,
+      remotePeerLabel: 'peer-linux',
+    })
+    expect(result.counts).toEqual({ total: 3, running: 1, needsYou: 1, failed: 1, done: 1 })
+    expect(result.complete).toBe(true)
+  })
 })
 
 describe('reopened native agents through the host store', () => {

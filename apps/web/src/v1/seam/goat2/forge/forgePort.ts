@@ -237,6 +237,94 @@ export function summaryToRef(summary: PullRequestSummary): PullRequestRef {
   return { host: summary.host, repository: summary.repository, number: summary.number };
 }
 
+/** Reads the current branch recorded on a thread's workspace card, if available. */
+export function resolveThreadCurrentBranch(
+  client: HostClient | null,
+  threadId: string | null | undefined,
+): string | null {
+  if (!client || !threadId || typeof client.getSnapshot !== "function") return null;
+  const branch = client.getSnapshot().state.cards[threadId]?.workspace?.branch;
+  return typeof branch === "string" && branch.trim().length > 0 ? branch.trim() : null;
+}
+
+/**
+ * Merges `status.pullRequests` and `status.pullRequest` (deduplicated by `pullRequestKey`),
+ * placing the PR matching `currentBranch` first when present, otherwise keeping `status.pullRequest` first.
+ */
+export function resolveThreadPullRequests(
+  status: ThreadPullRequestStatus,
+  currentBranch?: string | null,
+): PullRequestSummary[] {
+  const ordered: PullRequestSummary[] = [];
+  const seen = new Set<string>();
+  const append = (summary: PullRequestSummary | null | undefined) => {
+    if (!summary) return;
+    const key = pullRequestKey(summaryToRef(summary));
+    if (seen.has(key)) return;
+    seen.add(key);
+    ordered.push(summary);
+  };
+
+  if (status.pullRequest) {
+    append(status.pullRequest);
+  }
+  if (status.pullRequests) {
+    for (const summary of status.pullRequests) {
+      append(summary);
+    }
+  }
+
+  const trimmedBranch = currentBranch?.trim() ?? "";
+  if (trimmedBranch.length > 0 && ordered.length > 1) {
+    const branchIndex = ordered.findIndex((pr) => pr.headBranch === trimmedBranch);
+    if (branchIndex > 0) {
+      const matched = ordered[branchIndex];
+      if (matched) {
+        ordered.splice(branchIndex, 1);
+        ordered.unshift(matched);
+      }
+    }
+  }
+  return ordered;
+}
+
+function mergeSummaryIntoThreadStatus(
+  existing: ThreadPullRequestStatus | undefined,
+  summary: PullRequestSummary,
+  detail?: PullRequestDetail,
+): ThreadPullRequestStatus {
+  const targetKey = pullRequestKey(summaryToRef(summary));
+  if (!existing) {
+    return {
+      pullRequest: summary,
+      pullRequests: [summary],
+      ...(detail !== undefined ? { detail } : {}),
+    };
+  }
+  const mergedList = resolveThreadPullRequests(existing).map((item) =>
+    pullRequestKey(summaryToRef(item)) === targetKey ? summary : item,
+  );
+  if (!mergedList.some((item) => pullRequestKey(summaryToRef(item)) === targetKey)) {
+    mergedList.push(summary);
+  }
+  const existingPrimaryKey = existing.pullRequest
+    ? pullRequestKey(summaryToRef(existing.pullRequest))
+    : null;
+  const nextPrimary =
+    existingPrimaryKey === null || existingPrimaryKey === targetKey
+      ? summary
+      : existing.pullRequest;
+  const nextDetail =
+    detail !== undefined && nextPrimary && pullRequestKey(summaryToRef(nextPrimary)) === targetKey
+      ? detail
+      : existing.detail;
+  return {
+    pullRequest: nextPrimary,
+    pullRequests: mergedList,
+    ...(nextDetail !== undefined ? { detail: nextDetail } : {}),
+  };
+}
+
 interface CacheEntry<T> {
   readonly value: T;
   readonly expiresAt: number;
@@ -294,6 +382,31 @@ export function createHostForgePort(client: HostClient): ForgePort {
     return promise;
   }
 
+  function updateCachedThreadsForSummary(
+    summary: PullRequestSummary,
+    detail?: PullRequestDetail,
+    explicitThreadId?: ThreadId,
+  ) {
+    const key = pullRequestKey(summaryToRef(summary));
+    const now = Date.now();
+    if (explicitThreadId !== undefined) {
+      const existing = threadCache.get(explicitThreadId)?.value;
+      threadCache.set(explicitThreadId, {
+        value: mergeSummaryIntoThreadStatus(existing, summary, detail),
+        expiresAt: now + PR_CHECKS_CACHE_TTL_MS,
+      });
+    }
+    for (const [cachedThreadId, entry] of threadCache.entries()) {
+      if (cachedThreadId === explicitThreadId) continue;
+      const list = resolveThreadPullRequests(entry.value);
+      if (!list.some((item) => pullRequestKey(summaryToRef(item)) === key)) continue;
+      threadCache.set(cachedThreadId, {
+        value: mergeSummaryIntoThreadStatus(entry.value, summary, detail),
+        expiresAt: Math.max(entry.expiresAt, now + PR_CHECKS_CACHE_TTL_MS),
+      });
+    }
+  }
+
   function cachePrDetail(detail: PullRequestDetail, threadId?: ThreadId) {
     const key = pullRequestKey(summaryToRef(detail.summary));
     const ttl =
@@ -302,12 +415,7 @@ export function createHostForgePort(client: HostClient): ForgePort {
       value: { summary: detail.summary, detail },
       expiresAt: Date.now() + ttl,
     });
-    if (threadId !== undefined) {
-      threadCache.set(threadId, {
-        value: { pullRequest: detail.summary, detail },
-        expiresAt: Date.now() + PR_CHECKS_CACHE_TTL_MS,
-      });
-    }
+    updateCachedThreadsForSummary(detail.summary, detail, threadId);
   }
 
   return {
@@ -370,8 +478,14 @@ export function createHostForgePort(client: HostClient): ForgePort {
         if (!result.ok) {
           throw new Error(result.error?.message ?? "Could not load thread pull request.");
         }
-        const status: ThreadPullRequestStatus = result.value?.threadPullRequest ?? {
+        const rawStatus: ThreadPullRequestStatus = result.value?.threadPullRequest ?? {
           pullRequest: null,
+        };
+        const mergedList = resolveThreadPullRequests(rawStatus);
+        const status: ThreadPullRequestStatus = {
+          pullRequest: rawStatus.pullRequest ?? mergedList[0] ?? null,
+          ...(rawStatus.detail !== undefined ? { detail: rawStatus.detail } : {}),
+          ...(mergedList.length > 0 ? { pullRequests: mergedList } : {}),
         };
         threadCache.set(input.threadId, {
           value: status,
@@ -414,6 +528,7 @@ export function createHostForgePort(client: HostClient): ForgePort {
         const ttl =
           summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
         prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });
+        updateCachedThreadsForSummary(summary, detail);
         return answer;
       });
     },

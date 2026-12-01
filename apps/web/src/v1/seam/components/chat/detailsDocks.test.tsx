@@ -4,6 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
+import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
+import { item as fakeItem, line as fakeLine } from "../../../../host/fakeHost.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import type { LogLine } from "../../../../host/wire.ts";
 import { installForgePort, type ForgePort } from "../../goat2/forge/forgePort.ts";
 import {
   ThreadAutomationsPanel,
@@ -106,6 +110,95 @@ describe("ThreadAutomationsPanel", () => {
       toggleBtn?.click();
     });
     expect(onToggleEnabled).toHaveBeenCalledWith("auto-1", false);
+  });
+
+  it("populates automations automatically from live HostClient schedule.* log lines and reflects updates and deletes", () => {
+    const threadId = "t-live-sched";
+    const lines: LogLine[] = [
+      fakeLine(1, "2026-12-01T10:00:00.000Z", {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: fakeItem(threadId, "r1", "sched-create-1", "2026-12-01T10:00:00.000Z", {
+          type: "dynamic_tool",
+          toolName: "mcp__goat__goat_call",
+          input: {
+            path: "schedule.create",
+            args: {
+              title: "Build health check",
+              prompt: "Check CI status",
+              schedule: { type: "interval", everyMs: 300_000 },
+            },
+          },
+          output: {
+            status: "ok",
+            value: {
+              scheduledTaskId: "task-1",
+              enabled: true,
+              boundThreadId: threadId,
+              lastRunStatus: "succeeded",
+              nextRunAt: "10:05",
+            },
+          },
+        } as never),
+      }),
+      fakeLine(2, "2026-12-01T10:01:00.000Z", {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: fakeItem(threadId, "r1", "sched-create-2", "2026-12-01T10:01:00.000Z", {
+          type: "dynamic_tool",
+          toolName: "goat_call",
+          input: {
+            path: "schedule.create",
+            args: {
+              title: "Temporary check",
+              schedule: { type: "interval", everyMs: 60_000 },
+            },
+          },
+          output: {
+            status: "ok",
+            value: { scheduledTaskId: "task-2", enabled: true, boundThreadId: threadId },
+          },
+        } as never),
+      }),
+      fakeLine(3, "2026-12-01T10:02:00.000Z", {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: fakeItem(threadId, "r1", "sched-delete-2", "2026-12-01T10:02:00.000Z", {
+          type: "dynamic_tool",
+          toolName: "goat_call",
+          input: { path: "schedule.delete", args: { scheduledTaskId: "task-2" } },
+          output: { status: "ok", value: { scheduledTaskId: "task-2", deleted: true } },
+        } as never),
+      }),
+    ];
+
+    const snapshot = {
+      connection: "open",
+      fromCache: false,
+      outbox: [],
+      demo: null,
+      state: { threads: { [threadId]: { lines } }, cards: {}, bots: {} },
+    } as unknown as HostSnapshot;
+    const mockClient = {
+      subscribe: () => () => {},
+      getSnapshot: () => snapshot,
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    const host = render(
+      <HostProvider value={{ client: mockClient, now: () => new Date(), desktop: false, build: null }}>
+        <ThreadAutomationsPanel threadId={threadId} />
+      </HostProvider>,
+    );
+
+    expect(host.querySelector('[data-thread-automation-row="task-1"]')).not.toBeNull();
+    expect(host.querySelector('[data-thread-automation-row="task-2"]')).toBeNull();
+    expect(host.textContent).toContain("Build health check");
+    expect(host.textContent).toContain("Every 5m · next 10:05");
+    expect(host.querySelector('[data-automation-status="success"]')?.textContent).toBe("Active");
   });
 });
 

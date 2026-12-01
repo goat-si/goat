@@ -19,6 +19,7 @@ import type {
   PullRequestDetail as WirePullRequestDetail,
   PullRequestRef as WirePullRequestRef,
   PullRequestSummary as WirePullRequestSummary,
+  ThreadPullRequestStatus as WireThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -28,6 +29,7 @@ import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   pullRequestKey,
+  resolveThreadPullRequests,
   summaryToRef,
   useForgePort,
   type ForgePort,
@@ -648,6 +650,25 @@ export const pullRequestEnvironment = {
     return detailAtomFor(target);
   },
 };
+
+/** Records every pull request from a multi-PR `ThreadPullRequestStatus` into shared observations. */
+export function recordThreadPullRequestObservations(
+  status: WireThreadPullRequestStatus,
+  options?: {
+    readonly projectId?: ProjectId;
+    readonly cwd?: string;
+    readonly currentBranch?: string | null;
+  },
+): PullRequestSummary[] {
+  const projectId = options?.projectId ?? ProjectId.make("forge");
+  const cwd = options?.cwd ?? "";
+  const detailKey = status.detail ? pullRequestKey(summaryToRef(status.detail.summary)) : null;
+  return resolveThreadPullRequests(status, options?.currentBranch).map((summary) => {
+    const key = pullRequestKey(summaryToRef(summary));
+    const matchingDetail = detailKey === key ? status.detail : undefined;
+    return recordObservation(summary, matchingDetail, projectId, cwd).summary;
+  });
+}
 
 /** Clears module-level PR observation caches (for unit tests). */
 export function resetPullRequestObservationsForTests(): void {
