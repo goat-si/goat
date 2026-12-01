@@ -20,8 +20,8 @@ import {
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@goat/contracts";
-import * as Cause from "effect/Cause";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { decisionResponseErrorMessage, formatDecisionCommandFailure } from "./inboxBadge";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -256,16 +256,15 @@ export function useDecisionInbox(
     try {
       const result = await execute();
       if (result._tag === "Failure") {
-        const cause: Cause.Cause<unknown> = result.cause;
-        fail(Cause.pretty(cause));
+        fail(formatDecisionCommandFailure(result));
       }
     } catch (error) {
-      fail(error instanceof Error ? error.message : "Could not send answer.");
+      fail(decisionResponseErrorMessage(error));
     }
   }
 
   async function onRespond(requestId: RuntimeRequestId, decision: ProviderApprovalDecision) {
-    if (current === null) return;
+    if (current === null || inFlight.current.has(current.id)) return;
     const item = readActionItem(current.id);
     if (item?.kind !== "approval" || item.request.requestId !== requestId) return;
     const choices: ReadonlyArray<ProviderApprovalDecision> = item.request.options?.map(
@@ -281,7 +280,7 @@ export function useDecisionInbox(
   }
 
   async function onSubmit() {
-    if (current === null) return;
+    if (current === null || inFlight.current.has(current.id)) return;
     const item = readActionItem(current.id);
     if (item?.kind !== "user_input") return;
     const draft = seedUserInputDraftAnswers(item.request.questions, draftsById[item.id] ?? {});

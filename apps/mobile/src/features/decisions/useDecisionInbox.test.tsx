@@ -9,16 +9,20 @@ import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-ru
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
+  TurnItemId,
   RuntimeRequestId,
+  type Handoff,
   type ScopedThreadRef,
 } from "@goat/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, useLayoutEffect, useState, type ReactNode, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { useDerivedValue } from "react-native-reanimated";
-import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 type Snapshot = {
   items: readonly DecisionItem[];
@@ -27,6 +31,8 @@ type Snapshot = {
   errors: readonly { ref: ScopedThreadRef; message: string }[];
   isLoading: boolean;
   feedEnvironments?: readonly EnvironmentId[];
+  catalogEnvironments?: readonly EnvironmentId[];
+  unlistedApprovals?: number;
 };
 type Run = (...args: unknown[]) => Promise<AtomCommandResult<void, Error>>;
 const fixture = vi.hoisted<{
@@ -125,11 +131,13 @@ vi.mock("../../state/threads", async () => {
     return get(detail);
   }).pipe(Atom.setIdleTTL(0));
   const settledShelf = Atom.make(new Map());
+  const emptyChildApprovals = Atom.make([]);
   return {
     olderSettledThreads: { shelfAtom: () => settledShelf },
     decisionInbox: { itemsAtom: fixture.items, summaryAtom: fixture.summary },
     threadEnvironment: { respondToApproval: "approval", respondToUserInput: "userInput" },
     environmentThreads: { stateAtom },
+    childThreadApprovalsAtom: () => emptyChildApprovals,
     launchSubagentRowsAtom: Atom.make([]),
   };
 });
@@ -165,7 +173,46 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: TextHost, AppTextInput: InputHost }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../threads/HumanHandoffCard", () => ({ HumanHandoffCard: () => null }));
+vi.mock("../threads/HumanHandoffCard", () => ({
+  HumanHandoffCard: (props: {
+    readonly environmentId: EnvironmentId;
+    readonly handoff: Handoff;
+    readonly inherited: boolean;
+    readonly offline?: boolean;
+  }) => (
+    <div
+      data-testid="human-handoff-card"
+      data-environment-id={String(props.environmentId)}
+      data-handoff-id={props.handoff.handoffId}
+      data-inherited={String(props.inherited)}
+      data-offline={String(Boolean(props.offline))}
+    >
+      {props.handoff.title}
+    </div>
+  ),
+}));
+vi.mock("expo-haptics", () => ({
+  notificationAsync: async () => {},
+  NotificationFeedbackType: { Success: "success" },
+}));
+vi.mock("../showcase/mobilePreviewDemo", () => ({
+  dismissMobileDemoInboxItem: vi.fn(),
+  useMobilePreviewDemoState: () => ({
+    enabled: false,
+    empty: false,
+    inbox: [],
+    accountName: "G",
+  }),
+}));
+vi.mock("../workspace/AccountMenuPopover", () => ({
+  AccountAvatarButton: (props: { readonly label: string; readonly onPress: () => void }) => (
+    <button type="button" aria-label="Account menu" onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
+vi.mock("../workspace/WorkspaceBotGlyph", () => ({ WorkspaceBotGlyph: () => null }));
+vi.mock("../workspace/WorkspaceMuseDock", () => ({ museDockBottomClearance: () => 88 }));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: (props: { title: string; onBack: () => void }) => (
     <header>
@@ -239,7 +286,10 @@ vi.mock("../threads/QuestionAttachments", () => ({
 }));
 import { useDecisionInbox, useDecisionInboxSessionState } from "./useDecisionInbox";
 import { DecisionsRouteScreen } from "./DecisionsRouteScreen";
+import { InboxTabScreen } from "../workspace/InboxTabScreen";
+import { ChildThreadApprovals } from "../threads/ChildThreadApprovals";
 import { PendingUserInputBody } from "../threads/PendingUserInputBody";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import {
   buildPendingUserInputAnswers,
   togglePendingUserInputOptionSelection,
@@ -384,6 +434,7 @@ beforeEach(() => {
   fixture.searchQuery = "";
   fixture.navigate = () => {};
   fixture.back = () => {};
+  registry.set(fixture.summary!, { count: 0, refs: [] });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -941,9 +992,17 @@ vi.mock("react-native-gesture-handler", () => ({
   GestureDetector: Box,
   useNativeGesture: () => ({}),
 }));
-vi.mock("../../native/v5-workspace-context", async () => ({
-  NativePrimaryColumnContext: (await import("react")).createContext(null),
-}));
+vi.mock("../../native/v5-workspace-context", async () => {
+  const { createContext } = await import("react");
+  return {
+    NativePrimaryColumnContext: createContext(null),
+    NativeWorkspaceTabActivityContext: createContext<{
+      readonly active: boolean;
+      readonly prewarming?: boolean;
+      readonly isActive: () => boolean;
+    } | null>(null),
+  };
+});
 vi.mock("../../native/scrollEdgeEffects", () => ({ nativeHeaderScrollEdgeEffects: {} }));
 vi.mock("../../native/native-layout-metrics", () => ({
   useNativeLayoutMetrics: () => null,
@@ -1321,4 +1380,348 @@ it("uses the failed entry's scope for recovery navigation", async () => {
   await render(<DecisionsRouteScreen />);
   await click("Go to thread");
   expect(navigate).toHaveBeenCalledWith("Thread", b.ref);
+});
+
+function makeHandoffItem(
+  environmentId = envA,
+  threadId = ThreadId.make("thread"),
+): Extract<DecisionItem, { kind: "handoff" }> {
+  const createdAt = "2026-10-01T00:00:00.000Z";
+  return {
+    id: JSON.stringify(["handoff", environmentId, "handoff:1"]),
+    ref: { environmentId, threadId },
+    createdAt,
+    routing: { routedTo: "person", threadTitle: "Deploy handoff" },
+    kind: "handoff",
+    handoff: {
+      handoffId: TurnItemId.make("handoff:1"),
+      kind: "approval",
+      title: "Approve SSH trust",
+      reason: "Verify remote host fingerprint",
+      state: "pending",
+      requestedBy: {
+        threadId,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        path: "ssh.host_add",
+      },
+      target: { environmentId, path: "ssh.host_add" },
+      dedupeKey: "ssh.host_add:machine",
+      expiresAt: null,
+      createdAt: DateTime.makeUnsafe(createdAt),
+      actor: { type: "agent", threadId },
+    },
+  };
+}
+
+describe("InboxTabScreen", () => {
+  it("renders the empty state with no badge when nothing is pending, and hides empty state while loading or with unlisted approvals", async () => {
+    write([]);
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+    expect(container.textContent).toContain("Nothing needs you");
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')).toBeNull();
+
+    await act(async () => write([], { loadingRefs: [a.ref], isLoading: true }));
+    expect(container.textContent).toContain("Loading requests…");
+    expect(container.textContent).not.toContain("Nothing needs you");
+
+    await act(async () => {
+      registry.set(fixture.summary!, { count: 1, refs: [] });
+      write([], { unlistedApprovals: 1 });
+    });
+    expect(container.textContent).not.toContain("Nothing needs you");
+    expect(container.textContent).toContain("1 older approval is not listed here");
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')?.textContent).toBe("1");
+  });
+
+  it("renders real DecisionDurableCard, answers with optimistic waiting state, and fails closed on dispatch error", async () => {
+    const item = durable();
+    const receipt = deferred();
+    fixture.userInput
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Host rejected decision"))))
+      .mockReturnValueOnce(receipt.promise);
+    registry.set(fixture.summary!, { count: 1, refs: [item.ref] });
+    write([item], { feedEnvironments: [envA], catalogEnvironments: [envA] });
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')?.textContent).toBe("1");
+    expect(container.textContent).toContain("1 need you");
+    expect(container.textContent).toContain("Which database?");
+
+    // Select Postgres and submit -> fail-closed on host error (never pretends answered).
+    await click("Postgres");
+    await click("Submit decision");
+    expect(fixture.userInput).toHaveBeenCalledWith({
+      environmentId: envA,
+      input: { id: "decision:1", optionId: "pg", reason: "Chose Postgres." },
+    });
+    expect(container.textContent).toContain("Host rejected decision");
+    expect(container.textContent).toContain("Which database?");
+    expect(button("Submit decision").disabled).toBe(false);
+
+    // Retry succeeds -> shows optimistic waiting state until host projection removes the item.
+    await click("Submit decision");
+    expect(container.textContent).toContain("Waiting for the decision to update…");
+    expect(button("Waiting for the decision to update…").disabled).toBe(true);
+    await act(async () => {
+      receipt.finish(AsyncResult.success(undefined));
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("Waiting for the decision to update…");
+
+    // Host projection removes item and drops badge count to 0 -> empty state.
+    await act(async () => {
+      registry.set(fixture.summary!, { count: 0, refs: [] });
+      write([], { feedEnvironments: [envA], catalogEnvironments: [envA] });
+    });
+    expect(container.textContent).toContain("Nothing needs you");
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')).toBeNull();
+  });
+
+  it("renders real PendingApprovalCard for accept and decline with optimistic state and fail-closed retry", async () => {
+    const acceptReceipt = deferred();
+    fixture.approval
+      .mockResolvedValueOnce(
+        AsyncResult.failure(
+          Cause.fail(
+            Object.assign(new Error("offline"), {
+              _tag: "Goat2ResultUnknownError",
+              code: 1006,
+              reason: "offline",
+            }),
+          ),
+        ),
+      )
+      .mockReturnValueOnce(acceptReceipt.promise)
+      .mockResolvedValueOnce(AsyncResult.success(undefined));
+    registry.set(fixture.summary!, { count: 2, refs: [a.ref, b.ref] });
+    write([a, b]);
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')?.textContent).toBe("2");
+    expect(container.textContent).toContain("2 need you");
+    expect(container.textContent).toContain("1 of 2");
+
+    // First attempt fails closed with connection-lost message; card stays pending and re-enables.
+    await click("Allow once");
+    expect(container.textContent).toContain(
+      "Connection lost while sending answer. Check the thread before trying again.",
+    );
+    expect(button("Allow once").disabled).toBe(false);
+
+    // Retry accept -> buttons disable and optimistic waiting indicator renders; double-tap blocked.
+    await click("Allow once");
+    expect(button("Allow once").disabled).toBe(true);
+    expect(button("Decline").disabled).toBe(true);
+    expect(container.textContent).toContain("Waiting for thread update…");
+    expect(fixture.approval).toHaveBeenCalledTimes(2);
+    expect(fixture.approval).toHaveBeenLastCalledWith({
+      environmentId: envA,
+      input: { threadId: a.ref.threadId, requestId, decision: "accept" },
+    });
+
+    await act(async () => {
+      acceptReceipt.finish(AsyncResult.success(undefined));
+      await Promise.resolve();
+    });
+
+    // Projection resolves item A -> badge drops to 1 and advances to item B.
+    await act(async () => {
+      registry.set(fixture.summary!, { count: 1, refs: [b.ref] });
+      write([b]);
+    });
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')?.textContent).toBe("1");
+    expect(container.textContent).toContain("1 need you");
+
+    // Decline item B -> dispatches decline and clears once host removes it.
+    await click("Decline");
+    expect(fixture.approval).toHaveBeenLastCalledWith({
+      environmentId: envB,
+      input: { threadId: b.ref.threadId, requestId, decision: "decline" },
+    });
+    await act(async () => {
+      registry.set(fixture.summary!, { count: 0, refs: [] });
+      write([]);
+    });
+    expect(container.textContent).toContain("Nothing needs you");
+  });
+
+  it("renders real PendingUserInputBody, submits answers, and retains drafts on failure", async () => {
+    const qa = userInput();
+    fixture.userInput
+      .mockRejectedValueOnce(new Error("Dispatch failed"))
+      .mockResolvedValueOnce(AsyncResult.success(undefined));
+    registry.set(fixture.summary!, { count: 1, refs: [qa.ref] });
+    write([qa]);
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+
+    expect(container.textContent).toContain("Answer to continue");
+    expect(button("Submit answers").disabled).toBe(true);
+
+    await click("OneFirst");
+    await type(question.question, "Use eu-west-1");
+    expect(button("Submit answers").disabled).toBe(false);
+
+    // Dispatch error fails closed and keeps draft for retry.
+    await click("Submit answers");
+    expect(container.textContent).toContain("Dispatch failed");
+    const inputEl = container.querySelector<HTMLInputElement>(
+      `input[aria-label="${question.question}"]`,
+    );
+    expect(inputEl?.value).toBe("Use eu-west-1");
+
+    // Retry submits exact answer and waits until host removes the request.
+    await click("Submit answers");
+    expect(fixture.userInput).toHaveBeenLastCalledWith({
+      environmentId: envA,
+      input: { threadId: qa.ref.threadId, requestId, answers: { q: "Use eu-west-1" } },
+    });
+    expect(container.textContent).toContain("Waiting for thread update…");
+  });
+
+  it("renders HumanHandoffCard with offline status and allows skipping a paused item when one answerable item remains", async () => {
+    const handoff = makeHandoffItem(envA);
+    registry.set(fixture.summary!, { count: 2, refs: [handoff.ref, b.ref] });
+    write([handoff, b], {
+      feedEnvironments: [envB],
+      catalogEnvironments: [envA, envB],
+    });
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+
+    const card = container.querySelector('[data-testid="human-handoff-card"]');
+    expect(card).not.toBeNull();
+    expect(card?.getAttribute("data-handoff-id")).toBe("handoff:1");
+    expect(card?.getAttribute("data-offline")).toBe("true");
+    expect(container.textContent).toContain("Checking this decision before you answer.");
+
+    // Drop the away item from the live queue while it remains pinned as selected -> Next still reaches item B.
+    await act(async () =>
+      write([b], {
+        feedEnvironments: [envB],
+        catalogEnvironments: [envA, envB],
+      }),
+    );
+    expect(container.textContent).toContain("Checking…");
+    await click("Next");
+    expect(container.textContent).toContain("Allow once");
+  });
+
+  it("mounts zero detail subscriptions while unfocused and updates badge count live", async () => {
+    fixture.focused = false;
+    registry.set(fixture.summary!, { count: 3, refs: [a.ref, b.ref] });
+    write([a, b]);
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')?.textContent).toBe("3");
+    expect(fixture.evaluations).toBe(0);
+    expect(fixture.detailEvaluations).toBe(0);
+    expect(fixture.activeItems).toBe(0);
+    expect(fixture.activeDetails).toBe(0);
+
+    fixture.focused = true;
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+    expect(fixture.activeItems).toBe(1);
+    expect(fixture.activeDetails).toBe(1);
+    expect(container.textContent).toContain("3 need you");
+
+    fixture.focused = false;
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+    expect(fixture.activeItems).toBe(0);
+    expect(fixture.activeDetails).toBe(0);
+  });
+
+  it("drops detail subscriptions when retained iOS workspace tab is inactive even while route stays focused", async () => {
+    fixture.focused = true;
+    registry.set(fixture.summary!, { count: 2, refs: [a.ref, b.ref] });
+    write([a, b]);
+
+    await render(
+      <NativeWorkspaceTabActivityContext.Provider
+        value={{ active: false, isActive: () => false }}
+      >
+        <InboxTabScreen onOpenAccountMenu={noop} />
+      </NativeWorkspaceTabActivityContext.Provider>,
+    );
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')?.textContent).toBe("2");
+    expect(fixture.evaluations).toBe(0);
+    expect(fixture.detailEvaluations).toBe(0);
+    expect(fixture.activeItems).toBe(0);
+    expect(fixture.activeDetails).toBe(0);
+
+    // Visiting the Inbox tab mounts detail subscriptions.
+    await render(
+      <NativeWorkspaceTabActivityContext.Provider value={{ active: true, isActive: () => true }}>
+        <InboxTabScreen onOpenAccountMenu={noop} />
+      </NativeWorkspaceTabActivityContext.Provider>,
+    );
+    expect(fixture.activeItems).toBe(1);
+    expect(fixture.activeDetails).toBe(1);
+    expect(container.textContent).toContain("To answer with attachments, open the thread.");
+
+    // Switching away to another retained iOS tab unmounts details while keeping the header badge.
+    await render(
+      <NativeWorkspaceTabActivityContext.Provider
+        value={{ active: false, isActive: () => false }}
+      >
+        <InboxTabScreen onOpenAccountMenu={noop} />
+      </NativeWorkspaceTabActivityContext.Provider>,
+    );
+    expect(fixture.activeItems).toBe(0);
+    expect(fixture.activeDetails).toBe(0);
+    expect(container.querySelector('[data-testid="inbox-header-badge"]')?.textContent).toBe("2");
+  });
+
+  it("renders machine error recovery with Retry and Open thread actions", async () => {
+    const navigate = vi.fn();
+    fixture.navigate = navigate;
+    write([], { errors: [{ ref: b.ref, message: "Machine B offline" }] });
+    await render(<InboxTabScreen onOpenAccountMenu={noop} />);
+
+    expect(container.textContent).toContain("Some machines could not be reached.");
+    expect(container.textContent).toContain("Machine B offline");
+    await click("Open thread");
+    expect(navigate).toHaveBeenCalledWith("Thread", b.ref);
+  });
+});
+
+describe("ChildThreadApprovals", () => {
+  it("guards double-taps synchronously and recovers fail-closed when dispatch throws or fails", async () => {
+    const receipt = deferred();
+    fixture.approval
+      .mockReturnValueOnce(receipt.promise)
+      .mockRejectedValueOnce(new Error("Child approval transport error"));
+
+    const entry = {
+      thread: a.ref,
+      title: "Worker subagent",
+      approval: a.request,
+    };
+    await render(<ChildThreadApprovals approvals={[entry]} />);
+
+    // Double-tap while first dispatch is in-flight only sends once and shows waiting state.
+    await act(async () => {
+      button("Allow once").click();
+      button("Allow once").click();
+    });
+    expect(fixture.approval).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Waiting for thread update…");
+
+    await act(async () => {
+      receipt.finish(AsyncResult.failure(Cause.fail(new Error("Denied by host"))));
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("Denied by host");
+    expect(button("Allow once").disabled).toBe(false);
+
+    // Thrown promise also clears responding lock and displays the failure message.
+    await click("Decline");
+    expect(container.textContent).toContain("Child approval transport error");
+    expect(button("Decline").disabled).toBe(false);
+
+    // On Success, buttons remain disabled with waiting status until projection removes the entry.
+    fixture.approval.mockResolvedValueOnce(AsyncResult.success(undefined));
+    await click("Allow once");
+    expect(button("Allow once").disabled).toBe(true);
+    expect(button("Decline").disabled).toBe(true);
+    expect(container.textContent).toContain("Waiting for thread update…");
+  });
 });

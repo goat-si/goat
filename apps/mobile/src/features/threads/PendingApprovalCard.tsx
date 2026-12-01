@@ -60,7 +60,8 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
     props.approval.options ?? DEFAULT_APPROVAL_OPTIONS;
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
-  const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
+  const isResponding = props.respondingApprovalId === props.approval.requestId;
+  const disabled = !canRespond || isResponding;
   const [explanationOpen, setExplanationOpen] = useState(false);
   const [measured, setMeasured] = useState({ header: 0, actions: 0, card: 0 });
   const measure = (part: MeasuredPart) => (event: LayoutChangeEvent) => {
@@ -163,6 +164,11 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           />
         ))}
       </View>
+      {isResponding ? (
+        <Text accessibilityLiveRegion="polite" className="font-sans text-xs text-foreground-muted">
+          Waiting for thread update…
+        </Text>
+      ) : null}
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-muted">
           This connection cannot respond to approvals.

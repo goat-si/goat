@@ -6,13 +6,14 @@ import {
   squashAtomCommandFailure,
 } from "@goat/client-runtime/state/runtime";
 import { Atom } from "effect/reactivity";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
 import { ScrollView, View } from "react-native";
 import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
 import { AppText } from "../../components/ui/AppText";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { decisionResponseErrorMessage } from "../decisions/inboxBadge";
 import { ChildApprovalContext, type WaitingWorker } from "./ChildApprovalContext";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 
@@ -21,6 +22,14 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   return (
     <View className="mx-3.5 my-2 gap-2">
       <AppText className="font-goat-bold text-sm text-foreground">
@@ -31,20 +40,43 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
         approval={entry.approval}
         respondingApprovalId={responding ? entry.approval.requestId : null}
         onRespond={async (requestId, decision) => {
-          if (!canRespond || responding) return;
+          if (!canRespond || inFlight.current || responding) return;
+          inFlight.current = true;
           setResponding(true);
           setError(null);
-          const result = await respond({
-            environmentId: entry.thread.environmentId,
-            input: { threadId: entry.thread.threadId, requestId, decision },
-          });
-          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-            const failure = squashAtomCommandFailure(result);
-            setError(
-              failure instanceof Error ? failure.message : "Failed to submit approval decision.",
-            );
+          let result: Awaited<ReturnType<typeof respond>> | undefined;
+          let thrownError: unknown = null;
+          let didThrow = false;
+          try {
+            result = await respond({
+              environmentId: entry.thread.environmentId,
+              input: { threadId: entry.thread.threadId, requestId, decision },
+            });
+          } catch (thrown) {
+            didThrow = true;
+            thrownError = thrown;
           }
-          setResponding(false);
+          if (didThrow) {
+            inFlight.current = false;
+            if (mounted.current) {
+              setError(
+                decisionResponseErrorMessage(thrownError, "Failed to submit approval decision."),
+              );
+              setResponding(false);
+            }
+          } else if (result !== undefined && result._tag === "Failure") {
+            inFlight.current = false;
+            if (mounted.current) {
+              if (!isAtomCommandInterrupted(result)) {
+                const failure = squashAtomCommandFailure(result);
+                setError(
+                  decisionResponseErrorMessage(failure, "Failed to submit approval decision."),
+                );
+              }
+              setResponding(false);
+            }
+          }
+          // On Success, hold the busy lock until the thread projection removes this approval.
           return result;
         }}
       />
