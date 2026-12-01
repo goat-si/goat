@@ -110,3 +110,35 @@ it("keeps Version Control hidden for a thread whose folder is in no host project
   expect(document.querySelector('[data-thread-details-panel="popover"] [aria-label="Version Control"]')).toBeNull();
   await userEvent.keyboard("{Escape}");
 });
+
+it("right-aligns flush inside [data-chat-header] and auto-closes when the right panel opens", async () => {
+  await page.viewport(1280, 700);
+  const header = document.createElement("div");
+  header.setAttribute("data-chat-header", "");
+  header.style.cssText = "display:flex;justify-content:flex-end;align-items:center;gap:4px;height:40px;width:100%;padding-right:13px;box-sizing:border-box";
+  document.body.append(header);
+  const root = createRoot(header);
+  cleanups.push(() => { root.unmount(); header.remove(); });
+  const card = { ...fixture, id: "t-align-header", projectId: null } as ThreadCard;
+  root.render(
+    <>
+      <V1ThreadDetailsPopover threadId={card.id} card={card} cards={{ [card.id]: card }} agents={<div>Agents slot</div>} />
+      <div style={{ width: 64, height: 28, flexShrink: 0 }} />
+    </>,
+  );
+  const button = () => header.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
+  await expect.poll(button).not.toBeNull();
+  await userEvent.click(button()!);
+  const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]');
+  await expect.poll(popup).not.toBeNull();
+  const headerRect = header.getBoundingClientRect();
+  const popupRect = popup()!.getBoundingClientRect();
+  // Anchored to [data-chat-header] with align="end" and alignOffset=12: right edge sits ~12px inside header right.
+  expect(headerRect.right - popupRect.right).toBeGreaterThanOrEqual(8);
+  expect(headerRect.right - popupRect.right).toBeLessThanOrEqual(18);
+  const { useRightPanelStore } = await import("../../../rightPanelStore");
+  const { rightPanelThreadRef } = await import("../rightPanel/V1ThreadRightPanel");
+  useRightPanelStore.getState().openAgents(rightPanelThreadRef(card.id));
+  await expect.poll(popup).toBeNull();
+  useRightPanelStore.getState().removeThread(rightPanelThreadRef(card.id));
+});

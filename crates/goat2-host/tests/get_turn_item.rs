@@ -21,9 +21,13 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_script(FakeScript::default()).await
+    }
+
+    async fn with_script(script: FakeScript) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (store, report) = LaneAStore::open(dir.path()).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
+        let fake = FakeEngine::new(script);
         assert!(report.settled.is_empty());
         let host = Host::open(
             HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
@@ -713,4 +717,443 @@ async fn a_subagent_item_carries_its_runs_activity_from_the_live_session() {
             path.display()
         );
     }
+}
+
+impl Fixture {
+    async fn start_manual_turn(&self, key: &str) -> (String, goat2_contracts::RunId) {
+        self.host
+            .command(ClientFrame::SendInput {
+                req_id: format!("send-{key}"),
+                client_request_id: key.into(),
+                thread_id: self.thread.clone(),
+                text: "go".into(),
+                mode: goat2_contracts::InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+        let turn_id = {
+            let mut found = None;
+            for _ in 0..200 {
+                if let Some(turn_id) = self.fake.active_turn(&self.thread) {
+                    found = Some(turn_id);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            found.expect("manual turn did not start")
+        };
+        // Wait until the actor has appended RunStarted for this turn so active_run is live.
+        let run_id = {
+            let mut found = None;
+            for _ in 0..200 {
+                let lines = self.host.store().read_after(&self.thread, 0).unwrap();
+                if let Some(run_id) = lines.iter().rev().find_map(|line| match &line.event {
+                    LogEvent::RunStarted(started) => Some(started.run_id.clone()),
+                    _ => None,
+                }) {
+                    found = Some(run_id);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            found.expect("run.started not logged")
+        };
+        (turn_id, run_id)
+    }
+
+    async fn wait_running_item(&self, id: &str, pred: impl Fn(&TurnItem) -> bool) -> Arc<TurnItem> {
+        for _ in 0..200 {
+            if let Some(item) = self
+                .host
+                .running_items(&self.thread)
+                .into_iter()
+                .find(|item| item.id.as_str() == id && pred(item))
+            {
+                return item;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("running item {id} did not reach expected state");
+    }
+
+    async fn wait_completed_item(&self, id: &str, run_id: &str) {
+        for _ in 0..200 {
+            let lines = self.host.store().read_after(&self.thread, 0).unwrap();
+            if lines.iter().any(|line| matches!(&line.event,
+                LogEvent::ItemCompleted(done) if done.item.id.as_str() == id && done.run_id.as_str() == run_id))
+                && !self
+                    .host
+                    .running_items(&self.thread)
+                    .iter()
+                    .any(|item| item.id.as_str() == id)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("completed item {id} for {run_id} did not land");
+    }
+}
+
+/// Running native subagents live in `running_items` (live-only `ItemStarted`, never logged):
+/// `get_turn_item` returns the live item AND reads its live `subagent_activity` from the session.
+#[tokio::test]
+async fn a_running_subagent_item_returns_live_item_and_subagent_activity() {
+    let f = Fixture::with_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+    .await;
+    let (turn_id, run_id) = f.start_manual_turn("live-sub").await;
+    let item_id = format!("{turn_id}:subagent:task-live");
+    let mut live_item = f.item_in(
+        run_id.as_str(),
+        &item_id,
+        serde_json::from_value(serde_json::json!({
+            "type": "subagent",
+            "subagentId": "task-live",
+            "origin": "provider_native",
+            "driver": "antigravity",
+            "providerInstanceId": "antigravity",
+            "childThreadId": null,
+            "childSessionId": "1bd56ad6-8454-440f-8cd8-e7a90e0bc654",
+            "prompt": "inspect running subagent",
+            "progress": "running cargo test",
+            "result": null
+        }))
+        .unwrap(),
+    );
+    live_item.status = TurnItemStatus::Running;
+    live_item.title = Some("Test Runner".into());
+    assert!(f.fake.emit(
+        &f.thread,
+        goat2_engine_api::EngineEvent::ItemStarted {
+            turn_id: turn_id.clone(),
+            item: Box::new(live_item),
+        },
+    ));
+    f.wait_running_item(&item_id, |i| i.status == TurnItemStatus::Running)
+        .await;
+
+    let activity: goat2_contracts::SubagentActivity = serde_json::from_value(serde_json::json!({
+        "steps": [
+            {"kind": "input", "text": "inspect running subagent"},
+            {"kind": "model", "model": "gemini-4-neon-high", "text": "Running tests now.", "tools": ["run_command"]}
+        ],
+        "truncated": false
+    }))
+    .unwrap();
+    f.fake.set_subagent_detail(
+        &item_id,
+        goat2_engine_api::SubagentDetail {
+            activity: activity.clone(),
+            result: Some("Running tests now.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            duration_ms: Some(4_200),
+        },
+    );
+
+    let got = f.get(&item_id).await.unwrap();
+    assert_eq!(got.subagent_activity, Some(activity));
+    let item = got.turn_item.unwrap();
+    assert_eq!(item.id.as_str(), item_id);
+    assert_eq!(item.run_id.as_ref(), Some(&run_id));
+    assert_eq!(item.status, TurnItemStatus::Running);
+    assert_eq!(item.title.as_deref(), Some("Test Runner"));
+    assert!(matches!(
+        &item.body,
+        TurnItemBody::Subagent {
+            progress: Some(progress),
+            result: Some(result),
+            model: Some(model),
+            duration_ms: Some(4_200),
+            ..
+        } if progress == "running cargo test"
+            && result == "Running tests now."
+            && model == "gemini-4-neon-high"
+    ));
+
+    // Cleanly finish the turn and confirm unknown ids still return request_not_found.
+    assert!(f.fake.finish_turn(&f.thread, "done"));
+    assert_eq!(
+        f.get_keyed("missing-during-or-after", "k-miss")
+            .await
+            .unwrap_err()
+            .reason,
+        "request_not_found"
+    );
+}
+
+/// Repeated `ItemStarted` snapshots for a running subagent overwrite in order so `get_turn_item`
+/// returns the latest live snapshot, then transitions seamlessly to the stored `ItemCompleted`.
+#[tokio::test]
+async fn a_running_subagent_returns_latest_live_update_then_completed_item() {
+    let f = Fixture::with_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+    .await;
+    let (turn_id, run_id) = f.start_manual_turn("upd-sub").await;
+    let item_id = format!("{turn_id}:subagent:task-upd");
+
+    let make = |status: TurnItemStatus,
+                progress: Option<&str>,
+                model: Option<&str>,
+                result: Option<&str>| {
+        let mut item = f.item_in(
+            run_id.as_str(),
+            &item_id,
+            TurnItemBody::Subagent {
+                subagent_id: "task-upd".into(),
+                origin: goat2_contracts::SubagentOrigin::ProviderNative,
+                driver: "antigravity".into(),
+                provider_instance_id: "antigravity".into(),
+                child_thread_id: None,
+                child_session_id: None,
+                model: model.map(str::to_owned),
+                duration_ms: None,
+                prompt: "check updates".into(),
+                progress: progress.map(str::to_owned),
+                result: result.map(str::to_owned),
+            },
+        );
+        item.status = status;
+        item.title = Some("Researcher".into());
+        item
+    };
+
+    assert!(f.fake.emit(
+        &f.thread,
+        goat2_engine_api::EngineEvent::ItemStarted {
+            turn_id: turn_id.clone(),
+            item: Box::new(make(TurnItemStatus::Pending, None, None, None)),
+        },
+    ));
+    assert!(f.fake.emit(
+        &f.thread,
+        goat2_engine_api::EngineEvent::ItemStarted {
+            turn_id: turn_id.clone(),
+            item: Box::new(make(
+                TurnItemStatus::Running,
+                Some("searching files"),
+                None,
+                None,
+            )),
+        },
+    ));
+    assert!(f.fake.emit(
+        &f.thread,
+        goat2_engine_api::EngineEvent::ItemStarted {
+            turn_id: turn_id.clone(),
+            item: Box::new(make(
+                TurnItemStatus::Running,
+                Some("reading commands.rs"),
+                Some("gemini-4-neon-high"),
+                None,
+            )),
+        },
+    ));
+    f.wait_running_item(&item_id, |i| {
+        matches!(
+            &i.body,
+            TurnItemBody::Subagent {
+                progress: Some(p),
+                ..
+            } if p == "reading commands.rs"
+        )
+    })
+    .await;
+
+    let live = f
+        .get_keyed(&item_id, "k-live")
+        .await
+        .unwrap()
+        .turn_item
+        .unwrap();
+    assert_eq!(live.status, TurnItemStatus::Running);
+    assert!(matches!(
+        &live.body,
+        TurnItemBody::Subagent {
+            progress: Some(progress),
+            model: Some(model),
+            result: None,
+            ..
+        } if progress == "reading commands.rs" && model == "gemini-4-neon-high"
+    ));
+
+    assert!(f.fake.emit(
+        &f.thread,
+        goat2_engine_api::EngineEvent::ItemCompleted {
+            turn_id: turn_id.clone(),
+            item: Box::new(make(
+                TurnItemStatus::Completed,
+                None,
+                Some("gemini-4-neon-high"),
+                Some("all done"),
+            )),
+            locator: None,
+        },
+    ));
+    f.wait_completed_item(&item_id, run_id.as_str()).await;
+
+    let done = f
+        .get_keyed(&item_id, "k-done")
+        .await
+        .unwrap()
+        .turn_item
+        .unwrap();
+    assert_eq!(done.status, TurnItemStatus::Completed);
+    assert!(matches!(
+        &done.body,
+        TurnItemBody::Subagent {
+            result: Some(result),
+            ..
+        } if result == "all done"
+    ));
+    assert!(f.fake.finish_turn(&f.thread, "done"));
+}
+
+/// Repeated `item_id` across two runs where run 1 is completed in the log (even > 1 page behind)
+/// and run 2 is currently running:
+/// - `run: None` returns run 2's live item (never falls back to run 1's stale completed item)
+/// - `run: Some(run2)` returns run 2's live item (with live `subagent_activity`)
+/// - `run: Some(run1)` returns run 1's completed item (without misattributing run 2's live activity)
+/// - `run: Some(other)` returns `request_not_found`.
+#[tokio::test]
+async fn repeated_item_id_prefers_live_run_and_respects_run_id_filter() {
+    let f = Fixture::with_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+    .await;
+    let shared_id = "shared-subagent-id";
+    let run1_item = f.item_in(
+        "run-1",
+        shared_id,
+        serde_json::from_value(serde_json::json!({
+            "type": "subagent",
+            "subagentId": "task-1",
+            "origin": "provider_native",
+            "driver": "antigravity",
+            "providerInstanceId": "antigravity",
+            "childThreadId": null,
+            "prompt": "run 1 prompt",
+            "result": "run 1 result"
+        }))
+        .unwrap(),
+    );
+    f.append_in("run-1", run1_item.clone(), None);
+    // Pad > 200 log events so reading run-1 exercises backward pagination across store pages.
+    for n in 0..220 {
+        f.append_in(
+            "run-1",
+            f.item_in(
+                "run-1",
+                &format!("pad-{n}"),
+                TurnItemBody::Reasoning {
+                    text: format!("pad {n}"),
+                    streaming: false,
+                },
+            ),
+            None,
+        );
+    }
+
+    let (turn_id, run2_id) = f.start_manual_turn("run-2-start").await;
+    assert_ne!(run2_id.as_str(), "run-1");
+
+    let mut run2_item = f.item_in(
+        run2_id.as_str(),
+        shared_id,
+        serde_json::from_value(serde_json::json!({
+            "type": "subagent",
+            "subagentId": "task-2",
+            "origin": "provider_native",
+            "driver": "antigravity",
+            "providerInstanceId": "antigravity",
+            "childThreadId": null,
+            "prompt": "run 2 prompt",
+            "progress": "run 2 working",
+            "result": null
+        }))
+        .unwrap(),
+    );
+    run2_item.status = TurnItemStatus::Running;
+    assert!(f.fake.emit(
+        &f.thread,
+        goat2_engine_api::EngineEvent::ItemStarted {
+            turn_id: turn_id.clone(),
+            item: Box::new(run2_item),
+        },
+    ));
+    f.wait_running_item(shared_id, |i| i.run_id.as_ref() == Some(&run2_id))
+        .await;
+
+    let run2_activity: goat2_contracts::SubagentActivity =
+        serde_json::from_value(serde_json::json!({
+            "steps": [{"kind": "input", "text": "run 2 prompt"}],
+            "truncated": false
+        }))
+        .unwrap();
+    f.fake.set_subagent_detail(
+        shared_id,
+        goat2_engine_api::SubagentDetail {
+            activity: run2_activity.clone(),
+            result: None,
+            model: Some("gemini-4-neon-high".into()),
+            duration_ms: Some(1_000),
+        },
+    );
+
+    // run: None -> run 2's live item + live activity.
+    let newest = f.get_in(shared_id, None, "k-none").await.unwrap();
+    assert_eq!(newest.subagent_activity, Some(run2_activity.clone()));
+    let newest_item = newest.turn_item.unwrap();
+    assert_eq!(newest_item.run_id.as_ref(), Some(&run2_id));
+    assert_eq!(newest_item.status, TurnItemStatus::Running);
+    assert!(matches!(
+        &newest_item.body,
+        TurnItemBody::Subagent {
+            prompt,
+            progress: Some(progress),
+            model: Some(model),
+            ..
+        } if prompt == "run 2 prompt"
+            && progress == "run 2 working"
+            && model == "gemini-4-neon-high"
+    ));
+
+    // run: Some(run2) -> run 2's live item + live activity.
+    let explicit_run2 = f
+        .get_in(shared_id, Some(run2_id.as_str()), "k-run2")
+        .await
+        .unwrap();
+    assert_eq!(explicit_run2.subagent_activity, Some(run2_activity));
+    assert_eq!(
+        explicit_run2
+            .turn_item
+            .as_ref()
+            .and_then(|i| i.run_id.as_ref()),
+        Some(&run2_id)
+    );
+    assert_eq!(
+        explicit_run2.turn_item.as_ref().map(|i| i.status.clone()),
+        Some(TurnItemStatus::Running)
+    );
+
+    // run: Some(run1) -> run 1's completed item across page boundary, without run 2's live activity.
+    let explicit_run1 = f.get_in(shared_id, Some("run-1"), "k-run1").await.unwrap();
+    assert_eq!(explicit_run1.turn_item, Some(run1_item));
+    assert!(explicit_run1.subagent_activity.is_none());
+
+    // run: Some(run-missing) -> request_not_found.
+    let missing = f
+        .get_in(shared_id, Some("run-missing"), "k-missing")
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "request_not_found");
+
+    assert!(f.fake.finish_turn(&f.thread, "done"));
 }

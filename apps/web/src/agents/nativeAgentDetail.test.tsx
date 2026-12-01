@@ -1,0 +1,221 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentEntry } from "./model.ts";
+import { AgentDetail, type AgentDetailData, type LoadAgentDetail } from "./AgentDetail.tsx";
+import { loadNativeAgentDetail } from "./loadNativeDetail.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock("./AgentTranscript", () => ({
+  AgentTranscript: ({ data }: { data: Extract<AgentDetailData, { kind: "available" }> }) =>
+    createElement(
+      "div",
+      { "data-testid": "mock-transcript" },
+      `${data.activity ?? ""}|${data.finalResponse ?? ""}|${data.subagentActivity?.steps.map((s) => s.text ?? s.tools?.join(",") ?? s.kind).join(";") ?? ""}`,
+    ),
+}));
+
+vi.mock("@v1/surfaces", () => ({
+  V1ProviderSubagentRow: () => createElement("div", { "data-testid": "mock-provider-row" }),
+}));
+
+let cleanup: (() => void) | null = null;
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  document.body.innerHTML = "";
+});
+
+function makeNativeAgent(overrides: Partial<AgentEntry> = {}): AgentEntry {
+  return {
+    key: "native:t-1:codex:sub-1",
+    origin: "provider_native",
+    parentThreadId: "t-1",
+    childThreadId: null,
+    itemId: "item-1",
+    runId: "run-1",
+    driver: "codex",
+    subagentId: "sub-1",
+    title: "Galileo",
+    task: "Inspect code",
+    providerInstanceId: "codex",
+    model: "gpt-5",
+    effort: null,
+    lifecycle: "running",
+    needsYou: false,
+    createdAt: Date.parse("2026-12-01T10:00:00Z"),
+    updatedAt: Date.parse("2026-12-01T10:00:01Z"),
+    summary: null,
+    canOpen: false,
+    canStop: true,
+    canOpenDetail: true,
+    ...overrides,
+  };
+}
+
+describe("AgentDetail native refresh without loading flicker", () => {
+  it("keeps rendered subagentActivity visible across updatedAt/lifecycle refreshes instead of flickering back to Loading activity…", async () => {
+    let resolveSecond!: (data: AgentDetailData) => void;
+    let calls = 0;
+    const loadDetail = vi.fn<LoadAgentDetail>(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          kind: "available",
+          activity: "Step 1",
+          finalResponse: null,
+          subagentActivity: { truncated: false, steps: [{ kind: "model", text: "Searching files" }] },
+        };
+      }
+      return new Promise<AgentDetailData>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const agent1 = makeNativeAgent();
+    act(() => {
+      root.render(
+        createElement(AgentDetail, {
+          agent: agent1,
+          visible: true,
+          loadDetail,
+          onBack: vi.fn(),
+          onOpenThread: vi.fn(),
+        }),
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="mock-transcript"]')?.textContent).toContain("Searching files");
+    });
+
+    // Re-render same native agent with newer updatedAt while still running: must NOT flash "Loading activity…".
+    const agent2 = makeNativeAgent({ updatedAt: Date.parse("2026-12-01T10:00:05Z") });
+    act(() => {
+      root.render(
+        createElement(AgentDetail, {
+          agent: agent2,
+          visible: true,
+          loadDetail,
+          onBack: vi.fn(),
+          onOpenThread: vi.fn(),
+        }),
+      );
+    });
+
+    await vi.waitFor(() => expect(loadDetail).toHaveBeenCalledTimes(2));
+    expect(container.textContent).not.toContain("Loading activity…");
+    expect(container.querySelector('[data-testid="mock-transcript"]')?.textContent).toContain("Searching files");
+
+    // When the second fetch resolves with updated subagentActivity, it updates in place.
+    await act(async () => {
+      resolveSecond({
+        kind: "available",
+        activity: "Step 2",
+        finalResponse: "All done",
+        subagentActivity: { truncated: false, steps: [{ kind: "model", text: "Found root cause" }] },
+      });
+    });
+    expect(container.querySelector('[data-testid="mock-transcript"]')?.textContent).toContain("Found root cause");
+    expect(container.querySelector('[data-testid="mock-transcript"]')?.textContent).toContain("All done");
+  });
+
+  it("passes runId to get_turn_item, forwards subagentActivity, and polls via onUpdate until settled", async () => {
+    vi.useFakeTimers();
+    try {
+      let pollCount = 0;
+      const command = vi.fn(async () => {
+        pollCount += 1;
+        return {
+          ok: true,
+          value: {
+            turnItem: {
+              id: "item-1",
+              threadId: "t-1",
+              runId: "run-1",
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: pollCount === 1 ? "running" : "completed",
+              title: "Galileo",
+              startedAt: "2026-12-01T10:00:00Z",
+              completedAt: pollCount === 1 ? null : "2026-12-01T10:00:04Z",
+              updatedAt: "2026-12-01T10:00:04Z",
+              type: "subagent",
+              subagentId: "sub-1",
+              origin: "provider_native",
+              driver: "codex",
+              providerInstanceId: "codex",
+              childThreadId: null,
+              prompt: "Inspect code",
+              progress: pollCount === 1 ? "Reading files" : "Done",
+              result: pollCount === 1 ? null : "Fixed bug",
+            },
+            subagentActivity: {
+              truncated: false,
+              steps:
+                pollCount === 1
+                  ? [{ kind: "model", text: "Step one" }]
+                  : [
+                      { kind: "model", text: "Step one" },
+                      { kind: "tool_output", tools: ["read_file"], text: "ok" },
+                    ],
+            },
+          },
+        };
+      });
+      const controller = new AbortController();
+      const updates: AgentDetailData[] = [];
+      const initial = await loadNativeAgentDetail(
+        { command: command as never },
+        "t-1",
+        makeNativeAgent({ runId: "run-1", itemId: "item-1", lifecycle: "running" }),
+        controller.signal,
+        (next) => updates.push(next),
+        "Unavailable",
+        500,
+      );
+
+      expect(command).toHaveBeenCalledWith({
+        type: "get_turn_item",
+        threadId: "t-1",
+        itemId: "item-1",
+        runId: "run-1",
+      });
+      expect(initial.kind).toBe("available");
+      if (initial.kind === "available") {
+        expect(initial.subagentActivity?.steps).toEqual([{ kind: "model", text: "Step one" }]);
+      }
+
+      // Advance one poll interval -> receives settled update with 2 steps and stops polling.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(updates).toHaveLength(1);
+      const latest = updates[0];
+      expect(latest?.kind).toBe("available");
+      if (latest?.kind === "available") {
+        expect(latest.finalResponse).toBe("Fixed bug");
+        expect(latest.subagentActivity?.steps).toHaveLength(2);
+      }
+
+      // Further timer ticks do not poll after settlement.
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(command).toHaveBeenCalledTimes(2);
+      controller.abort();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

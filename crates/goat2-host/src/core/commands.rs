@@ -4106,12 +4106,14 @@ fn bound_value(value: &mut Value, max: usize) -> usize {
     text.len()
 }
 
-/// The item's completed line, its body restored from a blob: a tool's kept output (owner
-/// 2026-12-01) or a long text's full body. Omitted tool output with no blob (lines written before
-/// tool output was kept, file patches) is re-read from the engine through that line's own locator,
-/// while its session lives. Item ids can repeat across runs (an ACP agent
-/// relaunched on its resumed session numbers its turns from 1 again), so with `run` only that
-/// run's line matches; without it the newest line with the id does (the answer before runId).
+/// The item's latest snapshot: a live running item from the active run (live-only `ItemStarted`,
+/// never logged) if one matches, else its completed line in the thread log with its body restored
+/// from a blob: a tool's kept output (owner 2026-12-01) or a long text's full body. Omitted tool
+/// output with no blob (lines written before tool output was kept, file patches) is re-read from
+/// the engine through that line's own locator, while its session lives. Item ids can repeat across
+/// runs (an ACP agent relaunched on its resumed session numbers its turns from 1 again), so with
+/// `run` only that run's live or completed item matches; without it the newest match does (the
+/// active run's live item first, else the newest completed line).
 async fn get_turn_item(
     host: &Host,
     thread: &ThreadId,
@@ -4119,182 +4121,212 @@ async fn get_turn_item(
     run: Option<&RunId>,
 ) -> CommandReply {
     let store = &host.inner.store;
-    let head = store
-        .last_seq(thread)
-        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-    let mut before = head.saturating_add(1);
-    // The store seeks backwards in <= 1 MiB pages; worst case scans this thread's entire log,
-    // including sealed segments, but never reads any other thread or retains the whole log.
-    let completed = loop {
-        let (lines, more, first) = store
-            .read_page_cursor(thread, before, 200)
-            .map_err(store_error)?;
-        if let Some(item) = lines.into_iter().rev().find_map(|line| match line.event {
-            LogEvent::ItemCompleted(item)
-                if item.item.id == *id && run.is_none_or(|run| item.run_id == *run) =>
-            {
-                Some(*item)
-            }
-            _ => None,
-        }) {
-            break item;
-        }
-        if !more {
-            return Err(command_error(Reason::RequestNotFound, "item not found"));
-        }
-        before = first.filter(|seq| *seq < before).ok_or_else(|| {
-            command_error(Reason::Internal, "thread history page did not advance")
-        })?;
-    };
-    let mut item = completed.item;
-    if let Some(blob) = &completed.blob {
-        let mut text = String::from_utf8(store.read_blob(thread, blob).map_err(store_error)?)
-            .map_err(|_| command_error(Reason::Internal, "item blob is not UTF-8"))?;
-        // Restored text obeys the same detail limit as output (lane E review P2). A dynamic
-        // tool's blob is JSON: it is read whole and bounded as a value below.
-        if !matches!(item.body, TurnItemBody::DynamicTool { .. }) {
-            bound_detail(&mut text);
-        }
-        match &mut item.body {
-            // The tool's kept output: the engine is not asked (ItemCompleted.blob).
-            TurnItemBody::CommandExecution {
-                output,
-                output_omitted,
-                ..
-            } => {
-                *output = Some(text);
-                *output_omitted = None;
-            }
-            TurnItemBody::DynamicTool {
-                output,
-                output_omitted,
-                ..
-            } => {
-                let value = serde_json::from_str(&text).map_err(|_| {
-                    command_error(Reason::Internal, "the kept tool output is not JSON")
-                })?;
-                *output = Some(value);
-                *output_omitted = None;
-            }
-            TurnItemBody::UserMessage { text: field, .. }
-            | TurnItemBody::AssistantMessage { text: field, .. }
-            | TurnItemBody::Reasoning { text: field, .. } => *field = text,
-            TurnItemBody::ProposedPlan { markdown, .. } => *markdown = text,
-            TurnItemBody::FileChange { diff_str, .. } => *diff_str = Some(text),
-            TurnItemBody::Subagent { result, .. } => *result = Some(text),
-            TurnItemBody::SystemNotice { message, .. } => *message = text,
-            TurnItemBody::Compaction { summary, .. } => *summary = Some(text),
-            _ => {
-                return Err(command_error(
-                    Reason::Internal,
-                    "item has an unexpected blob",
-                ));
-            }
-        }
+    if store.last_seq(thread).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
     }
-    let omitted = match &item.body {
-        TurnItemBody::CommandExecution { output_omitted, .. }
-        | TurnItemBody::DynamicTool { output_omitted, .. } => *output_omitted == Some(true),
-        TurnItemBody::FileChange { patch_omitted, .. } => *patch_omitted == Some(true),
-        _ => false,
-    };
-    if omitted {
-        let session = host
+    // Check live running items and read `head` under `publish_order` so an item transitioning from
+    // live (`ItemStarted`) to stored (`ItemCompleted`) is never missed or observed stale.
+    let (running, running_other_run, head) = {
+        let order = host.publish_order(thread);
+        let _ordered = order.lock().expect("publish order");
+        let head = store
+            .last_seq(thread)
+            .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+        let live_item = host
             .inner
-            .sessions
+            .live
             .lock()
-            .expect("sessions")
+            .expect("live")
             .get(thread)
-            .map(|(_, session)| Arc::clone(session))
-            .ok_or_else(|| command_error(Reason::NotAvailable, "no session is running"))?;
-        let locator = completed.engine_locator.as_ref().ok_or_else(|| {
-            command_error(Reason::NotAvailable, "this item has no engine locator")
-        })?;
-        let read = session
-            .read_item(locator)
-            .await
-            .map_err(|error| match error {
-                goat2_engine_api::EngineError::Unsupported(_) => command_error(
-                    Reason::NotAvailable,
-                    "this engine cannot re-read tool output",
-                ),
-                // The engine no longer has that turn or item (another engine thread, a reset).
-                goat2_engine_api::EngineError::Unavailable(_) => {
-                    command_error(Reason::NotAvailable, "the engine no longer has this item")
+            .and_then(|live| live.running_items.get(id))
+            .cloned();
+        match live_item {
+            Some(item) if run.is_none_or(|run| item.run_id.as_ref() == Some(run)) => {
+                (Some((*item).clone()), false, head)
+            }
+            Some(_) => (None, true, head),
+            None => (None, false, head),
+        }
+    };
+    let mut item = if let Some(item) = running {
+        item
+    } else {
+        let mut before = head.saturating_add(1);
+        // The store seeks backwards in <= 1 MiB pages; worst case scans this thread's entire log,
+        // including sealed segments, but never reads any other thread or retains the whole log.
+        let completed = loop {
+            let (lines, more, first) = store
+                .read_page_cursor(thread, before, 200)
+                .map_err(store_error)?;
+            if let Some(item) = lines.into_iter().rev().find_map(|line| match line.event {
+                LogEvent::ItemCompleted(item)
+                    if item.item.id == *id && run.is_none_or(|run| item.run_id == *run) =>
+                {
+                    Some(*item)
                 }
-                _ => command_error(Reason::Internal, "the engine could not read this item"),
+                _ => None,
+            }) {
+                break item;
+            }
+            if !more {
+                return Err(command_error(Reason::RequestNotFound, "item not found"));
+            }
+            before = first.filter(|seq| *seq < before).ok_or_else(|| {
+                command_error(Reason::Internal, "thread history page did not advance")
             })?;
-        // Retain all identity, status and summary fields from the log, trusting only the body
-        // field requested from the engine's locator.
-        match (&mut item.body, read.body) {
-            (
+        };
+        let mut item = completed.item;
+        if let Some(blob) = &completed.blob {
+            let mut text =
+                String::from_utf8(store.read_blob(thread, blob).map_err(store_error)?)
+                    .map_err(|_| command_error(Reason::Internal, "item blob is not UTF-8"))?;
+            // Restored text obeys the same detail limit as output (lane E review P2). A dynamic
+            // tool's blob is JSON: it is read whole and bounded as a value below.
+            if !matches!(item.body, TurnItemBody::DynamicTool { .. }) {
+                bound_detail(&mut text);
+            }
+            match &mut item.body {
+                // The tool's kept output: the engine is not asked (ItemCompleted.blob).
                 TurnItemBody::CommandExecution {
                     output,
                     output_omitted,
                     ..
-                },
-                TurnItemBody::CommandExecution { output: full, .. },
-            ) => {
-                *output = full;
-                *output_omitted = None;
-                // Read back from the engine: the same ruleset as every stored command item.
-                if let Some(output) = output {
-                    crate::secrets::redact_in_place(output);
+                } => {
+                    *output = Some(text);
+                    *output_omitted = None;
                 }
-            }
-            (
                 TurnItemBody::DynamicTool {
-                    input,
                     output,
                     output_omitted,
                     ..
-                },
-                TurnItemBody::DynamicTool {
-                    input: full_input,
-                    output: full,
-                    ..
-                },
-            ) => {
-                // The log keeps at most a call's target (lane B: a goat_call is logged as {path});
-                // the engine's full arguments win whenever it returns them (v1's detail view returned
-                // them; bounded below).
-                if !full_input.is_null() {
-                    *input = full_input;
+                } => {
+                    let value = serde_json::from_str(&text).map_err(|_| {
+                        command_error(Reason::Internal, "the kept tool output is not JSON")
+                    })?;
+                    *output = Some(value);
+                    *output_omitted = None;
                 }
-                *output = full;
-                *output_omitted = None;
+                TurnItemBody::UserMessage { text: field, .. }
+                | TurnItemBody::AssistantMessage { text: field, .. }
+                | TurnItemBody::Reasoning { text: field, .. } => *field = text,
+                TurnItemBody::ProposedPlan { markdown, .. } => *markdown = text,
+                TurnItemBody::FileChange { diff_str, .. } => *diff_str = Some(text),
+                TurnItemBody::Subagent { result, .. } => *result = Some(text),
+                TurnItemBody::SystemNotice { message, .. } => *message = text,
+                TurnItemBody::Compaction { summary, .. } => *summary = Some(text),
+                _ => {
+                    return Err(command_error(
+                        Reason::Internal,
+                        "item has an unexpected blob",
+                    ));
+                }
             }
-            (
-                TurnItemBody::FileChange {
-                    patch,
-                    patch_omitted,
-                    ..
-                },
-                TurnItemBody::FileChange { patch: full, .. },
-            ) => {
-                *patch = full;
-                *patch_omitted = None;
+        }
+        let omitted = match &item.body {
+            TurnItemBody::CommandExecution { output_omitted, .. }
+            | TurnItemBody::DynamicTool { output_omitted, .. } => *output_omitted == Some(true),
+            TurnItemBody::FileChange { patch_omitted, .. } => *patch_omitted == Some(true),
+            _ => false,
+        };
+        if omitted {
+            let session = host
+                .inner
+                .sessions
+                .lock()
+                .expect("sessions")
+                .get(thread)
+                .map(|(_, session)| Arc::clone(session))
+                .ok_or_else(|| command_error(Reason::NotAvailable, "no session is running"))?;
+            let locator = completed.engine_locator.as_ref().ok_or_else(|| {
+                command_error(Reason::NotAvailable, "this item has no engine locator")
+            })?;
+            let read = session
+                .read_item(locator)
+                .await
+                .map_err(|error| match error {
+                    goat2_engine_api::EngineError::Unsupported(_) => command_error(
+                        Reason::NotAvailable,
+                        "this engine cannot re-read tool output",
+                    ),
+                    // The engine no longer has that turn or item (another engine thread, a reset).
+                    goat2_engine_api::EngineError::Unavailable(_) => {
+                        command_error(Reason::NotAvailable, "the engine no longer has this item")
+                    }
+                    _ => command_error(Reason::Internal, "the engine could not read this item"),
+                })?;
+            // Retain all identity, status and summary fields from the log, trusting only the body
+            // field requested from the engine's locator.
+            match (&mut item.body, read.body) {
+                (
+                    TurnItemBody::CommandExecution {
+                        output,
+                        output_omitted,
+                        ..
+                    },
+                    TurnItemBody::CommandExecution { output: full, .. },
+                ) => {
+                    *output = full;
+                    *output_omitted = None;
+                    // Read back from the engine: the same ruleset as every stored command item.
+                    if let Some(output) = output {
+                        crate::secrets::redact_in_place(output);
+                    }
+                }
+                (
+                    TurnItemBody::DynamicTool {
+                        input,
+                        output,
+                        output_omitted,
+                        ..
+                    },
+                    TurnItemBody::DynamicTool {
+                        input: full_input,
+                        output: full,
+                        ..
+                    },
+                ) => {
+                    // The log keeps at most a call's target (lane B: a goat_call is logged as {path});
+                    // the engine's full arguments win whenever it returns them (v1's detail view returned
+                    // them; bounded below).
+                    if !full_input.is_null() {
+                        *input = full_input;
+                    }
+                    *output = full;
+                    *output_omitted = None;
+                }
+                (
+                    TurnItemBody::FileChange {
+                        patch,
+                        patch_omitted,
+                        ..
+                    },
+                    TurnItemBody::FileChange { patch: full, .. },
+                ) => {
+                    *patch = full;
+                    *patch_omitted = None;
+                }
+                _ => {
+                    return Err(command_error(
+                        Reason::Internal,
+                        "the engine returned a different item type",
+                    ));
+                }
             }
-            _ => {
+            let missing = match &item.body {
+                TurnItemBody::CommandExecution { output, .. } => output.is_none(),
+                TurnItemBody::DynamicTool { output, .. } => output.is_none(),
+                TurnItemBody::FileChange { patch, .. } => patch.is_none(),
+                _ => false,
+            };
+            if missing {
                 return Err(command_error(
-                    Reason::Internal,
-                    "the engine returned a different item type",
+                    Reason::NotAvailable,
+                    "the engine did not return the omitted tool output",
                 ));
             }
         }
-        let missing = match &item.body {
-            TurnItemBody::CommandExecution { output, .. } => output.is_none(),
-            TurnItemBody::DynamicTool { output, .. } => output.is_none(),
-            TurnItemBody::FileChange { patch, .. } => patch.is_none(),
-            _ => false,
-        };
-        if missing {
-            return Err(command_error(
-                Reason::NotAvailable,
-                "the engine did not return the omitted tool output",
-            ));
-        }
-    }
+        item
+    };
     match &mut item.body {
         TurnItemBody::CommandExecution {
             output: Some(output),
@@ -4320,13 +4352,17 @@ async fn get_turn_item(
         {
             *patch = None
         }
+        TurnItemBody::Subagent {
+            result: Some(result),
+            ..
+        } => bound_detail(result),
         _ => {}
     }
     // G25 2C (C5-40): a native subagent's run as its running session can read it (the child's
     // transcript). Reply-only: never appended, never sent live. Read outside every host lock and
     // bounded in time; anything that fails leaves the reply as the log has it.
     let mut subagent_activity = None;
-    if matches!(item.body, TurnItemBody::Subagent { .. }) {
+    if matches!(item.body, TurnItemBody::Subagent { .. }) && !running_other_run {
         let session = host
             .inner
             .sessions

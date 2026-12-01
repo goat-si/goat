@@ -26,7 +26,7 @@ vi.mock("../../../components/chat/PanelLayoutControls", () => ({
   },
 }));
 
-import { V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover.tsx";
+import { V1ThreadDetailsPopover, useCloseThreadDetails } from "./V1ThreadDetailsPopover.tsx";
 import { NewThreadDetailsToggle } from "../NewThreadDetailsToggle.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -134,6 +134,60 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, draftPanelRef).isOpen,
     ).toBe(true);
+    expect(capturedControls.at(-1)!.rightPanelOpen).toBe(true);
+  });
+
+  it("auto-closes when rightPanel opens from false->true, allows reopening when already open, and closes on inner action", () => {
+    const fixture = thread_card__example as unknown as ThreadCard;
+    const card: ThreadCard = { ...fixture, id: "t-details-autoclose", engine: { ...fixture.engine, cwd: "/tmp/repo" } };
+    const panelRef = rightPanelThreadRef(card.id);
+    const container = document.createElement("div");
+    container.setAttribute("data-chat-header", "");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    function ActionButton() {
+      const close = useCloseThreadDetails();
+      return createElement("button", { type: "button", "data-testid": "inner-nav-action", onClick: close }, "Navigate");
+    }
+
+    act(() => {
+      root.render(
+        createElement(V1ThreadDetailsPopover, {
+          threadId: card.id,
+          card,
+          cards: { [card.id]: card },
+          agents: createElement(ActionButton),
+        }),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    // Open the details popover while right panel is closed.
+    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
+    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(true);
+    expect(document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
+
+    // Right panel transitions false -> true: details popover auto-closes immediately.
+    act(() => useRightPanelStore.getState().openAgents(panelRef));
+    expect(capturedControls.at(-1)!.rightPanelOpen).toBe(true);
+    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(false);
+    expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull();
+
+    // User can still manually open the details popover while right panel is already open.
+    act(() => capturedControls.at(-1)!.onToggleThreadPanel());
+    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(true);
+    const innerAction = document.querySelector<HTMLButtonElement>('[data-testid="inner-nav-action"]');
+    expect(innerAction).not.toBeNull();
+
+    // Clicking an inner navigation action closes the details popover even while right panel stays open.
+    act(() => {
+      innerAction?.click();
+    });
+    expect(capturedControls.at(-1)!.threadPanelOpen).toBe(false);
     expect(capturedControls.at(-1)!.rightPanelOpen).toBe(true);
   });
 });

@@ -1,15 +1,15 @@
 import { agentName as agentTitleName } from './agentTitle'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AgentEntry } from './model'
 import type { LogLine, TurnItem, ContentStreamKind } from '../host/wire'
 import { AgentTranscript } from './AgentTranscript'
 import { V1ProviderSubagentRow } from '@v1/surfaces'
-import type { ServerProviderEntry } from '@goat2/contracts-rs'
+import type { ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
 
 export type AgentDetailData =
   /** task: the full recorded delegated task when the read returns it; the projected task can be bounded (native
-   * summaries keep at most 200 UTF-16 units). */
-  | { kind: 'available'; activity: string | null; finalResponse: string | null; task?: string | null; thread?: { lines: readonly LogLine[]; streaming: Readonly<Record<string, string>>; running: Readonly<Record<string, TurnItem>>; streamKinds: Readonly<Record<string, ContentStreamKind>> } }
+   * summaries keep at most 200 UTF-16 units). subagentActivity: reply-only native transcript steps from get_turn_item. */
+  | { kind: 'available'; activity: string | null; finalResponse: string | null; task?: string | null; subagentActivity?: SubagentActivity | null; thread?: { lines: readonly LogLine[]; streaming: Readonly<Record<string, string>>; running: Readonly<Record<string, TurnItem>>; streamKinds: Readonly<Record<string, ContentStreamKind>> } }
   | { kind: 'unavailable'; reason: string }
 export type LoadAgentDetail = (agent: AgentEntry, signal: AbortSignal, onUpdate?: (data: AgentDetailData) => void) => Promise<AgentDetailData>
 
@@ -44,21 +44,38 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const [draft, setDraft] = useState('')
   const [sendError, setSendError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  const loadedTargetRef = useRef<{ target: string; available: boolean }>({ target: '', available: false })
   useEffect(() => {
     if (!visible) return
+    const target = JSON.stringify([agent.key, agent.runId, agent.origin, agent.itemId, agent.childThreadId, attempt])
     if (!agent.canOpenDetail || (agent.origin === 'provider_native' && !agent.itemId) || (agent.origin === 'app_owned' && !agent.childThreadId)) {
+      loadedTargetRef.current = { target, available: false }
       setState({ kind: 'unavailable', reason: agent.origin === 'provider_native' ? 'Native activity is unavailable for this agent' : 'Activity is unavailable for this agent' })
       return
     }
+    const keepCurrent = loadedTargetRef.current.target === target && loadedTargetRef.current.available
     const controller = new AbortController()
     let updated = false
-    setState({ kind: 'loading' })
-    Promise.resolve().then(() => loadDetail(agent, controller.signal, data => { if (!controller.signal.aborted) { updated = true; setState(data) } })).then(
-      data => { if (!controller.signal.aborted && !updated) setState(data) },
-      error => { if (!controller.signal.aborted) setState({ kind: 'error', message: error instanceof Error ? error.message : String(error) }) },
+    if (!keepCurrent) {
+      loadedTargetRef.current = { target, available: false }
+      setState({ kind: 'loading' })
+    }
+    const apply = (data: AgentDetailData) => {
+      loadedTargetRef.current = { target, available: data.kind === 'available' }
+      setState(data)
+    }
+    Promise.resolve().then(() => loadDetail(agent, controller.signal, data => { if (!controller.signal.aborted) { updated = true; apply(data) } })).then(
+      data => { if (!controller.signal.aborted && !updated) apply(data) },
+      error => {
+        if (controller.signal.aborted) return
+        if (!keepCurrent) {
+          loadedTargetRef.current = { target, available: false }
+          setState({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+        }
+      },
     )
     return () => controller.abort()
-  }, [agent.key, agent.runId, agent.origin, agent.itemId, agent.childThreadId, agent.canOpenDetail, agent.origin === 'provider_native' ? agent.updatedAt : null, visible, loadDetail, attempt])
+  }, [agent.key, agent.runId, agent.origin, agent.itemId, agent.childThreadId, agent.canOpenDetail, agent.origin === 'provider_native' ? agent.updatedAt : null, agent.origin === 'provider_native' ? agent.lifecycle : null, visible, loadDetail, attempt])
   const name = agentName(agent)
   const reason = agent.origin === 'provider_native' ? (agent.lifecycle === 'done' ? 'This subagent has finished' : "This agent can't take messages yet") : !agent.childThreadId || !sendMessage ? 'Messaging is unavailable' : null
   const submit = async () => {

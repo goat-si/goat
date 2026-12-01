@@ -62,6 +62,9 @@ import {
 import { formatShortTimestamp } from "../../../timestampFormat";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
+import { useRightPanelStore } from "../../../rightPanelStore.ts";
+import { rightPanelThreadRef } from "../../goat2/rightPanel/V1ThreadRightPanel.tsx";
+import { useTimelineConversationLink } from "../../goat2/timeline/threadContext.ts";
 
 export type { HandoffTimelineRun } from "@goat/client-runtime/handoff";
 
@@ -462,6 +465,7 @@ function SubagentTimelineLink(props: {
   };
 }) {
   const threadId = props.threadId;
+  const conversationLinks = useTimelineConversationLink();
   const liveStatus = props.status;
   const status = props.event ? props.event.status : liveStatus;
   const statusLabel = props.event?.label ?? subagentStatusVisual(liveStatus).label;
@@ -475,6 +479,26 @@ function SubagentTimelineLink(props: {
     status: liveStatus,
     startedAt: isoOrNull(props.startedAt),
     completedAt: isoOrNull(props.completedAt),
+  };
+  const handleClick = () => {
+    if (threadId !== null) {
+      props.onOpenThread(threadId);
+      return;
+    }
+    const matched = conversationLinks?.subagents.find(
+      (entry) =>
+        entry.subagentId === props.subagentId &&
+        (!entry.driver || entry.driver === props.driver),
+    );
+    const agentKey =
+      matched?.key ?? `native:${props.parentRef.threadId}:${props.driver}:${props.subagentId}`;
+    if (conversationLinks?.onOpenAgentsPanel) {
+      conversationLinks.onOpenAgentsPanel(agentKey);
+    } else {
+      useRightPanelStore
+        .getState()
+        .openAgents(rightPanelThreadRef(props.parentRef.threadId), agentKey);
+    }
   };
   const content = (
     <>
@@ -511,28 +535,14 @@ function SubagentTimelineLink(props: {
       <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
         {props.event ? props.event.timestamp : <SubagentElapsed agent={timing} />}
       </span>
-      {threadId !== null ? (
-        <ChevronRightIcon
-          aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
-        />
-      ) : null}
+      <ChevronRightIcon
+        aria-hidden
+        className="size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/subagent:text-foreground"
+      />
     </>
   );
   const className =
     "group/subagent flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left";
-  if (threadId === null) {
-    return (
-      <div
-        data-v2-item-type="subagent"
-        aria-description={statusLabel}
-        title={detail ? `${props.title} — ${detail}` : props.title}
-        className={className}
-      >
-        {content}
-      </div>
-    );
-  }
   return (
     <button
       type="button"
@@ -540,7 +550,7 @@ function SubagentTimelineLink(props: {
       aria-label={`Open ${props.title}`}
       aria-description={statusLabel}
       title={detail ? `${props.title} — ${detail}` : props.title}
-      onClick={() => props.onOpenThread(threadId)}
+      onClick={handleClick}
       className={cn(
         className,
         "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",

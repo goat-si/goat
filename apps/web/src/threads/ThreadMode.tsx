@@ -42,6 +42,7 @@ import { WorkspaceRestoreBanner } from "@v1/surfaces";
 import { createStopAgentsPort } from "../agents/stopAgents.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
+import { loadNativeAgentDetail } from "../agents/loadNativeDetail.ts";
 import type { AgentEntry } from "../agents/model.ts";
 import type { HostClient } from "../host/client.ts";
 
@@ -63,15 +64,7 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
   }, [client, threadId]);
   const loadDetail = useCallback<LoadAgentDetail>(async (agent, signal, onUpdate) => {
     if (agent.origin === "provider_native") {
-      if (!agent.itemId) return { kind: "unavailable", reason: "Native activity is unavailable for this agent" };
-      const result = await client.command({ type: "get_turn_item", threadId, itemId: agent.itemId });
-      if (!result.ok) {
-        if (result.error?.reason === "not_available") return { kind: "unavailable", reason: "Native activity is unavailable for this agent" };
-        throw new Error(result.error?.message ?? "Could not read agent activity");
-      }
-      const item = result.value?.turnItem;
-      if (!item || !isKnownTurnItem(item) || item.type !== "subagent") return { kind: "unavailable", reason: "Native activity is unavailable for this agent" };
-      return { kind: "available", activity: item.progress ?? null, finalResponse: item.result, task: item.prompt ?? null };
+      return loadNativeAgentDetail(client, threadId, agent, signal, onUpdate, "Native activity is unavailable for this agent");
     }
     const child = agent.childThreadId;
     if (!child) return { kind: "unavailable", reason: "Activity is unavailable for this agent" };
@@ -107,16 +100,8 @@ function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, on
 function NativeAgentView({ initial, client, onParent, providers }: { initial: AgentEntry; client: HostClient; onParent: () => void; providers: readonly import("@goat2/contracts-rs").ServerProviderEntry[] }) {
   const projection = useAgents(client, initial.parentThreadId);
   const agent = projection.entries.find(entry => entry.key === initial.key) ?? initial;
-  const load = useCallback<LoadAgentDetail>(async (entry) => {
-    if (!entry.itemId) return { kind: "unavailable", reason: "Transcript is not available for this agent" };
-    const result = await client.command({ type: "get_turn_item", threadId: entry.parentThreadId, itemId: entry.itemId });
-    if (!result.ok) {
-      if (result.error?.reason === "not_available") return { kind: "unavailable", reason: "Transcript is not available for this agent" };
-      throw new Error(result.error?.message ?? "Could not read agent activity");
-    }
-    const item = result.value?.turnItem;
-    if (!item || !isKnownTurnItem(item) || item.type !== "subagent") return { kind: "unavailable", reason: "Transcript is not available for this agent" };
-    return { kind: "available", activity: item.progress ?? null, finalResponse: item.result, task: item.prompt ?? null };
+  const load = useCallback<LoadAgentDetail>(async (entry, signal, onUpdate) => {
+    return loadNativeAgentDetail(client, entry.parentThreadId, entry, signal, onUpdate, "Transcript is not available for this agent");
   }, [client]);
   return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
 }

@@ -1,6 +1,6 @@
-// Started-thread adaptation of v1 ThreadDetailsPanel.tsx:90-100, 165-278 and
-// ChatView.tsx:3295-3308. Values are read only after the popover opens.
-import { useMemo, useState, type ReactNode } from "react";
+// Started-thread adaptation of v1 ThreadDetailsPanel.tsx:90-100, 165-278, ThreadDetailsCard.tsx:193-216, and
+// ChatView.tsx:3295-3308, 3370. Values are read only after the popover opens.
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { ProjectId, ThreadId } from "@goat/contracts";
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -16,6 +16,7 @@ import { OpenInPicker } from "../../../components/chat/OpenInPicker";
 import { ComputerUseHistorySection } from "../../../components/chat/ComputerUseHistorySection";
 import { ThreadAutomationsPanel } from "../../../components/chat/ThreadAutomationsPanel";
 import { Popover, PopoverCreateHandle, PopoverPopup } from "../../../components/ui/popover";
+import { useRightPanelStore } from "../../../rightPanelStore";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useProject, useProjects } from "../../../state/entities";
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
@@ -27,13 +28,20 @@ import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
-import { useThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
+import { openThreadPullRequest, rightPanelThreadRef, useThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 
 const noop = () => {};
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
+
+const ThreadDetailsCloseContext = createContext<() => void>(noop);
+
+/** Closes the enclosing thread details (`≡`) popover after a navigation or panel-opening action. */
+export function useCloseThreadDetails(): () => void {
+  return useContext(ThreadDetailsCloseContext);
+}
 
 /**
  * The host project a started thread works in, by its folder, for a card without projectId (threads started before
@@ -53,7 +61,7 @@ export function projectOfFolder(cwd: string, projects: ReadonlyArray<Environment
   return best;
 }
 
-function Details({ card, threadId, agents }: { card: ThreadCard; threadId: string; agents?: ReactNode }) {
+function Details({ card, threadId, agents, onClose }: { card: ThreadCard; threadId: string; agents?: ReactNode; onClose: () => void }) {
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
   const composerHandleRef = useThreadComposerHandleRef(threadId);
@@ -72,7 +80,7 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
     onComposerFocusRequest: () => composerHandleRef.current?.focusAtEnd(),
     availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" as const }],
   };
-  return <div data-thread-details-card="" className="dropdown-glass isolate overflow-hidden rounded-2xl">
+  return <div data-thread-details-card="" className="dropdown-glass isolate max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))] overflow-x-hidden overflow-y-auto rounded-2xl">
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title="Workspace" separated={false} showHeading={false}>
       {project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
         <div aria-label="Loading workspace" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />}
@@ -92,7 +100,15 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
       {project ? <BranchToolbar layout="panel" panelSection="branch" {...toolbar} /> :
         <div aria-label="Loading version control" className="mx-2 my-2 h-5 w-32 animate-pulse rounded bg-muted" />}
       <GitActionsControl displayMode="panel" compact={false} gitCwd={card.engine.cwd} workspaceMutationId={null}
-        activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }} />
+        activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
+        onOpenChanges={() => {
+          useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "diff");
+          onClose();
+        }}
+        onOpenPullRequest={(summary) => {
+          openThreadPullRequest(threadId, summary);
+          onClose();
+        }} />
     </ThreadDetailsSection>}
     <ComputerUseAppsSection threadId={threadId} />
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission />
@@ -107,24 +123,56 @@ export function V1ThreadDetailsPopover({ threadId, card, agents }: {
   threadId: string; card: ThreadCard; cards: Readonly<Record<string, ThreadCard>>; agents?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const [headerAnchor, setHeaderAnchor] = useState<HTMLElement | null>(null);
   const handle = useMemo(() => PopoverCreateHandle(), []);
   const terminalDrawer = useThreadTerminalDrawer(threadId, card.engine.cwd);
   const rightPanel = useThreadRightPanel(threadId);
+  const [prevRightPanelOpen, setPrevRightPanelOpen] = useState(rightPanel.open);
+  if (rightPanel.open !== prevRightPanelOpen) {
+    setPrevRightPanelOpen(rightPanel.open);
+    if (rightPanel.open && open) setOpen(false);
+  }
+  const close = () => setOpen(false);
+  const attachAnchorHost = (element: HTMLSpanElement | null) => {
+    if (!element) return;
+    const header = element.closest<HTMLElement>("[data-chat-header]") ?? null;
+    setHeaderAnchor((prev) => (prev === header ? prev : header));
+  };
   return <V1Boundary data-thread-details-toggle="" style={{ display: "flex", alignItems: "center" }}>
-    <Popover handle={handle} open={open} onOpenChange={setOpen}>
-      <PanelLayoutControls showThreadPanelControl showTerminalControl={false} showRightPanelControl={false}
-        terminalAvailable={terminalDrawer.available} terminalOpen={terminalDrawer.open}
-        terminalShortcutLabel={terminalDrawer.shortcutLabel}
-        threadPanelOpen={open} threadPanelPresentation="popover" threadPanelPopoverHandle={handle}
-        threadPanelShortcutLabel={null} rightPanelAvailable rightPanelOpen={rightPanel.open}
-        rightPanelShortcutLabel={null}
-        onToggleTerminal={terminalDrawer.toggle}
-        onToggleThreadPanel={() => setOpen((prev) => !prev)}
-        onToggleRightPanel={rightPanel.toggle} />
-      {/* The popup has a 1px border on each side; its card is 320px wide. */}
-      <PopoverPopup role="dialog" aria-label="Thread details" className="w-[322px] max-w-[calc(100vw-2rem)]" align="end" side="bottom" padding="none">
-        {open && <div data-thread-details-panel="popover"><Details card={card} threadId={threadId} agents={agents} /></div>}
-      </PopoverPopup>
-    </Popover>
+    <span ref={attachAnchorHost} style={{ display: "contents" }}>
+      <Popover handle={handle} open={open} onOpenChange={setOpen}>
+        <PanelLayoutControls showThreadPanelControl showTerminalControl={false} showRightPanelControl={false}
+          terminalAvailable={terminalDrawer.available} terminalOpen={terminalDrawer.open}
+          terminalShortcutLabel={terminalDrawer.shortcutLabel}
+          threadPanelOpen={open} threadPanelPresentation="popover" threadPanelPopoverHandle={handle}
+          threadPanelShortcutLabel={null} rightPanelAvailable rightPanelOpen={rightPanel.open}
+          rightPanelShortcutLabel={null}
+          onToggleTerminal={terminalDrawer.toggle}
+          onToggleThreadPanel={() => setOpen((prev) => !prev)}
+          onToggleRightPanel={rightPanel.toggle} />
+        {/* The popup has a 1px border on each side; its card is 320px wide. Anchored to [data-chat-header]
+            like v1 ChatView.tsx:3370 / ThreadDetailsCard.tsx:201-209 so it drops flush with the right edge. */}
+        <PopoverPopup
+          role="dialog"
+          aria-label="Thread details"
+          className="w-[322px] max-w-[calc(100vw-2rem)]"
+          anchor={headerAnchor ?? undefined}
+          align="end"
+          alignOffset={headerAnchor ? 12 : 0}
+          side="bottom"
+          sideOffset={headerAnchor ? 4 : 6}
+          collisionAvoidance={{ side: "shift", align: "shift", fallbackAxisSide: "none" }}
+          padding="none"
+        >
+          {open && (
+            <ThreadDetailsCloseContext.Provider value={close}>
+              <div data-thread-details-panel="popover">
+                <Details card={card} threadId={threadId} agents={agents} onClose={close} />
+              </div>
+            </ThreadDetailsCloseContext.Provider>
+          )}
+        </PopoverPopup>
+      </Popover>
+    </span>
   </V1Boundary>;
 }

@@ -28,3 +28,38 @@ it('names an agent by its provider title, else a stable derived nickname, never 
   expect(taskTitle('[SCOPE] preamble\nThis is one bounded delegated task. **Fix the test.** Further details')).toBe('Fix the test.')
   expect(taskTitle('x'.repeat(80))).toHaveLength(60)
 })
+
+it('projects reply-only subagentActivity steps cleanly with zero undecodable items and no duplicate prompt/final answer', () => {
+  const agent = { key: 'native-1', parentThreadId: 'parent', createdAt: Date.parse('2026-12-01T10:00:00Z'), lifecycle: 'done', task: 'Inspect repo' } as AgentEntry
+  const lines = nativeLines(agent, {
+    kind: 'available',
+    task: 'Inspect repo',
+    activity: null,
+    finalResponse: 'Done inspecting',
+    subagentActivity: {
+      truncated: true,
+      steps: [
+        { kind: 'input', at: '2026-12-01T10:00:00Z', text: 'Inspect repo' },
+        { kind: 'model', at: '2026-12-01T10:00:01Z', model: 'gpt-5', text: 'Checking files', tools: ['read_file'] },
+        { kind: 'tool_output', at: '2026-12-01T10:00:02Z', tools: ['read_file'], text: 'src/index.ts', error: true },
+        { kind: 'model', at: '2026-12-01T10:00:03Z', text: 'Done inspecting' },
+      ],
+    },
+  })
+  const projected = projectGoat2Thread({ threadId: 'parent', lines, streaming: {} })
+  expect(projected.undecodable).toEqual([])
+  expect(projected.visibleTurnItems.map(({ item }) => item.type)).toEqual([
+    'user_message',
+    'system_notice',
+    'dynamic_tool',
+    'assistant_message',
+    'dynamic_tool',
+    'assistant_message',
+  ])
+  const assistantTexts = projected.visibleTurnItems
+    .filter(({ item }) => item.type === 'assistant_message')
+    .map(({ item }) => ('text' in item ? item.text : null))
+  expect(assistantTexts).toEqual(['Checking files', 'Done inspecting'])
+  const failedTool = projected.visibleTurnItems.find(({ item }) => item.id === 'step-tool-2')?.item
+  expect(failedTool?.status).toBe('failed')
+})

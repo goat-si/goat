@@ -361,7 +361,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     expect(onOpenThread).toHaveBeenCalledWith(CHILD_THREAD_ID);
   });
 
-  it("renders EnvironmentSubagentAvatar, SubagentElapsed, ModelSwitchRow, and SubagentNotificationLink fallback", () => {
+  it("renders EnvironmentSubagentAvatar, SubagentElapsed, ModelSwitchRow, and SubagentNotificationLink fallback", async () => {
     const avatarHost = render(
       createElement(EnvironmentSubagentAvatar, {
         environmentId: ENV_ID,
@@ -425,25 +425,33 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     );
     expect(fallbackHost.querySelector('[data-fallback="yes"]')?.textContent).toBe("Plain fallback");
 
-    // Non-interactive subagent (no childThreadId) renders a div, not a button
+    // Provider-native subagent (childThreadId === null) renders a clickable button that opens
+    // the right-panel Agents tab focused directly on that native subagent's canonical key.
     cleanup?.();
+    const { selectThreadRightPanelState, useRightPanelStore } = await import("../../../rightPanelStore.ts");
+    const { rightPanelThreadRef } = await import("../rightPanel/V1ThreadRightPanel.tsx");
+    const { TimelineConversationLinkContext } = await import("./threadContext.ts");
+    const { V2EventTimelineRow } = await import("../../../components/chat/TimelineV2EventRow.tsx");
+    const { TimelineRowCtx } = await import("../../../components/chat/timelineRowContext.ts");
+    useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
+    const nativeItem = {
+      ...baseTurnItem("sa-native", "running"),
+      type: "subagent",
+      subagentId: NodeId.make("sa-node-2"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      origin: "provider_native",
+      driver: ProviderDriverKind.make("codex"),
+      title: "Search index",
+      prompt: "Search",
+      progress: "Scanning files",
+      result: null,
+      childThreadId: null,
+      startedAt: NOW_UTC,
+      completedAt: null,
+    } as unknown as OrchestrationV2TurnItem;
     const nativeSubagentHost = render(
       createElement(V2LifecycleRow, {
-        item: {
-          ...baseTurnItem("sa-native", "running"),
-          type: "subagent",
-          subagentId: NodeId.make("sa-node-2"),
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          origin: "provider_native",
-          driver: ProviderDriverKind.make("codex"),
-          title: "Search index",
-          prompt: "Search",
-          progress: "Scanning files",
-          result: null,
-          childThreadId: null,
-          startedAt: NOW_UTC,
-          completedAt: null,
-        } as unknown as OrchestrationV2TurnItem,
+        item: nativeItem,
         environmentId: ENV_ID,
         createdAt: NOW_ISO,
         timestampFormat: "24-hour",
@@ -451,11 +459,94 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
         onOpenThread: vi.fn(),
       }),
     );
-    const nativeRow = nativeSubagentHost.querySelector('[data-v2-item-type="subagent"]');
-    expect(nativeRow?.tagName).toBe("DIV");
+    const nativeRow = nativeSubagentHost.querySelector<HTMLButtonElement>('[data-v2-item-type="subagent"]');
+    expect(nativeRow?.tagName).toBe("BUTTON");
+    expect(nativeRow?.getAttribute("aria-label")).toBe("Open Search index");
     expect(nativeRow?.textContent).toContain("Search index");
     expect(nativeRow?.textContent).toContain("Scanning files");
     expect(nativeRow?.textContent).toContain("Running");
+    act(() => {
+      nativeRow?.click();
+    });
+    const panelState = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      rightPanelThreadRef(THREAD_ID),
+    );
+    expect(panelState.isOpen).toBe(true);
+    expect(panelState.activeSurfaceId).toBe("agents");
+    const agentsSurface = panelState.surfaces.find((surface) => surface.kind === "agents");
+    expect(agentsSurface && agentsSurface.kind === "agents" ? agentsSurface.selectedAgentKey : null).toBe(
+      `native:${THREAD_ID}:codex:sa-node-2`,
+    );
+
+    // Multi-agent group (Kicked off 2 agents): trigger expands inline list; clicking native member
+    // invokes onOpenAgentsPanel with its exact key, while clicking app_owned member calls onOpenThread.
+    cleanup?.();
+    const onOpenAgentsPanel = vi.fn();
+    const onOpenGroupThread = vi.fn();
+    const appOwnedItem = {
+      ...baseTurnItem("sa-app", "completed"),
+      type: "subagent",
+      subagentId: NodeId.make("sa-app-1"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      origin: "app_owned",
+      driver: ProviderDriverKind.make("codex"),
+      title: "App worker",
+      prompt: "Build",
+      progress: undefined,
+      result: "Done",
+      childThreadId: ThreadId.make("t-child-worker"),
+      startedAt: NOW_UTC,
+      completedAt: NOW_UTC,
+    } as unknown as OrchestrationV2TurnItem;
+    const groupRow = {
+      kind: "event" as const,
+      id: "group-row-1",
+      createdAt: NOW_ISO,
+      continuesWorkLog: false,
+      projectedItem: { item: nativeItem, visibility: "local" as const, sourceThreadId: THREAD_ID },
+      subagents: [
+        { item: nativeItem, visibility: "local" as const, sourceThreadId: THREAD_ID },
+        { item: appOwnedItem, visibility: "local" as const, sourceThreadId: THREAD_ID },
+      ],
+    };
+    const groupHost = render(
+      createElement(
+        TimelineConversationLinkContext.Provider,
+        { value: { subagents: [], onOpenThread: onOpenGroupThread, onOpenAgentsPanel } },
+        createElement(
+          TimelineRowCtx.Provider,
+          {
+            value: {
+              activeThreadEnvironmentId: ENV_ID,
+              timestampFormat: "24-hour",
+              runs: [],
+              onOpenThread: onOpenGroupThread,
+              onToggleWorkEntry: vi.fn(),
+              workGroupViewState: { expandedEntries: new Set<string>() },
+            } as never,
+          },
+          createElement(V2EventTimelineRow, { row: groupRow as never }),
+        ),
+      ),
+    );
+    const groupTrigger = groupHost.querySelector<HTMLButtonElement>('[aria-label="Kicked off 2 agents"]');
+    expect(groupTrigger).not.toBeNull();
+    expect(groupHost.querySelectorAll('button[data-v2-item-type="subagent"]')).toHaveLength(0);
+    act(() => {
+      groupTrigger?.click();
+    });
+    const expandedButtons = groupHost.querySelectorAll<HTMLButtonElement>('button[data-v2-item-type="subagent"]');
+    expect(expandedButtons).toHaveLength(2);
+    act(() => {
+      expandedButtons[0]?.click();
+    });
+    expect(onOpenAgentsPanel).toHaveBeenCalledWith(`native:${THREAD_ID}:codex:sa-node-2`);
+    expect(onOpenGroupThread).not.toHaveBeenCalled();
+    act(() => {
+      expandedButtons[1]?.click();
+    });
+    expect(onOpenGroupThread).toHaveBeenCalledWith(ThreadId.make("t-child-worker"));
 
     // SubagentElapsed returns empty when startedAt is null
     cleanup?.();
