@@ -317,6 +317,18 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_computer_use_permissions(&self) -> bool {
         false
     }
+    /// The latest storage cleanup report, now and on every change (C5-37); None = this host has
+    /// no storage cleanup (the feed answers not_available).
+    #[allow(clippy::type_complexity)]
+    fn watch_storage_cleanup(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<
+            Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
+        >,
+    > {
+        None
+    }
     /// Wakes whenever [WsHost::host_status] may have changed.
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None

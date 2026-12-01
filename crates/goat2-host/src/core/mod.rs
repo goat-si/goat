@@ -436,6 +436,8 @@ fn bound_command_tails(live: &mut HashMap<ThreadId, LiveThread>) {
 
 pub(crate) struct Inner {
     pub opts: HostOptions,
+    /// The latest storage cleanup report (P5-W, C5-37; worktree/storage.rs).
+    pub storage_cleanup: crate::worktree::storage::StorageCleanup,
     pub store: Arc<dyn ThreadStore>,
     /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
     /// so a slow title never holds up a thread's start.
@@ -741,6 +743,7 @@ impl Host {
         let held_queues = load_held_queues(&opts.data_dir);
         let host = Self {
             inner: Arc::new(Inner {
+                storage_cleanup: Default::default(),
                 title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
                 title_running: Mutex::new(Default::default()),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
@@ -2614,6 +2617,15 @@ impl Host {
     /// full fixed cap, make it wait instead).
     pub fn admits_new_run(&self) -> bool {
         self.inner.sched.admits_new_run(sched::Priority::Human)
+    }
+
+    /// The latest storage cleanup report, now and on every change (C5-37).
+    pub fn watch_storage_cleanup(
+        &self,
+    ) -> tokio::sync::watch::Receiver<
+        Option<Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
+    > {
+        self.inner.storage_cleanup.watch()
     }
 
     /// Wakes when admission changes or a pressure reading arrives.

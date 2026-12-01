@@ -577,9 +577,10 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     ))
     .await
     .unwrap();
+    // P5-W A1: the feed answers with the latest report, absent until a run (v1 reportRef null).
     let cleanup = until(&mut ws, &mut all, |f| f["subId"] == "cleanup").await;
-    assert_eq!(cleanup["type"], "error");
-    assert_eq!(cleanup["code"], "not_available");
+    assert_eq!(cleanup["type"], "storage_cleanup_report", "{cleanup}");
+    assert!(cleanup.get("report").is_none(), "{cleanup}");
     // Update merges nullable storage fields and custom rules, then null clears the override.
     ws.send(Message::text(json!({"type":"update_settings","reqId":"cleanup-update","clientRequestId":"cleanup-update","storageCleanup":{"worktreeAfterDays":null},"worktreeCleanup":{"mode":"custom","rules":{"worktreeOnMerge":false}}}).to_string())).await.unwrap();
     let updated = until(&mut ws, &mut all, |f| {

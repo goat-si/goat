@@ -32,6 +32,7 @@ pub mod remove;
 pub mod setup_script;
 pub mod snapshot;
 pub mod space;
+pub mod storage;
 pub mod wiring;
 
 // The tests drive real git, sh and Unix permissions.

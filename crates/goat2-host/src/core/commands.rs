@@ -4263,6 +4263,16 @@ impl WsHost for Host {
         Some(self.watch_admission())
     }
 
+    fn watch_storage_cleanup(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<
+            Option<Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
+        >,
+    > {
+        Some(Host::watch_storage_cleanup(self))
+    }
+
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
         self.inner.machine.get()?.as_ref().ok().cloned()
     }

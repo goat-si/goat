@@ -809,7 +809,13 @@ async fn connection(socket: WebSocket, app: App) {
                             }
                             ClientFrame::SubscribeStorageCleanup { sub_id } => {
                                 subs.remove(&sub_id);
-                                error(&tx,Some(sub_id),None,"not_available","storage cleanup is not available on this host yet");
+                                match app.host.watch_storage_cleanup() {
+                                    Some(rx) => {
+                                        let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { storage_cleanup_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","storage cleanup is not available on this host yet"),
+                                }
                             }
                             // R-D phones: the feed exists once this host serves phones (slices 3-4)
                             ClientFrame::SubscribePhones { sub_id } => {
@@ -1606,6 +1612,30 @@ async fn host_status(
             );
             last = Some(value);
         }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// C5-37 storage cleanup (v1 `server.getStorageCleanupReport`, a stream of the latest report or
+/// null): the report on subscribe (absent until a run finishes) and again on every change.
+async fn storage_cleanup_feed(
+    mut rx: tokio::sync::watch::Receiver<
+        Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
+    >,
+    tx: Tx,
+    sub_id: String,
+) {
+    loop {
+        let report = rx.borrow_and_update().clone();
+        send(
+            &tx,
+            HostFrame::StorageCleanupReport {
+                sub_id: sub_id.clone(),
+                report: report.map(|r| (*r).clone()),
+            },
+        );
         if rx.changed().await.is_err() {
             return;
         }
