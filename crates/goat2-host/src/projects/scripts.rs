@@ -1,0 +1,932 @@
+//! Project lifecycle scripts (`runOnSettle` and `runAsCheck`, lane P5-P).
+//!
+//! Lifted from GOAT v1 at `916b5ccc1b2` (zero overlap with `worktree/setup_script.rs` `P5-W`):
+//! - Role selectors & env: `packages/shared/src/projectScripts.ts:96-138` (`settleProjectScript`,
+//!   `checkProjectScript`, `projectScriptRuntimeEnv`).
+//! - `runOnSettle`: `apps/server/src/orchestration-v2/ThreadSettlementService.ts:829-879` and
+//!   `apps/server/src/orchestration-v2/settlementMissingWorktree.ts:7-22`.
+//!   Runs after manual or automatic thread settlement, only for worktree threads (shared checkouts
+//!   skip it), skips if worktree is missing or shared with an unsettled thread (or any thread when
+//!   the settling thread is a subagent/worker), deduped per `(threadId, settledAt)`, non-blocking,
+//!   and never rolls back settlement on failure.
+//! - `runAsCheck`: `apps/server/src/threadResults/ObservedCheckService.ts:29-310` and
+//!   `packages/contracts/src/threadResultEvidence.ts:19-31`.
+//!   Runs automatically after a run completes (`RunOutcome::Completed`), at most once per
+//!   `(threadId, runId)`, skips shared checkouts unless `checkInSharedCheckout == true`, skips
+//!   missing worktrees, records bounded redacted output tail (40 lines / 4,000 UTF-16 code units),
+//!   enforces a 10-minute timeout, and marks stale `running` entries `interrupted` on restart.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{ProjectScript, RunId, SettledOverride, ThreadId};
+use serde::{Deserialize, Serialize};
+
+use super::paths;
+use crate::core::Host;
+use crate::util::now_rfc3339;
+use crate::worktree::setup_script::{default_shell, setup_script_env};
+
+/// v1 `OBSERVED_CHECK_TIMEOUT_MS` (`ObservedCheckService.ts:30`): 10 minutes.
+pub const OBSERVED_CHECK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// v1 `OBSERVED_CHECK_OUTPUT_TAIL_LINES` (`ObservedCheckService.ts:31`).
+pub const OBSERVED_CHECK_OUTPUT_TAIL_LINES: usize = 40;
+/// v1 `OBSERVED_CHECK_OUTPUT_TAIL_CHARS` (`ObservedCheckService.ts:32`).
+pub const OBSERVED_CHECK_OUTPUT_TAIL_CHARS: usize = 4_000;
+/// File storing observed check records under `<dataDir>`.
+pub const OBSERVED_CHECKS_FILE_NAME: &str = "observed-checks.json";
+
+const OBSERVED_CHECKS_FILE_VERSION: u32 = 1;
+const OBSERVED_CHECKS_MAX: usize = 2_000;
+#[cfg(unix)]
+const PARTIAL_LINE_MAX: usize = 4_096;
+#[cfg(unix)]
+const EXIT_DRAIN: Duration = Duration::from_secs(1);
+
+/// v1 `settleProjectScript` (`packages/shared/src/projectScripts.ts:123-125`).
+pub fn settle_project_script(scripts: &[ProjectScript]) -> Option<&ProjectScript> {
+    scripts.iter().find(|s| s.run_on_settle == Some(true))
+}
+
+/// v1 `checkProjectScript` (`packages/shared/src/projectScripts.ts:136-138`).
+pub fn check_project_script(scripts: &[ProjectScript]) -> Option<&ProjectScript> {
+    scripts.iter().find(|s| s.run_as_check == Some(true))
+}
+
+/// v1 `appendOutputTail` (`ObservedCheckService.ts:83-90`): keeps the last lines a check printed,
+/// bounded in both line count (40) and UTF-16 code units (4,000, matching JS `.length`).
+pub fn append_output_tail(lines: &mut Vec<String>, line: String) {
+    lines.push(line);
+    if lines.len() > OBSERVED_CHECK_OUTPUT_TAIL_LINES {
+        lines.remove(0);
+    }
+    let mut total: usize = lines
+        .iter()
+        .map(|entry| entry.encode_utf16().count() + 1)
+        .sum();
+    while lines.len() > 1 && total > OBSERVED_CHECK_OUTPUT_TAIL_CHARS {
+        let removed = lines.remove(0);
+        total = total.saturating_sub(removed.encode_utf16().count() + 1);
+    }
+}
+
+/// Status of an observed check row (v1 `ObservedCheckService.ts:34-43`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservedCheckStatus {
+    Running,
+    Completed,
+    TimedOut,
+    Interrupted,
+    Skipped,
+    /// Internal disposition: no script ran and no pass is implied.
+    NotRun,
+}
+
+/// Why an observed check was skipped (v1 `threadResultEvidence.ts:24`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ObservedCheckSkipReason {
+    SharedCheckout,
+    WorktreeMissing,
+}
+
+/// Observed check evidence for one run (v1 `ThreadResultObservedCheck`, `threadResultEvidence.ts:19-31`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedCheck {
+    pub status: ObservedCheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<ObservedCheckSkipReason>,
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tail: Option<String>,
+}
+
+/// Result of reading a run's observed check state (v1 `readObservedCheckState`, `ObservedCheckService.ts:55-76`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedCheckState {
+    pub check: Option<ObservedCheck>,
+    pub pending: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ObservedCheckEntry {
+    thread_id: ThreadId,
+    run_id: RunId,
+    check: ObservedCheck,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ObservedChecksFile {
+    version: u32,
+    entries: Vec<ObservedCheckEntry>,
+}
+
+impl Default for ObservedChecksFile {
+    fn default() -> Self {
+        Self {
+            version: OBSERVED_CHECKS_FILE_VERSION,
+            entries: Vec::new(),
+        }
+    }
+}
+
+struct ChecksState {
+    file: ObservedChecksFile,
+    /// `(thread_id, run_id)` pairs whose `on_run_completed` task has been spawned but has not
+    /// claimed its row yet. Absent entries outside `in_flight` report `pending: false` immediately
+    /// (covering crash-before-claim, evicted entries, and non-completed runs).
+    in_flight: HashSet<(ThreadId, RunId)>,
+}
+
+/// Host state for project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` durable ledger).
+pub struct ProjectScripts {
+    /// Per-thread `settledAt` timestamp of the last `runOnSettle` execution (v1 `settleActionRunAt`).
+    settle_action_run_at: Mutex<HashMap<ThreadId, String>>,
+    checks_path: PathBuf,
+    checks: Mutex<ChecksState>,
+}
+
+impl ProjectScripts {
+    /// Open the observed-checks ledger under `data_dir`. Any stale `running` entries left by a
+    /// previous host process are marked `interrupted` (v1 `ObservedCheckService.ts:285-290`).
+    /// Never fails host startup: a missing or corrupt file logs a warning and starts empty.
+    pub fn open(data_dir: &Path) -> Self {
+        let checks_path = data_dir.join(OBSERVED_CHECKS_FILE_NAME);
+        let mut file = match fs::read(&checks_path) {
+            Ok(bytes) => match serde_json::from_slice::<ObservedChecksFile>(&bytes) {
+                Ok(parsed) if parsed.version == OBSERVED_CHECKS_FILE_VERSION => parsed,
+                Ok(parsed) => {
+                    tracing::warn!(
+                        path = %checks_path.display(),
+                        version = parsed.version,
+                        "unsupported observed-checks.json version; starting empty"
+                    );
+                    ObservedChecksFile::default()
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        path = %checks_path.display(),
+                        %err,
+                        "failed to parse observed-checks.json; starting empty"
+                    );
+                    ObservedChecksFile::default()
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => ObservedChecksFile::default(),
+            Err(err) => {
+                tracing::warn!(
+                    path = %checks_path.display(),
+                    %err,
+                    "failed to read observed-checks.json; starting empty"
+                );
+                ObservedChecksFile::default()
+            }
+        };
+        let mut dirty = false;
+        for entry in &mut file.entries {
+            if entry.check.status == ObservedCheckStatus::Running {
+                entry.check.status = ObservedCheckStatus::Interrupted;
+                dirty = true;
+            }
+        }
+        let this = Self {
+            settle_action_run_at: Mutex::new(HashMap::new()),
+            checks_path,
+            checks: Mutex::new(ChecksState {
+                file,
+                in_flight: HashSet::new(),
+            }),
+        };
+        if dirty {
+            let guard = this.checks.lock().unwrap_or_else(|p| p.into_inner());
+            this.persist_locked(&guard.file);
+        }
+        this
+    }
+
+    /// Clear in-memory settle dedupe state when a thread is deleted.
+    pub fn forget_thread(&self, thread_id: &ThreadId) {
+        self.settle_action_run_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(thread_id);
+    }
+
+    /// Read observed check state for `(thread_id, run_id)` (v1 `readObservedCheckState`).
+    pub fn read_observed_check_state(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) -> ObservedCheckState {
+        let guard = self.checks.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = guard
+            .file
+            .entries
+            .iter()
+            .rev()
+            .find(|e| &e.thread_id == thread_id && &e.run_id == run_id)
+        else {
+            return ObservedCheckState {
+                check: None,
+                pending: guard
+                    .in_flight
+                    .contains(&(thread_id.clone(), run_id.clone())),
+            };
+        };
+        if entry.check.status == ObservedCheckStatus::NotRun {
+            return ObservedCheckState {
+                check: None,
+                pending: false,
+            };
+        }
+        ObservedCheckState {
+            pending: entry.check.status == ObservedCheckStatus::Running,
+            check: Some(entry.check.clone()),
+        }
+    }
+
+    /// Mark `(thread_id, run_id)` as having an observed-check worker queued BEFORE `run.finished`
+    /// is appended, so a reader woken by `run.finished` never observes a premature `pending: false`.
+    pub(crate) fn mark_in_flight(&self, thread_id: &ThreadId, run_id: &RunId) {
+        self.checks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .in_flight
+            .insert((thread_id.clone(), run_id.clone()));
+    }
+
+    pub(crate) fn clear_in_flight(&self, thread_id: &ThreadId, run_id: &RunId) {
+        self.checks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .in_flight
+            .remove(&(thread_id.clone(), run_id.clone()));
+    }
+
+    /// Atomically claim `(thread_id, run_id)` if not yet present (v1 `INSERT ... ON CONFLICT DO NOTHING`).
+    /// Returns `true` if this call inserted the row, `false` if already claimed.
+    fn claim(&self, thread_id: &ThreadId, run_id: &RunId, check: ObservedCheck) -> bool {
+        let mut guard = self.checks.lock().unwrap_or_else(|p| p.into_inner());
+        guard.in_flight.remove(&(thread_id.clone(), run_id.clone()));
+        if guard
+            .file
+            .entries
+            .iter()
+            .any(|e| &e.thread_id == thread_id && &e.run_id == run_id)
+        {
+            return false;
+        }
+        guard.file.entries.push(ObservedCheckEntry {
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+            check,
+        });
+        if guard.file.entries.len() > OBSERVED_CHECKS_MAX {
+            let extra = guard.file.entries.len() - OBSERVED_CHECKS_MAX;
+            guard.file.entries.drain(..extra);
+        }
+        self.persist_locked(&guard.file);
+        true
+    }
+
+    /// Update an existing `Running` row to its final state (or `NotRun` / `Interrupted`).
+    fn finish(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        status: ObservedCheckStatus,
+        exit_code: Option<i32>,
+        duration_ms: Option<u64>,
+        output_tail: Option<String>,
+    ) {
+        let mut guard = self.checks.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = guard
+            .file
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|e| &e.thread_id == thread_id && &e.run_id == run_id)
+        else {
+            return;
+        };
+        if entry.check.status != ObservedCheckStatus::Running {
+            return;
+        }
+        entry.check.status = status;
+        entry.check.exit_code = exit_code;
+        entry.check.duration_ms = duration_ms;
+        entry.check.output_tail = output_tail;
+        self.persist_locked(&guard.file);
+    }
+
+    fn persist_locked(&self, file: &ObservedChecksFile) {
+        let Some(dir) = self.checks_path.parent() else {
+            return;
+        };
+        if let Err(err) = fs::create_dir_all(dir) {
+            tracing::warn!(path = %self.checks_path.display(), %err, "failed to create observed-checks dir");
+            return;
+        }
+        let Ok(mut bytes) = serde_json::to_vec_pretty(file) else {
+            return;
+        };
+        bytes.push(b'\n');
+        let tmp = dir.join(format!(
+            ".{OBSERVED_CHECKS_FILE_NAME}.tmp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let staged = (|| {
+            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            f.write_all(&bytes)?;
+            drop(f);
+            fs::rename(&tmp, &self.checks_path)
+        })();
+        if let Err(err) = staged {
+            let _ = fs::remove_file(&tmp);
+            tracing::warn!(
+                path = %self.checks_path.display(),
+                %err,
+                "failed to persist observed-checks.json"
+            );
+        }
+    }
+}
+
+/// Spawn `runOnSettle` cleanup for a thread that just settled (manual or automatic).
+/// Non-blocking: never holds up settlement or rolls it back.
+pub(crate) fn on_thread_settled(host: &Host, thread_id: ThreadId) {
+    let host_clone = host.clone();
+    let handle = tokio::spawn(async move {
+        run_settle_script_for_thread(&host_clone, &thread_id).await;
+    });
+    host.track(&handle);
+}
+
+async fn run_settle_script_for_thread(host: &Host, thread_id: &ThreadId) {
+    let Some(settled) = host.inner.store.card(thread_id) else {
+        return;
+    };
+    if settled.settled_override != Some(SettledOverride::Settled) {
+        return;
+    }
+    let Some(worktree_path) = settled
+        .workspace
+        .as_ref()
+        .and_then(|w| w.worktree_path.as_deref())
+        .filter(|p| !p.trim().is_empty())
+        .map(str::to_owned)
+    else {
+        // Shared checkout skips runOnSettle (v1 ThreadSettlementService.ts:834-835).
+        return;
+    };
+    let Some(project_id) = settled.project_id.clone() else {
+        return;
+    };
+    let Ok(projects) = &host.inner.projects else {
+        return;
+    };
+    let Some(project) = projects.get(&project_id, false) else {
+        return;
+    };
+    let Some(script) = settle_project_script(&project.scripts).cloned() else {
+        return;
+    };
+
+    if !Path::new(&worktree_path).exists() {
+        // v1 settlementMissingWorktree.ts:7-22.
+        tracing::warn!(
+            thread = %thread_id,
+            project = %project_id,
+            script_id = %script.id.as_str(),
+            worktree_path = %worktree_path,
+            "settle script skipped: the thread's worktree no longer exists"
+        );
+        return;
+    }
+
+    // Recheck after filesystem I/O: re-engaged threads must not be cleaned up (v1 :841-844).
+    let Some(thread) = host.inner.store.card(thread_id) else {
+        return;
+    };
+    if thread.settled_override != Some(SettledOverride::Settled) {
+        return;
+    }
+    let Some(settled_at) = thread.settled_at.clone() else {
+        return;
+    };
+
+    // Worktree sharing guard (v1 ThreadSettlementService.ts:845-855):
+    // Archived threads count because unarchiving one resumes it in the same checkout.
+    let sharers: Vec<_> = host
+        .inner
+        .store
+        .cards()
+        .into_iter()
+        .filter(|other| {
+            other.id != *thread_id
+                && other
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| w.worktree_path.as_deref())
+                    .is_some_and(|p| paths::same_folder(p, &worktree_path))
+        })
+        .collect();
+    if thread.parent.is_some() && !sharers.is_empty() {
+        return;
+    }
+    if sharers.iter().any(|other| {
+        other.archived_at.is_none() && other.settled_override != Some(SettledOverride::Settled)
+    }) {
+        return;
+    }
+
+    // Per-settlement dedupe (v1 settleActionRunAt).
+    {
+        let mut seen = host
+            .inner
+            .project_scripts
+            .settle_action_run_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if seen.get(thread_id).map(String::as_str) == Some(settled_at.as_str()) {
+            return;
+        }
+        seen.insert(thread_id.clone(), settled_at);
+    }
+
+    let shell = host
+        .inner
+        .opts
+        .project_script_shell
+        .clone()
+        .unwrap_or_else(default_shell);
+    let project_root = PathBuf::from(project.workspace_root.as_str());
+    let wt_path = PathBuf::from(&worktree_path);
+    match run_shell_script(
+        &shell,
+        script.command.as_str(),
+        &project_root,
+        Some(&wt_path),
+        &wt_path,
+        None,
+        None,
+        false,
+    )
+    .await
+    {
+        Ok(ScriptOutcome::Completed {
+            exit_code: Some(0), ..
+        }) => {}
+        Ok(ScriptOutcome::Completed { exit_code, .. }) => {
+            tracing::warn!(
+                thread = %thread_id,
+                project = %project_id,
+                script_id = %script.id.as_str(),
+                ?exit_code,
+                "runOnSettle script exited with non-zero status"
+            );
+        }
+        Ok(ScriptOutcome::TimedOut { .. }) => {}
+        Err(err) => {
+            tracing::warn!(
+                thread = %thread_id,
+                project = %project_id,
+                script_id = %script.id.as_str(),
+                %err,
+                "cleaning up a settled thread failed"
+            );
+        }
+    }
+}
+
+/// Spawn `runAsCheck` observation for a run that just completed (`RunOutcome::Completed`).
+/// Non-blocking: never holds the run open, and a failing check is recorded as evidence only.
+pub(crate) fn on_run_completed(host: &Host, thread_id: ThreadId, run_id: RunId) {
+    host.inner
+        .project_scripts
+        .mark_in_flight(&thread_id, &run_id);
+    let host_clone = host.clone();
+    let handle = tokio::spawn(async move {
+        struct InFlightGuard {
+            scripts: Arc<ProjectScripts>,
+            thread_id: ThreadId,
+            run_id: RunId,
+        }
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                self.scripts.clear_in_flight(&self.thread_id, &self.run_id);
+            }
+        }
+        let _guard = InFlightGuard {
+            scripts: host_clone.inner.project_scripts.clone(),
+            thread_id: thread_id.clone(),
+            run_id: run_id.clone(),
+        };
+        observe_completed_run(&host_clone, &thread_id, &run_id).await;
+    });
+    host.track(&handle);
+}
+
+struct InterruptOnDrop {
+    scripts: Arc<ProjectScripts>,
+    thread_id: ThreadId,
+    run_id: RunId,
+    armed: bool,
+}
+
+impl InterruptOnDrop {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for InterruptOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.scripts.finish(
+                &self.thread_id,
+                &self.run_id,
+                ObservedCheckStatus::Interrupted,
+                None,
+                None,
+                None,
+            );
+        }
+    }
+}
+
+async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId) {
+    let scripts = host.inner.project_scripts.clone();
+    let claim_not_run = || {
+        scripts.claim(
+            thread_id,
+            run_id,
+            ObservedCheck {
+                status: ObservedCheckStatus::NotRun,
+                skip_reason: None,
+                command: String::new(),
+                exit_code: None,
+                duration_ms: None,
+                at: now_rfc3339(),
+                output_tail: None,
+            },
+        );
+    };
+
+    let Some(card) = host.inner.store.card(thread_id) else {
+        claim_not_run();
+        return;
+    };
+    let has_active_run = host
+        .runtime_of(thread_id)
+        .and_then(|rt| rt.active_run)
+        .is_some();
+    let latest_run_matches = host
+        .inner
+        .store
+        .latest_run_started(thread_id)
+        .ok()
+        .flatten()
+        .as_ref()
+        == Some(run_id);
+    if has_active_run || !latest_run_matches {
+        claim_not_run();
+        return;
+    }
+
+    let Some(project_id) = card.project_id.as_ref() else {
+        claim_not_run();
+        return;
+    };
+    let Ok(projects) = &host.inner.projects else {
+        claim_not_run();
+        return;
+    };
+    let Some(project) = projects.get(project_id, false) else {
+        claim_not_run();
+        return;
+    };
+    let Some(script) = check_project_script(&project.scripts).cloned() else {
+        claim_not_run();
+        return;
+    };
+
+    let worktree_path = card
+        .workspace
+        .as_ref()
+        .and_then(|w| w.worktree_path.as_deref())
+        .filter(|p| !p.trim().is_empty())
+        .map(str::to_owned);
+
+    let skip_reason = match worktree_path.as_deref() {
+        None => {
+            if script.check_in_shared_checkout == Some(true) {
+                None
+            } else {
+                Some(ObservedCheckSkipReason::SharedCheckout)
+            }
+        }
+        Some(wt) => {
+            if Path::new(wt).exists() {
+                None
+            } else {
+                Some(ObservedCheckSkipReason::WorktreeMissing)
+            }
+        }
+    };
+    if let Some(reason) = skip_reason {
+        scripts.claim(
+            thread_id,
+            run_id,
+            ObservedCheck {
+                status: ObservedCheckStatus::Skipped,
+                skip_reason: Some(reason),
+                command: script.command.as_str().to_owned(),
+                exit_code: None,
+                duration_ms: None,
+                at: now_rfc3339(),
+                output_tail: None,
+            },
+        );
+        return;
+    }
+
+    let claimed = scripts.claim(
+        thread_id,
+        run_id,
+        ObservedCheck {
+            status: ObservedCheckStatus::Running,
+            skip_reason: None,
+            command: script.command.as_str().to_owned(),
+            exit_code: None,
+            duration_ms: None,
+            at: now_rfc3339(),
+            output_tail: None,
+        },
+    );
+    if !claimed {
+        return;
+    }
+
+    let mut interrupt_guard = InterruptOnDrop {
+        scripts: scripts.clone(),
+        thread_id: thread_id.clone(),
+        run_id: run_id.clone(),
+        armed: true,
+    };
+
+    let tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tail_sink = tail.clone();
+    let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line: &str| {
+        let mut guard = tail_sink.lock().unwrap_or_else(|p| p.into_inner());
+        append_output_tail(&mut guard, line.to_owned());
+    });
+
+    let project_root = PathBuf::from(project.workspace_root.as_str());
+    let env_worktree = worktree_path.as_deref().map(PathBuf::from);
+    let cwd = env_worktree.clone().unwrap_or_else(|| project_root.clone());
+    let shell = host
+        .inner
+        .opts
+        .project_script_shell
+        .clone()
+        .unwrap_or_else(default_shell);
+    let timeout = host.inner.opts.observed_check_timeout;
+    let timeout_after_output = host.inner.opts.observed_check_timeout_after_output;
+
+    let outcome = run_shell_script(
+        &shell,
+        script.command.as_str(),
+        &project_root,
+        env_worktree.as_deref(),
+        &cwd,
+        Some(on_line),
+        Some(timeout),
+        timeout_after_output,
+    )
+    .await;
+
+    let output_tail = {
+        let lines = tail.lock().unwrap_or_else(|p| p.into_inner());
+        let joined = lines.join("\n");
+        (!joined.is_empty()).then_some(joined)
+    };
+
+    interrupt_guard.disarm();
+    match outcome {
+        Ok(ScriptOutcome::Completed {
+            exit_code,
+            duration,
+        }) => {
+            scripts.finish(
+                thread_id,
+                run_id,
+                ObservedCheckStatus::Completed,
+                exit_code,
+                Some(duration.as_millis() as u64),
+                output_tail,
+            );
+        }
+        Ok(ScriptOutcome::TimedOut { duration }) => {
+            scripts.finish(
+                thread_id,
+                run_id,
+                ObservedCheckStatus::TimedOut,
+                None,
+                Some(duration.as_millis() as u64),
+                output_tail,
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                thread = %thread_id,
+                run = %run_id,
+                script_id = %script.id.as_str(),
+                %err,
+                "observed check failed to run"
+            );
+            scripts.finish(
+                thread_id,
+                run_id,
+                ObservedCheckStatus::Interrupted,
+                None,
+                None,
+                output_tail,
+            );
+        }
+    }
+}
+
+type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+enum ScriptOutcome {
+    Completed {
+        exit_code: Option<i32>,
+        duration: Duration,
+    },
+    TimedOut {
+        duration: Duration,
+    },
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+async fn run_shell_script(
+    shell: &Path,
+    command: &str,
+    project_root: &Path,
+    worktree: Option<&Path>,
+    cwd: &Path,
+    on_line: Option<LineSink>,
+    timeout: Option<Duration>,
+    timeout_after_output: bool,
+) -> std::io::Result<ScriptOutcome> {
+    use tokio::io::AsyncReadExt;
+
+    let started = Instant::now();
+    let mut cmd = tokio::process::Command::new(shell);
+    cmd.arg("-l").arg("-c").arg(command).current_dir(cwd);
+    for (k, v) in setup_script_env(project_root, worktree) {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::null()).kill_on_drop(true);
+    let (merged, writer) = std::io::pipe()?;
+    cmd.stdout(Stdio::from(writer.try_clone()?))
+        .stderr(Stdio::from(writer));
+    cmd.process_group(0);
+    goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
+    let mut child = cmd.spawn()?;
+    drop(cmd);
+
+    let mut group_guard = crate::worktree::git::GroupGuard::new(child.id());
+    let forward = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let state = Arc::new(Mutex::new(crate::worktree::redact::LineState::default()));
+    // Oneshot signal cannot lose a wakeup between read_task emitting the first line and wait_res polling.
+    let (first_output_tx, first_output_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut reader =
+        tokio::net::unix::pipe::Receiver::from_owned_fd(std::os::fd::OwnedFd::from(merged))?;
+    let forward_reader = forward.clone();
+    let state_reader = state.clone();
+    let read_task = tokio::spawn(async move {
+        let mut first_output_tx = Some(first_output_tx);
+        let mut lines = crate::worktree::git::LineSplitter::new(PARTIAL_LINE_MAX);
+        let mut buf = vec![0u8; 8192];
+        let mut sink = |raw: &str, cut: bool| {
+            if let Some(tx) = first_output_tx.take() {
+                let _ = tx.send(());
+            }
+            let Some(cb) = &on_line else {
+                return;
+            };
+            let mut st = state_reader.lock().unwrap_or_else(|p| p.into_inner());
+            let line = crate::worktree::redact::redact_log_line(raw, &mut st);
+            if cut {
+                st.hide_rest();
+            }
+            if !line.trim().is_empty() && forward_reader.load(std::sync::atomic::Ordering::SeqCst) {
+                cb(&line);
+            }
+        };
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+                Ok(n) => {
+                    lines.push(&buf[..n], &mut sink);
+                    if lines.partial_names_credential() {
+                        state_reader
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .hide_rest();
+                    }
+                }
+            }
+        }
+        lines.emit(&mut sink);
+        if let Some(tx) = first_output_tx.take() {
+            let _ = tx.send(());
+        }
+    });
+
+    let wait_res = match timeout {
+        Some(limit) if timeout_after_output => {
+            // Wait (bounded to 10s) for the child to prove it started via its first output line,
+            // then arm the short deadline (AGENTS.md fake-child deadline rule).
+            let ready = async {
+                let _ = tokio::time::timeout(Duration::from_secs(10), first_output_rx).await;
+            };
+            tokio::select! {
+                res = child.wait() => Ok(res?),
+                () = ready => {
+                    match tokio::time::timeout(limit, child.wait()).await {
+                        Ok(res) => Ok(res?),
+                        Err(_) => Err(limit),
+                    }
+                }
+            }
+        }
+        Some(limit) => match tokio::time::timeout(limit, child.wait()).await {
+            Ok(res) => Ok(res?),
+            Err(_) => Err(limit),
+        },
+        None => Ok(child.wait().await?),
+    };
+
+    match wait_res {
+        Ok(status) => {
+            group_guard.disarm();
+            let _ = tokio::time::timeout(EXIT_DRAIN, read_task).await;
+            {
+                let _st = state.lock().unwrap_or_else(|p| p.into_inner());
+                forward.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(ScriptOutcome::Completed {
+                exit_code: status.code(),
+                duration: started.elapsed(),
+            })
+        }
+        Err(limit) => {
+            // Drop group_guard to kill the entire process group, then reap the shell child.
+            drop(group_guard);
+            let _ = child.wait().await;
+            let _ = tokio::time::timeout(EXIT_DRAIN, read_task).await;
+            {
+                let _st = state.lock().unwrap_or_else(|p| p.into_inner());
+                forward.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(ScriptOutcome::TimedOut { duration: limit })
+        }
+    }
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
+async fn run_shell_script(
+    _shell: &Path,
+    _command: &str,
+    _project_root: &Path,
+    _worktree: Option<&Path>,
+    _cwd: &Path,
+    _on_line: Option<LineSink>,
+    _timeout: Option<Duration>,
+    _timeout_after_output: bool,
+) -> std::io::Result<ScriptOutcome> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Project lifecycle scripts run on macOS and Linux for now; this host cannot run them yet.",
+    ))
+}

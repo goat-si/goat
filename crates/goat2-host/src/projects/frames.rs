@@ -164,22 +164,35 @@ impl ProjectFrame {
                 key,
                 project_id,
             } => {
-                // v1 handlers.ts:158-199: creating records no default model (only an update does), so one
+                let Some(workspace_root) = input.workspace_root else {
+                    // Check keyed replay first so a reused key with changed args reports
+                    // idempotency_conflict and a retry replays ProjectCreateResult (with commitError).
+                    if let Some(replayed) = projects.replayed_create(&key, &project_id) {
+                        return replayed
+                            .map(FrameAnswer::Created)
+                            .map_err(|e| Box::new(project_error(e)));
+                    }
+                    // v1 handlers.ts:161-170: title-only creation takes only a title.
+                    if input.scripts.is_some()
+                        || input.create_workspace_root_if_missing.is_some()
+                        || input.default_model_selection.is_some()
+                    {
+                        return Err(invalid(
+                            "A project started from its title takes only a title; set scripts or defaultModelSelection afterwards with update_project.",
+                        ));
+                    }
+                    let created = projects
+                        .create_named(project_id, input.title, Some(key))
+                        .map_err(|e| Box::new(project_error(e)))?;
+                    return Ok(FrameAnswer::Created(created));
+                };
+                // v1 handlers.ts:194-199: creating records no default model (only an update does), so one
                 // given here would be dropped silently; refuse it instead.
                 if input.default_model_selection.is_some() {
                     return Err(invalid(
                         "Creating a project does not set its default model; set defaultModelSelection afterwards with update_project.",
                     ));
                 }
-                // v1 starts a title-only project in GOAT's own projects folder (ManagedProjectFolders); that
-                // folder service is not in this host build yet.
-                let Some(workspace_root) = input.workspace_root else {
-                    return Err(Box::new(refusal(
-                        AgentSurfaceErrorCode::Unavailable,
-                        "not_available",
-                        "Creating a project from its title alone is not available in this host build yet; choose a folder.",
-                    )));
-                };
                 let project = projects
                     .create(ProjectCreate {
                         project_id,
@@ -208,47 +221,10 @@ impl ProjectFrame {
             }
             Self::Delete { input, key } => {
                 let force = input.force.unwrap_or(false);
-                // A stored outcome for this key comes first (a retry, or a reuse with other arguments).
-                if let Some(replayed) = projects.replayed(
-                    &key,
-                    goat2_contracts::ProjectReceiptToolKnown::Delete,
-                    &input.project_id,
-                ) {
-                    return replayed
-                        .map(FrameAnswer::Project)
-                        .map_err(|e| Box::new(project_error(e)));
-                }
-                // This build cannot delete threads (delete_thread is not available yet), so a forced delete
-                // of a project that has threads is a missing capability, said before anything is touched.
-                // Without force the service's own project_not_empty refusal applies.
-                if force
-                    && threads
-                        .thread_ids(&input.project_id)
-                        .is_ok_and(|ids| !ids.is_empty())
-                {
-                    return Err(Box::new(refusal(
-                        AgentSurfaceErrorCode::Unavailable,
-                        "not_available",
-                        "Deleting a project together with its threads is not available in this host build yet; delete or move its threads first.",
-                    )));
-                }
                 Ok(FrameAnswer::Project(
                     projects
                         .delete(&input.project_id, force, Some(&key), threads)
-                        .map_err(|e| match e {
-                            // A thread that appeared after the check above reaches the locked cascade,
-                            // whose delete_thread cannot delete in this build: still the missing
-                            // capability, refused before the project changed.
-                            ProjectsError::Operation {
-                                operation: "delete-thread",
-                                ..
-                            } => Box::new(refusal(
-                                AgentSurfaceErrorCode::Unavailable,
-                                "not_available",
-                                "Deleting a project together with its threads is not available in this host build yet; delete or move its threads first.",
-                            )),
-                            other => Box::new(project_error(other)),
-                        })?,
+                        .map_err(|e| Box::new(project_error(e)))?,
                 ))
             }
             Self::Open {
@@ -319,7 +295,54 @@ pub fn project_error(error: ProjectsError) -> CommandError {
     }
 }
 
-/// A project's threads over the host's card index, for `delete_project`.
+/// A project's threads over the host's card index and [crate::core::Host::delete_thread], for
+/// `delete_project` (v1 `ProjectService.ts:539-662`).
+pub struct HostThreads {
+    host: crate::core::Host,
+    handle: tokio::runtime::Handle,
+}
+
+impl HostThreads {
+    pub fn new(host: crate::core::Host) -> Self {
+        Self {
+            host,
+            handle: tokio::runtime::Handle::current(),
+        }
+    }
+}
+
+impl ProjectThreads for HostThreads {
+    fn thread_ids(&self, project_id: &ProjectId) -> Result<Vec<ThreadId>, String> {
+        let mut cards: Vec<_> = self
+            .host
+            .inner
+            .store
+            .cards()
+            .into_iter()
+            .filter(|c| c.project_id.as_ref() == Some(project_id))
+            .collect();
+        // Newest first by createdAt (v1 ProjectService.ts:600-603), tie-breaking by card_seq.
+        cards.sort_by(|a, b| {
+            b.created_at
+                .as_ref()
+                .map(|t| t.0.as_str())
+                .cmp(&a.created_at.as_ref().map(|t| t.0.as_str()))
+                .then_with(|| b.card_seq.cmp(&a.card_seq))
+        });
+        Ok(cards.into_iter().map(|c| c.id).collect())
+    }
+
+    fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), String> {
+        match self.handle.block_on(self.host.delete_thread(thread_id)) {
+            Ok(()) => Ok(()),
+            // Already deleted concurrently (v1 ProjectService.ts:552).
+            Err(refusal) if refusal.code == crate::api::Reason::ThreadNotFound => Ok(()),
+            Err(refusal) => Err(refusal.message),
+        }
+    }
+}
+
+/// Read-only view of a project's threads over the card index (cannot delete threads).
 pub struct StoreThreads(pub Arc<dyn ThreadStore>);
 
 impl ProjectThreads for StoreThreads {
@@ -330,14 +353,18 @@ impl ProjectThreads for StoreThreads {
             .into_iter()
             .filter(|c| c.project_id.as_ref() == Some(project_id))
             .collect();
-        // Newest first (v1 ProjectService.ts:600).
-        cards.sort_by_key(|c| std::cmp::Reverse(c.card_seq));
+        // Newest first by createdAt (v1 ProjectService.ts:600-603), tie-breaking by card_seq.
+        cards.sort_by(|a, b| {
+            b.created_at
+                .as_ref()
+                .map(|t| t.0.as_str())
+                .cmp(&a.created_at.as_ref().map(|t| t.0.as_str()))
+                .then_with(|| b.card_seq.cmp(&a.card_seq))
+        });
         Ok(cards.into_iter().map(|c| c.id).collect())
     }
 
     fn delete_thread(&self, _thread_id: &ThreadId) -> Result<(), String> {
-        // Thread deletion (its running-thread refusal and card_removed) is the host's delete_thread
-        // command, which this build does not have yet; a forced delete of a project with threads stops here.
-        Err("Deleting threads is not available in this host build yet.".to_owned())
+        Err("StoreThreads does not delete threads; use HostThreads.".to_owned())
     }
 }

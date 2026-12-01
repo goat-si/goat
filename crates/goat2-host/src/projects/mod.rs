@@ -18,12 +18,19 @@ pub mod clone;
 pub mod commands;
 pub mod frames;
 pub mod goat_file;
+pub mod named;
 pub mod paths;
+pub mod scripts;
 pub mod service;
 
 pub use commands::{ProjectCommand, ProjectCreate, ProjectKey, ProjectPatch, Rejection};
 pub use goat_file::load_goat_project_file;
 pub use paths::WorkspaceRootError;
+pub use scripts::{
+    OBSERVED_CHECK_OUTPUT_TAIL_CHARS, OBSERVED_CHECK_OUTPUT_TAIL_LINES, OBSERVED_CHECK_TIMEOUT,
+    ObservedCheck, ObservedCheckSkipReason, ObservedCheckState, ObservedCheckStatus,
+    ProjectScripts, append_output_tail, check_project_script, settle_project_script,
+};
 pub use service::{
     DELETED_PROJECT_RETENTION_DAYS, PROJECT_RECEIPT_RETENTION_HOURS, PROJECT_RECEIPTS_MAX,
     PROJECTS_FILE_NAME, ProjectThreads, Projects, ProjectsError, ProjectsOptions,

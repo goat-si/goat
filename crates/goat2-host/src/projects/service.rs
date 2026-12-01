@@ -126,8 +126,12 @@ pub struct Projects {
     /// The file as stored: rows (deleted ones included) ordered by `createdAt` then id
     /// (ProjectStore.ts:145), and receipts oldest first.
     file: Mutex<ProjectsFile>,
-    /// Held for each whole change; reads take only `rows`.
+    /// Held for each whole change; reads take only `rows`. Never held across external thread
+    /// deletions so `delete` cannot deadlock with concurrent `project.update` or `while_live`.
     ops: Mutex<()>,
+    /// Serializes `delete` cascades without blocking `ops` while threads are being deleted.
+    /// Lock order: `delete_ops` -> `ops` -> `file`.
+    delete_ops: Mutex<()>,
     /// Live projects (deleted ones left out) in stored order, for the `projects` frame (C5-2c): set
     /// when the file is opened and after every change it holds. Each value is the whole list, so a
     /// subscriber that falls behind gets the newest list, which already holds every change it missed
@@ -435,6 +439,7 @@ impl Projects {
             options,
             file: Mutex::new(empty_file()),
             ops: Mutex::new(()),
+            delete_ops: Mutex::new(()),
             live: tokio::sync::watch::channel(Vec::new()).0,
             _owner: owner,
             // A receipt read from disk may belong to a write whose folder sync never happened (it failed
@@ -446,8 +451,16 @@ impl Projects {
         };
         if file.projects.len() != before {
             prune_receipts(&mut file.receipts, now);
-            // The sweep is housekeeping: a failed folder sync is logged by write and open goes on.
-            let _ = this.write(&file, "purge-deleted", None)?;
+            // The sweep is housekeeping: if rewriting projects.json fails (e.g. a read-only
+            // folder), keep the file open with the expired rows pruned in memory and retry on the
+            // next write.
+            if let Err(err) = this.write(&file, "purge-deleted", None) {
+                tracing::warn!(
+                    path = %this.options.path.display(),
+                    %err,
+                    "housekeeping purge of expired deleted projects could not be written"
+                );
+            }
         }
         this.live.send_replace(live_rows(&file));
         *this.lock() = file;
@@ -463,6 +476,15 @@ impl Projects {
         &self.options.path
     }
 
+    /// Folder where title-only projects are created (`<dataDir>/projects`, v1 `ManagedProjectFolders.ts:449`).
+    pub fn named_projects_root(&self) -> PathBuf {
+        self.options
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(super::named::NAMED_PROJECTS_DIR_NAME)
+    }
+
     fn lock(&self) -> MutexGuard<'_, ProjectsFile> {
         // The rows change only after the file holds them, so a panic elsewhere never leaves them half done.
         self.file.lock().unwrap_or_else(|p| p.into_inner())
@@ -470,6 +492,10 @@ impl Projects {
 
     fn op_lock(&self) -> MutexGuard<'_, ()> {
         self.ops.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn delete_lock(&self) -> MutexGuard<'_, ()> {
+        self.delete_ops.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Sync the folder of `projects.json`, as the write does after its rename.
@@ -580,12 +606,12 @@ impl Projects {
     /// The first outcome of a keyed call, if one is recorded: its stored result or refusal when the
     /// tool, project and arguments match, a refusal when they do not (C5-2a; v1 ProjectService.ts:331-354
     /// and ToolAdmission's argument check). Callers hold the operations lock.
-    fn replay(
+    fn replay_result(
         &self,
         key: &ProjectKey,
         tool: ProjectReceiptToolKnown,
         project_id: &ProjectId,
-    ) -> Option<Result<Project, ProjectsError>> {
+    ) -> Option<Result<ProjectCreateResult, ProjectsError>> {
         let now = Utc::now();
         let retention = chrono::Duration::hours(PROJECT_RECEIPT_RETENTION_HOURS);
         let file = self.lock();
@@ -626,7 +652,7 @@ impl Projects {
         }
         if receipt.status == ProjectReceiptStatus::from(ProjectReceiptStatusKnown::Accepted) {
             return Some(match &receipt.result {
-                Some(result) => Ok(result.project.clone()),
+                Some(result) => Ok(result.clone()),
                 None => Err(refused(
                     "The accepted command has no stored result.".to_owned(),
                 )),
@@ -655,6 +681,16 @@ impl Projects {
             }
         };
         Some(Err(rejection_error(project_id, rejection)))
+    }
+
+    fn replay(
+        &self,
+        key: &ProjectKey,
+        tool: ProjectReceiptToolKnown,
+        project_id: &ProjectId,
+    ) -> Option<Result<Project, ProjectsError>> {
+        self.replay_result(key, tool, project_id)
+            .map(|res| res.map(|r| r.project))
     }
 
     fn normalize(&self, raw: &str, create_if_missing: bool) -> Result<String, ProjectsError> {
@@ -693,6 +729,15 @@ impl Projects {
         command: ProjectCommand,
         key: Option<&ProjectKey>,
     ) -> Result<Project, ProjectsError> {
+        self.commit_with_error(command, key, None)
+    }
+
+    fn commit_with_error(
+        &self,
+        command: ProjectCommand,
+        key: Option<&ProjectKey>,
+        commit_error: Option<String>,
+    ) -> Result<Project, ProjectsError> {
         let project_id = command.project_id().clone();
         let mut file = self.lock();
         let project = file.projects.iter().find(|p| p.id == project_id);
@@ -725,7 +770,7 @@ impl Projects {
                     ProjectReceiptStatusKnown::Accepted,
                     Some(ProjectCreateResult {
                         project: next.clone(),
-                        commit_error: None,
+                        commit_error,
                     }),
                     None,
                 ),
@@ -816,6 +861,101 @@ impl Projects {
     ) -> Option<Result<Project, ProjectsError>> {
         let _op = self.op_lock();
         self.replay(key, tool, project_id)
+    }
+
+    /// The replay of a keyed `create` call, preserving `commitError` for title-only creations.
+    pub fn replayed_create(
+        &self,
+        key: &ProjectKey,
+        project_id: &ProjectId,
+    ) -> Option<Result<ProjectCreateResult, ProjectsError>> {
+        let _op = self.op_lock();
+        self.replay_result(key, ProjectReceiptToolKnown::Create, project_id)
+    }
+
+    /// Create a title-only project in `<dataDir>/projects/<slug>` (v1 `ManagedProjectFolders.createNamedProject`,
+    /// `ManagedProjectFolders.ts:527-565` @ 916b5ccc1b2): claims a free folder, scaffolds a Git repo
+    /// with README and SVG icon, attempts an initial commit, and registers the project.
+    pub fn create_named(
+        &self,
+        project_id: ProjectId,
+        title: ProjectText,
+        key: Option<ProjectKey>,
+    ) -> Result<ProjectCreateResult, ProjectsError> {
+        self.create_named_with_git(project_id, title, key, None)
+    }
+
+    /// [Self::create_named] with an explicit `git` executable (for tests).
+    pub fn create_named_with_git(
+        &self,
+        project_id: ProjectId,
+        title: ProjectText,
+        key: Option<ProjectKey>,
+        git_bin: Option<&Path>,
+    ) -> Result<ProjectCreateResult, ProjectsError> {
+        // Replay before touching disk so retries never claim a second folder.
+        if let Some(key) = &key {
+            let _op = self.op_lock();
+            if let Some(replayed) =
+                self.replay_result(key, ProjectReceiptToolKnown::Create, &project_id)
+            {
+                return replayed;
+            }
+        }
+        let outcome =
+            super::named::claim_and_scaffold(&self.named_projects_root(), title.as_str(), git_bin)?;
+        let raw_root = outcome.workspace_root.display().to_string();
+        let remove_if_unowned = || {
+            let unowned = self
+                .get_by_workspace_root(&raw_root, false)
+                .ok()
+                .flatten()
+                .is_none();
+            if unowned {
+                let _ = fs::remove_dir_all(&outcome.workspace_root);
+            }
+        };
+
+        let _op = self.op_lock();
+        if let Some(key) = &key
+            && let Some(replayed) =
+                self.replay_result(key, ProjectReceiptToolKnown::Create, &project_id)
+        {
+            remove_if_unowned();
+            return replayed;
+        }
+        let workspace_root = match self.normalize(&raw_root, false) {
+            Ok(root) => root,
+            Err(err) => {
+                remove_if_unowned();
+                return Err(err);
+            }
+        };
+        match self.commit_with_error(
+            ProjectCommand::Create {
+                project_id,
+                title,
+                workspace_root,
+                scripts: None,
+            },
+            key.as_ref(),
+            outcome.commit_error.clone(),
+        ) {
+            Ok(project) => Ok(ProjectCreateResult {
+                project,
+                commit_error: outcome.commit_error,
+            }),
+            Err(err) => {
+                // Keep the folder if the project was registered (NotDurable) or another project owns it (Conflict).
+                if !matches!(
+                    err,
+                    ProjectsError::Conflict { .. } | ProjectsError::NotDurable { .. }
+                ) {
+                    remove_if_unowned();
+                }
+                Err(err)
+            }
+        }
     }
 
     /// ProjectService.create (ProjectService.ts:457-480).
@@ -973,9 +1113,12 @@ impl Projects {
 
     /// ProjectService.delete (ProjectService.ts:589-662): a project with threads needs `force`, and its
     /// threads are deleted (newest first, one at a time) before the project, so a failed cascade can be
-    /// retried. The whole delete holds the operations lock, and the threads are listed again before the
-    /// project is marked deleted. The row keeps `deletedAt` until the retention sweep drops it; its folder
-    /// stays. A keyed retry of a completed delete returns the deleted project (ProjectService.test.ts:593).
+    /// retried. `delete_ops` serializes concurrent deletes, while `ops` is released around each
+    /// `threads.delete_thread` call (avoiding ABBA deadlock with a running thread calling
+    /// `project.update` under its run fence) and held continuously across the final empty-threads
+    /// check and `commit` (so `while_live` thread creation cannot interleave with project deletion).
+    /// The row keeps `deletedAt` until the retention sweep drops it; its folder stays. A keyed retry
+    /// of a completed delete returns the deleted project (ProjectService.test.ts:593).
     pub fn delete(
         &self,
         project_id: &ProjectId,
@@ -983,32 +1126,49 @@ impl Projects {
         key: Option<&ProjectKey>,
         threads: &dyn ProjectThreads,
     ) -> Result<Project, ProjectsError> {
-        let _op = self.op_lock();
-        if let Some(key) = key
-            && let Some(replayed) = self.replay(key, ProjectReceiptToolKnown::Delete, project_id)
-        {
-            return replayed;
-        }
-        let Some(existing) = self.get(project_id, true) else {
-            return Err(ProjectsError::NotFound {
-                project_id: project_id.clone(),
-            });
+        let _delete_op = self.delete_lock();
+        let operation = |operation: &'static str| {
+            move |detail: String| ProjectsError::Operation {
+                operation,
+                project_id: Some(project_id.clone()),
+                detail,
+            }
         };
-        if existing.deleted_at.is_none() {
-            let operation = |operation: &'static str| {
-                move |detail: String| ProjectsError::Operation {
-                    operation,
-                    project_id: Some(project_id.clone()),
-                    detail,
+        let mut rounds = 0;
+        loop {
+            let ids_to_delete = {
+                let _op = self.op_lock();
+                if let Some(key) = key
+                    && let Some(replayed) =
+                        self.replay(key, ProjectReceiptToolKnown::Delete, project_id)
+                {
+                    return replayed;
                 }
-            };
-            let mut rounds = 0;
-            loop {
+                let Some(existing) = self.get(project_id, true) else {
+                    return Err(ProjectsError::NotFound {
+                        project_id: project_id.clone(),
+                    });
+                };
+                if existing.deleted_at.is_some() {
+                    return self.commit(
+                        ProjectCommand::Delete {
+                            project_id: project_id.clone(),
+                        },
+                        key,
+                    );
+                }
                 let ids = threads
                     .thread_ids(project_id)
                     .map_err(operation("list-threads"))?;
                 if ids.is_empty() {
-                    break;
+                    // `_op` stays held across the empty check and the commit, preserving
+                    // atomicity against `Projects::while_live` thread creation.
+                    return self.commit(
+                        ProjectCommand::Delete {
+                            project_id: project_id.clone(),
+                        },
+                        key,
+                    );
                 }
                 if !force {
                     return Err(ProjectsError::NotEmpty {
@@ -1021,19 +1181,16 @@ impl Projects {
                     ));
                 }
                 rounds += 1;
-                for id in &ids {
-                    threads
-                        .delete_thread(id)
-                        .map_err(operation("delete-thread"))?;
-                }
+                ids
+            };
+            // `ops` is dropped here while deleting threads so running threads calling
+            // `project.update` or `start_thread` (`while_live`) never deadlock on `ops`.
+            for id in &ids_to_delete {
+                threads
+                    .delete_thread(id)
+                    .map_err(operation("delete-thread"))?;
             }
         }
-        self.commit(
-            ProjectCommand::Delete {
-                project_id: project_id.clone(),
-            },
-            key,
-        )
     }
 }
 

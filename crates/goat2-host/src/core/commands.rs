@@ -3833,7 +3833,7 @@ fn global_skill_refusal(err: crate::skills::GlobalSkillError) -> Refused {
 /// C5-15 project frames: decoded into their tool inputs and run by [crate::projects::frames]. A host
 /// whose projects.json could not be opened answers `not_available` with the reason.
 async fn project_frame(host: &Host, frame: &Command) -> Executed {
-    use crate::projects::frames::{FrameAnswer, ProjectFrame, StoreThreads};
+    use crate::projects::frames::{FrameAnswer, HostThreads, ProjectFrame};
     let projects = match &host.inner.projects {
         Ok(projects) => projects.clone(),
         Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
@@ -3842,7 +3842,7 @@ async fn project_frame(host: &Host, frame: &Command) -> Executed {
         Some(decoded) => decoded.map_err(|e| Refused::from(*e))?,
         None => return Err(command_error(Reason::InvalidRequest, "not a project frame").into()),
     };
-    let threads = StoreThreads(host.inner.store.clone());
+    let threads = HostThreads::new(host.clone());
     let answer = tokio::task::spawn_blocking(move || decoded.run(&projects, &threads))
         .await
         .map_err(|e| command_error(Reason::Internal, e.to_string()))?

@@ -93,7 +93,29 @@ async fn creates_with_caller_scoped_receipts_and_frame_refusals() {
         )
         .await,
     );
-    assert_eq!(title["error"]["reason"], "not_available");
+    assert_eq!(title["status"], "ok", "{title}");
+    assert_eq!(title["value"]["title"], "missing");
+    assert_eq!(
+        title,
+        value(
+            host.project_create(
+                &bot,
+                args(json!({"title":"missing", "clientRequestId":"title"})),
+            )
+            .await
+        )
+    );
+    let title_extra = value(
+        host.project_create(
+            &bot,
+            args(json!({"title":"extra", "createWorkspaceRootIfMissing":true, "clientRequestId":"title-extra"})),
+        )
+        .await,
+    );
+    assert_eq!(
+        title_extra["error"]["reason"], "project_invalid",
+        "{title_extra}"
+    );
     let model = value(host.project_create(&bot, args(json!({"title":"model", "workspaceRoot":root, "clientRequestId":"model", "defaultModelSelection":{"instanceId":"codex", "model":"x"}}))).await);
     assert_eq!(model["error"]["reason"], "project_invalid");
 }

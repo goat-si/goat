@@ -1930,7 +1930,7 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::ProjectCreateArgs,
     ) -> SurfaceResult {
-        use crate::projects::frames::{FrameAnswer, ProjectFrame, StoreThreads};
+        use crate::projects::frames::{FrameAnswer, HostThreads, ProjectFrame};
         use sha2::{Digest, Sha256};
         if let Err(error) = authorize_project_creator(caller) {
             return (*error).into();
@@ -1977,7 +1977,7 @@ impl McpHost for Host {
                 .into();
             }
         };
-        let threads = StoreThreads(self.inner.store.clone());
+        let threads = HostThreads::new(self.clone());
         match tokio::task::spawn_blocking(move || decoded.run(&projects, &threads)).await {
             Ok(Ok(FrameAnswer::Created(result))) => SurfaceResult::ok(result),
             Ok(Err(error)) => SurfaceError {
@@ -2006,7 +2006,7 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::ProjectUpdateArgs,
     ) -> SurfaceResult {
-        use crate::projects::frames::{FrameAnswer, ProjectFrame, StoreThreads};
+        use crate::projects::frames::{FrameAnswer, HostThreads, ProjectFrame};
         use sha2::{Digest, Sha256};
         if let Err(error) = authorize_project_updater(caller) {
             return (*error).into();
@@ -2060,7 +2060,7 @@ impl McpHost for Host {
                 .into();
             }
         };
-        let threads = StoreThreads(self.inner.store.clone());
+        let threads = HostThreads::new(self.clone());
         match tokio::task::spawn_blocking(move || {
             let _fenced = _fenced;
             decoded.run(&projects, &threads)

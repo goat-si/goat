@@ -133,6 +133,15 @@ pub struct HostOptions {
     /// Optional forge coordinator overrides (tests inject fake backends/drivers and fast poll
     /// cadences; None uses the host's lazy production defaults).
     pub forge: Option<crate::forge::host::ForgeHostConfig>,
+    /// Maximum time a `runAsCheck` project script may run before it is killed and marked `timed_out`
+    /// (v1 `OBSERVED_CHECK_TIMEOUT_MS` = 10 min; tests may shorten it).
+    pub observed_check_timeout: Duration,
+    /// When true (tests with short deadlines), arm `observed_check_timeout` only after the check
+    /// script emits its first output line so slow login-shell startup never races the deadline.
+    pub observed_check_timeout_after_output: bool,
+    /// Optional shell override for `runOnSettle` / `runAsCheck` project scripts (defaults to `$SHELL`,
+    /// else `/bin/sh`).
+    pub project_script_shell: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -226,6 +235,9 @@ impl HostOptions {
             app_engine: None,
             upload_clock: None,
             forge: None,
+            observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
+            observed_check_timeout_after_output: false,
+            project_script_shell: None,
         }
     }
 }
@@ -571,6 +583,8 @@ pub(crate) struct Inner {
     /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
     /// then never written; the `projects` feed answers with the reason).
     pub projects: Result<Arc<crate::projects::Projects>, String>,
+    /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
+    pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
     pub settings: crate::settings::SettingsStore,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
@@ -772,6 +786,7 @@ impl Host {
             tracing::warn!(error = %e, "projects.json is not available");
             e.to_string()
         });
+        let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
         let secret_reader: Arc<dyn crate::secrets::ReferenceReader> =
@@ -914,6 +929,7 @@ impl Host {
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
+                project_scripts,
                 settings,
                 skills,
                 mcp_servers,
@@ -1660,6 +1676,18 @@ impl Host {
             .expect("publish order")
             .remove(id);
         self.revoke_tokens(id);
+        self.inner.project_scripts.forget_thread(id);
+    }
+
+    /// Read the observed check state (`runAsCheck`) for a thread's completed run.
+    pub fn observed_check(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) -> crate::projects::ObservedCheckState {
+        self.inner
+            .project_scripts
+            .read_observed_check_state(thread_id, run_id)
     }
 
     /// Subscribe to the providers list; the first subscription starts the initial probes.

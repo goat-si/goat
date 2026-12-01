@@ -4635,12 +4635,34 @@ impl Actor {
                 .checkpoints
                 .after_run(&self.id, &card.engine.cwd, &run.run_id);
         }
+        // Mark observed check in-flight BEFORE run.finished is appended (same rule as checkpoints
+        // above), so a consumer woken by run.finished never sees a premature `pending: false`.
+        if outcome == RunOutcome::Completed {
+            self.host
+                .inner
+                .project_scripts
+                .mark_in_flight(&self.id, &run.run_id);
+        }
         // Every stream of the run leaves the live set before its cut items and run.finished are
         // appended (core/mod.rs StreamingText); the run's phase is already Idle, so no delta of
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
         self.host.stream_clear(&self.id);
-        self.append(events);
+        let appended = self.append(events);
+        if outcome == RunOutcome::Completed {
+            if appended.is_some() {
+                crate::projects::scripts::on_run_completed(
+                    &self.host,
+                    self.id.clone(),
+                    run.run_id.clone(),
+                );
+            } else {
+                self.host
+                    .inner
+                    .project_scripts
+                    .clear_in_flight(&self.id, &run.run_id);
+            }
+        }
         if let Some(rt) = self.host.runtime_of(&self.id)
             && let Some(kind) = rt.kind
         {
@@ -5392,11 +5414,13 @@ impl Actor {
         // v1 detaches the provider sessions on `thread.settle` (Orchestrator.ts:2884-2888;
         // owner parity decision 2026-11-29): the engine stops now, not at the idle timeout. A
         // settle is admitted only on an idle thread with no engine request open.
-        if matches!(op, crate::thread_actions::OrganizeOp::Settle { .. })
-            && matches!(self.phase, Phase::Idle)
-            && self.session.is_some()
-        {
-            self.stop_session("settled").await;
+        if matches!(op, crate::thread_actions::OrganizeOp::Settle { .. }) {
+            if matches!(self.phase, Phase::Idle) && self.session.is_some() {
+                self.stop_session("settled").await;
+            }
+            if appended.is_some() {
+                crate::projects::scripts::on_thread_settled(&self.host, self.id.clone());
+            }
         }
         match appended {
             Some(appended) => Ok(appended.card),

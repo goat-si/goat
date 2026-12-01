@@ -212,10 +212,19 @@ async fn project_commands_work_on_the_real_host() {
         json!({"type":"create_project","clientRequestId":"k-title","title":"Scratch"}),
     )
     .await;
-    assert_eq!(
-        title_only["error"]["reason"], "not_available",
-        "{title_only}"
-    );
+    assert_eq!(title_only["ok"], true, "{title_only}");
+    let scratch_id = title_only["value"]["projectCreated"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(title_only["value"]["projectCreated"]["title"], "Scratch");
+    let scratch_deleted = send(
+        &mut ws,
+        &mut all,
+        json!({"type":"delete_project","clientRequestId":"k-title-del","projectId":scratch_id}),
+    )
+    .await;
+    assert_eq!(scratch_deleted["ok"], true, "{scratch_deleted}");
     let with_model = send(&mut ws, &mut all, json!({"type":"create_project","clientRequestId":"k-model","title":"M","workspaceRoot":other,"defaultModelSelection":{"instanceId":"codex","model":"gpt"}})).await;
     assert_eq!(
         with_model["error"]["reason"], "project_invalid",

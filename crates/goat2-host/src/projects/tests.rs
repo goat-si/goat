@@ -1388,11 +1388,11 @@ fn a_keyed_unarchive_by_open_replays_as_not_created() {
     assert!(!created && p.id == pid("p1"));
 }
 
-/// Review r1 (ae81c8b) P2: a forced delete of a project with threads is a missing capability
-/// (not_available) in this build; without force it is project_not_empty.
+/// Forced delete cascades through ProjectThreads::delete_thread and soft-deletes the project;
+/// unforced delete with threads is refused with project_not_empty.
 #[test]
-fn a_forced_delete_with_threads_is_not_available_and_unforced_is_not_empty() {
-    use super::frames::ProjectFrame;
+fn a_forced_delete_with_threads_cascades_and_unforced_is_not_empty() {
+    use super::frames::{FrameAnswer, ProjectFrame};
     let env = env();
     let projects = env.open();
     projects.create(create("p1", &env.repo("a"))).unwrap();
@@ -1400,17 +1400,28 @@ fn a_forced_delete_with_threads_is_not_available_and_unforced_is_not_empty() {
         ids: vec![ThreadId::new("t1")],
         ..FakeThreads::default()
     };
-    for (force, reason) in [(true, "not_available"), (false, "project_not_empty")] {
-        let frame = json!({"type":"delete_project","reqId":"r","clientRequestId":format!("k-{force}"),"projectId":"p1","force":force});
-        let err = ProjectFrame::decode(&frame)
-            .unwrap()
-            .unwrap()
-            .run(&projects, &threads)
-            .unwrap_err();
-        assert_eq!(err.reason, reason);
-    }
+    let unforced = json!({"type":"delete_project","reqId":"r","clientRequestId":"k-false","projectId":"p1","force":false});
+    let err = ProjectFrame::decode(&unforced)
+        .unwrap()
+        .unwrap()
+        .run(&projects, &threads)
+        .unwrap_err();
+    assert_eq!(err.reason, "project_not_empty");
     assert!(projects.get(&pid("p1"), false).is_some());
     assert!(threads.deleted.lock().unwrap().is_empty());
+
+    let forced = json!({"type":"delete_project","reqId":"r","clientRequestId":"k-true","projectId":"p1","force":true});
+    let answer = ProjectFrame::decode(&forced)
+        .unwrap()
+        .unwrap()
+        .run(&projects, &threads)
+        .unwrap();
+    match answer {
+        FrameAnswer::Project(p) => assert!(p.deleted_at.is_some()),
+        other => panic!("expected Project answer, got {other:?}"),
+    }
+    assert!(projects.get(&pid("p1"), false).is_none());
+    assert_eq!(*threads.deleted.lock().unwrap(), vec![ThreadId::new("t1")]);
 }
 
 /// Review r2 (ab77e05) P1: a keyed open of a live project records its answer too, so after a restart
@@ -1469,23 +1480,21 @@ fn a_forced_delete_reusing_a_used_key_is_a_conflict_not_unavailable() {
     assert_eq!(err.reason, "idempotency_conflict");
 }
 
-/// Review r2 (lane-cc-01) P2: a thread that appears between the frame's check and the locked cascade
-/// still answers not_available.
+/// A thread delete failure during forced cascade answers project_operation and leaves the project live.
 #[test]
-fn a_thread_appearing_during_a_forced_delete_still_answers_not_available() {
+fn a_thread_delete_failure_during_forced_delete_answers_project_operation() {
     use super::frames::ProjectFrame;
-    struct Appears(std::sync::atomic::AtomicUsize);
-    impl ProjectThreads for Appears {
+    struct FailingThreadDelete(std::sync::atomic::AtomicUsize);
+    impl ProjectThreads for FailingThreadDelete {
         fn thread_ids(&self, _: &ProjectId) -> Result<Vec<ThreadId>, String> {
-            // empty at the frame's check, then a thread
             if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                Ok(vec![])
+                Ok(vec![ThreadId::new("t-fail")])
             } else {
-                Ok(vec![ThreadId::new("late")])
+                Ok(vec![])
             }
         }
         fn delete_thread(&self, _: &ThreadId) -> Result<(), String> {
-            Err("Deleting threads is not available in this host build yet.".into())
+            Err("simulated thread delete failure".into())
         }
     }
     let env = env();
@@ -1495,8 +1504,215 @@ fn a_thread_appearing_during_a_forced_delete_still_answers_not_available() {
     let err = ProjectFrame::decode(&frame)
         .unwrap()
         .unwrap()
-        .run(&projects, &Appears(Default::default()))
+        .run(&projects, &FailingThreadDelete(Default::default()))
         .unwrap_err();
-    assert_eq!(err.reason, "not_available");
+    assert_eq!(err.reason, "project_operation");
     assert!(projects.get(&pid("p1"), false).is_some());
+}
+
+#[test]
+fn named_project_slug_icon_readme_and_commit_failure_match_v1() {
+    use super::named::{
+        describe_commit_failure, fold_latin_diacritics, is_windows_reserved_file_name,
+        named_project_icon_svg, named_project_readme, new_project_folder_name,
+    };
+    assert_eq!(
+        fold_latin_diacritics("tìm café Łukasz ß"),
+        "tim cafe Lukasz ss"
+    );
+    assert_eq!(new_project_folder_name("My Demo App!"), "my-demo-app");
+    assert_eq!(new_project_folder_name("   !!!   "), "project");
+    assert_eq!(new_project_folder_name("CON"), "con-project");
+    assert_eq!(new_project_folder_name("lpt1"), "lpt1-project");
+    assert!(is_windows_reserved_file_name("aux.txt"));
+    assert!(!is_windows_reserved_file_name("auxiliary"));
+    let long = "a".repeat(80);
+    assert_eq!(new_project_folder_name(&long).len(), 64);
+
+    let svg = named_project_icon_svg("Alpha & Beta");
+    assert!(svg.contains("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">"));
+    assert!(svg.contains(">AB</text>"));
+    let single_svg = named_project_icon_svg("Solo");
+    assert!(single_svg.contains("font-size=\"32\""));
+    assert!(single_svg.contains(">S</text>"));
+
+    assert_eq!(
+        named_project_readme("Notes"),
+        "<img src=\"assets/icon.svg\" width=\"64\" height=\"64\" alt=\"\">\n\n# Notes\n\nCreated in GOAT.\n"
+    );
+    assert_eq!(
+        describe_commit_failure("Author identity unknown\n*** Please tell me who you are."),
+        "Git has no name or email on this machine. Set user.name and user.email, then commit."
+    );
+    assert_eq!(
+        describe_commit_failure("line 1\nfatal: disk full\n"),
+        "fatal: disk full"
+    );
+    assert_eq!(
+        describe_commit_failure("   \n"),
+        "Git could not make the first commit."
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn create_named_preserves_commit_error_on_keyed_replay_and_cleans_up_on_scaffold_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = env();
+    let projects = env.open();
+
+    // Fake git that succeeds on config/init/add and fails commit with identity error.
+    let fake_git = env.data.join("fake-git-no-id.sh");
+    std::fs::write(
+        &fake_git,
+        "#!/bin/sh\nif [ \"$1\" = \"commit\" ]; then\n  echo 'Author identity unknown' >&2\n  exit 128\nfi\nexec git \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let key = ProjectKey {
+        client_request_id: serde_json::from_value(json!("k-named-commit-err")).unwrap(),
+        args_digest: "a".repeat(64),
+    };
+    let created = projects
+        .create_named_with_git(
+            pid("named-1"),
+            ProjectText::parse("No Identity Repo").unwrap(),
+            Some(key.clone()),
+            Some(&fake_git),
+        )
+        .unwrap();
+    assert_eq!(
+        created.commit_error.as_deref(),
+        Some(
+            "Git has no name or email on this machine. Set user.name and user.email, then commit."
+        )
+    );
+    assert!(Path::new(created.project.workspace_root.as_str()).is_dir());
+
+    // Keyed replay returns the exact same ProjectCreateResult including commit_error without creating a second folder.
+    let replayed = projects
+        .create_named_with_git(
+            pid("named-1"),
+            ProjectText::parse("No Identity Repo").unwrap(),
+            Some(key),
+            Some(&fake_git),
+        )
+        .unwrap();
+    assert_eq!(replayed, created);
+    assert!(
+        !projects
+            .named_projects_root()
+            .join("no-identity-repo-2")
+            .exists()
+    );
+
+    // Missing git executable returns v1 message and cleans up the claimed folder.
+    let missing_git = env.data.join("definitely-missing-git");
+    let err = projects
+        .create_named_with_git(
+            pid("named-2"),
+            ProjectText::parse("Missing Git Repo").unwrap(),
+            None,
+            Some(&missing_git),
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Git isn't installed on this machine. Install Git to create a project."),
+        "{err}"
+    );
+    assert!(
+        !projects
+            .named_projects_root()
+            .join("missing-git-repo")
+            .exists(),
+        "claimed folder must be removed on scaffold failure"
+    );
+}
+
+#[test]
+fn script_selectors_output_tail_bounds_and_restart_recovery_match_v1() {
+    use super::scripts::{
+        OBSERVED_CHECK_OUTPUT_TAIL_CHARS, OBSERVED_CHECK_OUTPUT_TAIL_LINES,
+        OBSERVED_CHECKS_FILE_NAME, ObservedCheckStatus, ProjectScripts, append_output_tail,
+        check_project_script, settle_project_script,
+    };
+    use goat2_contracts::{ProjectScript, ProjectScriptIcon, ProjectScriptIconKnown, RunId};
+
+    let mk = |id: &str, settle: Option<bool>, check: Option<bool>| ProjectScript {
+        id: ProjectText::parse(id).unwrap(),
+        name: ProjectText::parse(id).unwrap(),
+        command: ProjectText::parse("echo ok").unwrap(),
+        icon: ProjectScriptIcon::from(ProjectScriptIconKnown::Play),
+        run_on_worktree_create: false,
+        run_on_settle: settle,
+        stop_on_settle: None,
+        run_as_check: check,
+        check_in_shared_checkout: None,
+        run_async: None,
+        preview_url: None,
+        auto_open_preview: None,
+    };
+    let scripts = vec![
+        mk("plain", None, None),
+        mk("settle-1", Some(true), None),
+        mk("settle-2", Some(true), None),
+        mk("check-1", None, Some(true)),
+    ];
+    assert_eq!(
+        settle_project_script(&scripts).unwrap().id.as_str(),
+        "settle-1"
+    );
+    assert_eq!(
+        check_project_script(&scripts).unwrap().id.as_str(),
+        "check-1"
+    );
+
+    // Line cap = 40.
+    let mut lines = Vec::new();
+    for i in 0..60 {
+        append_output_tail(&mut lines, format!("line-{i}"));
+    }
+    assert_eq!(lines.len(), OBSERVED_CHECK_OUTPUT_TAIL_LINES);
+    assert_eq!(lines.first().unwrap(), "line-20");
+    assert_eq!(lines.last().unwrap(), "line-59");
+
+    // Char cap = 4000 (keeps at least 1 line).
+    let mut wide = Vec::new();
+    for i in 0..10 {
+        append_output_tail(&mut wide, format!("{i}:{}", "x".repeat(1000)));
+    }
+    let total: usize = wide.iter().map(|s| s.encode_utf16().count() + 1).sum();
+    assert!(total <= OBSERVED_CHECK_OUTPUT_TAIL_CHARS);
+    assert_eq!(wide.len(), 3);
+
+    // Stale running entry on disk becomes interrupted on open.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(OBSERVED_CHECKS_FILE_NAME),
+        json!({
+            "version": 1,
+            "entries": [{
+                "threadId": "t1",
+                "runId": "r1",
+                "check": {
+                    "status": "running",
+                    "command": "cargo test",
+                    "exitCode": null,
+                    "durationMs": null,
+                    "at": "2026-12-01T00:00:00.000Z"
+                }
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let recovered = ProjectScripts::open(dir.path());
+    let state = recovered.read_observed_check_state(&ThreadId::new("t1"), &RunId::new("r1"));
+    assert!(!state.pending);
+    assert_eq!(
+        state.check.unwrap().status,
+        ObservedCheckStatus::Interrupted
+    );
 }
