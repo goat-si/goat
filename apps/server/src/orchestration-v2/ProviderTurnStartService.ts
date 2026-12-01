@@ -40,6 +40,7 @@ import {
   hasNativeGoals,
   isRegisteredAttach,
   nativeForkTurns,
+  previousNativeThreadForCommand,
   providerThreadAfterSignOut,
 } from "./providerTurnStartHelpers.ts";
 import { withAgentOom } from "./agentOomFailure.ts";
@@ -107,7 +108,10 @@ import {
   makeProviderFailure,
 } from "@goat/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
-import { makeSettleRunBeforeStart } from "./ProviderTurnStartSettlement.ts";
+import {
+  makeSettleRunBeforeStart,
+  rejectPendingSummaryCompaction,
+} from "./ProviderTurnStartSettlement.ts";
 import { abandonedTurnRepairEvents, endedRunsByAttempt } from "./goat/StoppedEarlierTurn.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -329,29 +333,7 @@ export const layer: Layer.Layer<
       if (turnMessage.attachments.length === 0 && turnMessage.text.trimStart().startsWith("/")) {
         const isEmptyCompaction =
           turnMessage.text.trim().toLowerCase() === "/compact" && !projection.hasConversation;
-        // Preparation may select a new provider; account commands still target the last native session.
-        const nativeThreads = new Map(
-          projection.providerThreads
-            .filter(
-              (candidate) => candidate.ownerNodeId === null && candidate.nativeThreadRef !== null,
-            )
-            .map((candidate) => [candidate.id, candidate]),
-        );
-        const previousNativeRun = projection.runs.reduce<OrchestrationV2Run | undefined>(
-          (previous, candidate) =>
-            candidate.ordinal < run.ordinal &&
-            candidate.providerThreadId !== null &&
-            nativeThreads.has(candidate.providerThreadId) &&
-            (previous === undefined || candidate.ordinal > previous.ordinal)
-              ? candidate
-              : previous,
-          undefined,
-        );
-        const nativeThread = nativeThreads.get(
-          previousNativeRun?.providerThreadId ??
-            projection.thread.activeProviderThreadId ??
-            providerThread.id,
-        );
+        const nativeThread = previousNativeThreadForCommand(projection, run, providerThread);
         const authInstanceId = nativeThread?.providerInstanceId ?? run.providerInstanceId;
         const authResult = isEmptyCompaction
           ? null
@@ -730,6 +712,17 @@ export const layer: Layer.Layer<
       if (!(yield* isCurrentAttemptInStatus(expectedStartStatus))) return;
       if (session.providerSession === undefined)
         return yield* missingProviderSession(runId, session.driver);
+      if (
+        yield* rejectPendingSummaryCompaction({
+          session,
+          providerMessage,
+          handoffs,
+          providerThread,
+          run,
+          settleRunBeforeStart,
+        })
+      )
+        return;
       const goalDriver = hasNativeGoals(session);
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
         runs: projection.runs,

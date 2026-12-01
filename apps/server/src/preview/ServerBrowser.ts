@@ -1,3 +1,9 @@
+import {
+  RECORDING_SCREENCAST,
+  runWithScreencastsPaused,
+  setRecordingScreencast,
+  settleScreencasts,
+} from "./ServerBrowserScreencast.ts";
 import { makeServerBrowserControls } from "./ServerBrowserControls.ts";
 import { makeClickPopupTracker } from "./serverBrowserClickPopup.ts";
 import { BROWSER_TITLE_LIMIT, makeBrowserTitleWatcher } from "./browserTitleWatcher.ts";
@@ -164,7 +170,6 @@ import { checkOpenBlocked, makeBlockedTabFence, type BlockedTabRun } from "./blo
 
 const decodeLogsInput = Schema.decodeUnknownSync(PreviewAutomationLogsInput);
 const SERVER_HOST_CLIENT_ID = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
-const RECORDING_SCREENCAST = { format: "jpeg", quality: 90, everyNthFrame: 1 } as const;
 const RENDER_SCALE = 2;
 // Native Chromium ACKs gate capture; Electron relay ACKs gate only this viewer's delivery slot.
 const SCREENCAST_ACK_PACE_MS = 100;
@@ -1395,6 +1400,7 @@ const make = Effect.gen(function* () {
           session: opened,
           startedAt: new Date().toISOString(),
           frames,
+          screencastParams: Promise.resolve(),
         };
         tab.recording = recording;
         return recording;
@@ -1420,33 +1426,7 @@ const make = Effect.gen(function* () {
     deadlineMs?: number,
     timeout?: () => Error,
   ): Promise<A> =>
-    withCaptureLock(
-      tab,
-      async () => {
-        tab.capturing += 1;
-        const recording = tab.recording;
-        try {
-          await Promise.all([
-            ...[...tab.viewers].map((viewer) => viewer.pause()),
-            recording?.session.send("Page.stopScreencast").catch(constVoid),
-          ]);
-          return await capture();
-        } finally {
-          tab.capturing -= 1;
-
-          await Promise.all([
-            ...[...tab.viewers].map((viewer) => viewer.resume()),
-            recording && tab.recording === recording
-              ? recording.session
-                  .send("Page.startScreencast", RECORDING_SCREENCAST)
-                  .catch(constVoid)
-              : undefined,
-          ]);
-        }
-      },
-      deadlineMs,
-      timeout,
-    );
+    withCaptureLock(tab, () => runWithScreencastsPaused(tab, capture), deadlineMs, timeout);
   const stopRecording = (tab: ServerTab) =>
     withCaptureLockHeld(tab, async (hold) => {
       const recording = tab.recording;
@@ -1457,9 +1437,13 @@ const make = Effect.gen(function* () {
         );
       }
       try {
-        await recording.session.send("Page.stopScreencast").catch(constVoid);
+        if (!(await settleScreencasts([setRecordingScreencast(tab, recording, true)]))) {
+          throw new ServerBrowserPage.ServerBrowserOperationError(
+            "PreviewAutomationExecutionError",
+            "The recording's screencast stop timed out; the recording was discarded.",
+          );
+        }
         await recording.frames.finish();
-        await recording.session.detach().catch(constVoid);
         // A failed or unanswered last frame leaves the recording without it.
         if (!tab.closing && !tab.dialog) {
           const capture = captureFinalRecordingFrame(
@@ -1482,8 +1466,11 @@ const make = Effect.gen(function* () {
         );
         return await saveRecording(recording.encoder, stopped, config.attachmentsDir, tab.tabId);
       } finally {
-        await recording.encoder.close().catch(constVoid);
         tab.recording = null;
+        await settleScreencasts([
+          recording.session.detach().catch(constVoid),
+          recording.encoder.close().catch(constVoid),
+        ]);
       }
     });
 

@@ -224,7 +224,7 @@ it.effect.each([
             ),
           }),
           Layer.mock(GitVcsDriver.GitVcsDriver)({
-            statusDetails: (root) =>
+            statusDetailsRemote: (root) =>
               Deferred.succeed(statusCalled, root).pipe(
                 Effect.andThen(Effect.never),
                 Effect.onInterrupt(() => Deferred.succeed(statusInterrupted, undefined)),

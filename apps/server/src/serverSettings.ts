@@ -1457,11 +1457,13 @@ const make = Effect.gen(function* () {
       if (decoded._tag === "Failure" || legacySettings._tag === "Failure") {
         settingsFileTrusted = false;
         const failure = decoded._tag === "Failure" ? decoded : legacySettings;
-        // Unreadable settings cannot authorize resuming threads or pruning history.
+        // Unreadable settings cannot authorize resuming threads, pruning history, or auto-settling.
         settings = {
           ...DEFAULT_SERVER_SETTINGS,
           continueThreadsAfterServerUpdate: false,
           usageHistoryRetentionDays: "unlimited",
+          sidebarAutoSettleAfterDays: null,
+          sidebarAutoSettleOnMerge: false,
         };
         if (failure._tag === "Failure") {
           parseFailure = Option.some(Cause.squash(failure.cause));

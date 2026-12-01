@@ -51,6 +51,7 @@ import {
   isFinalPullRequestSnapshot,
   isPullRequestSyncUnsettled as isUnsettled,
 } from "./pullRequestSyncFinal.ts";
+import { replaceCarriedText, shellCode, shellScript } from "./pullRequestSyncShell.ts";
 
 const isPullRequestUnavailable = Schema.is(PullRequestUnavailableError);
 const isPullRequestOperationError = Schema.is(PullRequestOperationError);
@@ -101,66 +102,25 @@ const PUSH_COMMAND = new RegExp(
   "u",
 );
 
-// Codex runs each command as `/bin/zsh -lc <script>`, quoting the script in pieces such as
-// `"a "'`b`'" c"`.
-const SHELL_WRAPPER = /^\s*(?:\S*\/)?(?:ba|z|da|k)?sh\s+-l?c\s+(?=["'])([\s\S]*)$/u;
-const SHELL_WORD_PIECE = /"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|\\([\s\S])|(\S)/gu;
-// Heredoc bodies, quoted strings and comments are text a command carries, not commands it runs.
-const HEREDOC_BODY =
-  /<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n(?:(?:[\s\S]*?\n)?[ \t]*\2[ \t]*(?=\n|$)|[\s\S]*$)/gu;
-const QUOTED_OR_COMMENT = /'[^']*'|"(?:\\[\s\S]|[^"\\])*"|(?<=^|[\s;&|(])#[^\n]*/gmu;
 const COMMAND_SEPARATOR = /&&|\|\||[;|\n]/u;
+const COMMAND_SEPARATORS = new RegExp(COMMAND_SEPARATOR, "gu");
 // Commands that print other change requests' URLs, so output beside them proves nothing.
 const LISTS_CHANGE_REQUESTS =
   /\b(?:gh\s+(?:pr\s+(?:list|status)|search\s+prs|api)|glab\s+(?:mr\s+list|api))\b/u;
 const URL_LINE = /^[ \t]*(https?:\/\/\S+)[ \t]*$/gmu;
 
-/** The script a shell input runs, unwrapped from Codex's `sh -lc`. */
-function shellScript(input: string): string {
-  const [, wrapped] = SHELL_WRAPPER.exec(input) ?? [];
-  return wrapped === undefined
-    ? input
-    : Array.from(
-        wrapped.matchAll(SHELL_WORD_PIECE),
-        ([, double, single, escaped, bare]) =>
-          double?.replace(/\\(["\\$`])/gu, "$1") ?? single ?? escaped ?? bare,
-      ).join("");
-}
-
-/** A script split at command separators that sit outside quotes. */
+/** A script split at the command separators in its code, leaving carried text intact. */
 function shellSegments(script: string): ReadonlyArray<string> {
+  const masked = replaceCarriedText(script, ({ start, end }) => "_".repeat(end - start));
   const segments: Array<string> = [];
-  let current = "";
-  let quote: string | null = null;
-  for (let index = 0; index < script.length; index++) {
-    const char = script[index] ?? "";
-    if (quote !== null) {
-      current += char;
-      if (char === "\\" && quote === '"') current += script[++index] ?? "";
-      else if (char === quote) quote = null;
-      continue;
-    }
-    if (char === "'" || char === '"') quote = char;
-    if (char === "\\") {
-      current += char + (script[++index] ?? "");
-      continue;
-    }
-    const pair = script.slice(index, index + 2);
-    if (pair === "&&" || pair === "||" || char === ";" || char === "|" || char === "\n") {
-      segments.push(current);
-      current = "";
-      if (pair === "&&" || pair === "||") index++;
-      continue;
-    }
-    current += char;
+  let start = 0;
+  for (const separator of masked.matchAll(COMMAND_SEPARATORS)) {
+    segments.push(script.slice(start, separator.index));
+    start = separator.index + separator[0].length;
   }
-  segments.push(current);
+  segments.push(script.slice(start));
   return segments;
 }
-
-/** The commands a script runs, without the text it carries. */
-const shellCode = (script: string) =>
-  script.replace(HEREDOC_BODY, "<<").replace(QUOTED_OR_COMMENT, "''");
 
 const isPushCommand = (input: string) => PUSH_COMMAND.test(shellCode(shellScript(input)));
 
