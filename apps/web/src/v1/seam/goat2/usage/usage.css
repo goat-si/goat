@@ -1,4 +1,4 @@
-/* P6-U Live Usage Dashboard (#6E): fits the GOAT 2 workspace frame below the top bar with clean theme-token scrolling. */
+/* GOAT 2 Usage Dashboard: fits the workspace frame below the top bar with clean theme-token scrolling. */
 [data-goat2-usage] {
   background-color: var(--background);
   color: var(--foreground);

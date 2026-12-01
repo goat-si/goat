@@ -1,4 +1,4 @@
-// P6-U (#6E): Live Usage Dashboard E2E & Light/Dark visual verification against the fake host.
+// P6-U (Wave 1-10): Redesigned Live Usage Dashboard E2E & Light/Dark visual verification against the fake host.
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -42,7 +42,9 @@ async function seedLiveUsageData(page: Page) {
       providerInstanceId: "antigravity",
       checkedAt,
       windows: [
-        { id: "gemini-pro", kind: "session", label: "Gemini Pro", usedPercent: 19, resetsAt: iso(3.5 * 3600_000), windowDurationMins: 300 },
+        { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 19, resetsAt: iso(3.5 * 3600_000), windowDurationMins: 300 },
+        { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 41, resetsAt: iso(5 * 86400_000), windowDurationMins: 10080 },
+        { id: "claude-weekly", kind: "weekly", label: "Claude Models · Weekly", usedPercent: 12, resetsAt: iso(5 * 86400_000), windowDurationMins: 10080 },
       ],
     });
     host.setProviderUsage("cursor", {
@@ -134,33 +136,39 @@ async function openSeededUsage(page: Page, theme: "light" | "dark") {
   await expect(usage.getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
   await seedLiveUsageData(page);
 
-  await expect(usage.locator('[data-usage-provider-card="codex"]')).toContainText("66% left");
-  await expect(usage.locator('[data-usage-provider-card="claudeAgent"]')).toContainText("52% left");
-  await expect(usage.locator('[data-usage-provider-card="antigravity"]')).toContainText("81% left");
-  await expect(usage.locator('[data-usage-provider-card="cursor"]')).toContainText("58% left");
+  await expect(usage.locator('[data-usage-provider-section="codex"]')).toContainText("66% left");
+  await expect(usage.locator('[data-usage-provider-section="claudeAgent"]')).toContainText("52% left");
+  const antigravity = usage.locator('[data-usage-provider-section="antigravity"]');
+  await expect(antigravity).toContainText("Gemini Models");
+  await expect(antigravity).toContainText("Claude Models");
+  await expect(antigravity).toContainText("81% left");
+  await expect(usage.locator('[data-usage-provider-section="cursor"]')).toContainText("58% left");
   return usage;
 }
 
-test("Live Usage Dashboard Light mode, Refresh, Thread jump, and Cmd+U shortcut", async ({ page }) => {
+test("Redesigned Usage Dashboard Light mode: Remaining, Tokens & cost, Model prices dialog, Thread jump, and Cmd+U shortcut", async ({ page }) => {
   const usage = await openSeededUsage(page, "light");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(usage).toContainText("Tokens by provider");
-  await expect(usage).toContainText("Token types");
-  await expect(usage).toContainText("Top threads by tokens");
-  await expect(usage.locator("[data-usage-price-overrides]")).toContainText("gpt-6.1-sol");
-  await expect(usage.locator("[data-usage-history-notice]")).toContainText("UsageService");
+  await expect(usage.locator("[data-usage-provider-filter]")).toContainText("All providers");
 
-  await page.screenshot({ path: join(out, "usage-light.png") });
-
-  // Scroll to bottom sections (Thread tokens + Custom price overrides + P6-U disclosure) and capture
-  await usage.locator("main").evaluate((el) => {
-    el.scrollTo({ top: el.scrollHeight });
-  });
-  await page.screenshot({ path: join(out, "usage-light-bottom.png") });
+  await page.screenshot({ path: join(out, "usage-light-remaining.png") });
 
   // Verify Refresh button works cleanly
   await usage.getByRole("button", { name: "Refresh provider limits" }).click();
-  await expect(usage.locator('[data-usage-provider-card="codex"]')).toBeVisible();
+  await expect(usage.locator('[data-usage-provider-section="codex"]')).toBeVisible();
+
+  // Switch to Tokens & cost tab
+  await usage.getByRole("button", { name: "Tokens & cost", exact: true }).click();
+  await expect(usage).toContainText("By type");
+  await expect(usage).toContainText("By model");
+  await expect(usage).toContainText("Top threads");
+  await expect(usage.locator("[data-usage-history-notice]")).toContainText("UsageService");
+  await page.screenshot({ path: join(out, "usage-light-tokens.png") });
+
+  // Open Model prices dialog from Unpriced inline button
+  await usage.locator('[data-usage-unpriced-model="gemini-3-pro"]').click();
+  await expect(page.locator("#usage-price-model")).toHaveValue("gemini-3-pro");
+  await page.getByRole("button", { name: "Done", exact: true }).click();
 
   // Verify clicking a Top Thread jumps out of Usage into that thread
   await usage.locator("[data-usage-thread-row]").first().click();
@@ -172,15 +180,14 @@ test("Live Usage Dashboard Light mode, Refresh, Thread jump, and Cmd+U shortcut"
   await expect(page.locator("[data-goat2-usage]")).toBeVisible();
 });
 
-test("Live Usage Dashboard Dark mode visual verification", async ({ page }) => {
+test("Redesigned Usage Dashboard Dark mode visual verification", async ({ page }) => {
   const usage = await openSeededUsage(page, "dark");
   await expect(page.locator("html")).toHaveClass(/dark/);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
-  await page.screenshot({ path: join(out, "usage-dark.png") });
+  await page.screenshot({ path: join(out, "usage-dark-remaining.png") });
 
-  await usage.locator("main").evaluate((el) => {
-    el.scrollTo({ top: el.scrollHeight });
-  });
-  await page.screenshot({ path: join(out, "usage-dark-bottom.png") });
+  await usage.getByRole("button", { name: "Tokens & cost", exact: true }).click();
+  await expect(usage).toContainText("By type");
+  await page.screenshot({ path: join(out, "usage-dark-tokens.png") });
 });

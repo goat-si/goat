@@ -1,0 +1,533 @@
+import { useState } from "react";
+import type { UsageModelPriceOverride, UsageProviderKind } from "@goat/contracts";
+import {
+  formatCount,
+  formatPercent,
+  formatTokens,
+  formatUsd,
+} from "@goat/shared/usageFormat";
+import type {
+  ProviderTokenShare,
+  ThreadTokenBreakdown,
+  TopThreadUsageRow,
+} from "@goat2/usage-model";
+import { ChevronRightIcon } from "~/components/solar";
+import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceIcon";
+import { Badge } from "../../../components/ui/badge";
+import { Button, InlineButton } from "../../../components/ui/button";
+import { Toggle, ToggleGroup } from "../../../components/ui/toggle-group";
+import { UsageShareBar } from "../../../components/usage/UsageShareBar";
+import { costTypeSegments, tokenTypeSegments } from "../../../components/usage/usageBreakdown";
+import { ModelPricesDialog } from "./ModelPricesDialog";
+import { asV1DriverKind, providerColorForDriver } from "./usageData";
+
+export type TokensMetric = "tokens" | "cost";
+
+export interface TokensCostViewProps {
+  readonly breakdown: ThreadTokenBreakdown;
+  readonly metric: TokensMetric;
+  readonly onMetricChange: (metric: TokensMetric) => void;
+  readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
+  readonly onClearProviderFilters: () => void;
+  readonly priceOverrides: Readonly<Record<string, UsageModelPriceOverride>>;
+  readonly onSaveOverride: (model: string, price: UsageModelPriceOverride) => void;
+  readonly onDeleteOverride: (model: string) => void;
+  readonly onResetOverrides: () => void;
+  readonly onOpenThread: (threadId: string) => void;
+}
+
+const DEFAULT_VISIBLE_THREADS = 5;
+
+function TotalMetricCell({
+  label,
+  value,
+  sublabel,
+}: {
+  readonly label: string;
+  readonly value: string;
+  readonly sublabel?: string | undefined;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <span className="text-base font-semibold tracking-tight text-foreground tabular-nums">
+        {value}
+      </span>
+      {sublabel ? (
+        <span className="truncate text-[11px] text-muted-foreground tabular-nums">
+          {sublabel}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function ProviderShareRow({
+  provider,
+  metric,
+  totalTokens,
+  totalCostUsd,
+}: {
+  readonly provider: ProviderTokenShare;
+  readonly metric: TokensMetric;
+  readonly totalTokens: number;
+  readonly totalCostUsd: number | null;
+}) {
+  const color = providerColorForDriver(provider.driver);
+  const valueText =
+    metric === "tokens"
+      ? formatTokens(provider.tokens)
+      : provider.costUsd !== null
+        ? `${provider.hasEstimatedCost ? "~" : ""}${formatUsd(provider.costUsd)}`
+        : "—";
+  const share =
+    metric === "tokens"
+      ? totalTokens > 0
+        ? provider.tokens / totalTokens
+        : null
+      : provider.costUsd !== null && totalCostUsd !== null && totalCostUsd > 0
+        ? provider.costUsd / totalCostUsd
+        : null;
+
+  return (
+    <li className="flex items-center justify-between gap-3 text-xs">
+      <span className="flex min-w-0 items-center gap-2">
+        <span
+          aria-hidden
+          className="size-2 shrink-0 rounded-full"
+          style={{ backgroundColor: color }}
+        />
+        <span className="truncate text-foreground">{provider.label}</span>
+      </span>
+      <span className="flex shrink-0 items-baseline gap-2 tabular-nums">
+        <span className="font-medium text-foreground">{valueText}</span>
+        {share !== null ? (
+          <span className="min-w-[2.5rem] text-right text-muted-foreground">
+            {formatPercent(share, 0)}
+          </span>
+        ) : null}
+      </span>
+    </li>
+  );
+}
+
+function TopThreadRow({
+  row,
+  onOpen,
+}: {
+  readonly row: TopThreadUsageRow;
+  readonly onOpen: (threadId: string) => void;
+}) {
+  return (
+    <li className="list-none">
+      <button
+        type="button"
+        data-usage-thread-row={row.threadId}
+        onClick={() => onOpen(row.threadId)}
+        className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ProviderInstanceIcon
+          driverKind={asV1DriverKind(row.driver)}
+          displayName={row.providerLabel}
+          indicatorBackground="var(--background)"
+          className="size-5 shrink-0"
+          iconClassName="size-3.5 text-foreground/80"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate text-sm font-medium text-foreground">{row.title}</span>
+            {row.archived ? (
+              <Badge variant="outline" size="sm">
+                Archived
+              </Badge>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <span>{row.providerLabel}</span>
+            <span aria-hidden>·</span>
+            <span className="truncate font-mono text-[11px]">{row.model}</span>
+            {row.contextPercent !== null ? (
+              <>
+                <span aria-hidden>·</span>
+                <span className="tabular-nums">{Math.round(row.contextPercent)}% context</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-3 text-right">
+          <div className="flex flex-col items-end">
+            <span className="text-sm font-medium text-foreground tabular-nums">
+              {formatTokens(row.totalTokens)}
+            </span>
+            {row.costUsd !== null ? (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {row.costEstimated ? "~" : ""}
+                {formatUsd(row.costUsd)}
+              </span>
+            ) : null}
+          </div>
+          <ChevronRightIcon className="size-4 text-muted-foreground" aria-hidden />
+        </div>
+      </button>
+    </li>
+  );
+}
+
+export function TokensCostView({
+  breakdown,
+  metric,
+  onMetricChange,
+  hiddenProviders,
+  onClearProviderFilters,
+  priceOverrides,
+  onSaveOverride,
+  onDeleteOverride,
+  onResetOverrides,
+  onOpenThread,
+}: TokensCostViewProps) {
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [prefillModel, setPrefillModel] = useState<string | null>(null);
+  const [showAllThreads, setShowAllThreads] = useState(false);
+
+  const overrideCount = Object.keys(priceOverrides).length;
+  const activeModels = [...new Set(breakdown.models.map((row) => row.model))];
+
+  const openModelPrices = (model: string | null) => {
+    setPrefillModel(model);
+    setDialogOpen(true);
+  };
+
+  const sortedProviders = [...breakdown.providers].sort((left, right) => {
+    if (metric === "cost") {
+      const leftCost = left.costUsd ?? -1;
+      const rightCost = right.costUsd ?? -1;
+      if (rightCost !== leftCost) return rightCost - leftCost;
+    }
+    if (right.tokens !== left.tokens) return right.tokens - left.tokens;
+    return left.label.localeCompare(right.label);
+  });
+
+  const tokenSegments = tokenTypeSegments({
+    uncachedInputTokens: breakdown.totalUncachedInputTokens,
+    cachedInputTokens: breakdown.totalCachedInputTokens,
+    cacheCreationTokens: 0,
+    outputTokens: breakdown.totalOutputTokens,
+  });
+  const hasTokenSegments = tokenSegments.some((segment) => segment.value > 0);
+
+  const costSegments = costTypeSegments(breakdown.categoryCostUsd);
+  const hasCostSegments =
+    breakdown.totalCostUsd !== null &&
+    breakdown.totalCostUsd > 0 &&
+    costSegments.some((segment) => segment.value > 0);
+
+  const cacheHitAside =
+    breakdown.cacheHitRate !== null ? (
+      <span className="text-xs text-muted-foreground tabular-nums">
+        {formatPercent(breakdown.cacheHitRate)} cache hit
+      </span>
+    ) : null;
+
+  const maxModelTokens = breakdown.models.reduce(
+    (max, row) => (row.totalTokens > max ? row.totalTokens : max),
+    0,
+  );
+
+  const visibleThreads = showAllThreads
+    ? breakdown.topThreads
+    : breakdown.topThreads.slice(0, DEFAULT_VISIBLE_THREADS);
+
+  const heroValue =
+    metric === "tokens"
+      ? formatTokens(breakdown.totalTokens)
+      : breakdown.totalCostUsd !== null
+        ? `${breakdown.hasEstimatedCost ? "~" : ""}${formatUsd(breakdown.totalCostUsd)}`
+        : "—";
+
+  const threadWord = breakdown.threadCount === 1 ? "thread" : "threads";
+  const heroSubtitle =
+    metric === "tokens"
+      ? `tokens across ${formatCount(breakdown.threadCount)} ${threadWord}`
+      : breakdown.totalCostUsd === null
+        ? "Set model prices to estimate"
+        : `${breakdown.hasEstimatedCost ? "est." : "reported"} across ${formatCount(breakdown.threadCount)} ${threadWord}${
+            breakdown.unpricedShare > 0
+              ? ` · ${formatPercent(breakdown.unpricedShare, 0)} unpriced`
+              : ""
+          }`;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ToggleGroup
+          aria-label="Tokens or cost metric"
+          variant="segmented"
+          value={[metric]}
+          onValueChange={(next) => {
+            const picked = next[0];
+            if (picked === "tokens" || picked === "cost") {
+              onMetricChange(picked);
+            }
+          }}
+        >
+          <Toggle value="tokens">Tokens</Toggle>
+          <Toggle value="cost">Cost</Toggle>
+        </ToggleGroup>
+
+        <Button
+          size="xs"
+          variant="ghost-muted"
+          data-usage-model-prices-trigger=""
+          onClick={() => openModelPrices(null)}
+        >
+          {overrideCount > 0 ? `Model prices (${formatCount(overrideCount)})` : "Model prices"}
+        </Button>
+      </div>
+
+      {breakdown.totalTokens === 0 ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 py-6 text-sm text-muted-foreground"
+        >
+          <span>
+            No threads have reported token usage yet. Run a turn in any thread to populate live
+            token breakdowns.
+          </span>
+          {hiddenProviders.size > 0 ? (
+            <Button size="xs" variant="outline" onClick={onClearProviderFilters}>
+              Reset filters
+            </Button>
+          ) : null}
+        </div>
+      ) : (
+        <>
+          <section
+            aria-label="Usage overview"
+            className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] lg:items-start"
+          >
+            <div className="flex min-w-0 flex-col gap-4">
+              <div className="flex flex-col gap-1">
+                <span className="text-3xl font-semibold tracking-tight text-foreground tabular-nums">
+                  {heroValue}
+                </span>
+                <span className="text-xs text-muted-foreground tabular-nums">{heroSubtitle}</span>
+              </div>
+
+              {sortedProviders.length > 0 ? (
+                <ul aria-label="Usage by provider" className="flex flex-col gap-1.5">
+                  {sortedProviders.map((provider) => (
+                    <ProviderShareRow
+                      key={provider.providerKind ?? provider.driver}
+                      provider={provider}
+                      metric={metric}
+                      totalTokens={breakdown.totalTokens}
+                      totalCostUsd={breakdown.totalCostUsd}
+                    />
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+
+            <div className="min-w-0">
+              {metric === "tokens" ? (
+                hasTokenSegments ? (
+                  <UsageShareBar
+                    label="By type"
+                    segments={tokenSegments}
+                    format={formatTokens}
+                    aside={cacheHitAside}
+                  />
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    <h3 className="text-sm font-medium text-foreground">By type</h3>
+                    <p className="text-xs text-muted-foreground">
+                      No input/output token split reported yet.
+                    </p>
+                  </div>
+                )
+              ) : hasCostSegments ? (
+                <UsageShareBar
+                  label="By type"
+                  segments={costSegments}
+                  format={formatUsd}
+                  aside={cacheHitAside}
+                />
+              ) : (
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <h3 className="text-sm font-medium text-foreground">By type</h3>
+                    {cacheHitAside}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Add model prices to see cost breakdown by type.
+                  </p>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section
+            aria-label="Token and cost totals"
+            className="grid grid-cols-2 gap-4 border-y border-border/60 py-4 sm:grid-cols-5"
+          >
+            <TotalMetricCell
+              label="Processed"
+              value={formatTokens(breakdown.totalTokens)}
+              sublabel={
+                breakdown.totalReasoningTokens > 0
+                  ? `${formatTokens(breakdown.totalReasoningTokens)} reasoning`
+                  : undefined
+              }
+            />
+            <TotalMetricCell
+              label="Cached input"
+              value={formatTokens(breakdown.totalCachedInputTokens)}
+            />
+            <TotalMetricCell
+              label="Uncached input"
+              value={formatTokens(breakdown.totalUncachedInputTokens)}
+            />
+            <TotalMetricCell label="Output" value={formatTokens(breakdown.totalOutputTokens)} />
+            <TotalMetricCell
+              label={breakdown.hasEstimatedCost ? "Est. cost" : "Reported cost"}
+              value={
+                breakdown.totalCostUsd !== null
+                  ? `${breakdown.hasEstimatedCost ? "~" : ""}${formatUsd(breakdown.totalCostUsd)}`
+                  : "—"
+              }
+              sublabel={
+                breakdown.totalCacheSavingsUsd >= 0.005
+                  ? `Saved ${formatUsd(breakdown.totalCacheSavingsUsd)} cached`
+                  : undefined
+              }
+            />
+          </section>
+
+          {breakdown.models.length > 0 ? (
+            <section aria-label="Usage by model" className="flex flex-col gap-2.5">
+              <h2 className="text-sm font-medium text-foreground">By model</h2>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-border/60 text-left text-muted-foreground">
+                      <th scope="col" className="py-2 pr-3 font-medium">Model</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Provider</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">Threads</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">Tokens</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">Cache hit</th>
+                      <th scope="col" className="py-2 pl-3 text-right font-medium">Cost</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {breakdown.models.map((row) => {
+                      const peakRatio =
+                        maxModelTokens > 0
+                          ? Math.max(2, Math.round((row.totalTokens / maxModelTokens) * 100))
+                          : 0;
+                      const providerColor = providerColorForDriver(row.driver);
+                      return (
+                        <tr key={row.key}>
+                          <td className="py-2.5 pr-3 font-mono text-[11px] text-foreground">
+                            {row.model}
+                          </td>
+                          <td className="px-3 py-2.5 text-muted-foreground">
+                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                              <span
+                                aria-hidden
+                                className="size-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: providerColor }}
+                              />
+                              {row.providerLabel}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">
+                            {formatCount(row.threadCount)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">
+                            <div className="ml-auto flex max-w-[7rem] flex-col items-end gap-1">
+                              <span className="font-medium text-foreground">
+                                {formatTokens(row.totalTokens)}
+                              </span>
+                              <div
+                                aria-hidden
+                                className="h-1 w-full overflow-hidden rounded-full bg-muted/70"
+                              >
+                                <div
+                                  className="ml-auto h-full rounded-full bg-foreground/35"
+                                  style={{ width: `${peakRatio}%` }}
+                                />
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">
+                            {row.cacheHitRate !== null ? formatPercent(row.cacheHitRate) : "—"}
+                          </td>
+                          <td className="py-2.5 pl-3 text-right tabular-nums">
+                            {row.costUsd !== null ? (
+                              <span className="text-foreground">
+                                {row.costEstimated ? "~" : ""}
+                                {formatUsd(row.costUsd)}
+                              </span>
+                            ) : (
+                              <InlineButton
+                                tone="muted"
+                                data-usage-unpriced-model={row.model}
+                                onClick={() => openModelPrices(row.model)}
+                              >
+                                Unpriced
+                              </InlineButton>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
+
+          {breakdown.topThreads.length > 0 ? (
+            <section aria-label="Top threads" className="flex flex-col gap-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-sm font-medium text-foreground">Top threads</h2>
+                {breakdown.topThreads.length > DEFAULT_VISIBLE_THREADS ? (
+                  <Button
+                    size="xs"
+                    variant="ghost-muted"
+                    onClick={() => setShowAllThreads((prev) => !prev)}
+                  >
+                    {showAllThreads
+                      ? "Show fewer"
+                      : `Show all ${formatCount(breakdown.topThreads.length)}`}
+                  </Button>
+                ) : null}
+              </div>
+              <ul aria-label="Top threads by tokens" className="-mx-2.5 flex flex-col gap-0.5">
+                {visibleThreads.map((row) => (
+                  <TopThreadRow key={row.threadId} row={row} onOpen={onOpenThread} />
+                ))}
+              </ul>
+            </section>
+          ) : null}
+        </>
+      )}
+
+      <p data-usage-history-notice="" className="pt-2 text-xs text-muted-foreground/80">
+        Live figures reflect active host thread snapshots; 24h / 7d / 30d / 90d historical spend
+        and transcript charts arrive with the Rust UsageService.
+      </p>
+
+      <ModelPricesDialog
+        open={dialogOpen}
+        onOpenChange={setDialogOpen}
+        initialModel={prefillModel}
+        overrides={priceOverrides}
+        suggestedModels={activeModels}
+        onSave={onSaveOverride}
+        onDelete={onDeleteOverride}
+        onResetAll={onResetOverrides}
+      />
+    </div>
+  );
+}

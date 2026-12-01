@@ -1,0 +1,46 @@
+{
+  "name": "@goat2/usage-model",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./drivers": {
+      "types": "./src/drivers.ts",
+      "import": "./src/drivers.ts"
+    },
+    "./limits": {
+      "types": "./src/limits.ts",
+      "import": "./src/limits.ts"
+    },
+    "./tokens": {
+      "types": "./src/tokens.ts",
+      "import": "./src/tokens.ts"
+    },
+    "./v1Bridge": {
+      "types": "./src/v1Bridge.ts",
+      "import": "./src/v1Bridge.ts"
+    },
+    "./priceOverrides": {
+      "types": "./src/priceOverrides.ts",
+      "import": "./src/priceOverrides.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@goat2/contracts-rs": "workspace:*",
+    "@goat/contracts": "workspace:*",
+    "@goat/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "effect": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

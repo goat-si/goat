@@ -10,15 +10,17 @@ import type {
 } from "@goat2/contracts-rs";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts";
 import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
+import { V1I18n } from "../i18n.tsx";
+import { readUsagePagePreferences } from "../../../components/usage/usagePagePreferences.ts";
 import {
   aggregateThreadTokenUsage,
   asV1DriverKind,
-  buildProviderUsageCards,
+  buildQuotaView,
   driverToUsageProviderKind,
-  estimateCostFromOverride,
-  mapProviderEntryToUsageCard,
+  priceSnapshot,
   PRICE_OVERRIDES_STORAGE_KEY,
   readLocalPriceOverrides,
+  splitWindowLabel,
   writeLocalPriceOverrides,
 } from "./usageData.ts";
 import { V1UsageScreen } from "./V1UsageScreen.tsx";
@@ -87,8 +89,36 @@ function makeCard(
   };
 }
 
+function setInputValue(el: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 let unmount: (() => void) | null = null;
 let disposeSettings: Disposable | null = null;
+
+function mountScreen(props: Parameters<typeof V1UsageScreen>[0]) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  unmount = () => {
+    act(() => root.unmount());
+    host.remove();
+  };
+  return {
+    host,
+    async render(nextProps: Parameters<typeof V1UsageScreen>[0] = props) {
+      await act(async () => {
+        root.render(
+          <V1I18n>
+            <V1UsageScreen {...nextProps} />
+          </V1I18n>,
+        );
+      });
+    },
+  };
+}
 
 beforeEach(() => {
   localStorage.clear();
@@ -99,6 +129,9 @@ beforeEach(() => {
       unobserve() {}
       disconnect() {}
     };
+  }
+  if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
+    Element.prototype.getAnimations = () => [];
   }
 });
 
@@ -111,8 +144,8 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("ProviderUsage -> UsageLimits mapping across all 7+ providers", () => {
-  it("maps live windows across Codex, Claude, Antigravity, Cursor, Grok, OpenCode, Pi, and Muse", () => {
+describe("Shared @goat2/usage-model integration in web adapter", () => {
+  it("builds QuotaView omitting non-reporting drivers (Pi, Muse, OmO) and grouping Antigravity labels", () => {
     const entries: ServerProviderEntry[] = [
       makeProvider("codex", "codex", {
         displayName: "Personal",
@@ -125,12 +158,95 @@ describe("ProviderUsage -> UsageLimits mapping across all 7+ providers", () => {
           ],
         },
       }),
-      makeProvider("claudeAgent", "claudeAgent", {
+      makeProvider("antigravity", "antigravity", {
         usage: {
-          providerInstanceId: "claudeAgent",
+          providerInstanceId: "antigravity",
           checkedAt: CHECKED_AT,
           windows: [
-            { id: "session", kind: "session", label: "Session", usedPercent: 45, resetsAt: "2026-11-30T14:30:00.000Z", windowDurationMins: 300 },
+            { id: "claude-weekly", kind: "weekly", label: "Claude Models · Weekly", usedPercent: 12, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
+            { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 40, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
+            { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 18, resetsAt: "2026-11-30T16:00:00.000Z", windowDurationMins: 300 },
+          ],
+        },
+      }),
+      makeProvider("grok", "grok", {
+        usage: {
+          providerInstanceId: "grok",
+          checkedAt: CHECKED_AT,
+          windows: [
+            { id: "daily", kind: "other", label: "Daily", usedPercent: 100, exhausted: true, resetsAt: "2026-12-01T00:00:00.000Z" },
+          ],
+        },
+      }),
+      makeProvider("pi", "pi", {
+        usage: {
+          providerInstanceId: "pi",
+          checkedAt: CHECKED_AT,
+          status: "unavailable",
+          windows: [],
+        },
+      }),
+      makeProvider("muse", "muse", {
+        probe: {
+          installed: true,
+          version: "0.8.0",
+          status: "warning",
+          auth: { status: "unauthenticated" },
+          models: [],
+          checkedAt: CHECKED_AT,
+        },
+      }),
+      makeProvider("omo", "omo"),
+    ];
+
+    const view = buildQuotaView(entries, NOW);
+    // Exhausted first (grok), then PROVIDER_ORDER (codex, antigravity)
+    expect(view.sections.map((s) => s.instanceId)).toEqual(["grok", "codex", "antigravity"]);
+    expect(view.quiet).toEqual([]);
+    expect(view.sections[0]?.status).toBe("exhausted");
+    expect(view.sections[1]?.status).toBe("live");
+    expect(view.sections[2]?.groups.map((g) => g.heading)).toEqual([
+      "Gemini Models",
+      "Claude Models",
+    ]);
+    expect(view.sections[2]?.groups[0]?.windows.map((w) => w.label)).toEqual(["5-hour", "Weekly"]);
+    expect(splitWindowLabel("Gemini Models · Weekly")).toEqual({
+      group: "Gemini Models",
+      label: "Weekly",
+    });
+  });
+
+  it("persists local price overrides under goat2:usage-price-overrides.v1 and estimates costs", () => {
+    const saved = {
+      "gpt-6.1-sol": {
+        inputCostPerMillionTokens: 2.5,
+        outputCostPerMillionTokens: 10,
+        cacheReadCostPerMillionTokens: 0.25,
+      },
+    };
+    expect(writeLocalPriceOverrides(saved)).toBe(true);
+    expect(localStorage.getItem(PRICE_OVERRIDES_STORAGE_KEY)).toBeTruthy();
+    expect(readLocalPriceOverrides()).toEqual(saved);
+
+    const est = priceSnapshot({ usedTokens: 500_000 }, saved["gpt-6.1-sol"]);
+    expect(est.costUsd).toBeCloseTo(1.25, 5);
+    expect(est.costSource).toBe("modelPriced");
+  });
+});
+
+describe("V1UsageScreen redesigned Remaining view", () => {
+  it("renders calm provider sections without Live badges, groups Antigravity labels untruncated, omits Pi/Muse/OmO, and renders quiet status line", async () => {
+    const onRefreshProviders = vi.fn().mockResolvedValue(undefined);
+    const onOpenProviderSettings = vi.fn();
+
+    const entries: ServerProviderEntry[] = [
+      makeProvider("codex", "codex", {
+        displayName: "Personal",
+        usage: {
+          providerInstanceId: "codex",
+          checkedAt: CHECKED_AT,
+          windows: [
+            { id: "session", kind: "session", label: "5-hour", usedPercent: 35, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
           ],
         },
       }),
@@ -139,16 +255,9 @@ describe("ProviderUsage -> UsageLimits mapping across all 7+ providers", () => {
           providerInstanceId: "antigravity",
           checkedAt: CHECKED_AT,
           windows: [
-            { id: "pro", kind: "session", label: "Gemini Pro", usedPercent: 18, resetsAt: "2026-11-30T16:00:00.000Z", windowDurationMins: 300 },
-          ],
-        },
-      }),
-      makeProvider("cursor", "cursor", {
-        usage: {
-          providerInstanceId: "cursor",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "totalPercentUsed", kind: "monthly", label: "Overall", usedPercent: 52, resetsAt: "2026-12-20T00:00:00.000Z" },
+            { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 20, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
+            { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 45, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
+            { id: "claude-weekly", kind: "weekly", label: "Claude Models · Weekly", usedPercent: 10, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
           ],
         },
       }),
@@ -171,236 +280,106 @@ describe("ProviderUsage -> UsageLimits mapping across all 7+ providers", () => {
           ],
         },
       }),
-      makeProvider("pi", "pi", {
-        usage: {
-          providerInstanceId: "pi",
-          checkedAt: CHECKED_AT,
-          status: "unavailable",
-          windows: [],
-        },
-      }),
-      makeProvider("muse", "muse", {
+      makeProvider("claudeAgent", "claudeAgent"),
+      makeProvider("cursor", "cursor", {
         probe: {
           installed: true,
-          version: "0.8.0",
+          version: "1.0.0",
           status: "warning",
           auth: { status: "unauthenticated" },
           models: [],
           checkedAt: CHECKED_AT,
         },
       }),
+      makeProvider("pi", "pi"),
+      makeProvider("muse", "muse"),
+      makeProvider("omo", "omo"),
     ];
 
-    const cards = buildProviderUsageCards(entries, NOW);
-    expect(cards.map((c) => c.driver)).toEqual([
-      "codex",
-      "claudeAgent",
-      "grok",
-      "cursor",
-      "opencode",
-      "antigravity",
-      "pi",
-      "muse",
-    ]);
-
-    const byId = new Map(cards.map((c) => [c.instanceId, c]));
-    expect(byId.get("codex")?.status).toBe("ready");
-    expect(byId.get("codex")?.windows).toHaveLength(2);
-    expect(byId.get("claudeAgent")?.driverLabel).toBe("Claude Code");
-    expect(byId.get("antigravity")?.driverLabel).toBe("Antigravity");
-    expect(byId.get("cursor")?.driverLabel).toBe("Cursor");
-    expect(byId.get("grok")?.status).toBe("exhausted");
-    expect(byId.get("opencode")?.status).toBe("stale");
-    expect(byId.get("pi")?.status).toBe("unavailable");
-    expect(byId.get("muse")?.status).toBe("unauthenticated");
-  });
-
-  it("clamps percentages, deduplicates window IDs, and honors exhausted=false over 100%", () => {
-    const entry = makeProvider("codex", "codex", {
-      usage: {
-        providerInstanceId: "codex",
-        checkedAt: CHECKED_AT,
-        windows: [
-          { id: "w1", kind: "session", label: "Burst", usedPercent: 140, exhausted: false, resetsAt: "2026-11-30T15:00:00.000Z" },
-          { id: "w1", kind: "session", label: "Duplicate", usedPercent: 50 },
-          { id: "w2", kind: "weekly", label: "Weekly", usedPercent: -12, resetsAt: "2026-12-05T12:00:00.000Z" },
-        ],
-      },
+    const screen = mountScreen({
+      entries,
+      providersRefused: null,
+      cards: {},
+      onRefreshProviders,
+      onOpenThread: () => {},
+      onOpenProviderSettings,
+      now: NOW,
     });
-    const mapped = mapProviderEntryToUsageCard(entry, NOW);
-    expect(mapped.status).toBe("ready");
-    expect(mapped.windows).toHaveLength(2);
-    expect(mapped.windows[0]?.usedPercent).toBe(100);
-    expect(mapped.windows[1]?.usedPercent).toBe(0);
-  });
-});
+    await screen.render();
+    const { host } = screen;
 
-describe("Active thread token aggregation & local price overrides", () => {
-  it("aggregates cards[*].contextUsage by provider, model, token type, and ranks top threads", () => {
-    const entries = [
-      makeProvider("codex", "codex"),
-      makeProvider("claudeAgent", "claudeAgent"),
-    ];
-    const cards: Record<string, ThreadCard> = {
-      "t-1": makeCard("t-1", "codex", "gpt-6.1-sol", {
-        usedTokens: 45_000,
-        totalProcessedTokens: 120_000,
-        maxTokens: 200_000,
-        inputTokens: 100_000,
-        cachedInputTokens: 60_000,
-        outputTokens: 20_000,
-        cost: { amount: 0.42, currency: "USD" },
-      }, { title: "Refactor auth pipeline" }),
-      "t-2": makeCard("t-2", "claudeAgent", "claude-opus-5-5", {
-        usedTokens: 80_000,
-        totalProcessedTokens: 240_000,
-        maxTokens: 200_000,
-        inputTokens: 200_000,
-        cachedInputTokens: 150_000,
-        outputTokens: 40_000,
-      }, { title: "Audit database indexes" }),
-      "t-3": makeCard("t-3", "codex", "gpt-6.1-sol", undefined, { title: "Empty draft" }),
-    };
+    // No noisy pill row
+    expect(host.querySelector('div[role="group"][aria-label="Filter providers"]')).toBeNull();
+    // Single compact "All providers" menu trigger exists
+    const filterTrigger = host.querySelector<HTMLButtonElement>("[data-usage-provider-filter]");
+    expect(filterTrigger?.textContent).toContain("All providers");
 
-    const breakdown = aggregateThreadTokenUsage(cards, entries, {
-      "claude-opus-5-5": {
-        inputCostPerMillionTokens: 15,
-        outputCostPerMillionTokens: 75,
-        cacheReadCostPerMillionTokens: 1.5,
-      },
-    });
+    // No "Live" badge on healthy providers; badges ONLY for Limit reached / Stale
+    const badges = [...host.querySelectorAll('[data-slot="badge"]')].map((el) => el.textContent?.trim());
+    expect(badges).not.toContain("Live");
+    expect(badges).toContain("Limit reached");
+    expect(badges).toContain("Stale");
 
-    expect(breakdown.totalTokens).toBe(360_000);
-    expect(breakdown.threadCount).toBe(2);
-    expect(breakdown.totalCardCount).toBe(3);
-    // Input split: codex uncached 40k + cached 60k; claude uncached 50k + cached 150k -> 210k/300k = 70%
-    expect(breakdown.cacheHitRate).toBeCloseTo(0.7, 5);
-    expect(breakdown.providerSegments.map((s) => [s.label, s.value])).toEqual([
-      ["Claude Code", 240_000],
-      ["Codex", 120_000],
-    ]);
-    expect(breakdown.topThreads.map((t) => t.threadId)).toEqual(["t-2", "t-1"]);
-    // claude estimate: (50k*15 + 150k*1.5 + 40k*75)/1e6 = (0.75 + 0.225 + 3.0) = 3.975
-    expect(breakdown.topThreads[0]?.costUsd).toBeCloseTo(3.975, 4);
-    expect(breakdown.topThreads[0]?.costEstimated).toBe(true);
-    expect(breakdown.topThreads[1]?.costUsd).toBeCloseTo(0.42, 4);
-    expect(breakdown.topThreads[1]?.costEstimated).toBe(false);
-    expect(breakdown.totalCostUsd).toBeCloseTo(4.395, 4);
-    expect(breakdown.hasEstimatedCost).toBe(true);
-  });
-
-  it("persists local price overrides under goat2:usage-price-overrides.v1", () => {
-    const saved = {
-      "gpt-6.1-sol": {
-        inputCostPerMillionTokens: 2.5,
-        outputCostPerMillionTokens: 10,
-        cacheReadCostPerMillionTokens: 0.25,
-      },
-    };
-    expect(writeLocalPriceOverrides(saved)).toBe(true);
-    expect(localStorage.getItem(PRICE_OVERRIDES_STORAGE_KEY)).toBeTruthy();
-    expect(readLocalPriceOverrides()).toEqual(saved);
-
-    const est = estimateCostFromOverride(
-      { usedTokens: 500_000 },
-      saved["gpt-6.1-sol"],
+    // Exhausted Grok appears first, followed by Codex, OpenCode, Antigravity
+    const sectionIds = [...host.querySelectorAll("[data-usage-provider-section]")].map((el) =>
+      el.getAttribute("data-usage-provider-section"),
     );
-    expect(est).toBeCloseTo(1.25, 5);
-  });
-});
+    expect(sectionIds).toEqual(["grok", "codex", "opencode", "antigravity"]);
 
-describe("V1UsageScreen rendering & interactions", () => {
-  it("renders live rate limits, thread token share bars, top threads jump, refresh, and P6-U notice", async () => {
-    const onRefreshProviders = vi.fn().mockResolvedValue(undefined);
-    const onOpenThread = vi.fn();
+    // Antigravity family subheadings + untruncated window labels (no `truncate` class!)
+    const agSection = host.querySelector('[data-usage-provider-section="antigravity"]');
+    expect(agSection?.textContent).toContain("Gemini Models");
+    expect(agSection?.textContent).toContain("Claude Models");
+    expect(agSection?.textContent).toContain("5-hour");
+    expect(agSection?.textContent).toContain("Weekly");
+    expect(agSection?.textContent).toContain("80% left");
+    expect(agSection?.textContent).toContain("55% left");
+    expect(agSection?.textContent).toContain("90% left");
 
-    const entries: ServerProviderEntry[] = [
-      makeProvider("codex", "codex", {
-        displayName: "Personal",
-        usage: {
-          providerInstanceId: "codex",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "session", kind: "session", label: "5-hour", usedPercent: 35, resetsAt: "2026-11-30T15:00:00.000Z", windowDurationMins: 300 },
-          ],
-        },
-      }),
-      makeProvider("claudeAgent", "claudeAgent", {
-        usage: {
-          providerInstanceId: "claudeAgent",
-          checkedAt: CHECKED_AT,
-          windows: [
-            { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 20, resetsAt: "2026-12-06T12:00:00.000Z", windowDurationMins: 10080 },
-          ],
-        },
-      }),
-    ];
+    const geminiWeeklyRow = agSection?.querySelector('[data-usage-window-row="gemini-weekly"]');
+    const labelSpan = geminiWeeklyRow?.querySelector("span");
+    expect(labelSpan?.textContent).toBe("Weekly");
+    expect(labelSpan?.className).not.toContain("truncate");
+    const barImg = geminiWeeklyRow?.querySelector('[role="img"]');
+    expect(barImg?.getAttribute("aria-label")).toContain("Gemini Models · Weekly: 55% left");
 
-    const cards: Record<string, ThreadCard> = {
-      "thread-alpha": makeCard("thread-alpha", "codex", "gpt-6.1-sol", {
-        usedTokens: 64_000,
-        totalProcessedTokens: 180_000,
-        maxTokens: 200_000,
-        inputTokens: 140_000,
-        cachedInputTokens: 90_000,
-        outputTokens: 40_000,
-        cost: { amount: 0.85, currency: "USD" },
-      }, { title: "Implement usage dashboard" }),
-    };
+    // Pi, Muse Code, OmO and old "Other connected providers" heading are completely ABSENT
+    expect(host.textContent).not.toContain("Other connected providers");
+    expect(host.textContent).not.toContain("Muse Code");
+    expect(host.textContent).not.toContain("OmO");
+    expect(host.querySelector('[data-usage-provider-section="pi"]')).toBeNull();
+    expect(host.querySelector('[data-usage-provider-section="muse"]')).toBeNull();
+    expect(host.querySelector('[data-usage-provider-section="omo"]')).toBeNull();
 
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    unmount = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
+    // Quiet status line renders "No reading yet: Claude Code — Refresh" and "Sign in to see limits: Cursor"
+    const quiet = host.querySelector("[data-usage-quiet-providers]");
+    expect(quiet?.textContent).toContain("No reading yet:");
+    expect(quiet?.textContent).toContain("Claude Code");
+    expect(quiet?.textContent).toContain("Sign in to see limits:");
+    expect(quiet?.textContent).toContain("Cursor");
 
+    // Inline Refresh link in quiet footer invokes onRefreshProviders
+    const quietRefresh = [...(quiet?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.trim() === "Refresh",
+    );
+    expect(quietRefresh).toBeTruthy();
     await act(async () => {
-      root.render(
-        <V1UsageScreen
-          entries={entries}
-          providersRefused={null}
-          cards={cards}
-          onRefreshProviders={onRefreshProviders}
-          onOpenThread={onOpenThread}
-          now={NOW}
-        />,
-      );
-    });
-
-    // Section 1: lifted LimitWindows bars rendered for Codex & Claude Code
-    expect(host.textContent).toContain("Codex · Personal");
-    expect(host.textContent).toContain("65% left");
-    expect(host.textContent).toContain("Claude Code");
-    expect(host.textContent).toContain("80% left");
-
-    // Section 2: lifted UsageShareBar + Top Threads clickable jump
-    expect(host.textContent).toContain("Tokens by provider");
-    expect(host.textContent).toContain("Token types");
-    expect(host.textContent).toContain("Implement usage dashboard");
-    const threadBtn = host.querySelector<HTMLButtonElement>('[data-usage-thread-row="thread-alpha"]');
-    expect(threadBtn).not.toBeNull();
-    await act(async () => {
-      threadBtn!.click();
-    });
-    expect(onOpenThread).toHaveBeenCalledWith("thread-alpha");
-
-    // Refresh button invokes onRefreshProviders
-    const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Refresh provider limits"]');
-    expect(refreshBtn).not.toBeNull();
-    await act(async () => {
-      refreshBtn!.click();
+      quietRefresh?.click();
     });
     expect(onRefreshProviders).toHaveBeenCalledTimes(1);
 
-    // Honest P6-U backend disclosure
-    const notice = host.querySelector('[data-usage-history-notice]');
-    expect(notice?.textContent).toContain("UsageService");
-    expect(notice?.textContent).toContain("24h / 7d / 30d / 90d");
+    // Inline Sign-in provider button navigates to provider settings
+    const cursorSettingsBtn = [...(quiet?.querySelectorAll("button") ?? [])].find(
+      (b) => b.textContent?.trim() === "Cursor",
+    );
+    expect(cursorSettingsBtn).toBeTruthy();
+    await act(async () => {
+      cursorSettingsBtn?.click();
+    });
+    expect(onOpenProviderSettings).toHaveBeenCalledWith("cursor");
   });
 
-  it("handles provider filter toggle, refresh errors, and local price override save/delete", async () => {
+  it("filters providers via the All providers dropdown menu and surfaces refresh errors", async () => {
     const onRefreshProviders = vi.fn().mockRejectedValue(new Error("Host offline"));
     const entries: ServerProviderEntry[] = [
       makeProvider("codex", "codex", {
@@ -418,94 +397,186 @@ describe("V1UsageScreen rendering & interactions", () => {
         },
       }),
     ];
+
+    const screen = mountScreen({
+      entries,
+      providersRefused: null,
+      cards: {},
+      onRefreshProviders,
+      onOpenThread: () => {},
+      now: NOW,
+    });
+    await screen.render();
+    const { host } = screen;
+
+    // Open All providers dropdown menu (portaled into document.body)
+    const filterTrigger = host.querySelector<HTMLButtonElement>("[data-usage-provider-filter]");
+    expect(filterTrigger).not.toBeNull();
+    await act(async () => {
+      filterTrigger?.click();
+    });
+
+    const menuItems = [...document.querySelectorAll<HTMLElement>('[data-slot="menu-checkbox-item"]')];
+    const claudeItem = menuItems.find((item) => item.textContent?.includes("Claude Code"));
+    expect(claudeItem).toBeTruthy();
+    await act(async () => {
+      claudeItem?.click();
+    });
+
+    expect(host.querySelector('[data-usage-provider-section="claudeAgent"]')).toBeNull();
+    expect(host.querySelector('[data-usage-provider-section="codex"]')).not.toBeNull();
+    expect(filterTrigger?.textContent).toContain("1 of 2 providers");
+    expect(readUsagePagePreferences().hiddenProviders).toEqual(["claude"]);
+
+    // Header icon Refresh button surfaces error cleanly
+    const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Refresh provider limits"]');
+    expect(refreshBtn).not.toBeNull();
+    await act(async () => {
+      refreshBtn?.click();
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Host offline");
+  });
+});
+
+describe("V1UsageScreen redesigned Tokens & cost view and ModelPricesDialog", () => {
+  it("switches to Tokens & cost, toggles Tokens|Cost, opens ModelPricesDialog from Unpriced button, expands Top threads, and jumps to thread", async () => {
+    const onOpenThread = vi.fn();
+    const entries: ServerProviderEntry[] = [
+      makeProvider("codex", "codex"),
+      makeProvider("claudeAgent", "claudeAgent"),
+    ];
     const cards: Record<string, ThreadCard> = {
-      "t-est": makeCard("t-est", "codex", "gpt-6.1-sol", {
-        usedTokens: 50_000,
+      "t-1": makeCard("t-1", "codex", "gpt-6.1-sol", {
+        usedTokens: 64_000,
         totalProcessedTokens: 1_000_000,
+        maxTokens: 200_000,
         inputTokens: 800_000,
         cachedInputTokens: 400_000,
         outputTokens: 200_000,
-      }, { title: "Price override test thread" }),
+      }, { title: "Unpriced Codex thread" }),
+      "t-2": makeCard("t-2", "claudeAgent", "claude-opus-5-5", {
+        usedTokens: 40_000,
+        totalProcessedTokens: 500_000,
+        maxTokens: 200_000,
+        inputTokens: 400_000,
+        cachedInputTokens: 300_000,
+        outputTokens: 100_000,
+        cost: { amount: 2.5, currency: "USD" },
+      }, { title: "Reported Claude thread" }),
+      "t-3": makeCard("t-3", "codex", "gpt-6.1-sol", { usedTokens: 10_000, totalProcessedTokens: 90_000 }),
+      "t-4": makeCard("t-4", "codex", "gpt-6.1-sol", { usedTokens: 10_000, totalProcessedTokens: 80_000 }),
+      "t-5": makeCard("t-5", "codex", "gpt-6.1-sol", { usedTokens: 10_000, totalProcessedTokens: 70_000 }),
+      "t-6": makeCard("t-6", "codex", "gpt-6.1-sol", { usedTokens: 10_000, totalProcessedTokens: 60_000 }, { title: "Sixth thread" }),
     };
 
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    unmount = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
-
-    await act(async () => {
-      root.render(
-        <V1UsageScreen
-          entries={entries}
-          providersRefused={null}
-          cards={cards}
-          onRefreshProviders={onRefreshProviders}
-          onOpenThread={() => {}}
-          now={NOW}
-        />,
-      );
+    const screen = mountScreen({
+      entries,
+      providersRefused: null,
+      cards,
+      onRefreshProviders: async () => {},
+      onOpenThread,
+      now: NOW,
     });
+    await screen.render();
+    const { host } = screen;
 
-    // Toggle Claude Code filter off -> hides Claude Code card
-    const claudeChip = [...host.querySelectorAll<HTMLButtonElement>('div[aria-label="Filter providers"] button')].find(
-      (b) => b.textContent?.includes("Claude Code"),
+    // Default tab is Remaining -> switch to Tokens & cost
+    const tokensTabBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
+      (b) => b.textContent?.trim() === "Tokens & cost",
     );
-    expect(claudeChip).toBeTruthy();
+    expect(tokensTabBtn).toBeTruthy();
     await act(async () => {
-      claudeChip!.click();
+      tokensTabBtn?.click();
     });
-    expect(host.querySelector('[data-usage-provider-card="claudeAgent"]')).toBeNull();
-    expect(host.querySelector('[data-usage-provider-card="codex"]')).not.toBeNull();
+    expect(readUsagePagePreferences().metric).toBe("tokens");
 
-    // Refresh failure renders calm alert banner
-    const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Refresh provider limits"]')!;
+    // Hero, By type, 5-metric Totals row, By model, and subtle footnote
+    expect(host.textContent).toContain("By type");
+    expect(host.textContent).toContain("Processed");
+    expect(host.textContent).toContain("Cached input");
+    expect(host.textContent).toContain("Uncached input");
+    expect(host.textContent).toContain("Output");
+    expect(host.textContent).toContain("By model");
+    expect(host.querySelector("[data-usage-history-notice]")?.textContent).toContain("UsageService");
+
+    // Top threads shows 5 rows by default + "Show all 6" toggle
+    expect(host.querySelectorAll("[data-usage-thread-row]")).toHaveLength(5);
+    expect(host.textContent).not.toContain("Sixth thread");
+    const showAllBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Show all 6",
+    );
+    expect(showAllBtn).toBeTruthy();
     await act(async () => {
-      refreshBtn.click();
+      showAllBtn?.click();
     });
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Host offline");
+    expect(host.querySelectorAll("[data-usage-thread-row]")).toHaveLength(6);
+    expect(host.textContent).toContain("Sixth thread");
 
-    // Open price overrides editor, submit override for gpt-6.1-sol, verify localStorage persistence + delete
-    const addBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-usage-price-overrides] button')].find(
-      (b) => b.textContent?.includes("Add override"),
-    )!;
+    // Clicking top thread calls onOpenThread
+    const firstThreadRow = host.querySelector<HTMLButtonElement>('[data-usage-thread-row="t-1"]');
     await act(async () => {
-      addBtn.click();
+      firstThreadRow?.click();
+    });
+    expect(onOpenThread).toHaveBeenCalledWith("t-1");
+
+    // Toggle Tokens | Cost metric
+    const costToggle = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
+      (b) => b.textContent?.trim() === "Cost",
+    );
+    expect(costToggle).toBeTruthy();
+    await act(async () => {
+      costToggle?.click();
+    });
+    expect(readUsagePagePreferences().metric).toBe("cost");
+    expect(host.textContent).toContain("$2.50");
+
+    // No inline price editor mounted until ModelPricesDialog opens
+    expect(document.querySelector("[data-usage-price-overrides]")).toBeNull();
+
+    // Clicking "Unpriced" button for gpt-6.1-sol opens ModelPricesDialog prefilled with "gpt-6.1-sol"
+    const unpricedBtn = host.querySelector<HTMLButtonElement>('[data-usage-unpriced-model="gpt-6.1-sol"]');
+    expect(unpricedBtn).not.toBeNull();
+    await act(async () => {
+      unpricedBtn?.click();
     });
 
-    const setInputValue = (el: HTMLInputElement, value: string) => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(el, value);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    };
+    const modelInput = document.querySelector<HTMLInputElement>("#usage-price-model");
+    expect(modelInput?.value).toBe("gpt-6.1-sol");
 
-    const modelInput = host.querySelector<HTMLInputElement>("#usage-price-model")!;
-    const inputRate = host.querySelector<HTMLInputElement>("#usage-price-inputCostPerMillionTokens")!;
-    const outputRate = host.querySelector<HTMLInputElement>("#usage-price-outputCostPerMillionTokens")!;
+    const inputRate = document.querySelector<HTMLInputElement>("#usage-price-inputCostPerMillionTokens");
+    const outputRate = document.querySelector<HTMLInputElement>("#usage-price-outputCostPerMillionTokens");
+    const cacheRate = document.querySelector<HTMLInputElement>("#usage-price-cacheReadCostPerMillionTokens");
+    expect(inputRate).not.toBeNull();
+    expect(outputRate).not.toBeNull();
+    expect(cacheRate).not.toBeNull();
+
     await act(async () => {
-      setInputValue(modelInput, "gpt-6.1-sol");
-      setInputValue(inputRate, "5");
-      setInputValue(outputRate, "15");
+      if (inputRate) setInputValue(inputRate, "5");
+      if (outputRate) setInputValue(outputRate, "15");
+      if (cacheRate) setInputValue(cacheRate, "1");
     });
 
-    const form = host.querySelector<HTMLFormElement>("[data-usage-price-overrides] form")!;
+    const form = document.querySelector<HTMLFormElement>("[data-usage-price-overrides]");
     await act(async () => {
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
 
     expect(readLocalPriceOverrides()["gpt-6.1-sol"]).toEqual({
       inputCostPerMillionTokens: 5,
       outputCostPerMillionTokens: 15,
+      cacheReadCostPerMillionTokens: 1,
     });
-    expect(host.textContent).toContain("~$7.00");
+    // Unpriced button is replaced by estimated USD cost + cache savings shown
+    expect(host.querySelector('[data-usage-unpriced-model="gpt-6.1-sol"]')).toBeNull();
+    expect(host.textContent).toContain("Saved $1.60 cached");
 
-    const removeBtn = host.querySelector<HTMLButtonElement>(
+    // Remove override inside dialog
+    const removeBtn = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Remove price override for gpt-6.1-sol"]',
-    )!;
+    );
+    expect(removeBtn).not.toBeNull();
     await act(async () => {
-      removeBtn.click();
+      removeBtn?.click();
     });
     expect(readLocalPriceOverrides()["gpt-6.1-sol"]).toBeUndefined();
   });
@@ -543,51 +614,44 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
       }, { title: "Prototype model constructor" }),
     };
 
-    const providerCards = buildProviderUsageCards(entries, NOW);
-    expect(providerCards).toHaveLength(2);
-    expect(providerCards[0]?.providerKind).toBeNull();
+    const view = buildQuotaView(entries, NOW);
+    // inst-proto has windows -> 1 section; inst-ctor is unknown with no windows -> omitted from Remaining
+    expect(view.sections).toHaveLength(1);
+    expect(view.sections[0]?.providerKind).toBeNull();
+    expect(view.quiet).toHaveLength(0);
 
     const breakdown = aggregateThreadTokenUsage(cards, entries, {});
     expect(breakdown.totalTokens).toBe(150_000);
     expect(breakdown.totalCostUsd).toBeNull();
     expect(breakdown.topThreads.every((t) => t.costUsd === null)).toBe(true);
 
-    // Mount V1UsageScreen and click the quick-fill chip for "toString" -> must not crash or inject Function
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    unmount = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
-    await act(async () => {
-      root.render(
-        <V1UsageScreen
-          entries={entries}
-          providersRefused={null}
-          cards={cards}
-          onRefreshProviders={async () => {}}
-          onOpenThread={() => {}}
-          now={NOW}
-        />,
-      );
+    const screen = mountScreen({
+      entries,
+      providersRefused: null,
+      cards,
+      onRefreshProviders: async () => {},
+      onOpenThread: () => {},
+      now: NOW,
     });
+    await screen.render();
+    const { host } = screen;
     expect(host.textContent).not.toContain("NaN");
 
-    const addBtn = [...host.querySelectorAll<HTMLButtonElement>("[data-usage-price-overrides] button")].find(
-      (b) => b.textContent?.includes("Add override"),
-    )!;
+    // Switch to Tokens & cost and click Unpriced for "toString" -> must not crash or inject Function
+    const tokensTabBtn = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
+      (b) => b.textContent?.trim() === "Tokens & cost",
+    );
     await act(async () => {
-      addBtn.click();
+      tokensTabBtn?.click();
     });
-    const toStringChip = [...host.querySelectorAll<HTMLButtonElement>("[data-usage-price-overrides] form button")].find(
-      (b) => b.textContent === "toString",
-    )!;
+
+    const unpricedToString = host.querySelector<HTMLButtonElement>('[data-usage-unpriced-model="toString"]');
+    expect(unpricedToString).not.toBeNull();
     await act(async () => {
-      toStringChip.click();
+      unpricedToString?.click();
     });
-    const inputRate = host.querySelector<HTMLInputElement>("#usage-price-inputCostPerMillionTokens")!;
-    expect(inputRate.value).toBe("");
+    const inputRate = document.querySelector<HTMLInputElement>("#usage-price-inputCostPerMillionTokens");
+    expect(inputRate?.value).toBe("");
   });
 
   it("rejects corrupted localStorage with __proto__, bad JSON, and negative rates without polluting Object.prototype", () => {
@@ -625,29 +689,19 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
         },
       }),
     );
-    const mapped = buildProviderUsageCards(entries, NOW);
-    expect(mapped).toHaveLength(badDrivers.length);
+    const view = buildQuotaView(entries, NOW);
+    expect(view.sections).toHaveLength(badDrivers.length);
 
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    unmount = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
-    await act(async () => {
-      root.render(
-        <V1UsageScreen
-          entries={entries}
-          providersRefused={null}
-          cards={{}}
-          onRefreshProviders={async () => {}}
-          onOpenThread={() => {}}
-          now={NOW}
-        />,
-      );
+    const screen = mountScreen({
+      entries,
+      providersRefused: null,
+      cards: {},
+      onRefreshProviders: async () => {},
+      onOpenThread: () => {},
+      now: NOW,
     });
-    expect(host.querySelectorAll("[data-usage-provider-card]")).toHaveLength(badDrivers.length);
+    await screen.render();
+    expect(screen.host.querySelectorAll("[data-usage-provider-section]")).toHaveLength(badDrivers.length);
   });
 
   it("prevents Infinity and NaN overflow in 1e305 price overrides and huge token sums", async () => {
@@ -655,9 +709,8 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
       inputCostPerMillionTokens: 1e305,
       outputCostPerMillionTokens: 1e305,
     };
-    // 1e12 tokens / 1e6 * 1e305 = 1e311 -> Infinity -> must return null
     expect(
-      estimateCostFromOverride(
+      priceSnapshot(
         {
           usedTokens: 1e12,
           totalProcessedTokens: 1e12,
@@ -665,18 +718,11 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
           outputTokens: 1e12,
         },
         hugeRate,
-      ),
+      ).costUsd,
     ).toBeNull();
 
-    // 1_000_000 tokens / 1_000_000 * 1e305 = 1e305 (stays finite because divide happens before multiply!)
-    expect(
-      estimateCostFromOverride(
-        { usedTokens: 1_000_000 },
-        hugeRate,
-      ),
-    ).toBe(1e305);
+    expect(priceSnapshot({ usedTokens: 1_000_000 }, hugeRate).costUsd).toBe(1e305);
 
-    // Two cards each with 1e308 cost -> sum overflows -> totalCostUsd returns null, never Infinity
     const cards: Record<string, ThreadCard> = {
       "t-huge-1": makeCard("t-huge-1", "codex", "gpt-6.1-sol", {
         usedTokens: 1_000_000,
@@ -693,28 +739,24 @@ describe("R1 safety regressions (prototype keys, non-slug drivers, numeric overf
     expect(breakdown.totalCostUsd).toBeNull();
     expect(breakdown.models[0]?.costUsd).toBeNull();
 
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    unmount = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
-    await act(async () => {
-      root.render(
-        <V1UsageScreen
-          entries={[makeProvider("codex", "codex")]}
-          providersRefused={null}
-          cards={cards}
-          onRefreshProviders={async () => {}}
-          onOpenThread={() => {}}
-          now={NOW}
-        />,
-      );
+    const screen = mountScreen({
+      entries: [makeProvider("codex", "codex")],
+      providersRefused: null,
+      cards,
+      onRefreshProviders: async () => {},
+      onOpenThread: () => {},
+      now: NOW,
     });
-    expect(host.textContent).not.toContain("∞");
-    expect(host.textContent).not.toContain("Infinity");
-    expect(host.textContent).not.toContain("NaN");
+    await screen.render();
+    const tokensTabBtn = [...screen.host.querySelectorAll<HTMLButtonElement>('[data-slot="toggle"]')].find(
+      (b) => b.textContent?.trim() === "Tokens & cost",
+    );
+    await act(async () => {
+      tokensTabBtn?.click();
+    });
+    expect(screen.host.textContent).not.toContain("∞");
+    expect(screen.host.textContent).not.toContain("Infinity");
+    expect(screen.host.textContent).not.toContain("NaN");
   });
 
   it("sorts equal-token threads deterministically when updatedAt timestamps are invalid", () => {

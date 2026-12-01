@@ -29,6 +29,7 @@
     "@goat2/contracts-rs": "workspace:*",
     "@goat2/provider-icons": "workspace:*",
     "@goat2/runtime-stamp": "workspace:*",
+    "@goat2/usage-model": "workspace:*",
     "@legendapp/list": "3.3.5",
     "@pierre/diffs": "1.7.0-beta.3",
     "@pierre/trees": "1.0.0-beta.6",
