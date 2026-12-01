@@ -50,9 +50,14 @@ function scalar(raw: string): YamlValue {
   return plain;
 }
 
+/** A line by index; callers stay below lines.length, so the empty fallback is never read. */
+function lineAt(lines: ReadonlyArray<string>, index: number): string {
+  return lines[index] ?? "";
+}
+
 function nextContent(lines: ReadonlyArray<string>, from: number): number {
   let index = from;
-  while (index < lines.length && blank(lines[index]!)) index += 1;
+  while (index < lines.length && blank(lineAt(lines, index))) index += 1;
   return index;
 }
 
@@ -63,7 +68,7 @@ function blockScalar(header: string, lines: ReadonlyArray<string>, from: number,
   let index = from;
   let indent: number | undefined;
   for (; index < lines.length; index += 1) {
-    const line = lines[index]!;
+    const line = lineAt(lines, index);
     if (line.trim() === "") { body.push(""); continue; }
     const current = indentOf(line);
     if (current <= parentIndent) break;
@@ -82,8 +87,8 @@ function blockScalar(header: string, lines: ReadonlyArray<string>, from: number,
 function sequence(lines: ReadonlyArray<string>, from: number, indent: number): [YamlValue[], number] {
   const items: YamlValue[] = [];
   let index = nextContent(lines, from);
-  while (index < lines.length && indentOf(lines[index]!) === indent && /^-(?:\s|$)/.test(lines[index]!.trim())) {
-    const item = lines[index]!.trim().slice(1).trim();
+  while (index < lines.length && indentOf(lineAt(lines, index)) === indent && /^-(?:\s|$)/.test(lineAt(lines, index).trim())) {
+    const item = lineAt(lines, index).trim().slice(1).trim();
     if (item === "") throw new YamlSubsetError();
     items.push(scalar(item));
     index = nextContent(lines, index + 1);
@@ -95,13 +100,13 @@ function mapping(lines: ReadonlyArray<string>, from: number, indent: number): [{
   const map: { [key: string]: YamlValue } = {};
   let index = nextContent(lines, from);
   while (index < lines.length) {
-    const line = lines[index]!;
+    const line = lineAt(lines, index);
     const current = indentOf(line);
     if (current < indent) break;
     if (current > indent) throw new YamlSubsetError();
     const match = KEY_LINE.exec(line.slice(current));
     if (!match) throw new YamlSubsetError();
-    const key = match[1]!;
+    const key = match[1] ?? "";
     const rest = (match[2] ?? "").trim();
     index += 1;
     if (stripComment(rest) === "") {
@@ -120,8 +125,8 @@ function mapping(lines: ReadonlyArray<string>, from: number, indent: number): [{
       // Plain or quoted scalars may continue on more-indented lines, folded with spaces.
       let text = rest;
       let next = index;
-      while (next < lines.length && (lines[next]!.trim() === "" || indentOf(lines[next]!) > indent)) {
-        if (lines[next]!.trim() !== "") text += ` ${lines[next]!.trim()}`;
+      while (next < lines.length && (lineAt(lines, next).trim() === "" || indentOf(lineAt(lines, next)) > indent)) {
+        if (lineAt(lines, next).trim() !== "") text += ` ${lineAt(lines, next).trim()}`;
         next += 1;
       }
       index = next;
@@ -138,7 +143,7 @@ export function parseYamlSubset(source: string): Record<string, unknown> | undef
   try {
     const start = nextContent(lines, 0);
     if (start >= lines.length) return undefined;
-    const [map, end] = mapping(lines, start, indentOf(lines[start]!));
+    const [map, end] = mapping(lines, start, indentOf(lineAt(lines, start)));
     return end < lines.length ? undefined : map;
   } catch (error) {
     if (error instanceof YamlSubsetError) return undefined;
