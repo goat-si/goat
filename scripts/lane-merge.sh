@@ -2,13 +2,20 @@
 # Fast lane merge into goat2 (owner rule 2026-11-29 ~21:00 KST): squash, gates OUTSIDE the lock, lock only to push.
 #
 # usage (from your lane worktree, clean, branch pushed):
-#   scripts/lane-merge.sh goat2_<lane> "<what, one line; name the review PASS sha>"
+#   scripts/lane-merge.sh [--full-tests] goat2_<lane> "<what, one line; name the review PASS sha>"
+#   --full-tests (or GOAT2_MERGE_FULL=1): whole-workspace gate (fmt, clippy, cargo test --workspace); for the
+#   coordinator's periodic batch runs on lidge (Linux) and mac-studio (macOS), or when a lane wants it.
 #
 # What it does:
 #  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
 #     "goat2_<lane>: <what>". Conflict with goat2 -> stop (rebase/merge goat2 into your branch first).
-#  2. All gates on that candidate, in YOUR worktree, with NO lock held (fmt, clippy, cargo test --workspace,
-#     pnpm -r typecheck, conflict markers). Lanes on every machine gate in parallel.
+#  2. Smart gate on that candidate (owner 2026-12-01, Option A), in YOUR worktree, with NO lock held:
+#     - no Rust change (nothing under crates/, no Cargo.toml/Cargo.lock): no cargo at all; pnpm -r typecheck when
+#       TS changed, pnpm check:ratchets, conflict markers;
+#     - Rust changed: cargo fmt --check, cargo check --workspace --all-targets --locked, then clippy + cargo test
+#       -p <crate> for the touched crates only (root manifests alone: the workspace check, no crate tests);
+#       plus the TS checks above when TS changed too.
+#     Lanes on every machine gate in parallel.
 #  3. Takes the machine lock + the cross-machine ref lock only to push (seconds, not minutes).
 #     - origin/goat2 unchanged since the gates -> push the gated commit.
 #     - origin moved, and the new commits and yours touch no common path, no shared manifest
@@ -28,7 +35,11 @@
 {
 set -uo pipefail
 G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
-BR=${1:?lane branch}; WHAT=${2:?one-line description}
+FULL=${GOAT2_MERGE_FULL:-}
+ARGS=()
+for a in "$@"; do case "$a" in --full-tests) FULL=1 ;; *) ARGS+=("$a") ;; esac; done
+BR=${ARGS[0]:-}; WHAT=${ARGS[1]:-}
+[ -n "$BR" ] && [ -n "$WHAT" ] || { echo "usage: scripts/lane-merge.sh [--full-tests] goat2_<lane> \"<what>\""; exit 2; }
 DRY=${GOAT2_MERGE_DRY:-}; SKIP=${GOAT2_MERGE_SKIP_GATES:-}
 # Owner test waivers only (named tests, space-separated): GOAT2_MERGE_SKIP_TESTS="mod::tests::a mod::tests::b".
 # Each is passed as `-- --skip <name>` (substring match, so use full paths) and written into the merge commit message.
@@ -77,62 +88,73 @@ mobile_gate() {
   [ -d apps/mobile ] || return 0
   pnpm --filter @goat/mobile test --maxWorkers=6
 }
-# Affected scope (owner 2026-11-30 "too slow"): test only the crates the squash touches plus every workspace crate
-# that depends on them. Root Cargo.toml/Cargo.lock/rust-toolchain.toml -> whole workspace. TS-only / docs-only -> no
-# cargo. The full workspace still runs in lane G's Dev build gate after every merge. GOAT2_MERGE_FULL=1 forces full.
+# Smart scope (owner 2026-12-01, Option A, docs/lanes/PART1.md): prints "<MODE> <crates...>".
+#   FULL   --full-tests / GOAT2_MERGE_FULL=1: whole workspace (fmt, clippy, cargo test --workspace).
+#   SHARED root Cargo.toml/Cargo.lock/rust-toolchain.toml/.cargo or an unowned crates/ path: cargo check of the
+#          workspace, plus tests of any touched crates.
+#   SCOPED touched crates only (dependents are compile-checked by cargo check --workspace, not tested).
+#   NONE   no Rust change: no cargo.
+# The coordinator's periodic full batches (lidge + mac-studio) catch what the scoped tests miss.
 rust_scope() {
-  local changed; changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
-  if [ -n "${GOAT2_MERGE_FULL:-}" ] || grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/)' <<<"$changed"; then echo FULL; return; fi
-  cargo metadata --format-version 1 --no-deps | CHANGED="$changed" python3 -c '
+  local changed crates; changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
+  if [ -n "$FULL" ]; then echo FULL; return; fi
+  crates=$(cargo metadata --format-version 1 --no-deps | CHANGED="$changed" python3 -c '
 import json, os, sys
 meta = json.load(sys.stdin); root = meta["workspace_root"]
 pk = {p["name"]: os.path.relpath(os.path.dirname(p["manifest_path"]), root) for p in meta["packages"]}
-deps = {p["name"]: {d["name"] for d in p["dependencies"] if d["name"] in pk} for p in meta["packages"]}
 changed = [c for c in os.environ["CHANGED"].split("\n") if c]
 hit = set()
+unowned = False
 for c in changed:
+    owned = False
     for n, d in pk.items():
-        if c == d or c.startswith(d + "/"): hit.add(n)
+        if c == d or c.startswith(d + "/"): hit.add(n); owned = True
     if c.startswith("apps/engine-helper/") and "goat2-engine-sdk" in pk: hit.add("goat2-engine-sdk")
     if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
-grew = True
-while grew:
-    grew = False
-    for n, d in deps.items():
-        if n not in hit and d & hit: hit.add(n); grew = True
+    if c.startswith("crates/") and not owned: unowned = True
 # goat2-parity drives the built goat2-host binary over the wire (no cargo dependency), so anything goat2-host
-# depends on can break it: add it whenever goat2-host is in scope (owner 2026-11-30, b99b3a1 turned goat2 red).
+# changes can break it without a compile error: add it whenever goat2-host is touched (owner 2026-11-30, b99b3a1).
 if "goat2-host" in hit and "goat2-parity" in pk: hit.add("goat2-parity")
-print(" ".join(sorted(hit)))
-'
+print(("+" if unowned else "") + " ".join(sorted(hit)))
+') || return 1
+  if [ "${crates#+}" != "$crates" ] || grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/)' <<<"$changed"; then
+    echo "SHARED ${crates#+}"
+  elif [ -n "$crates" ]; then echo "SCOPED $crates"
+  else echo NONE; fi
 }
 gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
-  local scope pkgs=() changed
+  local scope mode crates pkgs=() changed
   changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
   scope=$(rust_scope) || return 1
+  mode=${scope%% *}; crates=""; [ "$mode" = "$scope" ] || crates=${scope#* }
   pnpm install --frozen-lockfile >/dev/null || return 1
-  if [ "$scope" = FULL ]; then
+  if [ "$mode" = FULL ]; then
     echo "gate scope: whole workspace"
     cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings &&
       cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
-  elif [ -n "$scope" ]; then
-    for c in $scope; do pkgs+=(-p "$c"); done
-    echo "gate scope: $scope"
-    # goat2-host's screen supervisor tests spawn target/debug/goat2-screen-cell (another crate's binary), which a
-    # scoped `cargo test -p goat2-host` does not build; build it first (owner 2026-11-30, P2-B gate failure).
-    case " $scope " in *" goat2-host "*) cargo build -q -p goat2-screen-cell || return 1 ;; esac
-    # goat2-parity's runner tests spawn target/debug/goat2-host and refuse to run without it (goat2_runner.rs), which a
-    # scoped `cargo test -p goat2-parity` does not build; build it first (lane D 2026-12-01, R-G merge gate failure).
-    case " $scope " in *" goat2-parity "*) cargo build -q -p goat2-host --bins || return 1 ;; esac
-    cargo fmt --check && cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
-      cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
+  elif [ "$mode" = SHARED ] || [ "$mode" = SCOPED ]; then
+    echo "gate scope: $mode (workspace compile check; tests for: ${crates:-no crate})"
+    cargo fmt --check && cargo check --workspace --all-targets --locked || return 1
+    if [ -n "$crates" ]; then
+      for c in $crates; do pkgs+=(-p "$c"); done
+      # goat2-host's screen supervisor tests spawn target/debug/goat2-screen-cell (another crate's binary), which a
+      # scoped `cargo test -p goat2-host` does not build; build it first (owner 2026-11-30, P2-B gate failure).
+      case " $crates " in *" goat2-host "*) cargo build -q -p goat2-screen-cell || return 1 ;; esac
+      # goat2-parity's runner tests spawn target/debug/goat2-host and refuse to run without it (goat2_runner.rs), which a
+      # scoped `cargo test -p goat2-parity` does not build; build it first (lane D 2026-12-01, R-G merge gate failure).
+      case " $crates " in *" goat2-parity "*) cargo build -q -p goat2-host --bins || return 1 ;; esac
+      cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
+        cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
+    fi
   else
     echo "gate scope: no Rust crate touched (cargo skipped)"
   fi
-  if grep -Eq '^(apps/|packages/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$changed" || [ "$scope" = FULL ]; then
+  # crates/goat2-contracts generates the TS contracts, so a contracts change typechecks the TS side too.
+  if grep -Eq '^(apps/|packages/|crates/goat2-contracts/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' <<<"$changed" || [ "$mode" = FULL ]; then
     pnpm -r typecheck || return 1
   fi
+  pnpm check:ratchets || return 1
   pen_gate && goat_pen_gate && mobile_gate && markers
 }
 lock() {
@@ -228,7 +250,7 @@ if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   if ! pnpm install --frozen-lockfile > "$POSTLOG.install.log" 2>&1; then
     post_red "$POSTLOG.install.log" -m 20 -i 'err'; POST_RED=1
   # tee keeps the live output; pipefail (set at the top) makes the pipeline fail when the check does.
-  elif [ -n "$post_scope" ] && ! cargo check --workspace --all-targets 2>&1 | tee "$POSTLOG.cargo.log"; then
+  elif [ "${post_scope%% *}" != NONE ] && ! cargo check --workspace --all-targets 2>&1 | tee "$POSTLOG.cargo.log"; then
     post_red "$POSTLOG.cargo.log" -m 20 -A 8 '^error'; POST_RED=1
   elif ! pnpm -r typecheck 2>&1 | tee "$POSTLOG.typecheck.log"; then
     post_red "$POSTLOG.typecheck.log" -m 40 'error TS'; POST_RED=1

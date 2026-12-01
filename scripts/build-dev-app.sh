@@ -4,10 +4,13 @@
 #   -> Electron.app renamed to "GOAT 2 (Dev).app", bundle id si.goat.goat2.dev, ad-hoc signed.
 # Identity (structure/10_processes.md): data ~/.goat2-dev, host port 3873, nothing shared with GOAT v1.
 #
-# Usage: scripts/build-dev-app.sh [--no-install] [--no-open]
+# Usage: scripts/build-dev-app.sh [--no-install] [--no-open] [--with-tests | --skip-tests]
 #   (default)     build origin/goat2 and install it here
 #   --no-install  build the checkout this script lives in, into build/goat2-dev/ (lane testing)
 #   --no-open     do not relaunch the app after installing (it is relaunched only if it was running)
+#   --with-tests  also run the full test gate before building: pnpm -r typecheck, cargo test --workspace --locked
+#                 and the macOS real-FSEvents test (opt-in since owner 2026-12-01, 3-tier smart verification)
+#   --skip-tests  the default; accepted so callers can say it explicitly
 #   --build-sha <sha> --out-tag <tag>  internal, the remote half: build <sha> in ~/Developer/goat2_devbuild
 #                 and hand the app over in ~/Developer/goat2_devbuild_out/<tag>/
 #
@@ -19,8 +22,11 @@
 #   keeps its CPU; GOAT2_DEVBUILD_HOST=local builds here);
 # - a remote build is copied back with rsync, quarantine is stripped (xattr -cr), the signature and the
 #   stamp (that SHA, clean) are verified, then it is installed;
-# - the build refuses when pnpm -r typecheck or cargo test --workspace --locked fails, so a broken goat2
-#   is never installed. --locked also refuses a Cargo.lock that is out of date.
+# - a fast build by default (owner 2026-12-01, docs/lanes/PART1.md "3-tier smart verification"): disk-preflight,
+#   pnpm build, cargo build --release --locked, signing, verify-electron-fuses, the bundle checks below and
+#   .dSYM cleanup. The test suites are skipped: goat2 is gated by lane-merge.sh and the coordinator's periodic
+#   full cargo test --workspace batches. --with-tests restores the full test gate, which refuses to build when
+#   pnpm -r typecheck or cargo test --workspace --locked fails. --locked refuses an out-of-date Cargo.lock.
 set -euo pipefail
 
 APP_NAME="GOAT 2 (Dev)"
@@ -28,12 +34,15 @@ BUNDLE_ID="si.goat.goat2.dev"
 INSTALL_DIR="/Applications"
 INSTALL=1
 OPEN=1
+RUN_TESTS=0
 BUILD_SHA=""
 OUT_TAG_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-install) INSTALL=0 ;;
     --no-open) OPEN=0 ;;
+    --with-tests) RUN_TESTS=1 ;;
+    --skip-tests) RUN_TESTS=0 ;;
     --build-sha)
       BUILD_SHA="${2:-}"
       [[ "$BUILD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "--build-sha needs a full commit SHA" >&2; exit 2; }
@@ -318,11 +327,13 @@ if [[ $INSTALL == 1 ]]; then
     echo "==> building goat2 $COMMIT on $BUILD_HOST"
     REMOTE_LEFTOVERS=1
     ssh -o BatchMode=yes "$BUILD_HOST" "cat > $REMOTE_SCRIPT" < "${BASH_SOURCE[0]}"
+    TEST_FLAG="--skip-tests"
+    [[ $RUN_TESTS == 1 ]] && TEST_FLAG="--with-tests"
     # Login shell for the build host's PATH (node, pnpm, cargo, kache); stdin closed so no build step
     # can read from this ssh session. The build host serialises its own builds with its build lock and
     # hands the app over in a folder only this run uses.
     ssh -o BatchMode=yes "$BUILD_HOST" \
-      "zsh -l -c 'GOAT2_DEV_INSPECT=$GOAT2_DEV_INSPECT bash \$HOME/$REMOTE_SCRIPT --build-sha $SHA --out-tag $OUT_TAG' < /dev/null; rc=\$?; rm -f \$HOME/$REMOTE_SCRIPT; exit \$rc"
+      "zsh -l -c 'GOAT2_DEV_INSPECT=$GOAT2_DEV_INSPECT bash \$HOME/$REMOTE_SCRIPT --build-sha $SHA --out-tag $OUT_TAG $TEST_FLAG' < /dev/null; rc=\$?; rm -f \$HOME/$REMOTE_SCRIPT; exit \$rc"
     STAGE="$(mktemp -d "${TMPDIR:-/tmp}/goat2-devbuild-fetch.XXXXXX")"
     echo "==> copying the app back from $BUILD_HOST"
     rsync -a --delete "$BUILD_HOST:$OUT_ROOT/$OUT_TAG/" "$STAGE/"
@@ -396,35 +407,39 @@ if [[ ! -d "$ELECTRON_PKG/dist/Electron.app" ]]; then
   (cd "$ELECTRON_PKG" && node install.js)
 fi
 
-echo "==> checks: pnpm -r typecheck"
-if ! pnpm -r typecheck; then
-  echo "typecheck failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-  exit 1
-fi
-echo "==> checks: cargo test --workspace --locked"
-# Four test threads per binary (owner 2026-11-30): mac-studio also runs other lanes' gates, and slot-wait
-# tests timed out under that load with the default one thread per core. Fewer threads, never skipped tests.
-if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked; then
-  echo "cargo test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-  exit 1
-fi
+if [[ $RUN_TESTS == 1 ]]; then
+  echo "==> checks: pnpm -r typecheck"
+  if ! pnpm -r typecheck; then
+    echo "typecheck failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+    exit 1
+  fi
+  echo "==> checks: cargo test --workspace --locked"
+  # Four test threads per binary (owner 2026-11-30): mac-studio also runs other lanes' gates, and slot-wait
+  # tests timed out under that load with the default one thread per core. Fewer threads, never skipped tests.
+  if ! RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}" cargo test --workspace --locked; then
+    echo "cargo test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+    exit 1
+  fi
 
-# macOS real-watcher check (owner 2026-11-30): the real-FSEvents append test is #[ignore] on macOS by
-# default (FSEvents timing is machine-dependent), so the Dev gate runs it explicitly on its build Mac and a
-# real FSEvents regression still blocks the install. --include-ignored runs it ignored or not, and exactly
-# one test must pass, so a renamed or missing test fails here instead of passing with nothing run.
-FSEVENTS_TEST="files::tests::an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not"
-echo "==> checks: macOS real FSEvents ($FSEVENTS_TEST)"
-FSEVENTS_OUT="$(cargo test --locked -p goat2-host --lib "$FSEVENTS_TEST" -- --exact --include-ignored 2>&1)" || {
-  printf '%s\n' "$FSEVENTS_OUT" | tail -n 30 >&2
-  echo "the macOS real-FSEvents test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
-  exit 1
-}
-grep -q 'test result: ok. 1 passed' <<<"$FSEVENTS_OUT" || {
-  printf '%s\n' "$FSEVENTS_OUT" | tail -n 10 >&2
-  echo "the macOS real-FSEvents test did not run exactly once ($FSEVENTS_TEST renamed?): not building $APP_NAME" >&2
-  exit 1
-}
+  # macOS real-watcher check (owner 2026-11-30): the real-FSEvents append test is #[ignore] on macOS by
+  # default (FSEvents timing is machine-dependent), so the Dev gate runs it explicitly on its build Mac and a
+  # real FSEvents regression still blocks the install. --include-ignored runs it ignored or not, and exactly
+  # one test must pass, so a renamed or missing test fails here instead of passing with nothing run.
+  FSEVENTS_TEST="files::tests::an_append_to_a_file_in_an_open_folder_is_reported_and_a_read_is_not"
+  echo "==> checks: macOS real FSEvents ($FSEVENTS_TEST)"
+  FSEVENTS_OUT="$(cargo test --locked -p goat2-host --lib "$FSEVENTS_TEST" -- --exact --include-ignored 2>&1)" || {
+    printf '%s\n' "$FSEVENTS_OUT" | tail -n 30 >&2
+    echo "the macOS real-FSEvents test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
+    exit 1
+  }
+  grep -q 'test result: ok. 1 passed' <<<"$FSEVENTS_OUT" || {
+    printf '%s\n' "$FSEVENTS_OUT" | tail -n 10 >&2
+    echo "the macOS real-FSEvents test did not run exactly once ($FSEVENTS_TEST renamed?): not building $APP_NAME" >&2
+    exit 1
+  }
+else
+  echo "==> checks: test suites skipped (fast Dev build; --with-tests runs typecheck, cargo test --workspace and FSEvents)"
+fi
 
 echo "==> goat2-host, goat2-acp-mcp-bridge, goat2-screen-cell (cargo build --release)"
 # GOAT2_BUILD_COMMIT stamps `goat2-host version` (host.json "version"), so the app can tell a
@@ -437,6 +452,9 @@ BRIDGE_BIN="$REPO/target/release/goat2-acp-mcp-bridge"
 # Lane P3-S: the per-thread screen-cell child (goat_screen_run); the host resolves it beside goat2-host
 # and answers "screen runtime unavailable" without it. Same cargo profile as the host.
 SCREEN_CELL_BIN="$REPO/target/release/goat2-screen-cell"
+# No .dSYM bundles (AGENTS.md disk hygiene): the workspace profiles set debug = false, so none should exist;
+# remove any a tool left next to the release executables anyway.
+find "$REPO/target/release" -maxdepth 2 -name '*.dSYM' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
 echo "==> apps/web (vite build)"
 pnpm --filter @goat2/web build
@@ -646,6 +664,9 @@ cu_helper_check "$APP" || exit 1
 # The screen-cell child must sit beside goat2-host, executable and signed with the bundle.
 [[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
   || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
+# The bundle must carry no .dSYM (AGENTS.md disk hygiene).
+[[ -z "$(find "$APP" -name '*.dSYM' -print -quit)" ]] \
+  || { echo "the app bundle contains a .dSYM: not installing $APP_NAME" >&2; exit 1; }
 
 if [[ -n "$BUILD_SHA" && -n "$OUT_TAG" ]]; then
   HANDOVER="$HOME/$OUT_ROOT/$OUT_TAG"

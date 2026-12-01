@@ -103,11 +103,17 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
      (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is
      for a broken script only, and then you squash by hand (`git merge --squash`).
-  2. **Gate = affected scope.** The script now tests only the crates your squash touches plus every workspace
-     crate that depends on them (`cargo clippy/test -p ...`); root `Cargo.toml`/`Cargo.lock`/toolchain changes
-     run the whole workspace; TS-only changes skip cargo and run `pnpm -r typecheck`; docs-only runs nothing but the
-     marker check. The full workspace still runs in lane G's Dev build gate after merges, so a miss shows within the
-     hour; `GOAT2_MERGE_FULL=1` forces the full gate.
+  2. **3-tier smart verification (owner 2026-12-01, replaces "affected scope").**
+     - **Tier 1, local Dev build: test-exempt.** `scripts/build-dev-app.sh` builds, signs, checks the fuses and
+       bundle, and installs without running test suites (~2-3 min warm); `--with-tests` restores typecheck,
+       `cargo test --workspace --locked` and the macOS FSEvents test.
+     - **Tier 2, `$cxc-loop` and `lane-merge.sh`: diff-scoped.** No Rust change (nothing under `crates/`, no
+       `Cargo.toml`/`Cargo.lock`) runs no cargo: `pnpm -r typecheck` when TS changed, `pnpm check:ratchets`, the
+       marker check. A Rust change runs `cargo fmt --check`, `cargo check --workspace --all-targets --locked` and
+       clippy + `cargo test -p` for the touched crates only (root manifests alone: the workspace check only).
+     - **Tier 3, coordinator: periodic full batches.** The coordinator runs `cargo test --workspace` (or
+       `lane-merge.sh --full-tests`, same as `GOAT2_MERGE_FULL=1`) on lidge (Linux) and mac-studio (macOS); a red
+       batch is fixed forward by the lane whose merge broke it.
   3. **Small slices, merge often.** One reviewable change per slice (aim: under ~400 changed lines); merge it the
      moment its review passes instead of stacking slices on one branch.
   4. **Review by risk, at most two rounds (owner rule 2026-11-30, replaces the old round rule).**
@@ -142,8 +148,8 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   `scripts/lane-merge.sh goat2_<lane> "<what; review PASS sha>"`. It
   1. **squash-merges**: one commit `goat2_<lane>: <what> (squash of goat2_<lane>@<sha>)` on top of origin/goat2
      (no merge commits; a branch that does not merge cleanly stops: merge origin/goat2 into it, fix, push, rerun);
-  2. runs **all gates with no lock held** in your own worktree (fmt, clippy, `cargo test --workspace`,
-     `pnpm -r typecheck`, conflict markers), so every machine gates in parallel;
+  2. runs **the diff-scoped smart gate with no lock held** in your own worktree (Speed rule 2 above;
+     `--full-tests` for the whole workspace), so every machine gates in parallel;
   3. takes this machine's lock + the cross-machine ref lock **only to push** (seconds). If goat2 moved meanwhile and
      the new commits share **no path** with yours, no shared manifest/lockfile on both sides
      (`Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`, `rust-toolchain.toml`) and not
@@ -240,7 +246,8 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   under its own name). Informational steps go before taking the lock, never under the lock with `set -e`.
 - Merge only after a **fresh independent review passes** on the exact lane head (findings fixed or rebutted with
   evidence). Green tests alone are not enough.
-- `goat2` must always build: `cargo test --workspace` and `pnpm -r typecheck` green after every merge. A
+- `goat2` must always build: every merge passes its smart gate, and the coordinator's periodic
+  `cargo test --workspace` batches (Linux + macOS) and `pnpm -r typecheck` stay green. A
   contract change that breaks another lane's code is announced to that lane before merging, and the fix lands
   right after (or in the same merge if small).
 - Then rebase your lane branch on the new `goat2`. Remote CI and PRs come later. Never touch `dev`.
@@ -264,6 +271,7 @@ Lanes do not edit Paper: if a board is missing a state you need, ask the owner (
 
 ## GOAT 2 (Dev) build
 - Built and installed by lane G's `scripts/build-dev-app.sh`, run in a GOAT thread (never in Aside bash).
+- Fast by default (Tier 1 above): no test suites; `--with-tests` opts into the full test gate.
 - Separate from GOAT v1 Nightly: own app name, bundle id, data dir `~/.goat2-dev`, host port.
 - After each merge into `goat2` that touches host/ui/desktop, the merging lane runs the script (or asks
   lane G) and reports the installed version (`goat2` commit hash shown in the app's About/title).
