@@ -356,3 +356,27 @@ it("keeps an open diff search while expanding and collapsing files", async () =>
   await userEvent.click(screen.getByRole("button", { name: "Expand all files" }));
   await vi.waitFor(() => expect(search()?.value).toBe("visible"));
 });
+
+it("selects the first matching base ref on Enter after searching", async () => {
+  using context = setup("origin/orphan");
+  useDiffPanelStore.getState().selectBranchBaseRef(context.threadRef, "main");
+  await using screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <DiffPanel composerDraftTarget={context.threadRef} workspaceMutationId={null} visible />
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByRole("combobox", { name: /Change comparison target/ }));
+  const searchInput = page.getByPlaceholder("Search refs...");
+  await userEvent.type(searchInput, "orphan");
+  await expect.element(page.getByRole("option", { name: /origin\/orphan/ })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(searchInput).not.toBeInTheDocument();
+  const key = scopedThreadKey(context.threadRef);
+  await vi.waitFor(() => {
+    expect(useDiffPanelStore.getState().byThreadKey[key]).toEqual({
+      kind: "branch",
+      baseRef: "origin/orphan",
+    });
+    expect(useDiffPanelStore.getState().branchBaseRefByThreadKey[key]).toBe("origin/orphan");
+  });
+});

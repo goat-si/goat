@@ -54,10 +54,11 @@ export function SettingsSearchShortcut() {
         }
         // The phone-width sidebar is itself a sheet dialog; only other overlays block the shortcut.
         const overlay = target.closest(
-          '[role="dialog"], [aria-modal="true"], [data-slot$="popup"], [data-keybinding-capture]',
+          '[role="dialog"], [aria-modal="true"], [data-slot$="popup"], [data-keybinding-capture], [data-context-menu="true"]',
         );
         if (overlay !== null && !overlay.matches('[data-sidebar="sidebar"]')) return;
       }
+      if (document.querySelector('[data-context-menu="true"]') !== null) return;
 
       event.preventDefault();
       if (isMobile) {
