@@ -192,14 +192,18 @@ export function RoutineRowCard({
               {routine.createdByThreadId ? (
                 <>
                   <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    data-routine-btn="link"
-                    onClick={() => onOpenThread?.(routine.createdByThreadId ?? "")}
-                    style={INLINE_LINK_BUTTON}
-                  >
-                    {routine.createdByThreadTitle ?? copy.fallbackThreadLabel}
-                  </button>
+                  {onOpenThread ? (
+                    <button
+                      type="button"
+                      data-routine-btn="link"
+                      onClick={() => onOpenThread(routine.createdByThreadId ?? "")}
+                      style={INLINE_LINK_BUTTON}
+                    >
+                      {routine.createdByThreadTitle ?? copy.fallbackThreadLabel}
+                    </button>
+                  ) : (
+                    <span>{routine.createdByThreadTitle ?? copy.fallbackThreadLabel}</span>
+                  )}
                 </>
               ) : null}
             </div>

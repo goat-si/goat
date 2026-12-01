@@ -111,7 +111,6 @@ export type ParseCloneRepositoryResult =
   | { readonly ok: true; readonly target: ResolvedCloneTarget }
   | { readonly ok: false; readonly reason: "invalid_repo" | "missing_destination" };
 
-const SHORTHAND_REPO_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\.git)?$/;
 const SCP_SSH_REPO_PATTERN = /^git@([A-Za-z0-9._-]+):([A-Za-z0-9._\-/~]+)$/;
 
 function stripGitSuffix(name: string): string {
@@ -140,7 +139,11 @@ function resolveRepositoryUrl(
       if (!last) return null;
       const repoName = stripGitSuffix(last);
       if (!repoName) return null;
-      return { cloneUrl: trimmed, repoName };
+      const cloneUrl =
+        protocol === "ssh" && (parsed.protocol === "https:" || parsed.protocol === "http:")
+          ? `git@${parsed.hostname}:${cleanPath.endsWith(".git") ? cleanPath : `${cleanPath}.git`}`
+          : trimmed;
+      return { cloneUrl, repoName };
     } catch {
       return null;
     }
@@ -148,24 +151,18 @@ function resolveRepositoryUrl(
 
   const scpMatch = SCP_SSH_REPO_PATTERN.exec(trimmed);
   if (scpMatch) {
+    const host = scpMatch[1] ?? "";
     const repoPath = scpMatch[2] ?? "";
-    const segments = repoPath.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    const cleanPath = repoPath.replace(/^\/+|\/+$/g, "");
+    const segments = cleanPath.split("/").filter(Boolean);
     const last = segments[segments.length - 1];
-    if (!last) return null;
+    if (!host || !last) return null;
     const repoName = stripGitSuffix(last);
     if (!repoName) return null;
-    return { cloneUrl: trimmed, repoName };
-  }
-
-  if (SHORTHAND_REPO_PATTERN.test(trimmed)) {
-    const cleanSlug = stripGitSuffix(trimmed);
-    const slashIdx = cleanSlug.indexOf("/");
-    const repoName = slashIdx >= 0 ? cleanSlug.slice(slashIdx + 1) : cleanSlug;
-    if (!repoName) return null;
     const cloneUrl =
-      protocol === "ssh"
-        ? `git@github.com:${cleanSlug}.git`
-        : `https://github.com/${cleanSlug}.git`;
+      protocol === "https"
+        ? `https://${host}/${cleanPath.endsWith(".git") ? cleanPath : `${cleanPath}.git`}`
+        : trimmed;
     return { cloneUrl, repoName };
   }
 
@@ -183,7 +180,7 @@ export function parseCloneRepositoryInput(draft: CloneRepositoryDraft): ParseClo
   }
   const projectTitle =
     draft.title.trim() || inferProjectTitleFromPath(destinationPath) || resolved.repoName;
-  const gitCloneCommand = `git clone ${quoteShellArg(resolved.cloneUrl)} ${quoteShellArg(destinationPath)}`;
+  const gitCloneCommand = `git clone -- ${quoteShellArg(resolved.cloneUrl)} ${quoteShellArg(destinationPath)}`;
   return {
     ok: true,
     target: {

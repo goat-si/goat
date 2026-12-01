@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
@@ -57,7 +57,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
   const rotateInputId = `${idPrefix}-rotate`;
 
   const [rotatingOpen, setRotatingOpen] = useState(false);
-  const [nextValue, setNextValue] = useState("");
+  const rotateInputRef = useRef<HTMLInputElement | null>(null);
   const [rotatePending, setRotatePending] = useState(false);
   const [rotateError, setRotateError] = useState<string | null>(null);
 
@@ -66,16 +66,25 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
+  const clearRotateInput = () => {
+    if (rotateInputRef.current) {
+      rotateInputRef.current.value = "";
+    }
+  };
+
+  // oxlint-disable-next-line goat/react-effect-budget -- scrub uncontrolled rotation password DOM value on unmount
+  useEffect(() => clearRotateInput, []);
+
   const handleOpenRotate = () => {
     setConfirmingRevoke(false);
     setRevokeError(null);
     setRotateError(null);
-    setNextValue("");
+    clearRotateInput();
     setRotatingOpen(true);
   };
 
   const handleCloseRotate = () => {
-    setNextValue("");
+    clearRotateInput();
     setRotateError(null);
     setRotatingOpen(false);
   };
@@ -83,7 +92,8 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
   const handleSubmitRotate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (rotatePending || inFlightRef.current) return;
-    if (nextValue.trim().length === 0) {
+    const rawValue = rotateInputRef.current?.value ?? "";
+    if (rawValue.trim().length === 0) {
       setRotateError(copy.valueRequiredError);
       return;
     }
@@ -91,9 +101,9 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
     setRotatePending(true);
     setRotateError(null);
     try {
-      const result = await onRotate(entry.id, nextValue);
+      const result = await onRotate(entry.id, rawValue);
       if (result.ok) {
-        setNextValue("");
+        clearRotateInput();
         setRotatingOpen(false);
       } else {
         setRotateError(result.message || copy.genericRotateError);
@@ -183,8 +193,8 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
             data-secret-btn="danger"
             disabled={rotatePending || revokePending}
             onClick={() => {
+              clearRotateInput();
               setRotatingOpen(false);
-              setNextValue("");
               setRotateError(null);
               setRevokeError(null);
               setConfirmingRevoke((prev) => !prev);
@@ -236,20 +246,19 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           </label>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <input
+              ref={rotateInputRef}
               id={rotateInputId}
               name="rotateSecretValue"
               type="password"
               autoComplete="new-password"
               spellCheck={false}
               data-secret-rotate-input={entry.id}
-              value={nextValue}
               disabled={rotatePending}
               placeholder={copy.rotateInputPlaceholder}
               aria-invalid={rotateError !== null}
               onCopy={(event) => event.preventDefault()}
               onCut={(event) => event.preventDefault()}
-              onChange={(event) => {
-                setNextValue(event.target.value);
+              onInput={() => {
                 if (rotateError) setRotateError(null);
               }}
               style={{ ...INPUT_STYLE, flex: "1 1 240px", minWidth: 0 }}

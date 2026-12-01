@@ -629,13 +629,28 @@ describe("useTimelineFollow", () => {
       expect(hook.current.liveFollowEnabled).toBe(true);
       expect(hook.current.showScrollToEnd).toBe(false);
 
-      // Window-level PageUp (when scrollNode is not directly focused) also releases follow reliably.
+      // Document-level PageUp (when scrollNode is not directly focused) also releases follow,
+      // and a reachedEnd arriving during the 250ms guard re-verifies once the guard expires.
       onFollowReleased.mockClear();
       act(() => {
-        window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
+        document.documentElement.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
       });
       expect(hook.current.liveFollowEnabled).toBe(false);
       expect(onFollowReleased).toHaveBeenCalledTimes(1);
+
+      // User scrolls slightly away then immediately back to bottom within the 250ms guard.
+      scroller.setMetrics({ scrollTop: 1000, scrollHeight: 2300 });
+      act(() => hook.current.handleIsAtEndChange(false));
+      scroller.setMetrics({ scrollTop: 1500, scrollHeight: 2300 });
+      act(() => hook.current.handleIsAtEndChange(true));
+      // Still guarded during the 250ms window.
+      expect(hook.current.liveFollowEnabled).toBe(false);
+      // Once the 250ms guard expires, the deferred check sees the viewport really is at the end and re-arms.
+      act(() => {
+        vi.advanceTimersByTime(260);
+      });
+      expect(hook.current.isAtEnd).toBe(true);
+      expect(hook.current.liveFollowEnabled).toBe(true);
     } finally {
       vi.useRealTimers();
     }

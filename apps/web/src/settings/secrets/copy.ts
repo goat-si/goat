@@ -20,6 +20,7 @@ export interface SecretsCopy {
   readonly unavailableTitle: string;
   readonly unavailableBody: string;
   readonly errorTitle: string;
+  readonly errorBody: string;
   readonly emptyTitle: string;
   readonly emptyBody: string;
   readonly filteredEmptyTitle: string;
@@ -101,6 +102,7 @@ const EN_COPY: SecretsCopy = {
   unavailableBody:
     "The connected host does not expose the secrets store command yet. Update or restart the host, then try again.",
   errorTitle: "Could not load secrets",
+  errorBody: "The host returned an unexpected error while loading secrets. Try again.",
   emptyTitle: "No secrets stored yet",
   emptyBody:
     "Add scoped credentials for providers, MCP servers, webhooks, or projects without placing raw tokens in prompts or config files.",
@@ -190,6 +192,7 @@ const KO_COPY: SecretsCopy = {
   unavailableBody:
     "연결된 호스트가 아직 시크릿 목록 명령을 지원하지 않아요. 호스트를 업데이트하거나 다시 시작한 뒤 시도해 주세요.",
   errorTitle: "시크릿을 불러오지 못했어요",
+  errorBody: "시크릿을 불러오는 중 호스트 오류가 발생했어요. 다시 시도해 주세요.",
   emptyTitle: "아직 저장한 시크릿이 없어요",
   emptyBody:
     "프롬프트나 설정 파일에 토큰을 직접 적지 않고도 프로바이더, MCP 서버, 웹훅, 프로젝트용 자격 증명을 관리할 수 있어요.",

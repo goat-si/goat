@@ -382,7 +382,9 @@ export function RoutinesSettingsMain({ store, onOpenThread }: RoutinesSettingsMa
               {loadState.message ??
                 (loadState.kind === "disconnected"
                   ? copy.disconnectedBody
-                  : copy.unavailableBody)}
+                  : loadState.kind === "unavailable"
+                    ? copy.unavailableBody
+                    : copy.errorBody)}
             </p>
             <div>
               <button

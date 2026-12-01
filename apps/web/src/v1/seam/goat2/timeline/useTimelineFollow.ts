@@ -21,9 +21,6 @@ import {
 export const SHOW_SCROLL_TO_END_DEBOUNCE_MS = 150;
 export const KEY_UP_RELEASE_GUARD_MS = 250;
 
-const WINDOW_UP_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
-const WINDOW_DOWN_KEYS = new Set(["PageDown", "End", "ArrowDown"]);
-
 export interface UseTimelineFollowInput {
   readonly threadKey: string;
   readonly listRef: RefObject<LegendListRef | null>;
@@ -74,6 +71,14 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
   const { threadKey, listRef, pending } = input;
   const viewportRef = useRef<TimelineViewport | null>(null);
   const keyUpGuardUntilRef = useRef(0);
+  const deferredEndCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearDeferredEndCheck = () => {
+    if (deferredEndCheckTimerRef.current !== null) {
+      clearTimeout(deferredEndCheckTimerRef.current);
+      deferredEndCheckTimerRef.current = null;
+    }
+  };
 
   const [followState, setFollowState] = useState<{
     readonly threadKey: string;
@@ -245,51 +250,40 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     const unsubscribe = viewport.subscribe((navigation) => {
       handleViewportNavigation(viewport, navigation);
     });
-    // Fallback for PageUp/PageDown dispatched directly on window (non-Node target) while no editable element is focused.
-    const handleWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof Node || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-        return;
-      }
-      const direction = WINDOW_UP_KEYS.has(event.key)
-        ? "up"
-        : WINDOW_DOWN_KEYS.has(event.key)
-          ? "down"
-          : null;
-      if (direction === null) return;
-      const active = typeof document !== "undefined" ? document.activeElement : null;
-      if (
-        active instanceof HTMLElement &&
-        (active.tagName === "INPUT" ||
-          active.tagName === "TEXTAREA" ||
-          active.tagName === "SELECT" ||
-          active.isContentEditable)
-      ) {
-        return;
-      }
-      handleViewportNavigation(viewport, { source: "key", key: event.key, direction });
-    };
-    if (typeof window !== "undefined") {
-      window.addEventListener("keydown", handleWindowKeyDown);
-    }
     return () => {
       unsubscribe();
-      if (typeof window !== "undefined") {
-        window.removeEventListener("keydown", handleWindowKeyDown);
-      }
+      clearDeferredEndCheck();
       if (viewportRef.current === viewport) viewportRef.current = null;
     };
   });
 
   const handleIsAtEndChange = useStableCallback((nextIsAtEnd: boolean) => {
-    // Ignore transient reachedEnd signals right after an upward scroll key (PageUp/ArrowUp/Home)
-    // so streaming layout/resize jitter never snaps the viewport back to live follow.
-    if (
-      nextIsAtEnd &&
-      followRef.current.mode === "released" &&
-      Date.now() < keyUpGuardUntilRef.current
-    ) {
+    // Defer transient reachedEnd signals right after an upward scroll key (PageUp/ArrowUp/Home)
+    // so streaming layout/resize jitter never snaps back, then re-verify once the guard expires.
+    const remainingGuardMs = keyUpGuardUntilRef.current - Date.now();
+    if (nextIsAtEnd && followRef.current.mode === "released" && remainingGuardMs > 0) {
+      clearDeferredEndCheck();
+      deferredEndCheckTimerRef.current = setTimeout(() => {
+        deferredEndCheckTimerRef.current = null;
+        const scrollNode = viewportRef.current?.scrollNode;
+        if (!scrollNode || followRef.current.mode !== "released") return;
+        const stillAtEnd = resolveTimelineIsAtEnd({
+          contentLength: scrollNode.scrollHeight,
+          scroll: scrollNode.scrollTop,
+          scrollLength: scrollNode.clientHeight,
+        });
+        if (stillAtEnd) {
+          setIsAtEndState((current) =>
+            current.threadKey === threadKey && current.isAtEnd
+              ? current
+              : { threadKey, isAtEnd: true },
+          );
+          applyFollowEvent({ type: "reachedEnd" });
+        }
+      }, remainingGuardMs + 1);
       return;
     }
+    clearDeferredEndCheck();
     setIsAtEndState((current) =>
       current.threadKey === threadKey && current.isAtEnd === nextIsAtEnd
         ? current
@@ -300,11 +294,13 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
 
   const handleToolOutputCollapsedAtEnd = useStableCallback(() => {
     keyUpGuardUntilRef.current = 0;
+    clearDeferredEndCheck();
     handleIsAtEndChange(true);
   });
 
   const scrollToEnd = useStableCallback(() => {
     keyUpGuardUntilRef.current = 0;
+    clearDeferredEndCheck();
     viewportRef.current?.navigate({ releasesFollow: false });
     applyFollowEvent({ type: "followEnd" });
     setIsAtEndState((current) =>

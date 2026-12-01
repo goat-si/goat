@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import {
   CARD_STYLE,
@@ -55,7 +55,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
   const [scope, setScope] = useState<SecretScope>("global");
   const [domain, setDomain] = useState("");
   const [description, setDescription] = useState("");
-  const [value, setValue] = useState("");
+  const valueInputRef = useRef<HTMLInputElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
 
@@ -64,14 +64,24 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
   const [valueError, setValueError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const clearSecretInput = () => {
+    if (valueInputRef.current) {
+      valueInputRef.current.value = "";
+    }
+  };
+
+  // oxlint-disable-next-line goat/react-effect-budget -- scrub uncontrolled password DOM value when the secret creation form unmounts
+  useEffect(() => clearSecretInput, []);
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting || submittingRef.current) return;
 
+    const rawValue = valueInputRef.current?.value ?? "";
     const nameErrCode = validateSecretName(name);
     const nextNameError = nameErrCode ? copy.nameValidation[nameErrCode] : null;
     const nextDomainError = validateSecretDomain(domain) ? null : copy.domainInvalidError;
-    const nextValueError = value.trim().length === 0 ? copy.valueRequiredError : null;
+    const nextValueError = rawValue.trim().length === 0 ? copy.valueRequiredError : null;
 
     setNameError(nextNameError);
     setDomainError(nextDomainError);
@@ -92,11 +102,11 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
         scope,
         ...(trimmedDomain.length > 0 ? { domain: trimmedDomain } : {}),
         ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
-        value,
+        value: rawValue,
       });
       if (result.ok) {
-        // Clear write-only secret material immediately from component state after saving.
-        setValue("");
+        // Clear write-only secret material immediately from the uncontrolled DOM input after saving.
+        clearSecretInput();
         setName("");
         setDomain("");
         setDescription("");
@@ -221,21 +231,20 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
             {copy.valueLabel}
           </label>
           <input
+            ref={valueInputRef}
             id={valueId}
             name="secretValue"
             type="password"
             autoComplete="new-password"
             spellCheck={false}
             data-secret-input=""
-            value={value}
             disabled={submitting}
             placeholder={copy.valuePlaceholder}
             aria-invalid={valueError !== null}
             aria-describedby={valueError ? `${valueId}-err` : `${valueId}-hint`}
             onCopy={(event) => event.preventDefault()}
             onCut={(event) => event.preventDefault()}
-            onChange={(event) => {
-              setValue(event.target.value);
+            onInput={() => {
               if (valueError) setValueError(null);
             }}
             style={INPUT_STYLE}
@@ -271,7 +280,10 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
             type="button"
             data-secret-btn="secondary"
             disabled={submitting}
-            onClick={onCancel}
+            onClick={() => {
+              clearSecretInput();
+              onCancel();
+            }}
             style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting) }}
           >
             {copy.cancelButton}

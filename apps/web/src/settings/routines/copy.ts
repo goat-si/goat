@@ -18,6 +18,7 @@ export interface RoutinesCopy {
   readonly unavailableTitle: string;
   readonly unavailableBody: string;
   readonly errorTitle: string;
+  readonly errorBody: string;
   readonly emptyTitle: string;
   readonly emptyBody: string;
   readonly filteredEmptyTitle: string;
@@ -103,6 +104,7 @@ const EN_COPY: RoutinesCopy = {
   unavailableBody:
     "The connected host does not expose the scheduled tasks command yet. Update or restart the host, then try again.",
   errorTitle: "Could not load scheduled tasks",
+  errorBody: "The host returned an unexpected error while loading scheduled tasks. Try again.",
   emptyTitle: "No routines scheduled yet",
   emptyBody:
     "Create an interval, fixed-time, or webhook routine to run repeatable agent work automatically.",
@@ -207,6 +209,7 @@ const KO_COPY: RoutinesCopy = {
   unavailableBody:
     "연결된 호스트가 아직 예약 작업 명령을 지원하지 않아요. 호스트를 업데이트하거나 다시 시작한 뒤 시도해 주세요.",
   errorTitle: "예약 작업을 불러오지 못했어요",
+  errorBody: "예약 작업을 불러오는 중 호스트 오류가 발생했어요. 다시 시도해 주세요.",
   emptyTitle: "아직 예약한 루틴이 없어요",
   emptyBody: "간격, 고정 시각, 웹훅 트리거로 반복 작업을 자동 실행해 보세요.",
   filteredEmptyTitle: "조건에 맞는 루틴이 없어요",

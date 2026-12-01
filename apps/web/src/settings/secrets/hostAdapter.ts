@@ -63,9 +63,12 @@ function isUnsupportedCommand(result: CommandResult): boolean {
   const reason = result.error?.reason ?? "";
   const message = result.error?.message ?? "";
   return (
+    code === "bad_frame" ||
+    code === "unsupported" ||
     reason === "unsupported_command" ||
     reason === "not_available" ||
-    code === "unsupported" ||
+    reason === "bad_frame" ||
+    /not a valid [a-z0-9_]+ frame/i.test(message) ||
     /unsupported command/i.test(message) ||
     /unknown command/i.test(message)
   );

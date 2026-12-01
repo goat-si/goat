@@ -25,9 +25,9 @@ export function RailThreadsButton({ active, button }: RailThreadsButtonProps) {
       aria-current={active ? "page" : undefined}
       style={{
         alignItems: "center",
-        backgroundColor: active
-          ? "var(--goat2-row-selected, var(--goat2-surface-muted, #F3F3F3))"
-          : "transparent",
+        ...(active
+          ? { backgroundColor: "var(--goat2-row-selected, var(--goat2-surface-muted, #F3F3F3))" }
+          : {}),
         border: "none",
         borderRadius: "8px",
         boxSizing: "border-box",

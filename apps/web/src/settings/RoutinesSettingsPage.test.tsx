@@ -8,6 +8,7 @@ import {
   RoutinesSettingsMain,
   RoutinesSettingsPage,
   SETTINGS_ROUTINES_PATH,
+  createHostRoutinesStore,
   formatRoutineSchedule,
   validateTimeOfDay,
   type CreateRoutineInput,
@@ -541,5 +542,47 @@ describe("RoutinesSettingsPage", () => {
     expect(container.textContent).toContain("에이전트가 만듦");
     expect(container.textContent).toContain("지금 실행");
     expect(container.textContent).toContain("삭제");
+  });
+
+  it("maps real host bad_frame errors to unavailable and renders plain-text attribution when onOpenThread is omitted", async () => {
+    const fakeClient = {
+      getSnapshot: () => ({ connection: "open" as const }),
+      command: vi.fn(async () => ({
+        type: "command_result" as const,
+        reqId: "r-bad-frame",
+        ok: false as const,
+        error: {
+          code: "bad_frame",
+          reason: "bad_frame",
+          message: "not a valid list_scheduled_tasks frame",
+        },
+      })),
+    };
+    const hostStore = createHostRoutinesStore(fakeClient as never);
+    const listed = await hostStore.listRoutines();
+    expect(listed.ok).toBe(false);
+    if (!listed.ok) {
+      expect(listed.kind).toBe("unavailable");
+    }
+
+    const { container: unavailContainer } = await renderRoutinesPage({ store: hostStore });
+    await flush();
+    expect(unavailContainer.textContent).toContain("Scheduled tasks unavailable on this host");
+    expect(unavailContainer.textContent).not.toContain("Could not load scheduled tasks");
+
+    const { store } = makeMemoryStore([
+      makeRoutine({
+        id: "r-plain",
+        title: "Nightly audit",
+        createdBy: "agent",
+        createdByThreadId: "thread-9",
+        createdByThreadTitle: "Audit setup thread",
+      }),
+    ]);
+    const { container } = await renderRoutinesPage({ store });
+    await flush();
+    const attr = container.querySelector('[data-routine-attribution="r-plain"]');
+    expect(attr?.textContent).toContain("Audit setup thread");
+    expect(attr?.querySelector("button")).toBeNull();
   });
 });

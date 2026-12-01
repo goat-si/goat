@@ -209,7 +209,7 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(threadsBtn?.getAttribute("role")).toBeNull();
     expect(threadsBtn?.getAttribute("aria-label")).toBe("Threads");
     expect(threadsBtn?.getAttribute("aria-current")).toBeNull();
-    expect(threadsBtn?.style.backgroundColor).toBe("transparent");
+    expect(threadsBtn?.style.backgroundColor).toBe("");
     expect(threadsBtn?.querySelector("svg")?.getAttribute("data-icon")).toBe("threads-align-left");
     expect(threadsBtn?.innerHTML).not.toContain("M15 21v-8");
 

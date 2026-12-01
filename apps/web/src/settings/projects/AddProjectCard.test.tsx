@@ -115,38 +115,53 @@ afterEach(() => {
 });
 
 describe("parseCloneRepositoryInput", () => {
-  it("validates https, http, ssh, scp git@, and owner/repo shorthand across protocols", () => {
-    const httpsShorthand = parseCloneRepositoryInput({
-      repository: "acme/widgets",
+  it("validates https, http, ssh, and scp git@ repository URLs across protocols with -- separator", () => {
+    const httpsRepo = parseCloneRepositoryInput({
+      repository: "https://git.example.com/team/widgets.git",
       protocol: "https",
       destination: "/work/widgets",
       title: "",
     });
-    expect(httpsShorthand).toEqual({
+    expect(httpsRepo).toEqual({
       ok: true,
       target: {
-        cloneUrl: "https://github.com/acme/widgets.git",
+        cloneUrl: "https://git.example.com/team/widgets.git",
         repoName: "widgets",
         destinationPath: "/work/widgets",
         projectTitle: "widgets",
-        gitCloneCommand: "git clone https://github.com/acme/widgets.git /work/widgets",
+        gitCloneCommand: "git clone -- https://git.example.com/team/widgets.git /work/widgets",
       },
     });
 
-    const sshShorthand = parseCloneRepositoryInput({
-      repository: "acme/widgets",
+    const sshFromHttps = parseCloneRepositoryInput({
+      repository: "https://git.example.com/team/widgets.git",
       protocol: "ssh",
       destination: "/work/my widgets",
       title: "Widgets",
     });
-    expect(sshShorthand).toEqual({
+    expect(sshFromHttps).toEqual({
       ok: true,
       target: {
-        cloneUrl: "git@github.com:acme/widgets.git",
+        cloneUrl: "git@git.example.com:team/widgets.git",
         repoName: "widgets",
         destinationPath: "/work/my widgets",
         projectTitle: "Widgets",
-        gitCloneCommand: "git clone git@github.com:acme/widgets.git '/work/my widgets'",
+        gitCloneCommand: "git clone -- git@git.example.com:team/widgets.git '/work/my widgets'",
+      },
+    });
+
+    expect(
+      parseCloneRepositoryInput({
+        repository: "git@code.example.com:team/service.git",
+        protocol: "ssh",
+        destination: "/work/service",
+        title: "",
+      }),
+    ).toMatchObject({
+      ok: true,
+      target: {
+        cloneUrl: "git@code.example.com:team/service.git",
+        repoName: "service",
       },
     });
 
@@ -160,7 +175,7 @@ describe("parseCloneRepositoryInput", () => {
     ).toMatchObject({
       ok: true,
       target: {
-        cloneUrl: "git@code.example.com:team/service.git",
+        cloneUrl: "https://code.example.com/team/service.git",
         repoName: "service",
       },
     });
@@ -194,7 +209,16 @@ describe("parseCloneRepositoryInput", () => {
 
     expect(
       parseCloneRepositoryInput({
-        repository: "acme/widgets",
+        repository: "team/widgets",
+        protocol: "https",
+        destination: "/work/app",
+        title: "",
+      }),
+    ).toEqual({ ok: false, reason: "invalid_repo" });
+
+    expect(
+      parseCloneRepositoryInput({
+        repository: "https://git.example.com/team/widgets.git",
         protocol: "https",
         destination: "   ",
         title: "",
@@ -214,7 +238,7 @@ describe("AddProjectCard -> Clone repository mode", () => {
     await click(getButton(host, "Clone repository"));
 
     // Invalid URL shows inline error before calling handler.
-    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL or owner/repo"]');
+    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]');
     const destInput = host.querySelector<HTMLInputElement>('input[aria-label="Destination folder path"]');
     expect(repoInput).not.toBeNull();
     expect(destInput).not.toBeNull();
@@ -228,18 +252,18 @@ describe("AddProjectCard -> Clone repository mode", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Enter a valid repository URL");
     expect(onCloneRepository).not.toHaveBeenCalled();
 
-    // Switch to SSH, enter valid owner/repo + destination, and submit
+    // Switch to SSH, enter valid repository URL + destination, and submit
     await click(getButton(host, "SSH"));
-    await typeInto(repoInput as HTMLInputElement, "acme/demo-repo");
+    await typeInto(repoInput as HTMLInputElement, "https://git.example.com/team/demo-repo.git");
     await typeInto(destInput as HTMLInputElement, "/work/cloned-demo");
     await click(submitButtons[submitButtons.length - 1] as HTMLButtonElement);
 
     expect(onCloneRepository).toHaveBeenCalledWith({
-      repository: "acme/demo-repo",
+      repository: "https://git.example.com/team/demo-repo.git",
       protocol: "ssh",
       destination: "/work/cloned-demo",
       title: "",
-      cloneUrl: "git@github.com:acme/demo-repo.git",
+      cloneUrl: "git@git.example.com:team/demo-repo.git",
     });
     expect(command).toHaveBeenCalledWith({
       type: "open_project_folder",
@@ -256,11 +280,11 @@ describe("AddProjectCard -> Clone repository mode", () => {
     const { host, command, onCreated } = mountCard({ onCloneRepository });
 
     await click(getButton(host, "Clone repository"));
-    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL or owner/repo"]') as HTMLInputElement;
+    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]') as HTMLInputElement;
     const destInput = host.querySelector<HTMLInputElement>('input[aria-label="Destination folder path"]') as HTMLInputElement;
     const titleInput = host.querySelector<HTMLInputElement>('input[aria-label="New project name"]') as HTMLInputElement;
 
-    await typeInto(repoInput, "https://code.example.com/acme/private.git");
+    await typeInto(repoInput, "https://code.example.com/team/private.git");
     await typeInto(destInput, "/work/private");
     await typeInto(titleInput, "Private Repo");
 
@@ -278,7 +302,7 @@ describe("AddProjectCard -> Clone repository mode", () => {
     expect(command).not.toHaveBeenCalled();
     expect(onCreated).not.toHaveBeenCalled();
     // Inputs are preserved!
-    expect(repoInput.value).toBe("https://code.example.com/acme/private.git");
+    expect(repoInput.value).toBe("https://code.example.com/team/private.git");
     expect(destInput.value).toBe("/work/private");
     expect(titleInput.value).toBe("Private Repo");
   });
@@ -292,19 +316,19 @@ describe("AddProjectCard -> Clone repository mode", () => {
     await click(getButton(host, "Clone repository"));
     expect(host.querySelector("[data-clone-fallback]")).not.toBeNull();
 
-    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL or owner/repo"]') as HTMLInputElement;
+    const repoInput = host.querySelector<HTMLInputElement>('input[aria-label="Repository URL"]') as HTMLInputElement;
     const destInput = host.querySelector<HTMLInputElement>('input[aria-label="Destination folder path"]') as HTMLInputElement;
     const titleInput = host.querySelector<HTMLInputElement>('input[aria-label="New project name"]') as HTMLInputElement;
 
-    await typeInto(repoInput, "acme/cli-tool");
+    await typeInto(repoInput, "https://git.example.com/team/cli-tool.git");
     await typeInto(destInput, "/work/cli-tool");
     await typeInto(titleInput, "CLI Tool");
 
     const cmdEl = host.querySelector("[data-clone-command]");
-    expect(cmdEl?.textContent).toBe("git clone https://github.com/acme/cli-tool.git /work/cli-tool");
+    expect(cmdEl?.textContent).toBe("git clone -- https://git.example.com/team/cli-tool.git /work/cli-tool");
 
     await click(host.querySelector<HTMLButtonElement>("[data-clone-copy-command]") as HTMLButtonElement);
-    expect(writeText).toHaveBeenCalledWith("git clone https://github.com/acme/cli-tool.git /work/cli-tool");
+    expect(writeText).toHaveBeenCalledWith("git clone -- https://git.example.com/team/cli-tool.git /work/cli-tool");
     expect(host.querySelector("[data-clone-copy-command]")?.textContent).toBe("Copied");
 
     // Never fakes success before user switches to From folder and confirms.
@@ -328,7 +352,7 @@ describe("AddProjectCard -> Clone repository mode", () => {
     expect(host.textContent).toContain("이름으로 새로 만들기");
 
     await click(getButton(host, "저장소 복제"));
-    expect(host.textContent).toContain("저장소 URL 또는 owner/repo");
+    expect(host.textContent).toContain("저장소 URL");
     expect(host.textContent).toContain("복제 프로토콜");
     expect(host.textContent).toContain("이 호스트에서는 아직 직접 복제를 지원하지 않아요");
   });

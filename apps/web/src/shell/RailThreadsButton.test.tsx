@@ -90,7 +90,7 @@ describe("RailThreadsButton", () => {
     expect(btn?.getAttribute("role")).toBeNull();
     expect(btn?.getAttribute("aria-current")).toBeNull();
     expect(btn?.getAttribute("data-active")).toBe("false");
-    expect(btn?.style.backgroundColor).toBe("transparent");
+    expect(btn?.style.backgroundColor).toBe("");
     expect(btn?.querySelector("path")?.getAttribute("stroke")).toBe("var(--goat2-muted, #5D5D5D)");
 
     // Focusable native button activates cleanly on click.

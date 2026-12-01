@@ -8,6 +8,7 @@ import {
   SETTINGS_SECRETS_PATH,
   SecretsSettingsMain,
   SecretsSettingsPage,
+  createHostSecretsStore,
   validateSecretName,
   type CreateSecretInput,
   type RotateSecretInput,
@@ -310,18 +311,20 @@ describe("SecretsSettingsPage", () => {
     valueInput?.dispatchEvent(cutEvent);
     expect(cutEvent.defaultPrevented).toBe(true);
 
-    // Invalid name with path separator is rejected client-side.
+    // Invalid name with path separator is rejected client-side; raw secret stays out of HTML attributes & innerHTML while typing.
     await act(async () => {
       if (nameInput) setNativeValue(nameInput, "bad/secret");
       if (valueInput) setNativeValue(valueInput, rawSecretValue);
     });
+    expect(valueInput?.getAttribute("value")).toBeNull();
+    expect(container.innerHTML).not.toContain(rawSecretValue);
     await act(async () => {
       findButton(container, "Save secret")?.click();
     });
     expect(container.textContent).toContain("Secret names cannot contain / or \\.");
     expect(createSpy).not.toHaveBeenCalled();
 
-    // Fix name; first submit fails on server and preserves user input!
+    // Fix name; first submit fails on server and preserves user input without leaking secret into innerHTML!
     await act(async () => {
       if (nameInput) setNativeValue(nameInput, "billing-api-key");
       if (scopeSelect) setNativeValue(scopeSelect, "provider");
@@ -336,6 +339,8 @@ describe("SecretsSettingsPage", () => {
     expect(nameInput?.value).toBe("billing-api-key");
     expect(domainInput?.value).toBe("billing.example.com");
     expect(valueInput?.value).toBe(rawSecretValue);
+    expect(valueInput?.getAttribute("value")).toBeNull();
+    expect(container.innerHTML).not.toContain(rawSecretValue);
 
     // Second submit succeeds; raw secret must never appear anywhere in DOM HTML/text!
     await act(async () => {
@@ -377,6 +382,8 @@ describe("SecretsSettingsPage", () => {
     await act(async () => {
       if (rotateInput) setNativeValue(rotateInput, replacementSecret);
     });
+    expect(rotateInput?.getAttribute("value")).toBeNull();
+    expect(container.innerHTML).not.toContain(replacementSecret);
     await act(async () => {
       findButton(container, "Save new value")?.click();
     });
@@ -430,5 +437,32 @@ describe("SecretsSettingsPage", () => {
     expect(container.textContent).toContain("시크릿 추가");
     expect(container.textContent).toContain("값 교체");
     expect(container.textContent).toContain("폐기");
+  });
+
+  it("maps real host bad_frame errors to the honest unavailable state", async () => {
+    const fakeClient = {
+      getSnapshot: () => ({ connection: "open" as const }),
+      command: vi.fn(async () => ({
+        type: "command_result" as const,
+        reqId: "r-bad-frame",
+        ok: false as const,
+        error: {
+          code: "bad_frame",
+          reason: "bad_frame",
+          message: "not a valid list_secrets frame",
+        },
+      })),
+    };
+    const store = createHostSecretsStore(fakeClient as never);
+    const listed = await store.listSecrets();
+    expect(listed.ok).toBe(false);
+    if (!listed.ok) {
+      expect(listed.kind).toBe("unavailable");
+    }
+
+    const { container } = await renderSecretsPage(store);
+    await flush();
+    expect(container.textContent).toContain("Secrets management unavailable on this host");
+    expect(container.textContent).not.toContain("Could not load secrets");
   });
 });
