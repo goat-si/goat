@@ -12,8 +12,8 @@
 // by drag (v1 Sidebar.tsx:1796-1945 "reorder-pinned": SidebarPointerSensor, planPinnedReorder, one reorder_pinned_thread
 // per changed key, the dropped order held until the cards carry it), but no drag into or out of Pinned, no settle or
 // wake by drag, no context drag and no multi-select yet; the row's context menu is v1's buildThreadActionMenuItems
-// (threadMenu.ts: pin, settle, snooze with v1's Custom… dialog (P5-U), rename, auto-settle, copy, archive, delete,
-// regenerate title live; mark unread and project settings shown disabled until their host commands land); launch
+// (threadMenu.ts: pin, settle, snooze with v1's Custom… dialog (P5-U), rename, auto-settle, copy, project settings,
+// archive, delete, regenerate title live; mark unread shown disabled until its host command lands); launch
 // summary dots in GOAT 2 colours (sidebar.css). Rename (double click or the menu) sends rename_thread.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
@@ -82,6 +82,7 @@ import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
+import { useNavigate } from "../../npm/tanstack-react-router";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import "./sidebar.css";
@@ -159,6 +160,8 @@ export interface ThreadSidebarListProps {
   readonly onRegenerateTitle: (threadId: string) => void;
   /** The row menu's Delete (asks first, then host delete_thread). */
   readonly onDelete: (threadId: string) => void;
+  /** The row menu's Project settings: opens Settings › Projects with this project selected (null for ungrouped). */
+  readonly onOpenProjectSettings?: (projectId: string | null) => void;
   /** A menu action that failed on this screen (copy without a clipboard); shown where host refusals show. */
   readonly onError: (message: string) => void;
   /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
@@ -575,6 +578,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // v1 useLaunchGroups (lifted): expansion remembered across sessions, the open thread's groups opened (and written so
   // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
   const groups = useLaunchGroups(fold, activeKey);
+  const navigate = useNavigate();
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
   // v1 Sidebar.tsx:2436-2690 (handleThreadContextMenu): build the menu, show it, run the picked action.
   const openMenu = (key: string, position: { x: number; y: number }, fromSearch = false) => {
@@ -604,6 +608,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         delete: () => props.onDelete(id),
         archive: () => props.onArchive(id),
         copy,
+        openProjectSettings: (projectId) => {
+          if (props.onOpenProjectSettings) {
+            props.onOpenProjectSettings(projectId);
+          } else {
+            void navigate({ to: "/settings/projects", search: projectId ? { projectId } : {} });
+          }
+        },
       });
     });
   };

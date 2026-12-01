@@ -18,9 +18,9 @@ import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
 
-/** v1 menu items with no GOAT 2 host command yet: mark unread (read state is the screens' own, no host frame),
- * project settings (P5-P). Custom… snooze is live: v1's CustomSnoozeDialog (P5-U). */
-const LATER: ReadonlySet<ThreadActionMenuId> = new Set(["mark-unread", "project-settings"]);
+/** v1 menu items with no GOAT 2 host command yet: mark unread (read state is the screens' own, no host frame).
+ * Project settings opens Settings › Projects (W8-5b). Custom… snooze is live: v1's CustomSnoozeDialog (P5-U). */
+const LATER: ReadonlySet<ThreadActionMenuId> = new Set(["mark-unread"]);
 
 function laterDisabled(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): ContextMenuItem<ThreadActionMenuId>[] {
   return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: LATER_UPDATE } : item));
@@ -114,6 +114,7 @@ export interface ThreadMenuActions {
   readonly archive: () => void;
   readonly delete: () => void;
   readonly copy: (text: string, what: string) => void;
+  readonly openProjectSettings: (projectId: string | null) => void;
 }
 
 /** v1 Sidebar.tsx:2530-2690 (handleThreadContextMenu after the pick): run the picked item. Disabled items never come
@@ -164,6 +165,7 @@ export function runThreadMenuPick(
     case "copy-path": return actions.copy(card.engine.cwd, "path");
     case "copy-thread": return actions.copy(threadLinkMarkdown(card), "thread link");
     case "copy-thread-id": return actions.copy(card.id, "thread ID");
+    case "project-settings": return actions.openProjectSettings(card.projectId);
     default: return;
   }
 }

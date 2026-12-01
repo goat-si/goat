@@ -94,6 +94,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onRegenerateTitle: (threadId: string) => void;
   /** The row menu's Delete (asks first, then host delete_thread). */
   readonly onDelete: (threadId: string) => void;
+  /** The row menu's Project settings: opens Settings › Projects with this project selected (null for ungrouped). */
+  readonly onOpenProjectSettings?: (projectId: string | null) => void;
   /** A menu action that failed on this screen (copy without a clipboard). */
   readonly onError: (message: string) => void;
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */

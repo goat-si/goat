@@ -66,13 +66,13 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       "archive",
       "delete",
     ]);
-    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "copy", "archive", "delete"]) live(items, id);
+    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "copy", "project-settings", "archive", "delete"]) live(items, id);
     expect(flat(byId(items, "copy")?.children ?? []).map((item) => item.id)).toEqual(["copy-path", "copy-thread", "copy-thread-id"]);
   });
 
   it("shows actions without a host command disabled with the later-update note, never hidden", () => {
     const { items } = threadMenuItems(card(), NOW);
-    for (const id of ["mark-unread", "project-settings"]) {
+    for (const id of ["mark-unread"]) {
       const item = byId(items, id);
       expect(item, id).toBeDefined();
       expect(item?.disabled, id).toBe(true);
@@ -136,17 +136,19 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const actions: ThreadMenuActions = {
       pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"), customSnooze: rec("customSnooze"),
       unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"),
-      archive: rec("archive"), delete: rec("delete"), copy: rec("copy"),
+      archive: rec("archive"), delete: rec("delete"), copy: rec("copy"), openProjectSettings: rec("openProjectSettings"),
     };
     const presets = resolveSnoozePresets(NOW);
-    for (const id of ["pin", "unpin", "settle", "unsettle", "unsnooze", "auto-settle:enabled", "auto-settle:disabled", "rename", "regenerate-title", "archive", "copy-path", "copy-thread", "copy-thread-id", "delete", "mark-unread"]) {
+    for (const id of ["pin", "unpin", "settle", "unsettle", "unsnooze", "auto-settle:enabled", "auto-settle:disabled", "rename", "regenerate-title", "archive", "copy-path", "copy-thread", "copy-thread-id", "project-settings", "delete", "mark-unread"]) {
       runThreadMenuPick(id, card(), presets, NOW, actions);
     }
+    runThreadMenuPick("project-settings", card({ projectId: "proj-42" }), presets, NOW, actions);
     runThreadMenuPick("snooze:" + presets[0]!.id, card(), presets, NOW, actions);
     runThreadMenuPick("snooze:custom", card(), presets, NOW, actions);
     expect(calls).toEqual([
       ["pin"], ["unpin"], ["settle"], ["unsettle"], ["unsnooze"], ["setAutoSettle", true], ["setAutoSettle", false], ["rename"], ["regenerateTitle"], ["archive"],
-      ["copy", "/w/app", "path"], ["copy", "[Fix the build](goat-thread://v1/thr_1)", "thread link"], ["copy", "thr_1", "thread ID"], ["delete"],
+      ["copy", "/w/app", "path"], ["copy", "[Fix the build](goat-thread://v1/thr_1)", "thread link"], ["copy", "thr_1", "thread ID"], ["openProjectSettings", null], ["delete"],
+      ["openProjectSettings", "proj-42"],
       ["snooze", presets[0]!.snoozedUntil], ["customSnooze"],
     ]);
   });
@@ -182,7 +184,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const actions: ThreadMenuActions = {
       pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"), customSnooze: rec("customSnooze"),
       unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"),
-      archive: rec("archive"), delete: rec("delete"), copy: rec("copy"),
+      archive: rec("archive"), delete: rec("delete"), copy: rec("copy"), openProjectSettings: rec("openProjectSettings"),
     };
 
     // Clicking a custom duration preset 2 minutes after menu open re-resolves from click time (pickNow + 25m).

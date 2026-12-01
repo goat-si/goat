@@ -18,6 +18,7 @@ import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip } from "../planned/registry.ts";
+import { SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
@@ -506,6 +507,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           onArchive={archiveThread}
           onRegenerateTitle={regenerateTitle}
           onDelete={deleteThread}
+          onOpenProjectSettings={(projectId) => {
+            setUi({
+              mode: "settings",
+              settingsPath: SETTINGS_PROJECTS_PATH,
+              settingsSearch: projectId ? { projectId } : {},
+            });
+            if (sidebarOverlay) onDismissOverlay?.();
+          }}
           onError={setSidebarError}
           onMarkRead={markRead} />
       </V1Boundary>}
