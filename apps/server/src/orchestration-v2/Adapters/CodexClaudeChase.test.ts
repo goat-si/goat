@@ -4,7 +4,6 @@ import {
   NodeId,
   PlanId,
   ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
@@ -75,18 +74,21 @@ describe("Claude and Codex upstream chase regressions", () => {
 
   it("leaves project folders untrusted below Full access in Claude", () => {
     const restricted = withClaudeFolderTrust(
-      { permissionMode: "default", env: { HOME: "/tmp" } },
+      { permissionMode: "default", env: { HOME: "/tmp" } as NodeJS.ProcessEnv },
       { PATH: "/usr/bin" },
     );
     assert.equal(restricted.env?.CLAUDE_CODE_IGNORE_PERSISTED_TRUST, "1");
 
     const fullAccess = withClaudeFolderTrust(
-      { permissionMode: "bypassPermissions", env: { HOME: "/tmp" } },
+      { permissionMode: "bypassPermissions", env: { HOME: "/tmp" } as NodeJS.ProcessEnv },
       { PATH: "/usr/bin" },
     );
     assert.isUndefined(fullAccess.env?.CLAUDE_CODE_IGNORE_PERSISTED_TRUST);
 
     const probe = buildClaudeCapabilitiesProbeQueryOptions({
+      executablePath: "/usr/bin/claude",
+      abortController: new AbortController(),
+      cwd: undefined,
       environment: { PATH: "/usr/bin" },
       managedMcpConfig: false,
     });
@@ -113,7 +115,6 @@ describe("Claude and Codex upstream chase regressions", () => {
       },
     ] as unknown as ReadonlyArray<ServerProviderModel>;
     const effort = codexReasoningEffort(models, {
-      instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-test",
     });
     assert.equal(effort, "high");

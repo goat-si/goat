@@ -80,7 +80,9 @@ export function recoveryNotice(input: {
   };
 }
 
-export function classifyPendingRuntimeRequests(projection: OrchestrationV2ThreadProjection) {
+export function classifyPendingRuntimeRequests(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runtimeRequests" | "turnItems">,
+) {
   const pendingRequests = projection.runtimeRequests.filter(
     (request) => request.status === "pending",
   );

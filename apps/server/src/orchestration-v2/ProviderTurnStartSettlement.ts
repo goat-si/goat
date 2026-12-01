@@ -2,7 +2,6 @@ import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2DomainEvent,
   OrchestrationV2ExecutionNode,
-  OrchestrationV2Message,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
@@ -126,7 +125,7 @@ export const rejectPendingSummaryCompaction = Effect.fn(
   "orchestrationV2.providerTurnStart.rejectPendingSummaryCompaction",
 )(function* (input: {
   readonly session: { readonly injectHistory?: unknown; readonly driver: ProviderDriverKind };
-  readonly providerMessage: Pick<OrchestrationV2Message, "attachments" | "text">;
+  readonly providerMessage: { readonly attachments: ReadonlyArray<unknown>; readonly text: string };
   readonly handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly run: Pick<OrchestrationV2Run, "providerInstanceId">;

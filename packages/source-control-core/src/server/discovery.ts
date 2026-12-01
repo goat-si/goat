@@ -49,6 +49,7 @@ export type SourceControlCliDiscoverySpec = SourceControlDiscoverySpecBase & {
     context: SourceControlProvider.SourceControlProviderContext,
   ) => ReadonlyArray<string>;
   readonly probeTimeoutMs?: number;
+  readonly rejectedVersionMeansMissing?: boolean;
   readonly parseAuth: (input: SourceControlAuthProbeInput) => SourceControlProviderAuth;
   /** `null` when the CLI holds nothing for the remote; `undefined` when its output cannot say. */
   readonly refineUnknownRemote?: (

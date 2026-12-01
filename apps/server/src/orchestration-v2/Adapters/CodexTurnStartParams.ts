@@ -107,13 +107,17 @@ function codexCyberAccess(
 // Without an explicit effort Codex falls back to config.toml, which may name one the model rejects.
 export function codexReasoningEffort(
   models: ReadonlyArray<ServerProviderModel>,
-  modelSelection: { readonly model: string; readonly options?: ModelSelection["options"] },
+  modelSelection: {
+    readonly model: string;
+    readonly options?: ModelSelection["options"] | undefined;
+  },
 ): string | undefined {
   const descriptor = models
     .find((candidate) => candidate.slug === modelSelection.model)
     ?.capabilities?.optionDescriptors?.find((candidate) => candidate.id === "reasoningEffort");
+  const selected = modelSelection.options?.find((option) => option.id === "reasoningEffort")?.value;
   return (
-    getModelSelectionStringOptionValue(modelSelection, "reasoningEffort") ??
+    (typeof selected === "string" ? selected : undefined) ??
     (descriptor?.type === "select" ? descriptor.currentValue : undefined) ??
     codexDefaultReasoningEffortOverride(modelSelection.model)
   );

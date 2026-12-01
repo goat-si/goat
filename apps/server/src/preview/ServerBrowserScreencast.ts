@@ -9,7 +9,7 @@ export const RECORDING_SCREENCAST = { format: "jpeg", quality: 90, everyNthFrame
  * longer than this. Twice this plus the 10 second snapshot deadline fits the broker's
  * 15 second budget.
  */
-export const SCREENCAST_SETTLE_TIMEOUT_MS = 2000;
+const SCREENCAST_SETTLE_TIMEOUT_MS = 2000;
 
 /**
  * Like viewers, recordings queue a restart behind any unanswered stop even
