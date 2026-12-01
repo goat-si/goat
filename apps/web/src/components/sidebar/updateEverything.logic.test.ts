@@ -9,6 +9,7 @@ import {
   describeOpenCodexUpdate,
   runWhenIdle,
   selectedRows,
+  shouldStageServerBeforeUpdate,
   updateButtonLabel,
   type UpdateEverythingMachine,
 } from "./updateEverything.logic";
@@ -397,5 +398,50 @@ describe("runWhenIdle", () => {
     });
     expect(result).toBeNull();
     expect(attempted).toBe(false);
+  });
+});
+
+describe("shouldStageServerBeforeUpdate", () => {
+  it("stages boot-service servers waiting on providers or running threads unless already pre-staged", () => {
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: false,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "desktop-managed",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: true,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldStageServerBeforeUpdate({
+        selfUpdate: "boot-service",
+        waitingBeforeActivation: true,
+        serverUpdateStaging: false,
+        alreadyPreStaged: false,
+      }),
+    ).toBe(false);
   });
 });

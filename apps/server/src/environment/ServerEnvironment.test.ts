@@ -9,6 +9,7 @@ import {
   supportsMemoryProtocol,
 } from "@goat/contracts";
 import { SSH_RUNTIME_PROTOCOL_VERSION } from "@goat/shared/sshRuntimeProtocol";
+import { REMOTE_RUNTIME_STATE_KEY } from "@goat/ssh/command";
 import { expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -33,6 +34,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
+import * as SshRuntimeAutoUpdate from "../cloud/sshRuntimeAutoUpdate.ts";
 import * as Settings from "../serverSettings.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Hub from "../memory/MemoryHubHttp.ts";
@@ -585,6 +587,63 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       // Both probes wait on the one stalled read instead of each starting another.
       expect(stalledReads).toBe(1);
     }),
+  );
+
+  it.effect("advertises serverUpdateStaging when SshRuntimeAutoUpdate is supported and owned", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped();
+      let owned = true;
+      const sshRuntime = SshRuntimeAutoUpdate.SshRuntimeAutoUpdate.of({
+        supported: true,
+        owned: Effect.sync(() => owned),
+        replacedInto: Effect.undefined,
+        isUpdating: Effect.succeed(false),
+        failedTarget: Effect.undefined,
+        prepare: () => Effect.die("unexpected prepare"),
+        activate: () => Effect.die("unexpected activate"),
+        clearPending: Effect.void,
+        admitDrain: () => Effect.succeed(true),
+      });
+      yield* Effect.gen(function* () {
+        const environment = yield* ServerEnvironment.ServerEnvironment;
+        expect((yield* environment.getDescriptor).capabilities.serverUpdateStaging).toBe(true);
+        owned = false;
+        expect((yield* environment.getDescriptor).capabilities.serverUpdateStaging).toBeUndefined();
+      }).pipe(
+        Effect.provide(
+          layerServerEnvironment(baseDir).pipe(
+            Layer.provide(Layer.succeed(SshRuntimeAutoUpdate.SshRuntimeAutoUpdate, sshRuntime)),
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect(
+    "advertises serverUpdateStaging from ssh-launch ownership files when SshRuntimeAutoUpdate is absent",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "goat-ssh-staging-home-" });
+        const baseDir = `${home}/.goat`;
+        const stateDir = `${baseDir}/ssh-launch/${REMOTE_RUNTIME_STATE_KEY}`;
+        yield* fs.makeDirectory(stateDir, { recursive: true });
+        yield* fs.writeFileString(`${stateDir}/pid`, `${process.pid}\n`);
+        yield* fs.writeFileString(`${stateDir}/managed`, "managed\n");
+        yield* Effect.gen(function* () {
+          const environment = yield* ServerEnvironment.ServerEnvironment;
+          expect((yield* environment.getDescriptor).capabilities.serverUpdateStaging).toBe(true);
+          yield* fs.writeFileString(`${stateDir}/pid`, "99999999\n");
+          expect(
+            (yield* environment.getDescriptor).capabilities.serverUpdateStaging,
+          ).toBeUndefined();
+        }).pipe(
+          Effect.provide(layerServerEnvironment(baseDir)),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Platform, "linux"),
+        );
+      }),
   );
 });
 

@@ -181,6 +181,32 @@ it("confirms only checked rows from both tabs in one run", async () => {
   });
 });
 
+it("shows pre-staged host progress on the App & servers tab when remote hosts are being prepared", async () => {
+  await using _screen = await render(
+    <AlertDialog open>
+      <AlertDialogPopup className="sm:max-w-xl">
+        <UpdateDialogView
+          app={app}
+          runtimes={runtimes}
+          onConfirm={vi.fn()}
+          preStageProgress={{
+            version: nightly(231),
+            total: 4,
+            prepared: 3,
+            failed: 0,
+            inFlight: 1,
+          }}
+        />
+      </AlertDialogPopup>
+    </AlertDialog>,
+    // The dialog renders no links and reads no route.
+    { router: false },
+  );
+  await expect.element(page.getByText("3/4 hosts prepared")).toBeVisible();
+  await userEvent.click(page.getByRole("tab", { name: /Runtimes/ }));
+  await expect.element(page.getByText("3/4 hosts prepared")).not.toBeInTheDocument();
+});
+
 it.each([
   ["light", 1280, "App & servers"],
   ["light", 360, "App & servers"],

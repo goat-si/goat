@@ -58,6 +58,7 @@ import {
   useUpdateEverythingRun,
 } from "./updateEverythingRun";
 import { type ReportLocalUpdateError, useUpdateEverything } from "./useUpdateEverything";
+import { formatPreStageProgress, useUpdatePreStaging } from "./updatePreStaging";
 
 type SidebarUpdatePopoverChangeDetails = Parameters<
   NonNullable<ComponentProps<typeof Popover>["onOpenChange"]>
@@ -261,6 +262,10 @@ function SidebarUpdateControl({ placement }: { placement: SidebarUpdatePlacement
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
+  const downloadedVersion =
+    isElectron && state?.status === "downloaded" ? state.downloadedVersion : null;
+  const preStageProgress = useUpdatePreStaging(downloadedVersion);
+  const preStageLabel = formatPreStageProgress(preStageProgress, gt);
   const everything = useUpdateEverything(localUpdateVersion, state?.channel ?? null);
   const checkProviderUpdates = useCheckProviderUpdates();
   const runsEverything = everything.hasUpdates && !isDownloading;
@@ -317,6 +322,7 @@ function SidebarUpdateControl({ placement }: { placement: SidebarUpdatePlacement
   const tooltip = [
     heading,
     detail,
+    preStageLabel,
     installationDetail && !detail?.includes(installationDetail) ? installationDetail : null,
     downloadError,
   ]
@@ -510,6 +516,7 @@ function SidebarUpdateControl({ placement }: { placement: SidebarUpdatePlacement
       onConfirm={(selection) => void runEverything(selection)}
       checking={providerCheck === "dialog"}
       checkFailures={providerCheckFailures}
+      preStageProgress={preStageProgress}
     />
   );
 
@@ -745,6 +752,9 @@ function SidebarUpdateControl({ placement }: { placement: SidebarUpdatePlacement
               </button>
             </div>
             <p className="mt-1 text-muted-foreground">{getDesktopUpdateButtonTooltip(state, gt)}</p>
+            {preStageLabel ? (
+              <p className="mt-1 text-xs text-muted-foreground tabular-nums">{preStageLabel}</p>
+            ) : null}
             {isDownloading ? (
               <progress
                 className="mt-2 w-full"

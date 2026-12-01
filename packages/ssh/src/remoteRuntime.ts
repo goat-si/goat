@@ -15,7 +15,9 @@ import {
 } from "@goat/shared/sshRuntimeProtocol";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Tracer from "effect/Tracer";
 
 import type { NativeWindowsSelection } from "./runtimeWindows.ts";
 import { SshLaunchError } from "./errors.ts";
@@ -298,4 +300,17 @@ export function applyScriptPlaceholders(
     result = result.replaceAll(`@@${token}@@`, () => value);
   }
   return result;
+}
+
+export function annotateOptionalSpan(
+  span: Option.Option<Tracer.AnySpan>,
+  attributes: Record<string, unknown>,
+): Effect.Effect<void> {
+  if (Option.isNone(span) || span.value._tag !== "Span") return Effect.void;
+  const targetSpan = span.value;
+  return Effect.sync(() => {
+    for (const [key, value] of Object.entries(attributes)) {
+      targetSpan.attribute(key, value);
+    }
+  });
 }

@@ -212,4 +212,119 @@ describe("SSH preparation admission", () => {
       expect(admission.stats().inFlight).toBe(0);
     }),
   );
+
+  it.effect("runs 20 concurrent host-download preparations while capping hub uploads at 4", () =>
+    Effect.gen(function* () {
+      const admission = makeSshPreparationAdmission();
+      const releaseDownloads = yield* Deferred.make<void>();
+      const releaseUploads = yield* Deferred.make<void>();
+      const downloadFibers = yield* Effect.forEach(
+        Array.from({ length: 20 }, (_, i) => i),
+        (i) =>
+          admission
+            .admit(`host-dl-${i}`, Deferred.await(releaseDownloads), "host-download")
+            .pipe(Effect.forkChild({ startImmediately: true })),
+      );
+      expect(admission.stats("host-download")).toEqual({
+        inFlight: 20,
+        queuedForeground: 0,
+        queuedBackground: 0,
+      });
+      const uploadFibers = yield* Effect.forEach(
+        Array.from({ length: 6 }, (_, i) => i),
+        (i) =>
+          admission
+            .admit(`upload-${i}`, Deferred.await(releaseUploads), "upload")
+            .pipe(Effect.forkChild({ startImmediately: true })),
+      );
+      expect(admission.stats("upload")).toEqual({
+        inFlight: 4,
+        queuedForeground: 2,
+        queuedBackground: 0,
+      });
+      expect(admission.stats()).toEqual({
+        inFlight: 4,
+        queuedForeground: 2,
+        queuedBackground: 0,
+      });
+      yield* Deferred.succeed(releaseDownloads, undefined);
+      yield* Deferred.succeed(releaseUploads, undefined);
+      yield* Effect.forEach(downloadFibers, Fiber.join);
+      yield* Effect.forEach(uploadFibers, Fiber.join);
+      expect(admission.stats("host-download").inFlight).toBe(0);
+      expect(admission.stats("upload").inFlight).toBe(0);
+    }),
+  );
+
+  it.effect(
+    "allows host-download fibers to fall back to upload without deadlock while capping fallback uploads at 4",
+    () =>
+      Effect.gen(function* () {
+        const admission = makeSshPreparationAdmission();
+        const releaseUploads = yield* Deferred.make<void>();
+        const fibers = yield* Effect.forEach(
+          Array.from({ length: 6 }, (_, i) => i),
+          (i) =>
+            admission
+              .admit(
+                `fallback-${i}`,
+                admission.admit(`fallback-${i}`, Deferred.await(releaseUploads), "upload"),
+                "host-download",
+              )
+              .pipe(Effect.forkChild({ startImmediately: true })),
+        );
+        expect(admission.stats("host-download")).toEqual({
+          inFlight: 6,
+          queuedForeground: 0,
+          queuedBackground: 0,
+        });
+        expect(admission.stats("upload")).toEqual({
+          inFlight: 4,
+          queuedForeground: 2,
+          queuedBackground: 0,
+        });
+        yield* Deferred.succeed(releaseUploads, undefined);
+        yield* Effect.forEach(fibers, Fiber.join);
+        expect(admission.stats("host-download").inFlight).toBe(0);
+        expect(admission.stats("upload").inFlight).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "admits session issuance on its dedicated lane while upload and host-download lanes are saturated",
+    () =>
+      Effect.gen(function* () {
+        const admission = makeSshPreparationAdmission(4, {
+          hostDownloadConcurrency: 20,
+          sessionConcurrency: 32,
+        });
+        const release = yield* Deferred.make<void>();
+        const uploads = yield* Effect.forEach(
+          Array.from({ length: 4 }, (_, i) => i),
+          (i) =>
+            admission
+              .admit(`u-${i}`, Deferred.await(release), "upload")
+              .pipe(Effect.forkChild({ startImmediately: true })),
+        );
+        const downloads = yield* Effect.forEach(
+          Array.from({ length: 20 }, (_, i) => i),
+          (i) =>
+            admission
+              .admit(`d-${i}`, Deferred.await(release), "host-download")
+              .pipe(Effect.forkChild({ startImmediately: true })),
+        );
+        const result = yield* admission.admit(
+          "session-host",
+          Effect.succeed("issued-immediately"),
+          "session",
+        );
+        expect(result).toBe("issued-immediately");
+        expect(admission.stats("upload").inFlight).toBe(4);
+        expect(admission.stats("host-download").inFlight).toBe(20);
+        expect(admission.stats("session").inFlight).toBe(0);
+        yield* Deferred.succeed(release, undefined);
+        yield* Effect.forEach(uploads, Fiber.join);
+        yield* Effect.forEach(downloads, Fiber.join);
+      }),
+  );
 });
