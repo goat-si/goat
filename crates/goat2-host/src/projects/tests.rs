@@ -2197,23 +2197,11 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
         )
         .unwrap();
     wait_ready(&exited_ready);
-    // Wait until the short-lived child has actually terminated (still unreaped zombie on Linux).
-    #[cfg(target_os = "linux")]
-    {
-        let stat_path = format!("/proc/{}/stat", exited_handle.pid);
-        let wait_start = Instant::now();
-        while wait_start.elapsed() < StdDuration::from_secs(5) {
-            if std::fs::read_to_string(&stat_path)
-                .map(|s| s.contains(") Z "))
-                .unwrap_or(true)
-            {
-                break;
-            }
-            tokio::time::sleep(StdDuration::from_millis(10)).await;
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    tokio::time::sleep(StdDuration::from_millis(100)).await;
+    // Wait (bounded, cross-platform POSIX WNOWAIT) until the short-lived child has exited
+    // without reaping it yet, so stop_scripts_on_settle itself must detect exit and send 0 signals.
+    exited_handle
+        .wait_exited_unreaped(StdDuration::from_secs(5))
+        .await;
 
     let signaled = host
         .inner

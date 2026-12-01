@@ -341,14 +341,29 @@ impl MachineDrainRegistry {
             map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let bytes = serde_json::to_vec_pretty(&encoded)
             .map_err(|err| DrainRegistryError::PersistFailed(err.to_string()))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| DrainRegistryError::PersistFailed(err.to_string()))?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes)
+        let parent = path.parent().ok_or_else(|| {
+            DrainRegistryError::PersistFailed("drain state path has no parent directory".into())
+        })?;
+        std::fs::create_dir_all(parent)
             .map_err(|err| DrainRegistryError::PersistFailed(err.to_string()))?;
-        if let Err(err) = std::fs::rename(&tmp, path) {
+        let tmp = parent.join(format!(
+            ".drain-state.json.tmp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let staged = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if let Err(err) = staged {
             let _ = std::fs::remove_file(&tmp);
             return Err(DrainRegistryError::PersistFailed(err.to_string()));
         }

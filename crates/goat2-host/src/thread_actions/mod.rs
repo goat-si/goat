@@ -791,6 +791,22 @@ fn fallback_thread_created_from_card(card: &ThreadCard) -> ThreadCreated {
     }
 }
 
+/// Environment flag enabling 7-day soft-delete recovery snapshots on [`Host::delete_thread`].
+/// Ships off by default until the restore/purge UI surface lands; [`Host::delete_thread_with_receipt`]
+/// always creates a 7-day recovery snapshot and receipt directly.
+pub const SOFT_DELETE_RECEIPTS_ENV: &str = "GOAT2_SOFT_DELETE_RECEIPTS";
+
+/// Returns `true` when `GOAT2_SOFT_DELETE_RECEIPTS` is explicitly enabled (`"1"` or `"true"`).
+pub fn is_soft_delete_receipts_enabled() -> bool {
+    std::env::var(SOFT_DELETE_RECEIPTS_ENV)
+        .ok()
+        .is_some_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+}
+
+/// Persisted soft-delete recovery receipts and thread promotion on [`Host`].
 impl Host {
     /// Run a thread action in the thread's actor and return the card after it.
     pub async fn organize(&self, id: &ThreadId, op: OrganizeOp) -> Result<ThreadCard, Refusal> {
@@ -1025,6 +1041,29 @@ impl Host {
                 "Source branch \"{}\" has no commits ahead of \"{target_branch}\".",
                 plan.source_branch
             )));
+        }
+
+        // Refuse if any linked worktree (other than workspace.root itself) has `target_branch`
+        // checked out: updating refs/heads/<target_branch> via update-ref would otherwise move
+        // that worktree's HEAD underneath its working tree.
+        let worktrees =
+            crate::worktree::list::list_worktrees(&git, "thread.promote", &plan.workspace_root)
+                .await
+                .map_err(|err| {
+                    refuse(format!(
+                        "Could not inspect repository worktrees before promotion: {}",
+                        err.detail
+                    ))
+                })?;
+        for wt in &worktrees {
+            if wt.branch.as_deref() == Some(target_branch.as_str())
+                && !crate::worktree::directory::same_real_path(&wt.path, &plan.workspace_root)
+            {
+                return Err(refuse(format!(
+                    "Target branch \"{target_branch}\" is checked out in another worktree ({}) and cannot be updated in place.",
+                    wt.path.display()
+                )));
+            }
         }
 
         let commit_msg = req
@@ -1288,11 +1327,66 @@ impl Host {
         })
     }
 
-    /// Delete a thread and record a 7-day soft-delete recovery receipt with a durable snapshot.
+    /// Delete a thread. When [`SOFT_DELETE_RECEIPTS_ENV`] is enabled, delegates to
+    /// [`Host::delete_thread_with_receipt`] to persist a 7-day recovery snapshot; otherwise
+    /// performs a direct hard delete so deleting a thread immediately removes its folder and
+    /// never blocks on recovery-receipt storage before the restore/purge UI lands.
     pub async fn delete_thread(&self, id: &ThreadId) -> Result<(), Refusal> {
-        Box::pin(self.delete_thread_with_receipt(id))
-            .await
-            .map(|_| ())
+        if is_soft_delete_receipts_enabled() {
+            Box::pin(self.delete_thread_with_receipt(id))
+                .await
+                .map(|_| ())
+        } else {
+            Box::pin(self.delete_thread_hard(id)).await
+        }
+    }
+
+    async fn delete_thread_hard(&self, id: &ThreadId) -> Result<(), Refusal> {
+        if self.inner.store.card(id).is_none() {
+            return Err(Refusal::new(
+                crate::api::Reason::ThreadNotFound,
+                "thread not found",
+            ));
+        }
+        let not_found = || Refusal::new(crate::api::Reason::ThreadNotFound, "thread not found");
+        let actor = self.actor(id).ok_or_else(not_found)?;
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor.send(Msg::Delete(reply)).map_err(|_| not_found())?;
+        answer.await.unwrap_or_else(|_| {
+            Err(Refusal::new(
+                crate::api::Reason::Internal,
+                "the thread's actor stopped",
+            ))
+        })?;
+        let had_worktree = self
+            .inner
+            .store
+            .card(id)
+            .and_then(|c| c.workspace)
+            .and_then(|w| w.worktree_path)
+            .is_some();
+        let (seq, result) = self.delete_published(id);
+        self.retire_actor(id, &actor);
+        if seq.is_some() || result.is_ok() {
+            self.forget_thread(id);
+            if had_worktree
+                && crate::worktree::cleanup_run::rules(&self.inner.settings.get())
+                    .is_some_and(|r| r.worktree_on_delete)
+            {
+                self.inner.storage_cleanup.request_sweep();
+            }
+        }
+        match (seq, result) {
+            (_, Ok(())) => Ok(()),
+            (Some(_), Err(err)) => Err(Refusal::new(
+                crate::api::Reason::Internal,
+                format!("the thread was deleted but not all of it reached the disk: {err}"),
+            )),
+            (None, Err(err)) => Err(Refusal::new(
+                crate::api::Reason::Internal,
+                format!("the thread could not be deleted: {err}"),
+            )),
+        }
     }
 
     /// Delete a thread, persisting a 7-day recovery snapshot and returning its
