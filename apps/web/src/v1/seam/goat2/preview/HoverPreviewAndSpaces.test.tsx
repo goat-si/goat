@@ -186,13 +186,18 @@ describe("SidebarThreadHoverPreview", () => {
     });
     expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
 
-    // Reopen and click-to-jump navigates to thread and activates browser tab.
+    // Reopen and simulate real pointerDown -> click on the portaled jump button (P1-1 regression).
     act(() => {
       hoverEnter(trigger);
       vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
     });
     const jumpBtn = document.querySelector<HTMLButtonElement>(`[data-hover-preview-jump="${THREAD_B}"]`);
     expect(jumpBtn).not.toBeNull();
+    act(() => {
+      jumpBtn?.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    });
+    // Card must remain mounted through pointerDown so click fires and jumps.
+    expect(document.querySelector(`[data-hover-preview-jump="${THREAD_B}"]`)).not.toBeNull();
     act(() => {
       jumpBtn?.click();
     });
@@ -203,7 +208,7 @@ describe("SidebarThreadHoverPreview", () => {
     expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
   });
 
-  it("renders nothing extra when a thread has no active browser or cursor space", () => {
+  it("keeps child row mounted across space appearance/disappearance and skips re-renders on cursor coordinate frames", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -211,6 +216,12 @@ describe("SidebarThreadHoverPreview", () => {
       act(() => root.unmount());
       host.remove();
     });
+
+    let childRenderCount = 0;
+    function StableRow() {
+      childRenderCount += 1;
+      return <li data-plain-row="">Plain</li>;
+    }
 
     act(() => {
       root.render(
@@ -222,13 +233,41 @@ describe("SidebarThreadHoverPreview", () => {
           dragging={false}
           onOpenThread={() => undefined}
         >
-          <li data-plain-row="">Plain</li>
+          <StableRow />
         </SidebarThreadHoverPreview>,
       );
     });
 
     expect(host.querySelector("[data-sidebar-hover-preview-trigger]")).toBeNull();
-    expect(host.querySelector("[data-plain-row]")).not.toBeNull();
+    const initialRowNode = host.querySelector("[data-plain-row]");
+    expect(initialRowNode).not.toBeNull();
+
+    // Cursor appears on this thread -> wrapper gains trigger attribute WITHOUT remounting child row.
+    act(() => {
+      applyAgentCursorFrame("plain-thread", makeCursor("tab-p", "moving", { label: "Scout" }));
+    });
+    expect(host.querySelector(`[data-sidebar-hover-preview-trigger="plain-thread"]`)).not.toBeNull();
+    expect(host.querySelector("[data-plain-row]")).toBe(initialRowNode);
+
+    // 60fps cursor coordinate frames on this thread or another thread must not re-render StableRow.
+    const rendersBeforeMotion = childRenderCount;
+    act(() => {
+      applyAgentCursorFrame("plain-thread", {
+        ...makeCursor("tab-p", "moving", { label: "Scout" }),
+        identity: {
+          environmentId: "goat2-local",
+          runId: "run-1",
+          turnId: "turn-1",
+          targetId: "tab-p",
+          generation: 1,
+          sequence: 2,
+        },
+        point: { fx: 0.72, fy: 0.44 },
+      });
+      applyAgentCursorFrame("other-thread", makeCursor("tab-o", "moving", { label: "Other" }));
+    });
+    expect(childRenderCount).toBe(rendersBeforeMotion);
+    expect(host.querySelector("[data-plain-row]")).toBe(initialRowNode);
   });
 });
 

@@ -636,6 +636,39 @@ fn safe_observe_total_chars(return_bytes: usize) -> u32 {
     proportional.clamp(1, MAX_OBSERVE_TOTAL_CHARS)
 }
 
+fn safe_read_page_max_chars(return_bytes: usize) -> u32 {
+    // Reserve envelope headroom and divide by 4 to account for 3-byte CJK, 4-byte emoji,
+    // and JSON escape expansion before host-side UTF-8 truncation acts as backstop.
+    let proportional = u32::try_from(return_bytes.saturating_sub(512) / 4).unwrap_or(u32::MAX);
+    proportional.clamp(1, MAX_OBSERVE_TOTAL_CHARS)
+}
+
+fn truncate_read_page_to_fit(value: &mut Value, max_bytes: usize) {
+    if json_byte_len(value) <= max_bytes {
+        return;
+    }
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    obj.insert("truncated".to_owned(), Value::Bool(true));
+    let Some(text_value) = obj.get("text").and_then(Value::as_str).map(str::to_owned) else {
+        return;
+    };
+    obj.insert("text".to_owned(), Value::String(String::new()));
+    let empty_bytes = json_byte_len(value);
+    if empty_bytes >= max_bytes {
+        return;
+    }
+    // Replacement budget includes the 2 JSON quotes around `""` already counted in `empty_bytes`.
+    let text_json_budget = (max_bytes - empty_bytes) + 2;
+    let truncated =
+        truncate_str_to_json_bytes(&text_value, text_json_budget, OBSERVATION_TRUNCATION_MARKER)
+            .unwrap_or(text_value);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("text".to_owned(), Value::String(truncated));
+    }
+}
+
 fn safe_observe_elements(return_bytes: usize) -> u32 {
     let proportional = u32::try_from(return_bytes / BYTES_PER_OBSERVE_ELEMENT).unwrap_or(u32::MAX);
     proportional.clamp(1, MAX_OBSERVE_ELEMENTS)
@@ -1679,7 +1712,7 @@ pub(super) async fn call(
                             false,
                         );
                     };
-                    let cap = safe_observe_total_chars(ctx.return_bytes);
+                    let cap = safe_read_page_max_chars(ctx.return_bytes);
                     let max_chars = Some(max_chars.map_or(cap, |n| n.min(cap)));
                     ScreenTabRequest::ReadPage {
                         tab_ref: tab_ref.clone(),
@@ -1929,7 +1962,24 @@ pub(super) async fn call(
                 ok.value
             }
         }
-        TabMethod::Status | TabMethod::ReadPage | TabMethod::VerifyState | TabMethod::WaitFor => {
+        TabMethod::ReadPage => {
+            let mut page = if ok.value.is_null() {
+                json!({})
+            } else {
+                ok.value
+            };
+            if ok.truncated
+                && let Some(obj) = page.as_object_mut()
+            {
+                obj.insert("truncated".to_owned(), Value::Bool(true));
+            }
+            truncate_read_page_to_fit(
+                &mut page,
+                ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES),
+            );
+            page
+        }
+        TabMethod::Status | TabMethod::VerifyState | TabMethod::WaitFor => {
             if ok.value.is_null() {
                 json!({})
             } else {
@@ -3087,23 +3137,23 @@ mod tests {
         let relay = relay();
         let oversized_text = "x".repeat(80_000);
         let _desktop = FakeDesktop::attach(&relay, move |req| match req {
-            ScreenTabRequest::ReadPage { .. } => Some(ok(Some(json!({"text": oversized_text})))),
+            ScreenTabRequest::Evaluate { .. } => Some(ok(Some(json!({"result": oversized_text})))),
             other => desktop(other),
         });
 
-        // 1. Non-observe method (read_page) still refuses with reply_too_large when over return_bytes.
+        // 1. Non-observe method (evaluate) still refuses with reply_too_large when over return_bytes.
         let s = supervisor(&relay, None);
         let res = cell(
             &s,
             "turn-too-large",
-            "read-over",
+            "eval-over",
             "const t = await screen.openTab({url:'http://localhost:3000'}); \
-            try { await t.read(); return ['ok', false] } catch (e) { return [e.code, e.nothingSent] }",
+            try { await t.evaluate('1'); return ['ok', false] } catch (e) { return [e.code, e.nothingSent] }",
         )
         .await;
         assert_eq!(
             res.frame["value"],
-            json!(["reply_too_large", true]),
+            json!(["reply_too_large", false]),
             "{}",
             res.frame
         );
@@ -3216,5 +3266,54 @@ mod tests {
         assert_eq!(v["truncated"], json!(true));
         assert_eq!(v["image"]["mimeType"], json!("image/png"));
         assert!(serde_json::to_vec(v).unwrap().len() <= return_bytes);
+    }
+
+    #[tokio::test]
+    async fn read_page_on_giant_cjk_page_truncates_utf8_safely_within_return_bytes() {
+        let relay = relay();
+        let seen_max_chars = std::sync::Arc::new(std::sync::Mutex::new(None::<Option<u32>>));
+        let seen_clone = seen_max_chars.clone();
+        // ~24,000 3-byte Hangul chars = ~72 KiB UTF-8, exceeding the 64 KiB cell return limit.
+        let huge_cjk = "안세영배드민턴".repeat(3_500);
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::ReadPage { max_chars, .. } => {
+                *seen_clone.lock().unwrap() = Some(*max_chars);
+                Some(ok(Some(
+                    json!({"text": huge_cjk, "title": "네이버 스포츠"}),
+                )))
+            }
+            other => desktop(other),
+        });
+
+        let s = supervisor(&relay, None);
+        let res = cell(
+            &s,
+            "turn-read-cjk",
+            "read-cjk",
+            "const t = await screen.openTab({url:'https://sports.naver.com'}); \
+            const r = await t.read(); \
+            return { truncated: r.truncated, len: r.text.length, startsWith: r.text.startsWith('안세영') }",
+        )
+        .await;
+        assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+        assert_eq!(
+            res.frame["value"]["truncated"],
+            json!(true),
+            "{}",
+            res.frame
+        );
+        assert_eq!(
+            res.frame["value"]["startsWith"],
+            json!(true),
+            "{}",
+            res.frame
+        );
+        assert!(res.frame["value"]["len"].as_u64().unwrap_or(0) > 1_000);
+        let forwarded = seen_max_chars
+            .lock()
+            .unwrap()
+            .flatten()
+            .expect("forwarded max_chars");
+        assert!(forwarded <= (65_536 - 512) / 4, "forwarded={forwarded}");
     }
 }

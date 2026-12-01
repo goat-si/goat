@@ -159,25 +159,30 @@ export interface CollectSpacesInput {
   readonly cards: Readonly<Record<string, SpacePreviewCard>>;
 }
 
-/** Builds a hover-preview descriptor for a single thread, or null if it has no active browser/cursor space. */
-export function collectThreadSpacePreview(
-  threadId: string,
-  input: CollectSpacesInput,
-  fallbackTitle?: string,
+export interface ThreadSpaceSliceInput {
+  readonly threadId: string;
+  readonly isActiveThread: boolean;
+  readonly browserState: Goat2ThreadBrowserState | undefined;
+  readonly surfaces: ReadonlyArray<RightPanelSurface>;
+  readonly activeSurfaceId: string | null;
+  readonly cursor: ThreadAgentCursorSummary;
+  readonly thumbnailsByKey: Readonly<Record<string, string>>;
+  readonly card: SpacePreviewCard | undefined;
+  readonly fallbackTitle?: string;
+}
+
+/** Builds a hover-preview descriptor from per-thread state slices without subscribing to global maps. */
+export function buildThreadSpacePreviewFromSlice(
+  input: ThreadSpaceSliceInput,
 ): ThreadSpacePreview | null {
-  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
-  const key = scopedThreadKey(ref);
-  const browserState = input.browserByThreadKey[key];
-  const panelState = selectThreadRightPanelState(input.panelByThreadKey, ref);
-  const cursor = selectThreadAgentCursorSummary(input.cursorsByThreadId, threadId);
-  const tab = pickPrimaryTab(browserState, panelState.surfaces, panelState.activeSurfaceId, cursor);
+  const { threadId, browserState, surfaces, activeSurfaceId, cursor, card, fallbackTitle } = input;
+  const tab = pickPrimaryTab(browserState, surfaces, activeSurfaceId, cursor);
   if (tab === null && !cursor.active) return null;
 
   const desktop = tab ? (browserState?.desktopByTabId[tab.tabId] ?? null) : null;
   const nav = desktop && desktop.navStatus._tag !== "Idle" ? desktop.navStatus : null;
   const url = nav?.url ?? tab?.url ?? null;
   const hostname = extractHostname(url);
-  const card = input.cards[threadId];
   const threadTitle = card?.title?.trim() || fallbackTitle?.trim() || "Thread";
   const pageTitle = nav?.title?.trim() || tab?.title?.trim() || hostname || threadTitle;
   const faviconUrl = desktop?.favicon?.dataUrl ?? tab?.favicon?.dataUrl ?? null;
@@ -204,8 +209,32 @@ export function collectThreadSpacePreview(
     statusKind,
     needsYou,
     agentLabel: cursor.label,
-    isActiveThread: threadId === input.currentThreadId,
+    isActiveThread: input.isActiveThread,
   };
+}
+
+/** Builds a hover-preview descriptor for a single thread, or null if it has no active browser/cursor space. */
+export function collectThreadSpacePreview(
+  threadId: string,
+  input: CollectSpacesInput,
+  fallbackTitle?: string,
+): ThreadSpacePreview | null {
+  const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+  const key = scopedThreadKey(ref);
+  const browserState = input.browserByThreadKey[key];
+  const panelState = selectThreadRightPanelState(input.panelByThreadKey, ref);
+  const cursor = selectThreadAgentCursorSummary(input.cursorsByThreadId, threadId);
+  return buildThreadSpacePreviewFromSlice({
+    threadId,
+    isActiveThread: threadId === input.currentThreadId,
+    browserState,
+    surfaces: panelState.surfaces,
+    activeSurfaceId: panelState.activeSurfaceId,
+    cursor,
+    thumbnailsByKey: input.thumbnailsByKey,
+    card: input.cards[threadId],
+    ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
+  });
 }
 
 const STATUS_RANK: Record<SpaceStatusKind, number> = {

@@ -223,8 +223,7 @@ describe("BrowserAgentCursorOverlay", () => {
     expect(cursors[0]?.style.transform).toBe("translate3d(200px, 300px, 0px)");
   });
 
-  it("dims to 0.18 during human control and recovers after 750ms of idle", () => {
-    vi.useFakeTimers();
+  it("dims to 0.18 while desktop reports human control and recovers immediately when human control ends", () => {
     const { container, rerenderController, runtimeTabId } = mountOverlay({ controller: "agent" });
 
     act(() => {
@@ -232,21 +231,46 @@ describe("BrowserAgentCursorOverlay", () => {
     });
     expect(container.querySelector<HTMLElement>("[data-agent-cursor]")?.style.opacity).toBe("1");
 
-    // Human takes control -> dims immediately to 0.18.
+    // Human takes control (desktop holds controller="human" for 750ms after last input) -> dims to 0.18.
     rerenderController("human");
     expect(container.querySelector<HTMLElement>("[data-agent-cursor]")?.style.opacity).toBe("0.18");
 
-    // Human releases -> stays dimmed during 750ms hold window, then recovers smoothly.
-    rerenderController("agent");
-    act(() => {
-      vi.advanceTimersByTime(600);
-    });
-    expect(container.querySelector<HTMLElement>("[data-agent-cursor]")?.style.opacity).toBe("0.18");
-
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
+    // Desktop releases controller back to none/agent after 750ms idle -> recovers without doubling hold.
+    rerenderController("none");
     expect(container.querySelector<HTMLElement>("[data-agent-cursor]")?.style.opacity).toBe("1");
+  });
+
+  it("shares a single HostClient agent_cursor subscription across multiple overlays and evicts hidden cache entries", async () => {
+    const fake = new FakeHost(demoWorld(), { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    cleanups.push(() => client.close());
+    const subscribeSpy = vi.spyOn(client, "subscribeAgentCursor");
+
+    const first = mountOverlay({ client, tabId: "tab-1", runtimeTabId: "goat2-local:t-cursor:tab-1" });
+    const second = mountOverlay({ client, tabId: "tab-2", runtimeTabId: "goat2-local:t-cursor:tab-2" });
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      (fake as unknown as { emit: (frame: unknown) => void }).emit({
+        type: "agent_cursor",
+        subId: "s-1",
+        threadId: "t-cursor",
+        snapshot: makeSnap("moving", 1, { targetId: first.runtimeTabId }),
+      });
+      (fake as unknown as { emit: (frame: unknown) => void }).emit({
+        type: "agent_cursor",
+        subId: "s-1",
+        threadId: "t-cursor",
+        snapshot: makeSnap("hidden", 2, { targetId: first.runtimeTabId }),
+      });
+    });
+
+    // A later subscriber must not be replayed an already-hidden cursor snapshot.
+    const lateEvents: unknown[] = [];
+    const unsubLate = client.subscribeAgentCursor((ev) => lateEvents.push(ev));
+    unsubLate();
+    expect(lateEvents).toHaveLength(0);
+    expect(second.container.querySelector("[data-agent-cursor]")).toBeNull();
   });
 
   it("honors minimal vs always name badge, needsYou #0169CC dot, and showAgentCursor setting", () => {

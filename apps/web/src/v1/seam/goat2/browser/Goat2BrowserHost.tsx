@@ -24,7 +24,7 @@ import {
 import { type RightPanelSurface, selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { isViewedRightPanelThread } from "../rightPanel/viewedRightPanelThreads";
-import { applyAgentCursorFrame } from "./agentCursorStore";
+import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
 const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string> }>()(() => ({ shown: new Set<string>() }));
@@ -180,9 +180,7 @@ function useBrowserHostLifetime(): void {
 
   // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, and host agent_cursor subscriptions
   useEffect(() => {
-    const unsubscribeCursors = client?.subscribeAgentCursor((event) => {
-      applyAgentCursorFrame(event.threadId, event.snapshot);
-    });
+    const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
     const bridge = previewBridge;
     if (!bridge) {
       return () => {
@@ -200,7 +198,11 @@ function useBrowserHostLifetime(): void {
       for (const [threadKey, before] of Object.entries(previous.byThreadKey)) {
         const after = state.byThreadKey[threadKey];
         if (after === before) continue;
-        if (after === undefined) agentOpenedThreads.delete(threadKey);
+        if (after === undefined) {
+          agentOpenedThreads.delete(threadKey);
+          const closedThreadRef = parseScopedThreadKey(threadKey);
+          if (closedThreadRef) clearThreadAgentCursors(closedThreadRef.threadId);
+        }
         const kept = new Set(
           (after?.surfaces ?? []).flatMap((surface) =>
             surface.kind === "preview" && surface.resourceId ? [surface.resourceId] : [],

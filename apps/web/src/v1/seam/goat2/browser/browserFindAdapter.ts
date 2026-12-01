@@ -51,7 +51,8 @@ export async function runBrowserFindInPage(
   }
   const webview = findWebviewElement(runtimeTabId);
   if (webview && typeof webview.findInPage === "function") {
-    webview.findInPage(input.text, { forward: input.forward, findNext: !input.newSession });
+    // Electron FindInPageOptions: findNext=true starts a new search session; findNext=false steps.
+    webview.findInPage(input.text, { forward: input.forward, findNext: input.newSession });
   }
 }
 

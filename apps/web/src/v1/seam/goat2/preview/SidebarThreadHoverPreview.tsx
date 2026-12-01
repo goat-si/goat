@@ -1,16 +1,20 @@
 // Seam wrapper that adds live Hover Preview (ThreadHoverPreviewCard) to a sidebar thread row
 // whenever that thread has an active browser tab or live agent cursor space.
-// Leaves threads without an active space completely untouched so drag, rename, and large lists
-// pay zero overhead.
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+// Always renders a stable wrapper element (never remounting children on space changes) and uses
+// per-thread shallow selectors so 60fps cursor coordinate updates never re-render sidebar rows.
+import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import { useRef, useState, type ReactNode } from "react";
-import { useRightPanelStore } from "../../../rightPanelStore";
+import { useShallow } from "zustand/react/shallow";
+import { useRightPanelStore, type RightPanelSurface } from "../../../rightPanelStore";
 import { useGoat2BrowserTabsStore } from "../../previewStateStore";
-import { useAgentCursorStore } from "../browser/agentCursorStore";
+import {
+  selectThreadAgentCursorSummary,
+  useAgentCursorStore,
+} from "../browser/agentCursorStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import {
-  collectThreadSpacePreview,
+  buildThreadSpacePreviewFromSlice,
   useSpaceThumbnailStore,
   type SpacePreviewCard,
   type ThreadSpacePreview,
@@ -28,38 +32,49 @@ export interface SidebarThreadHoverPreviewProps {
   readonly children: ReactNode;
 }
 
+const EMPTY_SURFACES: ReadonlyArray<RightPanelSurface> = [];
+
 export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps) {
   const { threadId, threadTitle, card, isActive, dragging, onOpenThread, children } = props;
   const triggerRef = useRef<HTMLDivElement | null>(null);
   const [anchorRect, setAnchorRect] = useState<HoverAnchorRect | null>(null);
 
-  const browserByThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
-  const panelByThreadKey = useRightPanelStore((state) => state.byThreadKey);
-  const cursorsByThreadId = useAgentCursorStore((state) => state.byThreadId);
-  const thumbnailsByKey = useSpaceThumbnailStore((state) => state.byKey);
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+  const threadKey = scopedThreadKey(threadRef);
 
-  const space = collectThreadSpacePreview(
-    threadId,
-    {
-      currentThreadId: isActive ? threadId : null,
-      browserByThreadKey,
-      panelByThreadKey,
-      cursorsByThreadId,
-      thumbnailsByKey,
-      cards: card ? { [threadId]: card } : {},
-    },
-    threadTitle,
+  const browserState = useGoat2BrowserTabsStore((state) => state.byThreadKey[threadKey]);
+  const panelState = useRightPanelStore((state) => state.byThreadKey[threadKey]);
+  const cursor = useAgentCursorStore(
+    useShallow((state) => selectThreadAgentCursorSummary(state.byThreadId, threadId)),
   );
+  const threadThumbPrefix = `${threadId}\u0000`;
+  const thumbnailsByKey = useSpaceThumbnailStore(
+    useShallow((state) => {
+      const matched: Record<string, string> = {};
+      for (const [key, url] of Object.entries(state.byKey)) {
+        if (key.startsWith(threadThumbPrefix)) matched[key] = url;
+      }
+      return matched;
+    }),
+  );
+
+  const space = buildThreadSpacePreviewFromSlice({
+    threadId,
+    isActiveThread: isActive,
+    browserState,
+    surfaces: panelState?.surfaces ?? EMPTY_SURFACES,
+    activeSurfaceId: panelState?.activeSurfaceId ?? null,
+    cursor,
+    thumbnailsByKey,
+    card,
+    fallbackTitle: threadTitle,
+  });
 
   const enabled = space !== null && !dragging;
   const hover = useHoverPreviewIntent({
     enabled,
     dismissKey: `${isActive}:${dragging}`,
   });
-
-  if (space === null) {
-    return <>{children}</>;
-  }
 
   const measureAnchor = () => {
     const node = triggerRef.current;
@@ -90,17 +105,27 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
   return (
     <div
       ref={triggerRef}
-      data-sidebar-hover-preview-trigger={threadId}
+      data-sidebar-hover-preview-trigger={space !== null ? threadId : undefined}
       className="contents"
-      onPointerEnter={() => {
-        measureAnchor();
-        hover.onTriggerEnter();
+      onPointerEnter={
+        enabled
+          ? () => {
+              measureAnchor();
+              hover.onTriggerEnter();
+            }
+          : undefined
+      }
+      onPointerLeave={enabled ? hover.onTriggerLeave : undefined}
+      onPointerDown={(event) => {
+        if (!hover.open) return;
+        // React portals bubble pointer events through the React tree; ignore presses inside the
+        // portaled preview card so clicking its jump button completes normally.
+        if (!(event.target instanceof Node) || !triggerRef.current?.contains(event.target)) return;
+        hover.closeImmediately();
       }}
-      onPointerLeave={hover.onTriggerLeave}
-      onPointerDown={hover.closeImmediately}
     >
       {children}
-      {hover.open ? (
+      {hover.open && space !== null ? (
         <ThreadHoverPreviewCard
           spaces={[space]}
           anchorRect={anchorRect}

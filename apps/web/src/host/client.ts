@@ -612,6 +612,7 @@ export class HostClient {
       this.vcsPending.clear();
       for (const waiter of this.agentPages.values()) { clearTimeout(waiter.timer); waiter.reject?.(new Error("Lost the connection to the host before it answered.")); }
       this.agentPages.clear();
+      this.lastAgentCursors.clear();
     }
   }
 
@@ -851,7 +852,12 @@ export class HostClient {
         subId: frame.subId,
         ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
       };
-      this.lastAgentCursors.set(`${frame.threadId}\u0000${frame.snapshot.identity.targetId}`, event);
+      const key = `${frame.threadId}\u0000${frame.snapshot.identity.targetId}`;
+      if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") {
+        this.lastAgentCursors.delete(key);
+      } else {
+        this.lastAgentCursors.set(key, event);
+      }
       for (const listener of this.agentCursorWatchers) listener(event);
       return;
     }
@@ -1915,6 +1921,7 @@ export class HostClient {
 
   close() {
     this.intentionallyClosed = true;
+    this.lastAgentCursors.clear();
     if (this.snapshot.intentionallyClosed !== true) {
       this.set({ intentionallyClosed: true });
     }

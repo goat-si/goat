@@ -5,6 +5,40 @@ import { acceptsCursorState, sameOwner } from "@goat2/agent-cursor";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import type { HostClient } from "../../../../host/client";
+
+const hostCursorSubscriptions = new WeakMap<
+  HostClient,
+  { count: number; unsubscribe: () => void }
+>();
+
+/**
+ * Registers at most one shared subscribeAgentCursor listener per HostClient across app-level
+ * hosts and mounted browser cursor overlays, avoiding duplicate frame replay.
+ */
+export function subscribeHostAgentCursors(client: HostClient): () => void {
+  let entry = hostCursorSubscriptions.get(client);
+  if (!entry) {
+    const unsubscribe = client.subscribeAgentCursor((event) => {
+      applyAgentCursorFrame(event.threadId, event.snapshot);
+    });
+    entry = { count: 0, unsubscribe };
+    hostCursorSubscriptions.set(client, entry);
+  }
+  entry.count += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const current = hostCursorSubscriptions.get(client);
+    if (!current) return;
+    current.count -= 1;
+    if (current.count <= 0) {
+      hostCursorSubscriptions.delete(client);
+      current.unsubscribe();
+    }
+  };
+}
 
 export interface AgentCursorStoreState {
   /** Latest accepted cursor snapshot per threadId -> targetId. */

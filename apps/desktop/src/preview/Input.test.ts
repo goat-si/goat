@@ -214,8 +214,22 @@ describe("createGuestInput IME protection and shortcut caching", () => {
     humanInput({} as never, { kind: "key", key: "a", code: "KeyA", keyCode: 229 } as never);
     assert.deepEqual(controllers, []);
 
-    // CompositionEnd signal cleanly transitions ownership to "human" and times out to "none".
-    humanInput({} as never, { kind: "key", key: "CompositionEnd", code: "" } as never);
+    // Explicit composition keepalive signals keep controller="human" across long (>750ms)
+    // CJK compositions without re-emitting redundant state changes once already "human".
+    humanInput({} as never, { kind: "composition" } as never);
+    assert.deepEqual(controllers, ["human"]);
+    kit.clock.advance(500);
+    humanInput({} as never, { kind: "composition" } as never);
+    kit.clock.advance(500);
+    assert.equal(store.get().get("tab_ipc")?.controller, "human");
+    assert.deepEqual(controllers, ["human"]);
+    kit.clock.advance(800);
+    assert.equal(store.get().get("tab_ipc")?.controller, "none");
+    assert.deepEqual(controllers, ["human", "none"]);
+
+    // Non-composing key signal cleanly transitions ownership to "human" and times out to "none".
+    controllers.length = 0;
+    humanInput({} as never, { kind: "key", key: "a", code: "KeyA" } as never);
     assert.deepEqual(controllers, ["human"]);
     kit.clock.advance(750);
     assert.deepEqual(controllers, ["human", "none"]);

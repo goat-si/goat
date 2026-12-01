@@ -19,6 +19,7 @@ interface PreloadHarness {
   readonly sentToHost: RecordedIpcMessage[];
   readonly dispatchWindow: (type: string, event: Record<string, unknown>) => void;
   readonly flushTimers: () => void;
+  readonly advanceTime: (ms: number) => void;
 }
 
 function loadGuestPreload(): PreloadHarness {
@@ -35,6 +36,7 @@ function loadGuestPreload(): PreloadHarness {
   const ipcListeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const windowListeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
   let nextTimerId = 1;
+  let nowMs = 10_000;
   const timers = new Map<number, () => void>();
 
   const electronMock = {
@@ -55,6 +57,7 @@ function loadGuestPreload(): PreloadHarness {
   };
 
   const sandbox = {
+    Date: { now: () => nowMs },
     require: (specifier: string) => {
       assert.equal(specifier, "electron");
       return electronMock;
@@ -107,6 +110,9 @@ function loadGuestPreload(): PreloadHarness {
         for (const [, callback] of entries) callback();
       }
     },
+    advanceTime: (ms: number) => {
+      nowMs += ms;
+    },
   };
 }
 
@@ -146,14 +152,16 @@ describe("guestPreload", () => {
     assert.deepEqual([...source.matchAll(/require\("([^"]+)"\)/gu)].map((match) => match[1]), ["electron"]);
   });
 
-  it("does not emit human-input mid-composition during Korean Hangul (안세영) Jamo input", () => {
+  it("keeps human control alive via composition events without emitting raw keydowns during Korean Hangul (안세영)", () => {
     const harness = loadGuestPreload();
 
     // First Jamo keydown can arrive as Process/229 right before compositionstart.
     harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "KeyD", keyCode: 229, isComposing: false }));
+    assert.deepEqual(harness.sent, []);
+
     harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
 
-    // Remaining Jamo keystrokes for ㅇ ㅏ ㄴ ㅅ ㅔ ㅇ ㅕ ㅇ
+    // Remaining Jamo keystrokes for ㅇ ㅏ ㄴ ㅅ ㅔ ㅇ ㅕ ㅇ must not emit raw keydowns or shortcuts.
     for (const [code, key] of [
       ["KeyK", "Process"],
       ["KeyS", "Process"],
@@ -167,8 +175,13 @@ describe("guestPreload", () => {
       harness.dispatchWindow("keyup", keyEvent({ key, code, keyCode: 229, isComposing: true }));
     }
 
-    // Zero IPC messages emitted mid-composition.
-    assert.deepEqual(harness.sent, []);
+    // Only the initial compositionstart keepalive fired; zero raw keydown IPC mid-composition.
+    assert.deepEqual(harness.sent, [
+      {
+        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+        payload: { kind: "composition" },
+      },
+    ]);
 
     // Commit syllable sequence.
     harness.dispatchWindow("compositionend", { isTrusted: true, data: "안세영" });
@@ -177,7 +190,11 @@ describe("guestPreload", () => {
     assert.deepEqual(harness.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "CompositionEnd", code: "" },
+        payload: { kind: "composition" },
+      },
+      {
+        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+        payload: { kind: "composition" },
       },
     ]);
   });
@@ -194,7 +211,12 @@ describe("guestPreload", () => {
     }
     orderA.dispatchWindow("keydown", keyEvent({ key: " ", code: "Space", keyCode: 229, isComposing: true }));
     orderA.dispatchWindow("keydown", keyEvent({ key: "Enter", code: "Enter", keyCode: 229, isComposing: true }));
-    assert.deepEqual(orderA.sent, []);
+    assert.deepEqual(orderA.sent, [
+      {
+        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+        payload: { kind: "composition" },
+      },
+    ]);
 
     orderA.dispatchWindow("compositionend", { isTrusted: true, data: "日本語" });
     orderA.dispatchWindow("keyup", keyEvent({ key: "Enter", code: "Enter", keyCode: 13, isComposing: false }));
@@ -203,7 +225,11 @@ describe("guestPreload", () => {
     assert.deepEqual(orderA.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "CompositionEnd", code: "" },
+        payload: { kind: "composition" },
+      },
+      {
+        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+        payload: { kind: "composition" },
       },
     ]);
 
@@ -216,11 +242,15 @@ describe("guestPreload", () => {
     orderB.dispatchWindow("keyup", keyEvent({ key: "Enter", code: "Enter", keyCode: 13, isComposing: false }));
     orderB.flushTimers();
 
-    // Exactly one CompositionEnd emission; paired Enter does not double-fire or forward shortcuts.
+    // Paired Enter does not double-fire a raw keydown or forward shortcuts.
     assert.deepEqual(orderB.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "CompositionEnd", code: "" },
+        payload: { kind: "composition" },
+      },
+      {
+        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+        payload: { kind: "composition" },
       },
     ]);
 
@@ -242,11 +272,16 @@ describe("guestPreload", () => {
         keyEvent({ key: "Process", code: `Key${ch.toUpperCase()}`, keyCode: 229, isComposing: true }),
       );
     }
-    // Backspace editing the preedit buffer while composing must not emit human-input.
+    // Backspace editing the preedit buffer while composing must not emit raw keydown human-input.
     harness.dispatchWindow("keydown", keyEvent({ key: "Backspace", code: "Backspace", keyCode: 8, isComposing: true }));
     harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "Backspace", keyCode: 229, isComposing: false }));
     harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "KeyO", keyCode: 229, isComposing: true }));
-    assert.deepEqual(harness.sent, []);
+    assert.deepEqual(harness.sent, [
+      {
+        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+        payload: { kind: "composition" },
+      },
+    ]);
 
     // Commit with Enter (with meta/ctrl chord guard checked too).
     harness.dispatchWindow("compositionend", { isTrusted: true, data: "你好" });
@@ -259,7 +294,11 @@ describe("guestPreload", () => {
     assert.deepEqual(harness.sent, [
       {
         channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "CompositionEnd", code: "" },
+        payload: { kind: "composition" },
+      },
+      {
+        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
+        payload: { kind: "composition" },
       },
     ]);
   });
@@ -268,6 +307,7 @@ describe("guestPreload", () => {
     const harness = loadGuestPreload();
 
     harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
+    harness.sent.length = 0;
     harness.dispatchWindow(
       "keydown",
       keyEvent({ key: "=", code: "Equal", keyCode: 187, metaKey: true, isComposing: true }),
@@ -312,6 +352,7 @@ describe("guestPreload", () => {
   it("resets composition state if the guest window blurs mid-composition", () => {
     const harness = loadGuestPreload();
     harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
+    harness.sent.length = 0;
     harness.dispatchWindow("blur", { isTrusted: true });
 
     harness.dispatchWindow("keydown", keyEvent({ key: "a", code: "KeyA", keyCode: 65 }));
@@ -321,5 +362,33 @@ describe("guestPreload", () => {
         payload: { kind: "key", key: "a", code: "KeyA" },
       },
     ]);
+  });
+
+  it("throttles compositionupdate keepalives so long CJK compositions renew human control without spamming IPC", () => {
+    const harness = loadGuestPreload();
+    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
+    // Rapid compositionupdates within 250ms are throttled.
+    harness.advanceTime(100);
+    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "に" });
+    harness.advanceTime(100);
+    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "にほ" });
+    assert.equal(harness.sent.length, 1);
+
+    // Once >= 250ms elapses, compositionupdate renews the human-control lease.
+    harness.advanceTime(100);
+    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "にほん" });
+    assert.equal(harness.sent.length, 2);
+
+    // compositionend always renews immediately even inside the throttle window.
+    harness.advanceTime(50);
+    harness.dispatchWindow("compositionend", { isTrusted: true, data: "日本" });
+    assert.equal(harness.sent.length, 3);
+    assert.ok(
+      harness.sent.every(
+        (entry) =>
+          entry.channel === GuestProtocol.HUMAN_INPUT_CHANNEL &&
+          (entry.payload as { kind?: string }).kind === "composition",
+      ),
+    );
   });
 });

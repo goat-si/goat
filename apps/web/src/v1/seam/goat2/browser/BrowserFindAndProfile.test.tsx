@@ -102,6 +102,7 @@ const {
 const { rightPanelThreadRef, V1ThreadRightPanel } = await import("../rightPanel/V1ThreadRightPanel");
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost");
 const { V1BrowserTab } = await import("./V1BrowserTab");
+const { runBrowserFindInPage } = await import("./browserFindAdapter");
 
 const THREAD = "browser-find-and-profile";
 const ref = rightPanelThreadRef(THREAD);
@@ -253,5 +254,41 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     openGoat2BrowserTab(ref, "tab-profile-blank", "https://personal.example.test/");
     expect(readGoat2ThreadBrowser(ref).tabs["tab-profile-blank"]?.profileId).toBe("personal-profile");
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(true);
+  });
+
+  it("maps Electron webview findInPage findNext=true for newSession and findNext=false for stepping", async () => {
+    const webview = document.createElement("webview") as HTMLElement & {
+      findInPage?: (text: string, opts?: { forward?: boolean; findNext?: boolean }) => number;
+    };
+    const calls: Array<[string, { forward?: boolean; findNext?: boolean } | undefined]> = [];
+    webview.setAttribute("data-preview-tab", "runtime-webview-find");
+    webview.findInPage = (text, opts) => {
+      calls.push([text, opts]);
+      return calls.length;
+    };
+    document.body.append(webview);
+    cleanups.push(() => webview.remove());
+
+    await runBrowserFindInPage(null, "runtime-webview-find", {
+      text: "cursor",
+      forward: true,
+      newSession: true,
+    });
+    await runBrowserFindInPage(null, "runtime-webview-find", {
+      text: "cursor",
+      forward: true,
+      newSession: false,
+    });
+    await runBrowserFindInPage(null, "runtime-webview-find", {
+      text: "cursor",
+      forward: false,
+      newSession: false,
+    });
+
+    expect(calls).toEqual([
+      ["cursor", { forward: true, findNext: true }],
+      ["cursor", { forward: true, findNext: false }],
+      ["cursor", { forward: false, findNext: false }],
+    ]);
   });
 });

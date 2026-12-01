@@ -1,22 +1,22 @@
 // Non-interactive DOM overlay hosting the unified <AgentCursor /> above a right-panel browser
 // surface. Measures the live overlay container with observeResize (falling back to the reported
-// browser surface rect), subscribes to live host agent_cursor frames, applies cursor settings,
-// and dims smoothly to cursorSpec.humanInput.browser.opacity (0.18) during human control with a
-// 750ms idle recovery window.
-import { cursorSpec, type TargetSize } from "@goat2/agent-cursor";
+// browser surface rect), shares one host agent_cursor subscription per HostClient, applies cursor
+// settings, and dims smoothly to cursorSpec.humanInput.browser.opacity (0.18) while the desktop
+// tab reports human control (which already spans the 750ms HUMAN_INPUT_IDLE_MS recovery window).
+import type { TargetSize } from "@goat2/agent-cursor";
 import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { useEffect, useRef, useState } from "react";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
 import { observeResize } from "../../../lib/observeResize";
 import { useAgentCursorSettings } from "./agentCursorSettings";
-import { applyAgentCursorFrame, useAgentCursorForTab } from "./agentCursorStore";
+import { subscribeHostAgentCursors, useAgentCursorForTab } from "./agentCursorStore";
 
 export interface BrowserAgentCursorOverlayProps {
   readonly threadId: string;
   readonly tabId: string | null;
   readonly runtimeTabId: string;
-  /** Live desktop controller reported for this tab ("human" triggers browser dimming + 750ms recovery). */
+  /** Live desktop controller reported for this tab ("human" holds for 750ms after input idle). */
   readonly controller: "human" | "agent" | "none";
 }
 
@@ -28,7 +28,6 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
   const surfaceRect = useBrowserSurfaceStore((state) => state.byTabId[runtimeTabId]?.rect ?? null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [measuredSize, setMeasuredSize] = useState<TargetSize>({ width: 0, height: 0 });
-  const [humanDimmed, setHumanDimmed] = useState(controller === "human");
 
   // ratchet-allow react-effect-hooks -- observes live browser overlay container dimensions via observeResize
   useEffect(() => {
@@ -46,26 +45,11 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
     return observeResize(node, sync);
   }, [settings.showAgentCursor]);
 
-  // ratchet-allow react-effect-hooks -- subscribes to host agent_cursor frames when rendered with a HostProvider
+  // ratchet-allow react-effect-hooks -- acquires the shared per-HostClient agent_cursor subscription when mounted
   useEffect(() => {
     if (!client) return;
-    return client.subscribeAgentCursor((event) => {
-      applyAgentCursorFrame(event.threadId, event.snapshot);
-    });
+    return subscribeHostAgentCursors(client);
   }, [client]);
-
-  // ratchet-allow react-effect-hooks -- dims cursor while controller is human and holds dim for 750ms after human input stops
-  useEffect(() => {
-    if (controller === "human") {
-      setHumanDimmed(true);
-      return;
-    }
-    if (!humanDimmed) return;
-    const timer = setTimeout(() => {
-      setHumanDimmed(false);
-    }, cursorSpec.humanInput.browser.holdMs);
-    return () => clearTimeout(timer);
-  }, [controller, humanDimmed]);
 
   if (!settings.showAgentCursor) return null;
 
@@ -91,7 +75,7 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
         snapshot={snapshot}
         size={size}
         surface="browser"
-        humanInput={humanDimmed}
+        humanInput={controller === "human"}
         showLabel={showLabel}
         {...(reducedMotionOverride === undefined ? {} : { reducedMotion: reducedMotionOverride })}
       />

@@ -160,6 +160,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
       data-thread-hover-preview-card=""
       data-hover-preview-side={side}
       style={cardStyle}
+      onPointerDown={(event) => event.stopPropagation()}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       className="pointer-events-auto rounded-xl border border-border/80 bg-popover/95 p-2 text-popover-foreground shadow-lg backdrop-blur-md"

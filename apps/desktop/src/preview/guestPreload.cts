@@ -10,9 +10,19 @@ const THUMB_PRESS_CHANNEL = "preview:thumb-press";
 const RECORDING_CURSOR_CHANNEL = "preview:recording-cursor";
 const RECORDING_INPUT_CHANNEL = "preview:recording-input";
 
+const COMPOSITION_KEEPALIVE_MS = 250;
+
 let isComposing = false;
 let justEndedComposition = false;
 let clearJustEndedTimer: ReturnType<typeof setTimeout> | null = null;
+let lastCompositionSignalAt = 0;
+
+const reportHumanCompositionInput = (force: boolean): void => {
+  const now = Date.now();
+  if (!force && now - lastCompositionSignalAt < COMPOSITION_KEEPALIVE_MS) return;
+  lastCompositionSignalAt = now;
+  ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "composition" });
+};
 
 const clearJustEndedComposition = (): void => {
   justEndedComposition = false;
@@ -67,6 +77,17 @@ window.addEventListener(
     if (!event.isTrusted) return;
     isComposing = true;
     clearJustEndedComposition();
+    reportHumanCompositionInput(true);
+  },
+  true,
+);
+
+window.addEventListener(
+  "compositionupdate",
+  (event) => {
+    if (!event.isTrusted) return;
+    isComposing = true;
+    reportHumanCompositionInput(false);
   },
   true,
 );
@@ -77,11 +98,7 @@ window.addEventListener(
     if (!event.isTrusted) return;
     isComposing = false;
     markJustEndedComposition();
-    ipcRenderer.send(HUMAN_INPUT_CHANNEL, {
-      kind: "key",
-      key: "CompositionEnd",
-      code: "",
-    });
+    reportHumanCompositionInput(true);
   },
   true,
 );
