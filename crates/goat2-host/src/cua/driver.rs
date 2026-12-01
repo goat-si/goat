@@ -20,8 +20,17 @@ use tokio::io::AsyncBufReadExt;
 
 use super::{manifest, pin};
 
-/// Environment variable naming the driver executable (the Dev app sets it to its bundled copy).
+/// Environment variable naming the driver executable, for a host that ships none beside itself
+/// (cargo runs, the live tests). A packaged app's bundled driver always wins ([DriverLaunch::for_host]).
 pub const DRIVER_ENV: &str = "GOAT2_CUA_DRIVER";
+
+/// The bundled driver's file name beside goat2-host (the Dev app: Contents/Resources/bin, where
+/// scripts/build-dev-app.sh puts the release asset scripts/fetch-cua-driver.sh verified).
+pub const BUNDLED_DRIVER: &str = if cfg!(windows) {
+    "cua-driver.exe"
+} else {
+    "cua-driver"
+};
 
 /// How long one call may take before GOAT stops waiting. The driver may still have acted, so a
 /// timeout is reported as unverifiable, never as "nothing happened".
@@ -72,6 +81,18 @@ pub struct DriverLaunch {
 }
 
 impl DriverLaunch {
+    /// The driver this host uses: the one shipped beside goat2-host when there is one; a host in
+    /// an app bundle never runs a driver an inherited environment names; any other host may use
+    /// [DRIVER_ENV] ([choose_executable]). None when computer use has no driver here.
+    pub fn for_host(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let host_exe = std::env::current_exe().ok();
+        let executable = choose_executable(host_exe.as_deref(), std::env::var_os(DRIVER_ENV))?;
+        Some(Self {
+            executable,
+            state_dir: state_dir.into(),
+        })
+    }
+
     /// The driver named by [DRIVER_ENV]; None when computer use is not configured.
     pub fn from_env(state_dir: impl Into<PathBuf>) -> Option<Self> {
         let executable = std::env::var_os(DRIVER_ENV).filter(|v| !v.is_empty())?;
@@ -112,6 +133,33 @@ impl DriverLaunch {
         }
         env
     }
+}
+
+/// [DriverLaunch::for_host]'s rule: a bundled driver that is a file wins; a host inside an app
+/// bundle (a path with `.app/Contents/`) runs its bundled driver or none, never one an inherited
+/// [DRIVER_ENV] names (a broken bundle answers driver_unavailable); any other host may use a
+/// non-empty [DRIVER_ENV] (cargo runs, the live tests). An unknown host path counts as packaged.
+fn choose_executable(
+    host_exe: Option<&std::path::Path>,
+    env: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let host_exe = host_exe?;
+    let beside = host_exe.parent()?.join(BUNDLED_DRIVER);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    let packaged = host_exe
+        .components()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| {
+            matches!(pair, [std::path::Component::Normal(app), std::path::Component::Normal(contents)]
+                if std::path::Path::new(app).extension().is_some_and(|e| e == "app") && *contents == "Contents")
+        });
+    if packaged {
+        return None;
+    }
+    env.filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -429,6 +477,50 @@ fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf>
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_bundled_driver_wins_over_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("goat2-host");
+        let bundled = dir.path().join(BUNDLED_DRIVER);
+        let named = Some(std::ffi::OsString::from("/elsewhere/cua-driver"));
+        // Nothing beside a host outside an app: the environment names it (cargo runs, live tests).
+        assert_eq!(
+            choose_executable(Some(&host), named.clone()),
+            Some(PathBuf::from("/elsewhere/cua-driver"))
+        );
+        std::fs::write(&bundled, b"").unwrap();
+        // A driver beside the host: that copy, whatever the inherited environment says.
+        assert_eq!(
+            choose_executable(Some(&host), named.clone()),
+            Some(bundled.clone())
+        );
+        // A directory of that name is not a driver; an empty variable names nothing; an unknown
+        // host path gets no driver.
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(other.join(BUNDLED_DRIVER)).unwrap();
+        assert_eq!(
+            choose_executable(
+                Some(&other.join("goat2-host")),
+                Some(std::ffi::OsString::new())
+            ),
+            None
+        );
+        assert_eq!(choose_executable(None, named.clone()), None);
+        // A host inside an app bundle whose driver is missing (or a directory): none, never the
+        // environment's.
+        let app_bin = dir.path().join("GOAT 2 (Dev).app/Contents/Resources/bin");
+        std::fs::create_dir_all(&app_bin).unwrap();
+        assert_eq!(
+            choose_executable(Some(&app_bin.join("goat2-host")), named.clone()),
+            None
+        );
+        std::fs::create_dir(app_bin.join(BUNDLED_DRIVER)).unwrap();
+        assert_eq!(
+            choose_executable(Some(&app_bin.join("goat2-host")), named),
+            None
+        );
+    }
     use serde_json::json;
 
     use super::*;

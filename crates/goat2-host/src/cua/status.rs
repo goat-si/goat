@@ -52,7 +52,7 @@ pub enum Probe {
 
 /// The probe driver configured for a host whose data dir is `data_dir` (None: no driver).
 pub fn launch_for(data_dir: &Path) -> Option<DriverLaunch> {
-    DriverLaunch::from_env(data_dir.join(PROBE_DIR))
+    DriverLaunch::for_host(data_dir.join(PROBE_DIR))
 }
 
 /// Ask the driver (`launch`, see [launch_for]) and the host's own identity, then answer. One check at a time per process, so
@@ -83,38 +83,41 @@ async fn host_tcc() -> HostTcc {
 
 async fn probe(launch: &DriverLaunch) -> Probe {
     let text = manifest::capability_manifest(&[], Some(PROBE_TOOLS));
-    let ask = async {
-        let driver = match CuaDriver::start(launch, &text).await {
-            Ok(driver) => driver,
-            Err(error) => {
-                tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
-                return Probe::Failed;
-            }
-        };
-        let reply = driver.call_raw("check_permissions", json!({})).await;
-        driver.shutdown().await;
-        match reply.map(|r| r.structured) {
-            Ok(Some(value)) => match serde_json::from_value(value) {
-                Ok(status) => Probe::Answered(status),
-                Err(error) => {
-                    tracing::warn!(target: "goat2_host::cua::status", "permissions check: unreadable answer: {error}");
-                    Probe::Failed
-                }
-            },
-            Ok(None) => {
-                tracing::warn!(target: "goat2_host::cua::status", "permissions check: no structured answer");
-                Probe::Failed
-            }
-            Err(error) => {
-                tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
-                Probe::Failed
-            }
-        }
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let late = || {
+        tracing::warn!(target: "goat2_host::cua::status", "permissions check: no answer within {}s", PROBE_TIMEOUT.as_secs());
+        Probe::Failed
     };
-    match tokio::time::timeout(PROBE_TIMEOUT, ask).await {
-        Ok(probe) => probe,
-        Err(_) => {
-            tracing::warn!(target: "goat2_host::cua::status", "permissions check: no answer within {}s", PROBE_TIMEOUT.as_secs());
+    let driver = match tokio::time::timeout_at(deadline, CuaDriver::start(launch, &text)).await {
+        Ok(Ok(driver)) => driver,
+        Ok(Err(error)) => {
+            tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
+            return Probe::Failed;
+        }
+        Err(_) => return late(),
+    };
+    let reply =
+        tokio::time::timeout_at(deadline, driver.call_raw("check_permissions", json!({}))).await;
+    // Stopped here, inside the caller's one-at-a-time turn, also after a late answer, so the next
+    // check never starts a driver on this state dir while this one is still shutting down.
+    driver.shutdown().await;
+    let Ok(reply) = reply else {
+        return late();
+    };
+    match reply.map(|r| r.structured) {
+        Ok(Some(value)) => match serde_json::from_value(value) {
+            Ok(status) => Probe::Answered(status),
+            Err(error) => {
+                tracing::warn!(target: "goat2_host::cua::status", "permissions check: unreadable answer: {error}");
+                Probe::Failed
+            }
+        },
+        Ok(None) => {
+            tracing::warn!(target: "goat2_host::cua::status", "permissions check: no structured answer");
+            Probe::Failed
+        }
+        Err(error) => {
+            tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
             Probe::Failed
         }
     }

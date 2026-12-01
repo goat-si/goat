@@ -461,6 +461,19 @@ rm -rf "$HC_STAGE"
 mkdir -p "$HC_STAGE"
 tar -xzf "$HC_TARBALL" -C "$HC_STAGE" herdr-core LICENSE THIRD-PARTY-NOTICES
 
+# Lane P3-U computer use: goat-cu's cua-driver, the release asset goat2-host pins (cua/pin.rs).
+# scripts/fetch-cua-driver.sh proves it (the release's SHA256SUMS, the pinned sha256, its SLSA build
+# attestation from goat-ci at the pinned commit, and its --version; needs gh) and prints its path.
+# goat2-host runs the copy beside itself (cua::driver::BUNDLED_DRIVER, so Contents/Resources/bin/cua-driver)
+# and never an inherited GOAT2_CUA_DRIVER. MIT: LICENSE and THIRD_PARTY_NOTICES.md ship beside it. Cached
+# in fetch-cua-driver.sh's own folder (~/.cache/goat2/cua-driver/<version>/<platform>); it re-checks a cached
+# copy every build.
+CUA_DRIVER_VERSION="$(sed -n 's/^pub const DRIVER_VERSION: \&str = "\(.*\)";$/\1/p' crates/goat2-host/src/cua/pin.rs)"
+echo "==> goat-cu cua-driver $CUA_DRIVER_VERSION"
+CUA_DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
+  || { echo "the pinned cua-driver could not be fetched and proved: not building $APP_NAME" >&2; exit 1; }
+CUA_DRIVER_DIR="$(dirname "$CUA_DRIVER_BIN")"
+
 OUT="$REPO/build/goat2-dev"
 APP="$OUT/$APP_NAME.app"
 echo "==> assembling $APP"
@@ -542,6 +555,9 @@ cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
 install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
+install -m 755 "$CUA_DRIVER_BIN" "$RES/bin/cua-driver"
+mkdir -p "$RES/cua-driver"
+cp "$CUA_DRIVER_DIR/LICENSE" "$CUA_DRIVER_DIR/THIRD_PARTY_NOTICES.md" "$RES/cua-driver/"
 mkdir -p "$RES/engine-helper"
 cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
 ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
@@ -575,6 +591,10 @@ BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 [[ "$HC_CHECK" == "hc $HC_VERSION" ]] \
   || { echo "the bundled hc reports '$HC_CHECK', expected 'hc $HC_VERSION': not installing $APP_NAME" >&2; exit 1; }
+# The computer use driver must sit beside goat2-host, signed with the bundle, and run as the pinned version.
+CUA_CHECK="$(env -i "$RES/bin/cua-driver" --version 2>&1)" && [[ "$CUA_CHECK" == "cua-driver $CUA_DRIVER_VERSION" ]] \
+  && codesign --verify --strict "$RES/bin/cua-driver" \
+  || { echo "the bundled cua-driver reports '$CUA_CHECK' (expected 'cua-driver $CUA_DRIVER_VERSION') or is unsigned: not installing $APP_NAME" >&2; exit 1; }
 # The screen-cell child must sit beside goat2-host, executable and signed with the bundle.
 [[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
   || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
