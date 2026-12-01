@@ -23,7 +23,17 @@ struct T {
     data: PathBuf,
 }
 
+/// The open-file check answers "nothing open, complete" in these tests, so they never depend on
+/// the machine's lsof (v1 OpenHandleRunnerRef; lidge's lsof warns about other users' mounts).
+fn quiet_lsof() -> goat2_host::worktree::handles::OpenHandles {
+    goat2_host::worktree::handles::OpenHandles {
+        complete: true,
+        holders: Vec::new(),
+    }
+}
+
 async fn open(data: &Path) -> T {
+    let _ = goat2_host::worktree::handles::TEST_RUNNER.set(quiet_lsof);
     open_with(data, FakeScript::default()).await
 }
 
