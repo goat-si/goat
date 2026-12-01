@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 135] = [
+pub const ROOTS: [&str; 136] = [
     "WorktreeInventory",
     "WorktreeInventoryRow",
     "WorktreeInventoryThread",
@@ -162,6 +162,7 @@ pub const ROOTS: [&str; 135] = [
     "OrchestratorMcpThreadSearchMatch",
     "OrchestratorMcpThreadSearchResult",
     "GlobalSkillsInventory",
+    "DesktopAppsListing",
     "McpServerConfig",
     "McpServerInput",
 ];
@@ -374,6 +375,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<RequestSecretInput>(&cfg)?;
         export::<RequestSecretResult>(&cfg)?;
         export::<GlobalSkillsInventory>(&cfg)?;
+        export::<SkillSource>(&cfg)?;
+        export::<DesktopAppsListing>(&cfg)?;
         export::<McpServerConfig>(&cfg)?;
         export::<McpServerInput>(&cfg)?;
         export::<BuiltInSkillName>(&cfg)?;
@@ -687,6 +690,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<RequestSecretInput>(&mut files, "RequestSecretInput");
     schema_file::<RequestSecretResult>(&mut files, "RequestSecretResult");
     schema_file::<GlobalSkillsInventory>(&mut files, "GlobalSkillsInventory");
+    schema_file::<DesktopAppsListing>(&mut files, "DesktopAppsListing");
     schema_file::<McpServerConfig>(&mut files, "McpServerConfig");
     schema_file::<McpServerInput>(&mut files, "McpServerInput");
     files
@@ -868,6 +872,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "request_secret_input",
         "request_secret_result",
         "global_skills_inventory",
+        "desktop_apps_listing",
         "mcp_server_config",
         "mcp_server_input",
     ] {

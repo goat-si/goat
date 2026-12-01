@@ -1,0 +1,45 @@
+{
+  "globalSkillsDir": "/tmp/goat-data/skills",
+  "skills": [
+    {
+      "name": "repo-lint",
+      "path": "/work/repo/.agents/skills/repo-lint",
+      "scope": "workspace",
+      "enabled": true,
+      "displayName": "Repo Lint",
+      "description": "Workspace linting rules.",
+      "source": "workspace",
+      "slug": "repo-lint"
+    },
+    {
+      "name": "goat:code-review",
+      "path": "/tmp/goat-data/skills/code-review",
+      "scope": "goat",
+      "enabled": true,
+      "displayName": "Code Review",
+      "description": "Review pull requests carefully.",
+      "source": "goat",
+      "slug": "goat:code-review"
+    },
+    {
+      "name": "cxc-loop",
+      "path": "/Users/dev/.gemini/config/skills/cxc-loop",
+      "scope": "antigravity",
+      "enabled": true,
+      "displayName": "cxc-loop",
+      "description": "Scoped completion loop discipline.",
+      "source": "antigravity",
+      "slug": "cxc-loop"
+    },
+    {
+      "name": "goat-discipline",
+      "path": "goat:builtin/goat-discipline",
+      "scope": "builtin",
+      "enabled": true,
+      "displayName": "Development discipline",
+      "description": "GOAT built-in development discipline.",
+      "source": "builtin",
+      "slug": "goat-discipline"
+    }
+  ]
+}

@@ -1727,6 +1727,8 @@ async fn host_status(
                     ),
                     // C5-47: true when this host runs the real computer-use engine.
                     computer_use_apps: host.serves_computer_use_apps(),
+                    // G37: true when this host answers zero-prompt list_desktop_apps.
+                    desktop_apps: host.serves_desktop_apps(),
                     // C5-38: where the host answers computer_use_permissions (crate::cua::status).
                     computer_use_permissions: host.serves_computer_use_permissions(),
                     // C5-44: macOS, relay served and a desktop that listed "permission_guide"
@@ -9920,12 +9922,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (lane_store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
         let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
-        let opts = crate::core::HostOptions::new(
+        let mut opts = crate::core::HostOptions::new(
             dir.path().to_path_buf(),
             1,
             "secret".into(),
             dir.path().to_string_lossy().into_owned(),
         );
+        // Isolate from the developer machine's real `$HOME` skills directories.
+        opts.skills_home_dir = Some(dir.path().join("fake-home"));
         let host = Arc::new(
             crate::core::Host::open_with_factories(
                 opts,
@@ -10126,6 +10130,242 @@ mod tests {
         assert_eq!(sk_del_res["ok"], true);
         assert_eq!(sk_del_res["value"]["globalSkills"]["skills"], json!([]));
         assert!(!skill_dir.exists());
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FakeDesktopProvider {
+            calls: AtomicUsize,
+            screen_recording: std::sync::atomic::AtomicBool,
+        }
+        impl crate::cua::desktop_apps::DesktopAppsProvider for FakeDesktopProvider {
+            fn snapshot(
+                &self,
+                _home_dir: Option<&std::path::Path>,
+            ) -> crate::cua::desktop_apps::DesktopAppsSnapshot {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let granted = self.screen_recording.load(Ordering::SeqCst);
+                let mut windows_by_pid = std::collections::HashMap::new();
+                windows_by_pid.insert(
+                    202,
+                    vec![goat2_contracts::DesktopAppWindow {
+                        window_id: 77,
+                        title: "Design Notes".into(),
+                    }],
+                );
+                crate::cua::desktop_apps::DesktopAppsSnapshot {
+                    running: vec![
+                        crate::cua::desktop_apps::RunningAppInfo {
+                            name: "GOAT 2 (Dev)".into(),
+                            bundle_id: Some("si.goat.goat2.dev".into()),
+                            path: Some("/Applications/GOAT 2 (Dev).app".into()),
+                            pid: Some(101),
+                            frontmost: false,
+                        },
+                        crate::cua::desktop_apps::RunningAppInfo {
+                            name: "Notes".into(),
+                            bundle_id: Some("com.apple.Notes".into()),
+                            path: Some("/System/Applications/Notes.app".into()),
+                            pid: Some(202),
+                            frontmost: true,
+                        },
+                    ],
+                    installed: vec![crate::cua::desktop_apps::InstalledAppInfo {
+                        name: "메모".into(),
+                        bundle_id: Some("com.apple.Notes".into()),
+                        path: "/System/Applications/Notes.app".into(),
+                        aliases: vec!["메모".into(), "Notes".into(), "com.apple.Notes".into()],
+                        last_used_at: Some("2026-12-01T14:00:00Z".into()),
+                        use_count: Some(15),
+                    }],
+                    windows_by_pid,
+                    screen_recording_granted: granted,
+                    accessibility_granted: granted,
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let ws_dir = dir.path().join("workspace");
+        let fake_home = dir.path().join("home");
+        for (base, folder, body) in [
+            (
+                &ws_dir.join(".agents/skills"),
+                "ws-skill",
+                "---\nname: WS Skill\n---\nWS",
+            ),
+            (
+                &dir.path().join("skills"),
+                "host-skill",
+                "---\nname: Host Skill\n---\nHOST",
+            ),
+            (
+                &fake_home.join(".gemini/config/skills"),
+                "cxc-loop",
+                "---\nname: cxc-loop\ndescription: Scoped loop\n---\nCXC",
+            ),
+            (
+                &fake_home.join(".codex/skills"),
+                "cxc-loop",
+                "---\nname: Shadowed Codex\n---\nSHADOWED",
+            ),
+            (
+                &fake_home.join(".claude/skills"),
+                "claude-skill",
+                "---\nname: Claude\n---\nC",
+            ),
+            (
+                &fake_home.join(".agents/skills"),
+                "agents-skill",
+                "---\nname: Agents\n---\nA",
+            ),
+        ] {
+            let d = base.join(folder);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("SKILL.md"), body).unwrap();
+        }
+
+        let provider = Arc::new(FakeDesktopProvider {
+            calls: AtomicUsize::new(0),
+            screen_recording: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (lane_store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
+        let mut opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().to_string_lossy().into_owned(),
+        );
+        opts.skills_home_dir = Some(fake_home);
+        opts.desktop_apps_provider = Some(provider.clone());
+        opts.serves_desktop_apps = Some(true);
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let router = router(host.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = format!("ws://{addr}/ws");
+        let mut ws = connect(&url).await;
+
+        // 1. Unified rescan_global_skills returns all roots in exact precedence + built-ins.
+        write(
+            &mut ws,
+            json!({
+                "type": "rescan_global_skills",
+                "reqId": "r-uni-1",
+                "clientRequestId": "c-uni-1",
+                "cwd": ws_dir.to_string_lossy(),
+                "includeBuiltIn": true
+            }),
+        )
+        .await;
+        let sk_res = read(&mut ws).await;
+        assert_eq!(sk_res["ok"], true, "{sk_res}");
+        let entries = sk_res["value"]["globalSkills"]["skills"]
+            .as_array()
+            .unwrap();
+        let pairs: Vec<(&str, &str, &str)> = entries
+            .iter()
+            .map(|e| {
+                (
+                    e["name"].as_str().unwrap(),
+                    e["source"].as_str().unwrap(),
+                    e["slug"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("ws-skill", "workspace", "ws-skill"),
+                ("goat:host-skill", "goat", "goat:host-skill"),
+                ("cxc-loop", "antigravity", "cxc-loop"),
+                ("claude-skill", "claude", "claude-skill"),
+                ("agents-skill", "agents", "agents-skill"),
+                ("goat-discipline", "builtin", "goat-discipline"),
+                ("goat-docs", "builtin", "goat-docs"),
+            ]
+        );
+
+        // 2. list_desktop_apps is a reserved read: identical repeat reruns fresh (sees flipped
+        //    permission state), while changed args under the same key conflict.
+        write(
+            &mut ws,
+            json!({
+                "type": "list_desktop_apps",
+                "reqId": "r-da-1",
+                "clientRequestId": "c-da-key"
+            }),
+        )
+        .await;
+        let da1 = read(&mut ws).await;
+        assert_eq!(da1["ok"], true, "{da1}");
+        assert_eq!(da1["value"]["desktopApps"]["windowTitlesAvailable"], false);
+        assert_eq!(
+            da1["value"]["desktopApps"]["apps"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            da1["value"]["desktopApps"]["apps"][0]["id"],
+            "com.apple.Notes"
+        );
+        assert_eq!(da1["value"]["desktopApps"]["apps"][0]["name"], "메모");
+        assert_eq!(da1["value"]["desktopApps"]["apps"][0]["frontmost"], true);
+        assert!(
+            da1["value"]["desktopApps"]["apps"][0]
+                .get("windows")
+                .is_none()
+        );
+
+        provider.screen_recording.store(true, Ordering::SeqCst);
+        write(
+            &mut ws,
+            json!({
+                "type": "list_desktop_apps",
+                "reqId": "r-da-2",
+                "clientRequestId": "c-da-key"
+            }),
+        )
+        .await;
+        let da2 = read(&mut ws).await;
+        assert_eq!(da2["ok"], true, "{da2}");
+        assert_eq!(da2["value"]["desktopApps"]["windowTitlesAvailable"], true);
+        assert_eq!(
+            da2["value"]["desktopApps"]["apps"][0]["windows"][0]["title"],
+            "Design Notes"
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+        // Changing threadId under the same reserved read key must conflict.
+        write(
+            &mut ws,
+            json!({
+                "type": "list_desktop_apps",
+                "reqId": "r-da-conflict",
+                "clientRequestId": "c-da-key",
+                "threadId": "thread-1"
+            }),
+        )
+        .await;
+        let da_conflict = read(&mut ws).await;
+        assert_eq!(da_conflict["ok"], false);
+        assert_eq!(da_conflict["error"]["reason"], "idempotency_conflict");
 
         host.shutdown().await;
     }

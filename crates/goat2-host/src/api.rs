@@ -448,6 +448,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_computer_use_apps(&self) -> bool {
         false
     }
+    /// True when this host answers zero-prompt `list_desktop_apps` for the `@` picker
+    /// (PRD G37): sent as `host_status.desktopApps`.
+    fn serves_desktop_apps(&self) -> bool {
+        false
+    }
     /// The latest storage cleanup report, now and on every change (C5-37); None = this host has
     /// no storage cleanup (the feed answers not_available).
     #[allow(clippy::type_complexity)]

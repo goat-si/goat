@@ -1,7 +1,7 @@
 {
   "$defs": {
     "GlobalSkillEntry": {
-      "description": "One discovered global skill in `<dataDir>/skills/<folder>/SKILL.md` (v1 `ServerProviderSkill`\nshape for global skills).",
+      "description": "One discovered skill across workspace, host-managed `<dataDir>/skills`, user-global skill\nroots, or named built-in skills (v1 `ServerProviderSkill` shape, backward-compatible).",
       "properties": {
         "description": {
           "type": [
@@ -16,20 +16,28 @@
           ]
         },
         "enabled": {
-          "description": "`true` unless listed in `HostSettings.disabled_global_skills`.",
+          "description": "`true` unless disabled in `HostSettings.disabled_global_skills` (or\n`disabled_built_in_skills` for built-in skills), matching `read_for_turn_with_roots`.",
           "type": "boolean"
         },
         "name": {
-          "description": "Prefixed skill identifier (`goat:<folder>`).",
+          "description": "Skill identifier (`goat:<folder>` for host-managed `<dataDir>/skills`, `<folder>` for\nworkspace / user-global / built-in skills).",
           "type": "string"
         },
         "path": {
-          "description": "Absolute directory path (`<globalSkillsDir>/<folder>`).",
+          "description": "Absolute directory path (`<root>/<folder>`), or virtual path (`goat:builtin/<name>`) for\nbuilt-in skills.",
           "type": "string"
         },
         "scope": {
-          "description": "Scope literal (`\"goat\"`).",
+          "description": "Scope string (`\"goat\"` for host-managed `<dataDir>/skills`; `\"workspace\"`, `\"antigravity\"`,\n`\"codex\"`, `\"claude\"`, `\"agents\"`, or `\"builtin\"` for other roots).",
           "type": "string"
+        },
+        "slug": {
+          "description": "Canonical `$` insertion token without the leading `$` (e.g. `\"cxc-loop\"`,\n`\"agbrowse-browser\"`, `\"goat:team-rules\"`, `\"goat-discipline\"`), matching the exact token\nresolved on the send path.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/SkillSource",
+          "description": "Origin root category (`workspace` | `goat` | `antigravity` | `codex` | `claude` | `agents` | `builtin`)."
         },
         "userInvocable": {
           "type": [
@@ -51,6 +59,19 @@
         "enabled"
       ],
       "type": "object"
+    },
+    "SkillSource": {
+      "description": "Origin root that provided a discovered skill, ordered by resolution precedence:\n`workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.",
+      "enum": [
+        "workspace",
+        "goat",
+        "antigravity",
+        "codex",
+        "claude",
+        "agents",
+        "builtin"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

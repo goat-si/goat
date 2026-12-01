@@ -138,6 +138,16 @@ pub struct HostOptions {
     /// engine so `list_computer_use_apps`, `revoke_computer_use_app`, and `host_status.computerUseApps`
     /// are active).
     pub cua_desk: Option<Arc<crate::cua::desk::HostDesk>>,
+    /// Optional home directory override for user-global skill discovery (`~/.gemini/config/skills`,
+    /// `~/.codex/skills`, `~/.claude/skills`, `~/.agents/skills`) and `~/Applications`. Defaults
+    /// to [crate::skills::default_home_dir]. Tests may override to isolate from the host user's `$HOME`.
+    pub skills_home_dir: Option<PathBuf>,
+    /// Optional pluggable desktop-apps discovery provider for `list_desktop_apps` (tests inject a
+    /// deterministic snapshot without touching the live OS desktop or TCC).
+    pub desktop_apps_provider: Option<Arc<dyn crate::cua::desktop_apps::DesktopAppsProvider>>,
+    /// Optional override for `host_status.desktopApps` / `list_desktop_apps` availability
+    /// (`None` uses `crate::cua::desktop_apps::serves() || desktop_apps_provider.is_some()`).
+    pub serves_desktop_apps: Option<bool>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
@@ -252,6 +262,9 @@ impl HostOptions {
             secret_clock: None,
             app_engine: None,
             cua_desk: None,
+            skills_home_dir: crate::skills::default_home_dir(),
+            desktop_apps_provider: None,
+            serves_desktop_apps: None,
             upload_clock: None,
             forge: None,
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
@@ -1005,6 +1018,20 @@ impl Host {
     /// The computer-use approval desk, when this host runs the real computer-use engine (C5-47).
     pub fn cua_desk(&self) -> Option<&Arc<crate::cua::desk::HostDesk>> {
         self.inner.opts.cua_desk.as_ref()
+    }
+
+    /// True when this host answers zero-prompt `list_desktop_apps` (`host_status.desktopApps`).
+    pub fn serves_desktop_apps(&self) -> bool {
+        self.inner.opts.serves_desktop_apps.unwrap_or_else(|| {
+            crate::cua::desktop_apps::serves() || self.inner.opts.desktop_apps_provider.is_some()
+        })
+    }
+
+    /// Optional pluggable desktop-apps discovery provider (tests inject a deterministic snapshot).
+    pub fn desktop_apps_provider(
+        &self,
+    ) -> Option<&Arc<dyn crate::cua::desktop_apps::DesktopAppsProvider>> {
+        self.inner.opts.desktop_apps_provider.as_ref()
     }
 
     /// Called with the live engine process groups whenever they change (`host.json`).

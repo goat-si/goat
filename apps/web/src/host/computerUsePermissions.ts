@@ -45,6 +45,7 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
 export type HostCapabilityField =
   | "computerUsePermissions"
   | "computerUseApps"
+  | "desktopApps"
   | "keepAwakeWhileAgentsWork"
   | "forge";
 
@@ -53,6 +54,7 @@ type HostCapabilityFrame = Pick<Extract<HostFrame, { type: "host_status" }>, Hos
 const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   computerUsePermissions: null,
   computerUseApps: null,
+  desktopApps: null,
   keepAwakeWhileAgentsWork: null,
   forge: null,
 };
@@ -92,6 +94,7 @@ export class HostCapabilityFeed {
     this.enabled = {
       computerUsePermissions: value === null ? null : value.computerUsePermissions === true,
       computerUseApps: value === null ? null : value.computerUseApps === true,
+      desktopApps: value === null ? null : value.desktopApps === true,
       keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,
       forge: value === null ? null : value.forge === true,
     };

@@ -1284,6 +1284,10 @@
             "null"
           ]
         },
+        "desktopApps": {
+          "$ref": "#/$defs/DesktopAppsListing",
+          "description": "Result of zero-prompt `list_desktop_apps` for the `@` picker; absent-only."
+        },
         "directoryBrowse": {
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
@@ -2390,6 +2394,166 @@
           "type": "string"
         }
       ]
+    },
+    "DesktopAppEntry": {
+      "additionalProperties": false,
+      "description": "One running or installed desktop application returned by `list_desktop_apps` for the `@` picker.",
+      "properties": {
+        "aliases": {
+          "description": "Search aliases combining localized name, English/filesystem name, and bundle identifier\n(e.g. `[\"메모\", \"Notes\", \"com.apple.Notes\"]`) so queries in any locale find the app.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "alwaysAllowed": {
+          "description": "True when this app is Always Allowed in the queried `threadId` (`cua::approvals`).\nAlways `false` when `threadId` is omitted.",
+          "type": "boolean"
+        },
+        "bundleId": {
+          "description": "macOS bundle identifier when known (e.g. `\"com.apple.Notes\"`).",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "frontmost": {
+          "description": "True when this app is the currently frontmost/active desktop application.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Canonical app identifier used for computer use targeting and approvals (macOS bundle id\nsuch as `\"com.apple.Safari\"`, or display name / executable fallback).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]([^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029])?$",
+          "type": "string"
+        },
+        "installed": {
+          "description": "True when the app was discovered via Spotlight or installed applications folders\n(`/Applications`, `~/Applications`, `/System/Applications`).",
+          "type": "boolean"
+        },
+        "lastUsedAt": {
+          "description": "Last-used RFC 3339 timestamp from macOS Spotlight (`kMDItemLastUsedDate_Ranking`) when\navailable for day-1 recency ranking.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "name": {
+          "description": "Human-readable display name (localized when available, e.g. `\"Notes\"` or `\"메모\"`).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]([^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029])?$",
+          "type": "string"
+        },
+        "path": {
+          "description": "Filesystem path to the `.app` bundle or executable when known.",
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        },
+        "pid": {
+          "description": "Running process PID when `running` is true and known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "True when the app currently has a running GUI process.",
+          "type": "boolean"
+        },
+        "useCount": {
+          "description": "OS-level launch/use count from macOS Spotlight (`kMDItemUseCount`) when available.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "windows": {
+          "description": "Visible windows for this running app. Omitted when empty or when window titles cannot be\nread without prompting for OS permissions.",
+          "items": {
+            "$ref": "#/$defs/DesktopAppWindow"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "running",
+        "frontmost",
+        "installed",
+        "alwaysAllowed"
+      ],
+      "type": "object"
+    },
+    "DesktopAppWindow": {
+      "additionalProperties": false,
+      "description": "One visible window of a running desktop application, included only when already permitted\nwithout triggering an OS permission prompt.",
+      "properties": {
+        "title": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]([^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029])?$",
+          "type": "string"
+        },
+        "windowId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "windowId",
+        "title"
+      ],
+      "type": "object"
+    },
+    "DesktopAppsListing": {
+      "additionalProperties": false,
+      "description": "Answer to `list_desktop_apps`: currently running GUI apps (with visible window titles when\nalready permitted without prompting) and installed desktop apps, annotated with Spotlight\nusage ranking signals, localized aliases, per-thread `alwaysAllowed` status, whether Computer\nUse is enabled on this host, and a typed `unavailableReason` when degraded or unavailable.",
+      "properties": {
+        "apps": {
+          "items": {
+            "$ref": "#/$defs/DesktopAppEntry"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "computerUseEnabled": {
+          "type": "boolean"
+        },
+        "platform": {
+          "$ref": "#/$defs/ComputerUsePlatform"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "unavailableReason": {
+          "$ref": "#/$defs/DesktopAppsUnavailableReason"
+        },
+        "windowTitlesAvailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "platform",
+        "computerUseEnabled",
+        "windowTitlesAvailable",
+        "apps"
+      ],
+      "type": "object"
+    },
+    "DesktopAppsUnavailableReason": {
+      "description": "Typed reason why Computer Use is currently unavailable or degraded on this host so the `@`\npicker can render a calm inline notice without failing or triggering OS permission prompts.",
+      "enum": [
+        "computer_use_disabled",
+        "unsupported_platform",
+        "permissions_needed",
+        "helper_unavailable"
+      ],
+      "type": "string"
     },
     "DiffFileStat": {
       "description": "One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,\n`packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,\n`rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).",
@@ -3689,7 +3853,7 @@
       "type": "object"
     },
     "GlobalSkillEntry": {
-      "description": "One discovered global skill in `<dataDir>/skills/<folder>/SKILL.md` (v1 `ServerProviderSkill`\nshape for global skills).",
+      "description": "One discovered skill across workspace, host-managed `<dataDir>/skills`, user-global skill\nroots, or named built-in skills (v1 `ServerProviderSkill` shape, backward-compatible).",
       "properties": {
         "description": {
           "type": [
@@ -3704,20 +3868,28 @@
           ]
         },
         "enabled": {
-          "description": "`true` unless listed in `HostSettings.disabled_global_skills`.",
+          "description": "`true` unless disabled in `HostSettings.disabled_global_skills` (or\n`disabled_built_in_skills` for built-in skills), matching `read_for_turn_with_roots`.",
           "type": "boolean"
         },
         "name": {
-          "description": "Prefixed skill identifier (`goat:<folder>`).",
+          "description": "Skill identifier (`goat:<folder>` for host-managed `<dataDir>/skills`, `<folder>` for\nworkspace / user-global / built-in skills).",
           "type": "string"
         },
         "path": {
-          "description": "Absolute directory path (`<globalSkillsDir>/<folder>`).",
+          "description": "Absolute directory path (`<root>/<folder>`), or virtual path (`goat:builtin/<name>`) for\nbuilt-in skills.",
           "type": "string"
         },
         "scope": {
-          "description": "Scope literal (`\"goat\"`).",
+          "description": "Scope string (`\"goat\"` for host-managed `<dataDir>/skills`; `\"workspace\"`, `\"antigravity\"`,\n`\"codex\"`, `\"claude\"`, `\"agents\"`, or `\"builtin\"` for other roots).",
           "type": "string"
+        },
+        "slug": {
+          "description": "Canonical `$` insertion token without the leading `$` (e.g. `\"cxc-loop\"`,\n`\"agbrowse-browser\"`, `\"goat:team-rules\"`, `\"goat-discipline\"`), matching the exact token\nresolved on the send path.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/SkillSource",
+          "description": "Origin root category (`workspace` | `goat` | `antigravity` | `codex` | `claude` | `agents` | `builtin`)."
         },
         "userInvocable": {
           "type": [
@@ -9381,6 +9553,19 @@
         }
       ]
     },
+    "SkillSource": {
+      "description": "Origin root that provided a discovered skill, ordered by resolution precedence:\n`workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.",
+      "enum": [
+        "workspace",
+        "goat",
+        "antigravity",
+        "codex",
+        "claude",
+        "agents",
+        "builtin"
+      ],
+      "type": "string"
+    },
     "SnoozePreset": {
       "description": "One snooze menu entry (v1 `SnoozePresetSetting`, snoozePresets.ts:19-30): `after` wakes a fixed\ntime from now (1..=[MAX_SNOOZE_PRESET_MINUTES] minutes); `at` wakes at a local `HH:MM` time on a\nday. Checked on read and on write.",
       "oneOf": [
@@ -13991,6 +14176,10 @@
         },
         "computerUsePermissions": {
           "description": "True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the\ncomputer-use driver can report its grants, macOS first). The UI shows Settings >\nPermissions' live grants only then. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "desktopApps": {
+          "description": "True when this host answers zero-prompt `list_desktop_apps` for the `@` picker. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
         },
         "disk": {

@@ -974,6 +974,11 @@ async fn handle_merge_back_inner(
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Box::pin(list_computer_use_apps(host, thread_id.clone())).await;
     }
+    // G37: zero-prompt desktop apps & windows listing for `@` picker (reserved read).
+    if let Command::ListDesktopApps { thread_id, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(list_desktop_apps(host, thread_id.clone())).await;
+    }
     if let Command::GetThreadWorkspaceStatus { thread_id, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         let status = crate::worktree::restore::get_thread_workspace_status(host, thread_id).await;
@@ -2101,6 +2106,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CancelPhoneInvite { .. }
         | Command::ComputerUsePermissions { .. }
         | Command::ListComputerUseApps { .. }
+        | Command::ListDesktopApps { .. }
         | Command::RevokeComputerUseApp { .. }
         | Command::CreateAttachmentUploadUrl { .. }
         | Command::CreatePhoneInvite { .. }
@@ -2867,6 +2873,10 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ListComputerUseApps { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "computer use apps are not available on this host",
+        )),
+        Command::ListDesktopApps { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "desktop apps listing is not available on this host",
         )),
         Command::RevokeComputerUseApp { thread_id, app, .. } => {
             Box::pin(revoke_computer_use_app(host, thread_id, app)).await
@@ -3790,13 +3800,40 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 .map_err(mcp_server_refusal)?;
             Ok(CommandValue::default())
         }
-        Command::RescanGlobalSkills { .. } => {
+        Command::RescanGlobalSkills {
+            thread_id,
+            cwd,
+            include_built_in,
+            ..
+        } => {
             let skills = host.inner.skills.clone();
-            let disabled = host.inner.settings.get().disabled_global_skills;
-            let inventory = tokio::task::spawn_blocking(move || skills.list(&disabled))
-                .await
-                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-                .map_err(global_skill_refusal)?;
+            let settings = host.inner.settings.get();
+            let home_dir = host.inner.opts.skills_home_dir.clone();
+            let resolved_cwd = thread_id
+                .as_ref()
+                .and_then(|tid| host.inner.store.card(tid))
+                .and_then(|card| {
+                    (!card.engine.cwd.is_empty()).then(|| std::path::PathBuf::from(card.engine.cwd))
+                })
+                .or_else(|| {
+                    cwd.as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .map(std::path::PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                });
+            let include_built_in = include_built_in == Some(true);
+            let inventory = tokio::task::spawn_blocking(move || {
+                skills.list_unified(&crate::skills::SkillListOptions {
+                    disabled_global_skills: &settings.disabled_global_skills,
+                    disabled_built_in_skills: &settings.disabled_built_in_skills,
+                    cwd: resolved_cwd.as_deref(),
+                    home_dir: home_dir.as_deref(),
+                    include_built_in,
+                })
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
             Ok(CommandValue {
                 global_skills: Some(inventory),
                 ..Default::default()
@@ -3822,11 +3859,19 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 s.disabled_global_skills.retain(|entry| entry != &name);
             });
             let skills = host.inner.skills.clone();
-            let disabled = host.inner.settings.get().disabled_global_skills;
-            let inventory = tokio::task::spawn_blocking(move || skills.list(&disabled))
-                .await
-                .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-                .map_err(global_skill_refusal)?;
+            let settings = host.inner.settings.get();
+            let home_dir = host.inner.opts.skills_home_dir.clone();
+            let inventory = tokio::task::spawn_blocking(move || {
+                skills.list_unified(&crate::skills::SkillListOptions {
+                    disabled_global_skills: &settings.disabled_global_skills,
+                    disabled_built_in_skills: &settings.disabled_built_in_skills,
+                    cwd: None,
+                    home_dir: home_dir.as_deref(),
+                    include_built_in: false,
+                })
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
             Ok(CommandValue {
                 global_skills: Some(inventory),
                 ..Default::default()
@@ -4752,6 +4797,9 @@ impl WsHost for Host {
     fn serves_computer_use_apps(&self) -> bool {
         self.cua_desk().is_some()
     }
+    fn serves_desktop_apps(&self) -> bool {
+        Host::serves_desktop_apps(self)
+    }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.fenced_threads()
     }
@@ -5166,6 +5214,50 @@ async fn revoke_computer_use_app(host: &Host, thread_id: ThreadId, app: String) 
                 .map(|app| goat2_contracts::ComputerUseApp { app })
                 .collect(),
         }),
+        ..CommandValue::default()
+    })
+}
+
+/// G37: zero-TCC-prompt desktop apps & visible windows listing for the composer `@` picker
+/// (reserved read, boxed off the command dispatcher stack).
+async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandReply {
+    if !host.serves_desktop_apps() {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "desktop apps listing is not available on this host",
+        ));
+    }
+    let desk = host.cua_desk().cloned();
+    let provider = host.desktop_apps_provider().cloned();
+    let settings = host.inner.settings.get();
+    let computer_use_disabled_by_setting = settings
+        .disabled_built_in_skills
+        .iter()
+        .any(|s| s == "computer-use");
+    let has_app_engine = host.inner.opts.app_engine.is_some();
+    let computer_use_enabled = has_app_engine && !computer_use_disabled_by_setting;
+    let home_dir = host.inner.opts.skills_home_dir.clone();
+
+    let listing = tokio::task::spawn_blocking(move || {
+        let always_allowed = match (&desk, &thread_id) {
+            (Some(d), Some(tid)) => d.always_allowed_apps(tid).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let ctx = crate::cua::desktop_apps::ListDesktopAppsContext {
+            thread_id,
+            always_allowed_apps: &always_allowed,
+            computer_use_enabled,
+            computer_use_disabled_by_setting,
+            has_app_engine,
+            home_dir: home_dir.as_deref(),
+        };
+        crate::cua::desktop_apps::list_desktop_apps(&ctx, provider.as_deref())
+    })
+    .await
+    .map_err(|_| command_error(Reason::Internal, "could not list desktop apps"))?;
+
+    Ok(CommandValue {
+        desktop_apps: Some(listing),
         ..CommandValue::default()
     })
 }

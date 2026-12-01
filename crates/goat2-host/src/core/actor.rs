@@ -3075,6 +3075,7 @@ impl Actor {
                         computer_use_available,
                     };
                     let data_dir = host.inner.opts.data_dir.clone();
+                    let home_dir = host.inner.opts.skills_home_dir.clone();
                     let cwd_path = (!spec.engine.cwd.is_empty())
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
@@ -3082,7 +3083,7 @@ impl Actor {
                         let extra_dirs = crate::skills::discover_skill_roots(
                             &data_dir,
                             cwd_path.as_deref(),
-                            crate::skills::default_home_dir().as_deref(),
+                            home_dir.as_deref(),
                             true,
                         );
                         crate::skills::builtin::build_session_skills(
@@ -3367,6 +3368,7 @@ impl Actor {
         let settings = self.host.inner.settings.get();
         let skills = self.host.inner.skills.clone();
         let data_dir = self.host.inner.opts.data_dir.clone();
+        let home_dir = self.host.inner.opts.skills_home_dir.clone();
         let cwd_path = (!cwd.is_empty()).then(|| std::path::PathBuf::from(cwd));
         let disabled_global = settings.disabled_global_skills.clone();
         let disabled_builtin = settings.disabled_built_in_skills.clone();
@@ -3376,17 +3378,19 @@ impl Actor {
             .map(|(q, eng)| (q.clone(), eng.text.clone()))
             .collect();
         let transformed = tokio::task::spawn_blocking(move || {
+            let effective_cwd =
+                crate::skills::effective_workspace_cwd(cwd_path.as_deref(), home_dir.as_deref());
             let search_roots = crate::skills::discover_skill_roots(
                 &data_dir,
-                cwd_path.as_deref(),
-                crate::skills::default_home_dir().as_deref(),
+                effective_cwd,
+                home_dir.as_deref(),
                 true,
             );
             let ctx = crate::skills::TurnSkillContext {
                 disabled_global_skills: &disabled_global,
                 disabled_built_in_skills: &disabled_builtin,
                 search_roots: &search_roots,
-                workspace_boundary: cwd_path.as_deref(),
+                workspace_boundary: effective_cwd,
             };
             pairs
                 .into_iter()

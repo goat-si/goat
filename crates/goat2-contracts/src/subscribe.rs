@@ -938,7 +938,9 @@ pub enum ClientFrame {
         client_request_id: String,
         name: String,
     },
-    /// Rescan `<dataDir>/skills` and return the current global skills inventory.
+    /// Rescan skills across workspace (when `threadId` or `cwd` is provided), `<dataDir>/skills`,
+    /// and user-global skill roots (`~/.gemini/config/skills`, `~/.codex/skills`, `~/.claude/skills`,
+    /// `~/.agents/skills`), deduplicated in exact send-path precedence order.
     RescanGlobalSkills {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -946,6 +948,36 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        /// Optional active thread whose workspace (`cwd`) skill roots are included ahead of global
+        /// skill roots. Absent-only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        /// Optional absolute workspace directory whose local skill roots are included ahead of
+        /// global skill roots when `threadId` is omitted or has no cwd. Absent-only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 4096))]
+        cwd: Option<String>,
+        /// When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at
+        /// lowest precedence after disk roots. Absent-only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_built_in: Option<bool>,
     },
     /// Remove a global skill (`goat:<folder>`) from `<dataDir>/skills` without following symlinks
     /// and return the updated inventory.
@@ -2578,6 +2610,25 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
     },
+    /// Reserved read for the composer `@` picker: lists running GUI apps (plus visible window
+    /// titles only when already permitted without triggering any OS TCC prompt) and installed
+    /// desktop apps, annotated with `alwaysAllowed` for the optional `threadId` and
+    /// `computerUseEnabled`. Identical repeats rerun, never replay. Answer: `desktopApps`, or
+    /// `not_available` where `host_status.desktopApps` is not true.
+    #[serde(deserialize_with = "closed_list_desktop_apps")]
+    #[schemars(extend("additionalProperties" = false))]
+    ListDesktopApps {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+    },
     /// Keyed write for UI clients only: never exposed to MCP or agents; the phone router's
     /// R-D slice 4 allow list must deny it unless the owner widens it. Revoking an absent grant
     /// succeeds. Answer computerUseApps contains the list after revoke. An unknown thread returns
@@ -3122,6 +3173,9 @@ impl ClientFrame {
             | Self::ListComputerUseApps {
                 client_request_id, ..
             }
+            | Self::ListDesktopApps {
+                client_request_id, ..
+            }
             | Self::RevokeComputerUseApp {
                 client_request_id, ..
             }
@@ -3411,6 +3465,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::ComputerUseApps")]
     pub computer_use_apps: Option<crate::ComputerUseApps>,
+    /// Result of zero-prompt `list_desktop_apps` for the `@` picker; absent-only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::DesktopAppsListing")]
+    pub desktop_apps: Option<crate::DesktopAppsListing>,
     /// `computer_use_permissions` (C5-38). Absent-only; null is invalid.
     #[serde(
         default,
@@ -3772,6 +3835,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         computer_use_apps: bool,
+        /// True when this host answers zero-prompt `list_desktop_apps` for the `@` picker. Omitted
+        /// when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        desktop_apps: bool,
         /// True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the
         /// computer-use driver can report its grants, macOS first). The UI shows Settings >
         /// Permissions' live grants only then. Omitted when false, as a host before this field sends.
@@ -4861,6 +4929,11 @@ closed_frame!(closed_list_computer_use_apps, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_list_desktop_apps, (String, String, Option<ThreadId>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
 closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,

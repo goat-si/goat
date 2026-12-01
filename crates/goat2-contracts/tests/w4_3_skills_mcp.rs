@@ -158,3 +158,65 @@ fn reserved_goat_name_error_matches_contract() {
         );
     }
 }
+
+#[test]
+fn rescan_global_skills_and_entry_metadata_are_backward_compatible() {
+    // Legacy RescanGlobalSkills without optional fields still decodes and round-trips cleanly.
+    let legacy = json!({"type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c"});
+    let parsed: ClientFrame = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+
+    // Unified RescanGlobalSkills with optional threadId, cwd, and includeBuiltIn round-trips.
+    let extended = json!({
+        "type": "rescan_global_skills",
+        "reqId": "r",
+        "clientRequestId": "c",
+        "threadId": "thread-1",
+        "cwd": "/work/repo",
+        "includeBuiltIn": true
+    });
+    let parsed: ClientFrame = serde_json::from_value(extended.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), extended);
+
+    // Optional fields are absent-only (reject explicit null).
+    for field in ["threadId", "cwd", "includeBuiltIn"] {
+        let mut null_frame = extended.clone();
+        null_frame[field] = Value::Null;
+        assert!(
+            serde_json::from_value::<ClientFrame>(null_frame).is_err(),
+            "{field} must reject null"
+        );
+    }
+
+    // GlobalSkillEntry decodes legacy payloads (without source/slug) and new payloads cleanly.
+    let legacy_entry = json!({
+        "name": "goat:alpha",
+        "path": "/data/skills/alpha",
+        "scope": "goat",
+        "enabled": true
+    });
+    let entry: goat2_contracts::GlobalSkillEntry =
+        serde_json::from_value(legacy_entry.clone()).unwrap();
+    assert_eq!(entry.source, None);
+    assert_eq!(entry.slug, None);
+    assert_eq!(serde_json::to_value(entry).unwrap(), legacy_entry);
+
+    let unified_entry = json!({
+        "name": "cxc-loop",
+        "path": "/home/user/.gemini/config/skills/cxc-loop",
+        "scope": "antigravity",
+        "enabled": true,
+        "displayName": "cxc-loop",
+        "description": "Scoped loop",
+        "source": "antigravity",
+        "slug": "cxc-loop"
+    });
+    let entry: goat2_contracts::GlobalSkillEntry =
+        serde_json::from_value(unified_entry.clone()).unwrap();
+    assert_eq!(
+        entry.source,
+        Some(goat2_contracts::SkillSource::Antigravity)
+    );
+    assert_eq!(entry.slug.as_deref(), Some("cxc-loop"));
+    assert_eq!(serde_json::to_value(entry).unwrap(), unified_entry);
+}

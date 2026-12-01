@@ -70,6 +70,11 @@ keepAwakeWhileAgentsWork?: boolean,
  */
 computerUseApps?: boolean,
 /**
+ * True when this host answers zero-prompt `list_desktop_apps` for the `@` picker. Omitted
+ * when false, as a host before this field sends.
+ */
+desktopApps?: boolean,
+/**
  * True when this host answers `computer_use_permissions` (C5-38; P3-U sets it where the
  * computer-use driver can report its grants, macOS first). The UI shows Settings >
  * Permissions' live grants only then. Omitted when false, as a host before this field sends.

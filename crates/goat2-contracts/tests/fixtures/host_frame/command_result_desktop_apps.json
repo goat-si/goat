@@ -1,0 +1,31 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "desktopApps": {
+      "platform": "macos",
+      "computerUseEnabled": true,
+      "windowTitlesAvailable": false,
+      "unavailableReason": "permissions_needed",
+      "threadId": "thread-1",
+      "apps": [
+        {
+          "id": "com.apple.Notes",
+          "name": "Notes",
+          "bundleId": "com.apple.Notes",
+          "path": "/System/Applications/Notes.app",
+          "aliases": [
+            "Notes",
+            "com.apple.Notes"
+          ],
+          "running": true,
+          "frontmost": false,
+          "installed": true,
+          "alwaysAllowed": true,
+          "pid": 1234
+        }
+      ]
+    }
+  }
+}

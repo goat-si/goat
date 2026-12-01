@@ -17,7 +17,7 @@ import { createProject, deleteProject, openProjectFolder, updateProject, type Pr
 import { demoFolderExists, demoListing, demoSearchEntries } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, ClientFrame, CommandResult, CommandValue, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem,
+  BotProfile, ClientFrame, CommandResult, CommandValue, DesktopAppsListing, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem,
 } from "./wire.ts";
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
@@ -286,7 +286,8 @@ export class FakeHost implements Transport {
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
-      ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}) });
+      ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
+      ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}) });
   }
   private keepAwakeSupported = false;
   setKeepAwakeSupported(supported: boolean) {
@@ -337,6 +338,15 @@ export class FakeHost implements Transport {
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private computerUseAppsByThread: Map<string, string[]> | null = null;
+  private desktopAppsListing: DesktopAppsListing | null = null;
+  enableDesktopAppsScene(listing: DesktopAppsListing) {
+    this.desktopAppsListing = listing;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  disableDesktopAppsScene() {
+    this.desktopAppsListing = null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   enableComputerUseAppsScene(byThread: Readonly<Record<string, readonly string[]>> = {}) {
     this.computerUseAppsByThread = new Map(
       Object.entries(byThread).map(([threadId, apps]) => [threadId, [...new Set(apps)].sort()]),
@@ -692,7 +702,7 @@ export class FakeHost implements Transport {
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S) and
     // workspace search (P3-F).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_worktrees" || frame.type === "search_threads"
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "list_worktrees" || frame.type === "search_threads"
       || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
@@ -936,6 +946,23 @@ export class FakeHost implements Transport {
         }
         const apps = [...(this.computerUseAppsByThread.get(frame.threadId) ?? [])].sort().map((app) => ({ app }));
         return this.ok({ computerUseApps: { threadId: frame.threadId, apps } });
+      }
+      case "list_desktop_apps": {
+        if (this.desktopAppsListing === null) {
+          return this.fail("not_available", "Desktop apps listing is not available in this demo.");
+        }
+        const allowed = frame.threadId ? new Set((this.computerUseAppsByThread?.get(frame.threadId) ?? []).map((a) => a.toLowerCase())) : new Set<string>();
+        const apps = this.desktopAppsListing.apps.map((app) => ({
+          ...app,
+          alwaysAllowed: app.alwaysAllowed || allowed.has(app.id.toLowerCase()) || allowed.has(app.name.toLowerCase()),
+        }));
+        return this.ok({
+          desktopApps: {
+            ...this.desktopAppsListing,
+            ...(frame.threadId !== undefined ? { threadId: frame.threadId } : {}),
+            apps,
+          },
+        });
       }
       case "revoke_computer_use_app": {
         if (this.computerUseAppsByThread === null) {

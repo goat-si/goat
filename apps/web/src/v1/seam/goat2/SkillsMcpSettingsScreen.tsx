@@ -637,7 +637,11 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
   }, []);
 
   const folder = host.skillsInventory?.globalSkillsDir ?? null;
-  const skills = host.skillsInventory?.skills ?? [];
+  // Settings › Global skills manages `<dataDir>/skills` (`goat:<folder>`) entries that can be
+  // toggled and removed here; user-global/workspace skills appear in the composer `$` picker.
+  const skills = (host.skillsInventory?.skills ?? []).filter(
+    (skill) => skill.source === undefined || skill.source === "goat",
+  );
   const disabledSet = new Set(host.settings.disabledGlobalSkills);
   const busy = host.skillsLoading || host.saving.disabledGlobalSkills === true;
 

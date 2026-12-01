@@ -21,6 +21,7 @@ pub mod codegen;
 pub mod computer_use_permissions;
 pub mod cursor;
 pub mod decision;
+pub mod desktop_apps;
 pub mod forge;
 pub mod handoff_request;
 pub mod host_status;
@@ -83,6 +84,11 @@ pub use computer_use_permissions::{
 };
 pub use cursor::*;
 pub use decision::*;
+pub use desktop_apps::{
+    DesktopAppEntry, DesktopAppWindow, DesktopAppsListing, DesktopAppsUnavailableReason,
+    MAX_DESKTOP_APP_ALIASES, MAX_DESKTOP_APP_LABEL_UTF16, MAX_DESKTOP_APP_PATH_UTF16,
+    MAX_DESKTOP_APP_WINDOWS, MAX_DESKTOP_APPS,
+};
 pub use forge::*;
 pub use handoff_request::*;
 pub use host_status::*;

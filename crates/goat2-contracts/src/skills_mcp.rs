@@ -320,18 +320,54 @@ impl<'de> Deserialize<'de> for McpServerInput {
     }
 }
 
-/// One discovered global skill in `<dataDir>/skills/<folder>/SKILL.md` (v1 `ServerProviderSkill`
-/// shape for global skills).
+/// Origin root that provided a discovered skill, ordered by resolution precedence:
+/// `workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSource {
+    Workspace,
+    Goat,
+    Antigravity,
+    Codex,
+    Claude,
+    Agents,
+    Builtin,
+}
+
+impl SkillSource {
+    /// Wire/scope string for this source (`"workspace"`, `"goat"`, `"antigravity"`, `"codex"`,
+    /// `"claude"`, `"agents"`, or `"builtin"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Goat => GOAT_SKILL_SCOPE,
+            Self::Antigravity => "antigravity",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Agents => "agents",
+            Self::Builtin => "builtin",
+        }
+    }
+}
+
+/// One discovered skill across workspace, host-managed `<dataDir>/skills`, user-global skill
+/// roots, or named built-in skills (v1 `ServerProviderSkill` shape, backward-compatible).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalSkillEntry {
-    /// Prefixed skill identifier (`goat:<folder>`).
+    /// Skill identifier (`goat:<folder>` for host-managed `<dataDir>/skills`, `<folder>` for
+    /// workspace / user-global / built-in skills).
     pub name: String,
-    /// Absolute directory path (`<globalSkillsDir>/<folder>`).
+    /// Absolute directory path (`<root>/<folder>`), or virtual path (`goat:builtin/<name>`) for
+    /// built-in skills.
     pub path: String,
-    /// Scope literal (`"goat"`).
+    /// Scope string (`"goat"` for host-managed `<dataDir>/skills`; `"workspace"`, `"antigravity"`,
+    /// `"codex"`, `"claude"`, `"agents"`, or `"builtin"` for other roots).
     pub scope: String,
-    /// `true` unless listed in `HostSettings.disabled_global_skills`.
+    /// `true` unless disabled in `HostSettings.disabled_global_skills` (or
+    /// `disabled_built_in_skills` for built-in skills), matching `read_for_turn_with_roots`.
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -345,6 +381,26 @@ pub struct GlobalSkillEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub user_invocable: Option<bool>,
+    /// Origin root category (`workspace` | `goat` | `antigravity` | `codex` | `claude` | `agents` | `builtin`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "SkillSource")]
+    pub source: Option<SkillSource>,
+    /// Canonical `$` insertion token without the leading `$` (e.g. `"cxc-loop"`,
+    /// `"agbrowse-browser"`, `"goat:team-rules"`, `"goat-discipline"`), matching the exact token
+    /// resolved on the send path.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub slug: Option<String>,
 }
 
 /// Result of `rescan_global_skills` and `remove_global_skill`.

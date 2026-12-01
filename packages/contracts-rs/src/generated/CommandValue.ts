@@ -8,6 +8,7 @@ import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
+import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
 import type { GitActionResult } from "./GitActionResult.ts";
@@ -73,6 +74,10 @@ attachmentUpload?: AttachmentUploadUrl,
  * Result of listing or revoking always-allowed apps; absent-only.
  */
 computerUseApps?: ComputerUseApps,
+/**
+ * Result of zero-prompt `list_desktop_apps` for the `@` picker; absent-only.
+ */
+desktopApps?: DesktopAppsListing,
 /**
  * `computer_use_permissions` (C5-38). Absent-only; null is invalid.
  */

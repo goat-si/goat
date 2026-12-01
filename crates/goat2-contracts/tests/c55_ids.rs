@@ -72,6 +72,10 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
             vec!["reqId", "clientRequestId"],
         ),
         (
+            json!({"type":"list_desktop_apps","reqId":"r","clientRequestId":"c"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
             json!({"type":"revoke_computer_use_app","reqId":"r","clientRequestId":"c","threadId":"thread-1","app":"Notes"}),
             vec!["reqId", "clientRequestId"],
         ),

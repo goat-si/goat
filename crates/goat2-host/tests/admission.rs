@@ -377,6 +377,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         phones: None,
         keep_awake_while_agents_work: false,
         computer_use_apps: false,
+        desktop_apps: false,
         computer_use_permissions: false,
         computer_use_permission_guide: false,
         screen_relay: false,

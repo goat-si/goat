@@ -1,0 +1,48 @@
+{
+  "platform": "macos",
+  "computerUseEnabled": true,
+  "windowTitlesAvailable": true,
+  "threadId": "thread-1",
+  "apps": [
+    {
+      "id": "com.apple.Safari",
+      "name": "Safari",
+      "bundleId": "com.apple.Safari",
+      "path": "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+      "aliases": [
+        "Safari",
+        "com.apple.Safari"
+      ],
+      "running": true,
+      "frontmost": true,
+      "installed": true,
+      "alwaysAllowed": true,
+      "pid": 4242,
+      "lastUsedAt": "2026-12-01T14:00:00Z",
+      "useCount": 42,
+      "windows": [
+        {
+          "windowId": 101,
+          "title": "GOAT 2 Documentation"
+        }
+      ]
+    },
+    {
+      "id": "com.apple.Notes",
+      "name": "메모",
+      "bundleId": "com.apple.Notes",
+      "path": "/System/Applications/Notes.app",
+      "aliases": [
+        "메모",
+        "Notes",
+        "com.apple.Notes"
+      ],
+      "running": false,
+      "frontmost": false,
+      "installed": true,
+      "alwaysAllowed": false,
+      "lastUsedAt": "2026-11-30T09:15:00Z",
+      "useCount": 7
+    }
+  ]
+}

@@ -13,6 +13,7 @@ pub mod action_outcome;
 pub mod approvals;
 pub mod desk;
 pub mod desktop;
+pub mod desktop_apps;
 pub mod driver;
 pub mod driver_outcome;
 pub mod engine;

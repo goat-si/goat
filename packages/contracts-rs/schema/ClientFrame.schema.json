@@ -3151,17 +3151,31 @@
       "type": "object"
     },
     {
-      "description": "Rescan `<dataDir>/skills` and return the current global skills inventory.",
+      "description": "Rescan skills across workspace (when `threadId` or `cwd` is provided), `<dataDir>/skills`,\nand user-global skill roots (`~/.gemini/config/skills`, `~/.codex/skills`, `~/.claude/skills`,\n`~/.agents/skills`), deduplicated in exact send-path precedence order.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
         },
+        "cwd": {
+          "description": "Optional absolute workspace directory whose local skill roots are included ahead of\nglobal skill roots when `threadId` is omitted or has no cwd. Absent-only.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "includeBuiltIn": {
+          "description": "When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at\nlowest precedence after disk roots. Absent-only.",
+          "type": "boolean"
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "Optional active thread whose workspace (`cwd`) skill roots are included ahead of global\nskill roots. Absent-only."
         },
         "type": {
           "const": "rescan_global_skills",
@@ -6177,6 +6191,35 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Reserved read for the composer `@` picker: lists running GUI apps (plus visible window\ntitles only when already permitted without triggering any OS TCC prompt) and installed\ndesktop apps, annotated with `alwaysAllowed` for the optional `threadId` and\n`computerUseEnabled`. Identical repeats rerun, never replay. Answer: `desktopApps`, or\n`not_available` where `host_status.desktopApps` is not true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "list_desktop_apps",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },

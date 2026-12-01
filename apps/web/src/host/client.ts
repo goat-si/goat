@@ -1249,7 +1249,13 @@ export class HostClient {
   watchPermissionsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb); }
   /** True when the host advertises per-thread computer-use app list/revoke on `host_status.computerUseApps` (C5-47). */
   watchComputerUseAppsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "computerUseApps"); }
+  /** True when the host advertises zero-prompt desktop apps listing on `host_status.desktopApps` (G37). */
+  watchDesktopAppsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "desktopApps"); }
   listComputerUseApps(threadId: ThreadId): Promise<CommandResult> { return this.command({ type: "list_computer_use_apps", threadId }); }
+  /** Zero-TCC-prompt running + installed desktop apps listing for the `@` picker (G37). */
+  listDesktopApps(threadId?: ThreadId, clientRequestId?: string): Promise<CommandResult> {
+    return this.command({ type: "list_desktop_apps", ...(threadId !== undefined ? { threadId } : {}) }, clientRequestId);
+  }
   revokeComputerUseApp(threadId: ThreadId, app: string, clientRequestId?: string): Promise<CommandResult> { return this.command({ type: "revoke_computer_use_app", threadId, app }, clientRequestId); }
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
   /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
@@ -1342,9 +1348,30 @@ export class HostClient {
     return this.command({ type: "remove_mcp_server", name }, clientRequestId);
   }
 
-  /** Rescan `<dataDir>/skills` and return the current global skills inventory (W4-3). */
-  rescanGlobalSkills(clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "rescan_global_skills" }, clientRequestId);
+  /** Rescan skills across workspace (when `threadId`/`cwd` is given), `<dataDir>/skills`, and user-global roots. */
+  rescanGlobalSkills(
+    optionsOrClientRequestId?:
+      | string
+      | {
+          readonly clientRequestId?: string;
+          readonly threadId?: ThreadId;
+          readonly cwd?: string;
+          readonly includeBuiltIn?: boolean;
+        },
+  ): Promise<CommandResult> {
+    if (typeof optionsOrClientRequestId === "string" || optionsOrClientRequestId === undefined) {
+      return this.command({ type: "rescan_global_skills" }, optionsOrClientRequestId ?? newId());
+    }
+    const { clientRequestId = newId(), threadId, cwd, includeBuiltIn } = optionsOrClientRequestId;
+    return this.command(
+      {
+        type: "rescan_global_skills",
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(includeBuiltIn !== undefined ? { includeBuiltIn } : {}),
+      },
+      clientRequestId,
+    );
   }
 
   /** Remove one global skill (`goat:<folder>`) and return the updated inventory (W4-3). */
