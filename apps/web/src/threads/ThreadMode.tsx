@@ -541,6 +541,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       headerInset={inlineSidebarOpen ? undefined : sidebarWidth.collapsedInset}
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+        {/* Full view with the sidebar collapsed: the panel's tab row starts after the traffic lights and the title bar
+            controls, as the chat header does (headerInset). v1 RightPanelTabs.tsx:777 pads it with
+            COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS, which reads v1 AppSidebarLayout's data-sidebar-state and
+            --workspace-titlebar-content-left; v1 CSS is scoped ":where([data-v1]) [data-sidebar-state]", so both sit on
+            this element inside the boundary (P3-B, owner report 2026-12-01: tabs drawn under the traffic lights). */}
+        <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents", ["--workspace-titlebar-content-left" as string]: `${inlineSidebarOpen ? 0 : sidebarWidth.collapsedInset}px` }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow} onOpenThread={open}
           agentsCount={panelAgents.counts.total}
           agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={open} onOpenAgent={openAgent} />}
@@ -554,6 +560,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
           newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParent={sideChatAvailable ? { card: selected, cards: snap.cards } : null} />
         <V1SideChatCloseConfirm />
+        </div>
       </V1Boundary>}
       toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sidebarWidth.probe}

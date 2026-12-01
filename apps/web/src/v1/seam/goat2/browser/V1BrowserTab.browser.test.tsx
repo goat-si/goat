@@ -216,3 +216,21 @@ it("an agent open keeps the person's new-tab placeholder active and a closed pan
   expect(panel().isOpen).toBe(false);
   expect(panel().surfaces.some((surface) => surface.id === "browser:agent-3")).toBe(true);
 });
+
+it("full view: with the sidebar collapsed the tab row starts after the title bar inset, as v1 (owner report 2026-12-01)", async () => {
+  openGoat2BrowserTab(ref, "full-view", "https://example.com/");
+  const store = useRightPanelStore.getState();
+  store.openBrowser(ref, "full-view");
+  store.setMaximized(ref, true);
+  await mount();
+  const tabbar = () => document.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
+  // What ThreadMode sets on an element inside the v1 boundary, around the panel (v1 CSS is scoped under [data-v1]).
+  const holder = document.querySelector<HTMLElement>("[data-preview-panel-maximized]")!;
+  holder.setAttribute("data-sidebar-state", "collapsed");
+  holder.style.setProperty("--workspace-titlebar-content-left", "180px");
+  await expect.poll(() => getComputedStyle(tabbar()).paddingLeft).toBe("180px");
+  // Sidebar open: ThreadMode sets the inset to 0 (the sidebar column holds the title bar controls), so no inset remains.
+  holder.setAttribute("data-sidebar-state", "expanded");
+  holder.style.setProperty("--workspace-titlebar-content-left", "0px");
+  await expect.poll(() => parseFloat(getComputedStyle(tabbar()).paddingLeft)).toBeLessThanOrEqual(8);
+});

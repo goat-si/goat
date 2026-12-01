@@ -89,6 +89,7 @@ import {
 } from "./window/mainWindowPlacement.ts";
 import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { denyUntilDockAsks, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
+import { installBrowserClientHints } from "./preview/BrowserClientHints.ts";
 import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
 import { createPreviewManager } from "./preview/Manager.ts";
 import { createScreenRelay, type RelaySocket, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
@@ -1166,6 +1167,8 @@ if (!app.requestSingleInstanceLock()) {
         await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
       },
     });
+    // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
+    installBrowserClientHints(session.fromPartition(GOAT2_BROWSER_PARTITION));
     // The last login-shell answer starts the host at once; the probe refreshes it for later starts.
     // Without one (first launch, new shell), every host start waits for the probe, the menu's Start
     // Host included: started from Finder the host would otherwise not find codex & co, and a running
