@@ -28,6 +28,8 @@ pub enum RemoveRefusal {
     InUse(String),
     NotAWorktree(String),
     Unavailable(String),
+    /// The clientRequestId was used for another removal.
+    Conflict(String),
     /// deleteBranch refused: it is (or may be) the repository's default branch, whatever the flags.
     DefaultBranch(String),
     /// A step after the folder was moved failed; never retried.
@@ -41,6 +43,15 @@ pub struct RemoveRequest {
     pub force: bool,
     pub delete_branch: bool,
     pub delete_unsaved_branch: bool,
+    /// Set by [host_remove_worktree_keyed]: written right before the folder moves.
+    pub pending: Option<PendingReceipt>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingReceipt {
+    pub data_dir: PathBuf,
+    pub key: String,
+    pub args: String,
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -200,9 +211,33 @@ pub async fn host_remove_worktree(
             trash_root: data_dir.join("trash").join("worktrees"),
         };
         let path = facts.entry.path.clone();
-        match remove(&git, &host.inner.worktree_snapshots, &input, None, || {
-            holder_now(host, &path)
-        })
+        let pending = request.pending.clone();
+        match remove(
+            &git,
+            &host.inner.worktree_snapshots,
+            &input,
+            None,
+            move || {
+                if let Some(reason) = holder_now(host, &path) {
+                    return Some(reason);
+                }
+                // The last step before the folder moves: a pending receipt, so a host that stops now
+                // replays unknown for this key.
+                if let Some(p) = pending {
+                    let receipt = Receipt {
+                        key: p.key,
+                        args: p.args,
+                        at_ms: super::snapshot::now_ms(),
+                        removal: None,
+                        unknown: Some(PENDING.into()),
+                    };
+                    if let Err(e) = record_receipt(&p.data_dir, receipt) {
+                        return Some(format!("its removal could not be recorded ({e})"));
+                    }
+                }
+                None
+            },
+        )
         .await
         {
             RemovalOutcome::Kept { reason } => {
@@ -474,6 +509,10 @@ pub fn record_receipt(data_dir: &Path, receipt: Receipt) -> Result<(), String> {
         let extra = receipts.len() - RECEIPT_KEEP;
         receipts.drain(..extra);
     }
+    write_receipts(data_dir, &file, receipts)
+}
+
+fn write_receipts(data_dir: &Path, file: &Path, receipts: Vec<Receipt>) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(&ReceiptsFile {
         version: 1,
         receipts,
@@ -486,8 +525,91 @@ pub fn record_receipt(data_dir: &Path, receipt: Receipt) -> Result<(), String> {
         f.write_all(&bytes).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, file).map_err(|e| e.to_string())?;
     std::fs::File::open(data_dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| e.to_string())
+}
+
+/// Text of a pending receipt: written right before the folder moves, replaced by the outcome.
+const PENDING: &str = "the host stopped while this worktree was being removed; its folder may be in the trash folder under the data dir";
+
+/// `remove_worktree` under its clientRequestId (lane E and cc-03 review of the receipts): a stored
+/// outcome replays (other args under the key conflict); a pending receipt is written right before
+/// the folder moves, so a host that stops between the move and the outcome replays unknown, never
+/// "not a worktree"; a refusal before the move forgets the key, so a retry runs again.
+pub async fn host_remove_worktree_keyed(
+    host: &crate::core::Host,
+    key: &str,
+    args: &str,
+    request: &RemoveRequest,
+) -> Result<WorktreeRemoval, RemoveRefusal> {
+    let data_dir = host.inner.opts.data_dir.clone();
+    let found = {
+        let (data_dir, key) = (data_dir.clone(), key.to_string());
+        tokio::task::spawn_blocking(move || find_receipt(&data_dir, &key))
+            .await
+            .map_err(|e| RemoveRefusal::Unavailable(e.to_string()))?
+            .map_err(RemoveRefusal::Unavailable)?
+    };
+    if let Some(receipt) = found {
+        if receipt.args != args {
+            return Err(RemoveRefusal::Conflict(
+                "this clientRequestId was used for another removal".into(),
+            ));
+        }
+        return match (receipt.removal, receipt.unknown) {
+            (Some(removal), _) => Ok(removal),
+            (None, unknown) => {
+                Err(RemoveRefusal::Unknown(unknown.unwrap_or_else(|| {
+                    "the removal's outcome is unknown".into()
+                })))
+            }
+        };
+    }
+    let mut keyed = request.clone();
+    keyed.pending = Some(PendingReceipt {
+        data_dir: data_dir.clone(),
+        key: key.to_string(),
+        args: args.to_string(),
+    });
+    let result = host_remove_worktree(host, &keyed).await;
+    let receipt = |removal: Option<WorktreeRemoval>, unknown: Option<String>| Receipt {
+        key: key.to_string(),
+        args: args.to_string(),
+        at_ms: super::snapshot::now_ms(),
+        removal,
+        unknown,
+    };
+    let write = match &result {
+        Ok(removal) => Some(receipt(Some(removal.clone()), None)),
+        Err(RemoveRefusal::Unknown(m)) => Some(receipt(None, Some(m.clone()))),
+        Err(_) => None,
+    };
+    let (dir, key) = (data_dir, key.to_string());
+    let stored = tokio::task::spawn_blocking(move || match write {
+        Some(r) => record_receipt(&dir, r),
+        None => forget_receipt(&dir, &key),
+    })
+    .await;
+    match stored {
+        Ok(Ok(())) => {}
+        // The outcome stands; only a same-key retry after a restart could then run again.
+        Ok(Err(e)) => tracing::warn!(error = %e, "could not update a worktree removal receipt"),
+        Err(e) => tracing::warn!(error = %e, "could not update a worktree removal receipt"),
+    }
+    result
+}
+
+/// Drops `key`'s receipt (a refusal before the move: nothing happened).
+pub fn forget_receipt(data_dir: &Path, key: &str) -> Result<(), String> {
+    let _g = RECEIPTS.lock().unwrap();
+    let file = receipts_file(data_dir);
+    let mut receipts = read_receipts(&file)?;
+    let before = receipts.len();
+    receipts.retain(|r| r.key != key);
+    if receipts.len() == before {
+        return Ok(());
+    }
+    write_receipts(data_dir, &file, receipts)
 }

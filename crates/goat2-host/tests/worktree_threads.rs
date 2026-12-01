@@ -1764,3 +1764,73 @@ async fn remove_worktree_keeps_the_default_branch_and_answers_a_retry_from_its_r
         .unwrap_err();
     assert_eq!(e.reason, "idempotency_conflict", "{e:?}");
 }
+
+// lane E / cc-03 P2 on fe123ccde44: a pending receipt written before the folder moves replays
+// unknown_outcome for its key (a host that stopped mid-removal), and a refusal before the move
+// leaves no receipt, so its retry runs again.
+#[tokio::test]
+async fn a_removal_cut_off_after_its_pending_receipt_replays_unknown() {
+    use goat2_host::worktree::remove_host::{Receipt, find_receipt, record_receipt};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-pe", "title": "p-pe", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let t = open(&data).await;
+    let wt = data.join("worktrees").join("project").join("pe-dirty");
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "pe-dirty",
+            &wt.to_string_lossy(),
+        ],
+    );
+    let wt = wt.canonicalize().unwrap();
+    std::fs::write(wt.join("draft.txt"), "unsaved").unwrap();
+    let frame = |key: &str| ClientFrame::RemoveWorktree {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        path: Some(goat2_contracts::ProjectText::parse(&wt.to_string_lossy()).unwrap()),
+        thread_id: None,
+        force: None,
+        delete_branch: None,
+        delete_unsaved_branch: None,
+    };
+    // Refused before the move: no receipt is kept.
+    let e = t.host.command(frame("pe-refused")).await.unwrap_err();
+    assert_eq!(e.reason, "unsaved_work");
+    assert!(find_receipt(&data, "pe-refused").unwrap().is_none());
+
+    // A host that stopped after the pending receipt and before the outcome: the same frame (the
+    // arguments the pending receipt holds) replays unknown and does not run again.
+    let args = serde_json::json!([wt.to_string_lossy(), null, null, null, null]).to_string();
+    record_receipt(
+        &data,
+        Receipt {
+            key: "pe-cut".into(),
+            args,
+            at_ms: goat2_host::worktree::snapshot::now_ms(),
+            removal: None,
+            unknown: Some("pending".into()),
+        },
+    )
+    .unwrap();
+    let e = t.host.command(frame("pe-cut")).await.unwrap_err();
+    assert_eq!(e.reason, "unknown_outcome", "{e:?}");
+    assert!(wt.join("draft.txt").exists(), "nothing ran again");
+}
