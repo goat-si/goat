@@ -228,13 +228,12 @@ fn running(t: &T, id: &ThreadId) -> bool {
     t.fake.active_turn(id).is_some()
 }
 
+/// The MCP caller of the thread's latest session. The token exists once the engine start ran,
+/// and the start resolves the session's skills off the actor first (`spawn_blocking`), so it can
+/// land after the input was accepted: wait for it the way a session's first tool call would.
 async fn caller(t: &T, id: &ThreadId) -> Caller {
-    let token = t
-        .fake
-        .calls()
-        .into_iter()
-        .rev()
-        .find_map(|c| match c {
+    let latest_token = || {
+        t.fake.calls().into_iter().rev().find_map(|c| match c {
             FakeCall::Start {
                 thread_id,
                 mcp_token,
@@ -242,7 +241,9 @@ async fn caller(t: &T, id: &ThreadId) -> Caller {
             } if &thread_id == id => Some(mcp_token),
             _ => None,
         })
-        .unwrap();
+    };
+    eventually("the session's engine start", || latest_token().is_some()).await;
+    let token = latest_token().unwrap();
     let grant = t.host.grant(&token).unwrap();
     let start = Instant::now();
     loop {
