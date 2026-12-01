@@ -29,7 +29,8 @@ use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
     ApprovedScriptDigests, ProjectScriptSpec, SetupScriptApproval, SetupScriptEnvOptions,
-    run_setup_script_with_options, setup_project_script, verify_setup_script_digest,
+    run_setup_script_with_options, setup_project_script,
+    setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
 };
 
 /// v1 `newWorktreesStartFromOrigin` default (`settings.ts:1307-1309`).
@@ -259,6 +260,15 @@ pub async fn prepare_with(
 
 /// [`prepare_with`] with an explicit setup-script SHA-256 approval policy.
 pub async fn prepare_with_approval(
+    git: &Git,
+    req: &PrepareRequest,
+    approval: &SetupScriptApproval,
+    on_progress: OnProgress<'_>,
+) -> Result<Prepared, PreparationFailure> {
+    Box::pin(prepare_with_approval_inner(git, req, approval, on_progress)).await
+}
+
+async fn prepare_with_approval_inner(
     git: &Git,
     req: &PrepareRequest,
     approval: &SetupScriptApproval,
@@ -725,8 +735,8 @@ async fn resumable(git: &Git, req: &PrepareRequest, resume: &CreatedCheckout) ->
     same_path && check.same_repository && check.branch.as_deref() == Some(resume.branch.as_str())
 }
 
-/// Runs the worktree's setup script after enforcing the fail-closed SHA-256 approval gate and
-/// wiring `GOAT_SCRATCH` plus the shared `pnpm` store into its environment.
+/// Runs the worktree's setup script after checking the SHA-256 approval policy and wiring
+/// `GOAT_SCRATCH` plus the shared `pnpm` store into its environment.
 async fn run_setup(
     worktree: &Path,
     req: &PrepareRequest,
@@ -737,28 +747,61 @@ async fn run_setup(
     let Some(script) = goat_json_setup_script(worktree) else {
         return Ok(());
     };
-    let approved = match approval {
-        SetupScriptApproval::FromDataDir => {
-            let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
-            ApprovedScriptDigests::load_from_data_dir(data_dir).map_err(|err| {
-                fail(
-                    log,
-                    PreparationFailureReason::SetupScript,
-                    false,
-                    format!("Setup script refused by SHA-256 verification gate: {err}"),
-                )
-            })?
-        }
-        SetupScriptApproval::Explicit(approved) => approved.clone(),
-    };
-    let verified_digest = verify_setup_script_digest(&script, &approved).map_err(|err| {
+    let gate_err = |err| {
         fail(
             log,
             PreparationFailureReason::SetupScript,
             false,
             format!("Setup script refused by SHA-256 verification gate: {err}"),
         )
-    })?;
+    };
+    let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
+    let verified_digest = match approval {
+        SetupScriptApproval::FromDataDir => {
+            let loaded =
+                ApprovedScriptDigests::load_from_data_dir_optional(data_dir).map_err(gate_err)?;
+            match loaded {
+                Some(approved) => Some(
+                    verify_setup_script_digest_for_project(
+                        &req.project_root,
+                        worktree,
+                        &script,
+                        &approved,
+                    )
+                    .map_err(gate_err)?,
+                ),
+                None if setup_script_digest_enforcement_env_enabled() => {
+                    let empty = ApprovedScriptDigests::new();
+                    Some(
+                        verify_setup_script_digest_for_project(
+                            &req.project_root,
+                            worktree,
+                            &script,
+                            &empty,
+                        )
+                        .map_err(gate_err)?,
+                    )
+                }
+                None => None,
+            }
+        }
+        SetupScriptApproval::StrictFromDataDir => {
+            let approved = ApprovedScriptDigests::load_from_data_dir(data_dir).map_err(gate_err)?;
+            Some(
+                verify_setup_script_digest_for_project(
+                    &req.project_root,
+                    worktree,
+                    &script,
+                    &approved,
+                )
+                .map_err(gate_err)?,
+            )
+        }
+        SetupScriptApproval::Explicit(approved) => Some(
+            verify_setup_script_digest_for_project(&req.project_root, worktree, &script, approved)
+                .map_err(gate_err)?,
+        ),
+    };
     let resolved_scratch = match scratch {
         Some(existing) => Some(existing.to_path_buf()),
         None => resolve_worktree_scratch_dir(req.home.as_deref(), &req.default_dir, worktree).ok(),
@@ -773,12 +816,19 @@ async fn run_setup(
             reason.to_string(),
         )
     })?;
-    log.note(&format!(
-        "Running verified setup script \"{}\" (sha256:{}): {}",
-        script.name,
-        &verified_digest[..12],
-        script.command
-    ));
+    if let Some(digest) = verified_digest {
+        log.note(&format!(
+            "Running verified setup script \"{}\" (sha256:{}): {}",
+            script.name,
+            &digest[..12],
+            script.command
+        ));
+    } else {
+        log.note(&format!(
+            "Running setup script \"{}\": {}",
+            script.name, script.command
+        ));
+    }
     let lines = log.0.clone();
     let on_line: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(move |l: &str| lines.lock().unwrap().append(l));

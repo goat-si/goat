@@ -27,6 +27,10 @@ pub enum AutoPullOutcome {
     UpToDate {
         head_oid: String,
     },
+    AheadOfUpstream {
+        local_oid: String,
+        remote_oid: String,
+    },
     FastForwarded {
         old_oid: String,
         new_oid: String,
@@ -221,9 +225,38 @@ pub async fn run_auto_pull_for_project(git: &Git, project: &Project) -> AutoPull
         Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
     };
     if ancestor.exit_code == Some(1) {
-        return AutoPullOutcome::SkippedDiverged {
-            local_oid,
-            remote_oid,
+        let ahead = match git
+            .run(
+                OP,
+                &repo_root,
+                &["merge-base", "--is-ancestor", "@{u}", "HEAD"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            Ok(out) => out,
+            Err(err) => return AutoPullOutcome::Failed { detail: err.detail },
+        };
+        if ahead.success() {
+            return AutoPullOutcome::AheadOfUpstream {
+                local_oid,
+                remote_oid,
+            };
+        }
+        if ahead.exit_code == Some(1) {
+            return AutoPullOutcome::SkippedDiverged {
+                local_oid,
+                remote_oid,
+            };
+        }
+        return AutoPullOutcome::Failed {
+            detail: format!(
+                "git merge-base --is-ancestor failed: {}",
+                ahead.stderr.trim()
+            ),
         };
     }
     if !ancestor.success() {

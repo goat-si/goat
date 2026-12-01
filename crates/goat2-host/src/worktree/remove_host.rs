@@ -58,6 +58,47 @@ fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+fn resolve_user_home(host: &crate::core::Host) -> Option<PathBuf> {
+    host.inner
+        .opts
+        .skills_home_dir
+        .clone()
+        .filter(|h| !h.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+}
+
+/// Computes all scratch directory paths associated with `worktree_path`:
+/// 1. The cache scratch directory (`~/.cache/goat2/scratch/<name>-<hash>`).
+/// 2. The legacy `<data_dir>/scratch/<name>-<hash>` directory.
+///
+/// Deduplicates when both resolve to the same path.
+pub(crate) fn worktree_scratch_dirs(
+    home: Option<&Path>,
+    data_dir: &Path,
+    worktree_path: &Path,
+) -> Vec<PathBuf> {
+    let default_worktrees = data_dir.join("worktrees");
+    let mut dirs = Vec::with_capacity(2);
+    if let Ok(cache_scratch) =
+        super::directory::resolve_worktree_scratch_dir(home, &default_worktrees, worktree_path)
+    {
+        dirs.push(cache_scratch);
+    }
+    let legacy_scratch = super::directory::scratch_dir(
+        &super::directory::scratch_root(&default_worktrees),
+        worktree_path,
+    );
+    if !dirs.iter().any(|existing| existing == &legacy_scratch) {
+        dirs.push(legacy_scratch);
+    }
+    dirs
+}
+
 fn note(text: String) -> InventoryNote {
     let mut t = text;
     while t.encode_utf16().count() > 1024 {
@@ -109,6 +150,13 @@ pub async fn host_remove_worktree(
 
 /// Remove and return the exact inventory path selected for the operation.
 pub async fn host_remove_worktree_with_path(
+    host: &crate::core::Host,
+    request: &RemoveRequest,
+) -> Result<(String, WorktreeRemoval), RemoveRefusal> {
+    Box::pin(host_remove_worktree_with_path_inner(host, request)).await
+}
+
+async fn host_remove_worktree_with_path_inner(
     host: &crate::core::Host,
     request: &RemoveRequest,
 ) -> Result<(String, WorktreeRemoval), RemoveRefusal> {
@@ -206,6 +254,10 @@ pub async fn host_remove_worktree_with_path(
             })?;
     } else {
         let data_dir = &host.inner.opts.data_dir;
+        let home = resolve_user_home(host);
+        // Compute both cache and legacy scratch paths before removing the worktree so path
+        // canonicalization resolves the real worktree location.
+        let scratch_dirs = worktree_scratch_dirs(home.as_deref(), data_dir, &facts.entry.path);
         let input = RemovalInput {
             thread_id: facts
                 .entry
@@ -293,16 +345,19 @@ pub async fn host_remove_worktree_with_path(
                 )));
             }
         }
-        // The worktree's scratch folder goes with it.
-        let scratch = super::directory::scratch_dir(
-            &super::directory::scratch_root(&data_dir.join("worktrees")),
-            &facts.entry.path,
-        );
-        if !retained
-            && scratch.exists()
-            && let Err(e) = std::fs::remove_dir_all(&scratch)
-        {
-            tracing::warn!(path = %scratch.display(), error = %e, "could not remove the worktree's scratch folder");
+        // Both the cache scratch folder and any legacy scratch folder go with the worktree.
+        if !retained {
+            for scratch in scratch_dirs {
+                if scratch.exists()
+                    && let Err(e) = std::fs::remove_dir_all(&scratch)
+                {
+                    tracing::warn!(
+                        path = %scratch.display(),
+                        error = %e,
+                        "could not remove the worktree's scratch folder"
+                    );
+                }
+            }
         }
     }
     let mut branch_deleted = false;

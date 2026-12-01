@@ -21,6 +21,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,8 +67,7 @@ pub fn stop_on_settle_scripts(scripts: &[ProjectScript]) -> Vec<&ProjectScript> 
         .collect()
 }
 
-/// A live project script process tracked by the host so settlement can terminate it when
-/// `stop_on_settle` is enabled.
+/// Snapshot of a tracked project script process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningScriptProcess {
     pub thread_id: ThreadId,
@@ -75,6 +75,97 @@ pub struct RunningScriptProcess {
     pub script_id: String,
     pub pid: u32,
     pub stop_on_settle: bool,
+}
+
+/// Owned live child process tracked by the host so settlement can stop and reap it safely
+/// without any PID-reuse race.
+pub struct TrackedScriptProcess {
+    pub thread_id: ThreadId,
+    pub worktree_path: String,
+    pub script_id: String,
+    pub pgid: u32,
+    pub stop_on_settle: bool,
+    pub child: Arc<Mutex<Option<tokio::process::Child>>>,
+    pub reaped: Arc<AtomicBool>,
+}
+
+impl TrackedScriptProcess {
+    fn snapshot(&self) -> RunningScriptProcess {
+        RunningScriptProcess {
+            thread_id: self.thread_id.clone(),
+            worktree_path: self.worktree_path.clone(),
+            script_id: self.script_id.clone(),
+            pid: self.pgid,
+            stop_on_settle: self.stop_on_settle,
+        }
+    }
+
+    fn try_reap_if_exited(&self) -> bool {
+        if self.reaped.load(Ordering::SeqCst) {
+            return true;
+        }
+        let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(child) = guard.as_mut() else {
+            self.reaped.store(true, Ordering::SeqCst);
+            return true;
+        };
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                *guard = None;
+                self.reaped.store(true, Ordering::SeqCst);
+                true
+            }
+            Ok(None) => false,
+            Err(_) => {
+                *guard = None;
+                self.reaped.store(true, Ordering::SeqCst);
+                true
+            }
+        }
+    }
+}
+
+/// Handle returned by [`ProjectScripts::spawn_tracked_script`] for observing or stopping a
+/// tracked child process.
+#[derive(Clone)]
+pub struct TrackedScriptHandle {
+    pub pid: u32,
+    pub pgid: u32,
+    child: Arc<Mutex<Option<tokio::process::Child>>>,
+    reaped: Arc<AtomicBool>,
+}
+
+impl TrackedScriptHandle {
+    /// Returns `true` if the child has already exited and been reaped (polling `try_wait` once
+    /// if still held).
+    pub fn is_reaped(&self) -> bool {
+        if self.reaped.load(Ordering::SeqCst) {
+            return true;
+        }
+        let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(child) = guard.as_mut() else {
+            self.reaped.store(true, Ordering::SeqCst);
+            return true;
+        };
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                *guard = None;
+                self.reaped.store(true, Ordering::SeqCst);
+                true
+            }
+            Ok(None) => false,
+            Err(_) => {
+                *guard = None;
+                self.reaped.store(true, Ordering::SeqCst);
+                true
+            }
+        }
+    }
+
+    /// Terminates (if still alive) and reaps this child process safely without PID reuse risk.
+    pub async fn stop_and_reap(&self) -> bool {
+        stop_tracked_child(&self.child, self.pgid, &self.reaped).await
+    }
 }
 
 /// v1 `appendOutputTail` (`ObservedCheckService.ts:83-90`): keeps the last lines a check printed,
@@ -174,8 +265,8 @@ struct ChecksState {
 pub struct ProjectScripts {
     /// Per-thread `settledAt` timestamp of the last settlement script execution.
     settle_action_run_at: Mutex<HashMap<ThreadId, String>>,
-    /// Tracked running script processes eligible for `stop_on_settle` termination.
-    running_scripts: Mutex<Vec<RunningScriptProcess>>,
+    /// Owned live script child handles eligible for `stop_on_settle` termination.
+    running_scripts: Mutex<Vec<TrackedScriptProcess>>,
     checks_path: PathBuf,
     checks: Mutex<ChecksState>,
 }
@@ -245,56 +336,120 @@ impl ProjectScripts {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(thread_id);
-        self.running_scripts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .retain(|entry| &entry.thread_id != thread_id);
-    }
-
-    /// Registers a running project script process so thread settlement can stop it when
-    /// `stop_on_settle` is enabled.
-    pub fn register_running_script(
-        &self,
-        thread_id: ThreadId,
-        worktree_path: impl Into<String>,
-        script_id: impl Into<String>,
-        pid: u32,
-        stop_on_settle: bool,
-    ) {
-        let worktree_path = worktree_path.into();
-        let script_id = script_id.into();
         let mut guard = self
             .running_scripts
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         guard.retain(|entry| {
-            !(entry.thread_id == thread_id && entry.script_id == script_id && entry.pid == pid)
-        });
-        guard.push(RunningScriptProcess {
-            thread_id,
-            worktree_path,
-            script_id,
-            pid,
-            stop_on_settle,
+            if &entry.thread_id == thread_id {
+                let _ = entry.try_reap_if_exited();
+                false
+            } else {
+                !entry.try_reap_if_exited()
+            }
         });
     }
 
-    /// Removes a tracked project script process from the registry.
-    pub fn unregister_running_script(&self, thread_id: &ThreadId, script_id: &str, pid: u32) {
-        self.running_scripts
+    /// Spawns a project script command in its own process group, stores its owned
+    /// `tokio::process::Child` handle in the registry (preventing OS PID reuse while tracked),
+    /// and returns a [`TrackedScriptHandle`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_tracked_script(
+        &self,
+        thread_id: ThreadId,
+        worktree_path: impl Into<String>,
+        script_id: impl Into<String>,
+        shell: &Path,
+        command: &str,
+        project_root: &Path,
+        stop_on_settle: bool,
+    ) -> std::io::Result<TrackedScriptHandle> {
+        let worktree_path = worktree_path.into();
+        let script_id = script_id.into();
+        let wt_path = PathBuf::from(&worktree_path);
+
+        let mut cmd = tokio::process::Command::new(shell);
+        cmd.arg("-c").arg(command).current_dir(&wt_path);
+        for (k, v) in setup_script_env(project_root, Some(&wt_path)) {
+            cmd.env(k, v);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
+
+        let child = cmd.spawn()?;
+        let pid = child.id().ok_or_else(|| {
+            std::io::Error::other("spawned script child exited before reporting a PID")
+        })?;
+        let pgid = pid;
+        let child_arc = Arc::new(Mutex::new(Some(child)));
+        let reaped = Arc::new(AtomicBool::new(false));
+        let handle = TrackedScriptHandle {
+            pid,
+            pgid,
+            child: child_arc.clone(),
+            reaped: reaped.clone(),
+        };
+
+        let mut guard = self
+            .running_scripts
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .retain(|entry| {
-                !(&entry.thread_id == thread_id && entry.script_id == script_id && entry.pid == pid)
-            });
+            .unwrap_or_else(|p| p.into_inner());
+        guard.retain(|entry| !entry.try_reap_if_exited());
+        guard.push(TrackedScriptProcess {
+            thread_id,
+            worktree_path,
+            script_id,
+            pgid,
+            stop_on_settle,
+            child: child_arc,
+            reaped,
+        });
+        Ok(handle)
+    }
+
+    /// Reaps any exited tracked child processes so they never accumulate as zombies, removing
+    /// finished entries from the registry. Returns the number of finished scripts reaped.
+    pub fn reap_finished_scripts(&self) -> usize {
+        let mut guard = self
+            .running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let before = guard.len();
+        guard.retain(|entry| !entry.try_reap_if_exited());
+        before - guard.len()
+    }
+
+    /// Removes a tracked project script process from the registry and reaps any exited children.
+    pub fn unregister_running_script(&self, thread_id: &ThreadId, script_id: &str, pid: u32) {
+        let mut guard = self
+            .running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.retain(|entry| {
+            let matches =
+                &entry.thread_id == thread_id && entry.script_id == script_id && entry.pgid == pid;
+            if matches {
+                let _ = entry.try_reap_if_exited();
+                false
+            } else {
+                !entry.try_reap_if_exited()
+            }
+        });
     }
 
     /// Snapshot of currently tracked running script processes.
     pub fn running_scripts(&self) -> Vec<RunningScriptProcess> {
-        self.running_scripts
+        let mut guard = self
+            .running_scripts
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.retain(|entry| !entry.try_reap_if_exited());
+        guard.iter().map(TrackedScriptProcess::snapshot).collect()
     }
 
     /// Returns whether any tracked running script matches `(thread_id, worktree_path)` with
@@ -318,15 +473,16 @@ impl ProjectScripts {
     }
 
     /// Terminates tracked processes matching `(thread_id, worktree_path)` that are marked
-    /// `stop_on_settle` (either at registration time or in `stop_script_ids`), removing them from
-    /// the registry. Returns the number of processes signaled.
+    /// `stop_on_settle` (either at spawn time or in `stop_script_ids`), reaping them and removing
+    /// them from the registry. Already-exited children are reaped without sending any signal.
+    /// Returns the number of live processes actually signaled and stopped.
     pub async fn stop_scripts_on_settle(
         &self,
         thread_id: &ThreadId,
         worktree_path: &str,
         stop_script_ids: &HashSet<String>,
     ) -> usize {
-        let targets: Vec<RunningScriptProcess> = {
+        let targets: Vec<TrackedScriptProcess> = {
             let mut guard = self
                 .running_scripts
                 .lock()
@@ -350,7 +506,7 @@ impl ProjectScripts {
 
         let mut stopped = 0usize;
         for entry in targets {
-            if terminate_process_group(entry.pid).await {
+            if stop_tracked_child(&entry.child, entry.pgid, &entry.reaped).await {
                 stopped += 1;
             }
         }
@@ -498,47 +654,79 @@ impl ProjectScripts {
     }
 }
 
-#[cfg(unix)]
-async fn terminate_process_group(pid: u32) -> bool {
-    if pid == 0 || pid == std::process::id() {
-        return false;
-    }
-    let pgid = -(pid as libc::pid_t);
-    let target_pid = pid as libc::pid_t;
-    // SAFETY: sending SIGTERM to a tracked child process group (falling back to pid if not a
-    // process-group leader).
-    let signaled_group = unsafe { libc::kill(pgid, libc::SIGTERM) } == 0;
-    let signaled = if signaled_group {
-        true
-    } else {
-        unsafe { libc::kill(target_pid, libc::SIGTERM) == 0 }
+/// Safely stops and reaps an owned tracked child process without any PID-reuse risk.
+///
+/// Because the host owns the unreaped `Child`, the OS cannot reuse its PID before `try_wait`
+/// or `wait` reaps it. If the child has already exited, it is reaped without sending any signal
+/// and this returns `false`.
+async fn stop_tracked_child(
+    child_slot: &Arc<Mutex<Option<tokio::process::Child>>>,
+    pgid: u32,
+    reaped: &Arc<AtomicBool>,
+) -> bool {
+    let mut child = {
+        let mut guard = child_slot.lock().unwrap_or_else(|p| p.into_inner());
+        if reaped.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Some(mut child) = guard.take() else {
+            reaped.store(true, Ordering::SeqCst);
+            return false;
+        };
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                // Already exited: reaped by try_wait; never send any signal.
+                reaped.store(true, Ordering::SeqCst);
+                return false;
+            }
+            Ok(None) => child,
+            Err(_) => {
+                reaped.store(true, Ordering::SeqCst);
+                return false;
+            }
+        }
     };
-    if !signaled {
-        return false;
-    }
-    // Bounded grace period before escalating to SIGKILL.
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < deadline {
-        // SAFETY: signal 0 only probes process existence.
-        let alive = unsafe { libc::kill(target_pid, 0) == 0 };
-        if !alive {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    // SAFETY: escalate to SIGKILL on the process group and pid if still alive.
-    unsafe {
-        if signaled_group {
-            let _ = libc::kill(pgid, libc::SIGKILL);
-        }
-        let _ = libc::kill(target_pid, libc::SIGKILL);
-    }
-    true
-}
 
-#[cfg(not(unix))]
-async fn terminate_process_group(_pid: u32) -> bool {
-    false
+    #[cfg(unix)]
+    {
+        if pgid > 0 && pgid != std::process::id() {
+            let neg_pgid = -(pgid as libc::pid_t);
+            // SAFETY: `child` is still unreaped, so its process group ID cannot have been reused.
+            let _ = unsafe { libc::kill(neg_pgid, libc::SIGTERM) };
+        }
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    reaped.store(true, Ordering::SeqCst);
+                    return true;
+                }
+                Ok(None) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(_) => {
+                    reaped.store(true, Ordering::SeqCst);
+                    return true;
+                }
+            }
+        }
+        if pgid > 0 && pgid != std::process::id() {
+            let neg_pgid = -(pgid as libc::pid_t);
+            // SAFETY: `child` is still unreaped; escalate to SIGKILL on its process group.
+            let _ = unsafe { libc::kill(neg_pgid, libc::SIGKILL) };
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        reaped.store(true, Ordering::SeqCst);
+        true
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        reaped.store(true, Ordering::SeqCst);
+        true
+    }
 }
 
 /// Spawn settlement lifecycle actions (`stop_on_settle` and `runOnSettle`) for a thread that just

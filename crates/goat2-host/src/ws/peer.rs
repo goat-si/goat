@@ -115,7 +115,7 @@ pub(crate) mod option_drain_state_serde {
     }
 }
 
-/// Serde adapter for `Option<RelayTrafficCounters>` (camelCase JSON object on the wire).
+/// Serde adapter for `Option<Box<RelayTrafficCounters>>` (camelCase JSON object on the wire).
 pub(crate) mod option_relay_telemetry_serde {
     use goat2_fleet::RelayTrafficCounters;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -132,7 +132,7 @@ pub(crate) mod option_relay_telemetry_serde {
     }
 
     pub fn serialize<S>(
-        value: &Option<RelayTrafficCounters>,
+        value: &Option<Box<RelayTrafficCounters>>,
         serializer: S,
     ) -> Result<S::Ok, S::Error>
     where
@@ -151,17 +151,21 @@ pub(crate) mod option_relay_telemetry_serde {
         }
     }
 
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<RelayTrafficCounters>, D::Error>
+    pub fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<Option<Box<RelayTrafficCounters>>, D::Error>
     where
         D: Deserializer<'de>,
     {
         let wire = Option::<WireRelayTrafficCounters>::deserialize(deserializer)?;
-        Ok(wire.map(|counters| RelayTrafficCounters {
-            bytes_in: counters.bytes_in,
-            bytes_out: counters.bytes_out,
-            relayed_connections: counters.relayed_connections,
-            direct_connections: counters.direct_connections,
-            active_relay_url: counters.active_relay_url,
+        Ok(wire.map(|counters| {
+            Box::new(RelayTrafficCounters {
+                bytes_in: counters.bytes_in,
+                bytes_out: counters.bytes_out,
+                relayed_connections: counters.relayed_connections,
+                direct_connections: counters.direct_connections,
+                active_relay_url: counters.active_relay_url,
+            })
         }))
     }
 }
@@ -198,7 +202,7 @@ pub struct PeerHostStatus {
         skip_serializing_if = "Option::is_none",
         with = "option_relay_telemetry_serde"
     )]
-    pub relay_telemetry: Option<RelayTrafficCounters>,
+    pub relay_telemetry: Option<Box<RelayTrafficCounters>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -207,12 +211,15 @@ pub struct PeerHostStatus {
     pub drain_state: Option<DrainState>,
 }
 
-/// Build this host's live [PeerHostStatus] snapshot from [WsHost] state.
+/// Build this host's live [PeerHostStatus] snapshot from [WsHost] state without an explicit
+/// drain registry or peer access gate (`drain_state` is left `None` rather than fabricated as
+/// `Active`; peer and MCP handlers pass the authoritative state from [PeerAccess::drain_state] or
+/// [crate::control::machine::MachineDrainRegistry]).
 pub fn build_peer_host_status(
     host: &dyn WsHost,
     machine: goat2_contracts::MachineRef,
 ) -> PeerHostStatus {
-    build_peer_host_status_with_telemetry(host, machine, Some(DrainState::Active), None)
+    build_peer_host_status_with_telemetry(host, machine, None, None)
 }
 
 /// Build this host's live [PeerHostStatus] snapshot with explicit cordon/drain state and relay
@@ -284,7 +291,7 @@ pub fn build_peer_host_status_with_telemetry(
         work: local_fleet.and_then(|f| f.work),
         threads,
         providers,
-        relay_telemetry,
+        relay_telemetry: relay_telemetry.map(Box::new),
         drain_state,
     }
 }
@@ -325,11 +332,25 @@ pub enum PeerRole {
     Phone,
 }
 
+#[derive(Debug)]
+struct BoundDrainRegistry {
+    registry: Arc<crate::control::machine::MachineDrainRegistry>,
+    local_device_id: String,
+    listener_id: u64,
+}
+
+impl Drop for BoundDrainRegistry {
+    fn drop(&mut self) {
+        self.registry.remove_change_listener(self.listener_id);
+    }
+}
+
 #[derive(Debug, Default)]
 struct PeerPolicy {
     roles: BTreeMap<String, PeerRole>,
     revoked: BTreeSet<String>,
     drain_state: DrainState,
+    bound_drain: Option<BoundDrainRegistry>,
 }
 
 /// Central peer capability gate enforcing membership, per-member [PeerRole], explicit revocation,
@@ -337,7 +358,7 @@ struct PeerPolicy {
 /// membership changes.
 pub struct PeerAccess {
     self_id: String,
-    members: watch::Sender<BTreeSet<String>>,
+    members: Arc<watch::Sender<BTreeSet<String>>>,
     policy: Mutex<PeerPolicy>,
 }
 
@@ -345,9 +366,41 @@ impl PeerAccess {
     pub fn new(self_id: impl Into<String>) -> Arc<Self> {
         Arc::new(PeerAccess {
             self_id: self_id.into(),
-            members: watch::channel(BTreeSet::new()).0,
+            members: Arc::new(watch::channel(BTreeSet::new()).0),
             policy: Mutex::new(PeerPolicy::default()),
         })
+    }
+
+    /// Bind this peer gate to the host's authoritative
+    /// [crate::control::machine::MachineDrainRegistry] for `local_device_id`.
+    ///
+    /// Once bound, [Self::drain_state] and [Self::peer_may] read local cordon/drain status directly
+    /// from `registry` (failing closed to [DrainState::Cordoned] if the registry store is corrupt),
+    /// and any state change in `registry` wakes all open peer streams immediately.
+    ///
+    /// Note: `pen_service.rs` and `core/commands.rs` wire `bind_drain_registry` and surface command
+    /// dispatch in their owning lanes (forbidden to edit in this lane).
+    pub fn bind_drain_registry(
+        &self,
+        registry: Arc<crate::control::machine::MachineDrainRegistry>,
+        local_device_id: String,
+    ) {
+        let weak_members = Arc::downgrade(&self.members);
+        let listener_id = registry.add_change_listener(Arc::new(move || {
+            if let Some(members) = weak_members.upgrade() {
+                members.send_modify(|_| {});
+            }
+        }));
+        let previous = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            policy.bound_drain.replace(BoundDrainRegistry {
+                registry,
+                local_device_id,
+                listener_id,
+            })
+        };
+        drop(previous);
+        self.members.send_modify(|_| {});
     }
 
     /// The mesh's members now (from the Pen snapshot); open streams of a node that left close at once.
@@ -429,8 +482,10 @@ impl PeerAccess {
             .contains(node_id)
     }
 
-    /// Update the local host's [DrainState]; any non-active state denies `RemoteDispatch` and
-    /// closes open `/mesh/rpc` streams immediately while keeping read-only status/card streams open.
+    /// Update the local host's fallback [DrainState] (used when unbound from a
+    /// [crate::control::machine::MachineDrainRegistry]); any non-active state denies
+    /// `RemoteDispatch` and closes open `/mesh/rpc` streams immediately while keeping read-only
+    /// status/card streams open.
     pub fn set_drain_state(&self, state: DrainState) {
         let changed = {
             let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
@@ -443,12 +498,23 @@ impl PeerAccess {
         }
     }
 
-    /// Current local host [DrainState].
+    /// Current local host [DrainState], reading from the bound
+    /// [crate::control::machine::MachineDrainRegistry] as the single source of truth (failing
+    /// closed to [DrainState::Cordoned] when corrupt) and falling back to local policy state only
+    /// when unbound.
     pub fn drain_state(&self) -> DrainState {
-        self.policy
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .drain_state
+        let (bound, fallback) = {
+            let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            let bound = policy
+                .bound_drain
+                .as_ref()
+                .map(|b| (b.registry.clone(), b.local_device_id.clone()));
+            (bound, policy.drain_state)
+        };
+        match bound {
+            Some((registry, device_id)) => registry.state(&device_id),
+            None => fallback,
+        }
     }
 
     /// True if `node_id` is authorized for at least one [PeerCapability].
@@ -467,12 +533,23 @@ impl PeerAccess {
         if node_id == self.self_id || !self.members.borrow().contains(node_id) {
             return false;
         }
-        let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
-        if policy.revoked.contains(node_id) {
-            return false;
-        }
-        let role = policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer);
-        let accepting_placements = policy.drain_state.is_accepting_placements();
+        let (role, bound, fallback_drain) = {
+            let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            if policy.revoked.contains(node_id) {
+                return false;
+            }
+            let role = policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer);
+            let bound = policy
+                .bound_drain
+                .as_ref()
+                .map(|b| (b.registry.clone(), b.local_device_id.clone()));
+            (role, bound, policy.drain_state)
+        };
+        let drain_state = match bound {
+            Some((registry, device_id)) => registry.state(&device_id),
+            None => fallback_drain,
+        };
+        let accepting_placements = drain_state.is_accepting_placements();
         match (role, capability) {
             (PeerRole::Phone, _) => false,
             (PeerRole::Voter, PeerCapability::ReadCards | PeerCapability::ReadHostStatus) => true,
@@ -999,6 +1076,18 @@ async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
                                 continue;
                             }
                         };
+                        // Re-check RemoteDispatch per frame so a request read in the same select!
+                        // poll as a revocation, role demotion, or cordon is never dispatched.
+                        if !app
+                            .access
+                            .peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+                        {
+                            tracing::info!(
+                                node = %peer.node_id,
+                                "peer lost remote_dispatch access before frame dispatch: closing rpc stream"
+                            );
+                            break;
+                        }
                         let Ok(permit) = sem.clone().try_acquire_owned() else {
                             let resp = PeerRpcResponse::err(
                                 req.req_id,

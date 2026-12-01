@@ -897,25 +897,6 @@ async fn leftover_set_aside_and_sync_setup_script_and_failure_recovery() {
     std::fs::write(repo.join(".gitignore"), "ignored.local\n.setup-ran\n").unwrap();
     git(&repo, &["add", "goat.json", ".gitignore"]);
     git(&repo, &["commit", "-q", "-m", "add setup script"]);
-    {
-        use goat2_host::worktree::setup_script::{ApprovedScriptDigests, ProjectScriptSpec};
-        let text = std::fs::read_to_string(repo.join("goat.json")).unwrap();
-        let file: goat2_contracts::GoatProjectFile = serde_json::from_str(&text).unwrap();
-        let mut approved = ApprovedScriptDigests::load_from_data_dir(&t.data).unwrap_or_default();
-        for s in file.scripts.unwrap_or_default() {
-            let spec = ProjectScriptSpec {
-                id: s.name.as_str().to_owned(),
-                name: s.name.as_str().to_owned(),
-                command: s.command.as_str().to_owned(),
-                run_on_worktree_create: s.run_on_worktree_create.unwrap_or(false),
-                run_async: s.run_async,
-            };
-            if spec.run_on_worktree_create {
-                approved.approve_script(&spec);
-            }
-        }
-        approved.save_to_data_dir(&t.data).unwrap();
-    }
 
     let project_id = register_project(&t.host, &repo).await;
     let (thread_id, wt_path) =

@@ -20,13 +20,14 @@ pub mod title_prompt;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use goat2_contracts::{
     Fold, LogEvent, ProjectId, QueuedInput, RequestKind, SettledOverride, ThreadCard,
-    ThreadChanged, ThreadCreated, ThreadId, ThreadStatus,
+    ThreadChanged, ThreadCreated, ThreadEnvMode, ThreadId, ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -571,7 +572,19 @@ const DELETED_THREADS_DIR: &str = "deleted-threads";
 const RESTORE_BUNDLE_FILE: &str = "restore-bundle.json";
 const RESTORE_BUNDLE_VERSION: u32 = 1;
 
-static RECEIPTS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+pub(super) static RECEIPTS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+static PROMOTE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn promote_lock_for(workspace_root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    let key =
+        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let mut map = PROMOTE_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+    map.entry(key)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
 
 /// Durable 7-day soft-delete recovery receipt recorded when a thread is deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -672,23 +685,53 @@ fn is_receipt_expired(receipt: &ThreadDeleteReceipt, now_ms: i64) -> bool {
     parse_ms(&receipt.expires_at).is_none_or(|exp| now_ms > exp)
 }
 
-fn remove_snapshot_safely(data_dir: &Path, snapshot_dir: &str) {
+/// Enforces strict path containment: `snapshot_dir` must be an absolute path with no `..`
+/// components that canonicalizes strictly inside `<data_dir>/deleted-threads/`.
+fn validate_snapshot_dir(data_dir: &Path, snapshot_dir: &str) -> Result<PathBuf, String> {
+    if snapshot_dir.trim().is_empty() {
+        return Err("snapshot path cannot be empty".into());
+    }
+    let candidate = PathBuf::from(snapshot_dir);
+    if !candidate.is_absolute() {
+        return Err("snapshot path must be absolute".into());
+    }
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("snapshot path must not contain '..' components".into());
+    }
     let base = data_dir.join(DELETED_THREADS_DIR);
+    let real_base = std::fs::canonicalize(&base)
+        .map_err(|err| format!("deleted-threads directory is unavailable: {err}"))?;
+    let real_candidate = std::fs::canonicalize(&candidate)
+        .map_err(|err| format!("snapshot directory is unavailable: {err}"))?;
+    if !real_candidate.starts_with(&real_base) || real_candidate == real_base {
+        return Err(format!(
+            "snapshot path {} is outside {}",
+            candidate.display(),
+            base.display()
+        ));
+    }
+    Ok(real_candidate)
+}
+
+fn remove_snapshot_safely(data_dir: &Path, snapshot_dir: &str) {
     let candidate = PathBuf::from(snapshot_dir);
     if !candidate.exists() {
         return;
     }
-    let allowed = match (
-        std::fs::canonicalize(&base),
-        std::fs::canonicalize(&candidate),
-    ) {
-        (Ok(real_base), Ok(real_cand)) => {
-            real_cand.starts_with(&real_base) && real_cand != real_base
+    match validate_snapshot_dir(data_dir, snapshot_dir) {
+        Ok(real_cand) => {
+            let _ = std::fs::remove_dir_all(&real_cand);
         }
-        _ => candidate.starts_with(&base) && candidate != base,
-    };
-    if allowed {
-        let _ = std::fs::remove_dir_all(&candidate);
+        Err(reason) => {
+            tracing::warn!(
+                snapshot_dir,
+                reason,
+                "refusing to delete snapshot outside deleted-threads directory"
+            );
+        }
     }
 }
 
@@ -754,8 +797,61 @@ impl Host {
         crate::core::commands::ask(self, id, |tx| Msg::Organize(op, tx)).await
     }
 
-    /// Promotes a thread's worktree branch into a target branch in the project root checkout.
+    fn is_thread_running(&self, id: &ThreadId) -> bool {
+        self.runtime_of(id).and_then(|rt| rt.active_run).is_some()
+            || self
+                .inner
+                .store
+                .card(id)
+                .is_some_and(|card| card.status == ThreadStatus::Running)
+    }
+
+    fn has_active_local_thread_for_root(
+        &self,
+        workspace_root: &Path,
+        exclude_id: &ThreadId,
+    ) -> bool {
+        let target_real =
+            std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        for card in self.inner.store.cards() {
+            if card.id == *exclude_id || card.archived_at.is_some() {
+                continue;
+            }
+            let Some(ws) = &card.workspace else {
+                continue;
+            };
+            if ws.mode != ThreadEnvMode::Local {
+                continue;
+            }
+            let card_root = Path::new(&ws.root);
+            let card_real =
+                std::fs::canonicalize(card_root).unwrap_or_else(|_| card_root.to_path_buf());
+            if card_real != target_real {
+                continue;
+            }
+            if card.status == ThreadStatus::Running
+                || self
+                    .runtime_of(&card.id)
+                    .and_then(|rt| rt.active_run)
+                    .is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Promotes a thread's worktree branch into a target branch without switching the project
+    /// root's checked-out branch.
     pub async fn promote_thread(
+        &self,
+        id: &ThreadId,
+        req: PromoteRequest,
+    ) -> Result<PromoteOutcome, Refusal> {
+        Box::pin(self.promote_thread_inner(id, req)).await
+    }
+
+    async fn promote_thread_inner(
         &self,
         id: &ThreadId,
         req: PromoteRequest,
@@ -765,12 +861,46 @@ impl Host {
             .store
             .card(id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        let running = self.runtime_of(id).and_then(|rt| rt.active_run).is_some();
+        let running = self.is_thread_running(id);
         let plan = validate_promote_card(&card, running, &req)?;
+
+        // Serialize all promotions against the same repository.
+        let _project_lock = promote_lock_for(&plan.workspace_root).lock_owned().await;
         let git = Git::default();
 
         ensure_clean_checkout(&git, &plan.worktree_path, "Worktree").await?;
-        ensure_clean_checkout(&git, &plan.workspace_root, "Project root checkout").await?;
+        if !plan.workspace_root.is_dir() {
+            return Err(refuse(format!(
+                "Project root checkout directory {} does not exist.",
+                plan.workspace_root.display()
+            )));
+        }
+
+        // Reject detached HEAD in workspace.root fail-closed.
+        let root_branch_out = git
+            .run(
+                "thread.promote",
+                &plan.workspace_root,
+                &["symbolic-ref", "--quiet", "--short", "HEAD"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|err| {
+                refuse(format!(
+                    "Could not inspect project root HEAD: {}",
+                    err.detail
+                ))
+            })?;
+        let root_branch = root_branch_out.stdout.trim().to_owned();
+        if !root_branch_out.success() || root_branch.is_empty() {
+            return Err(refuse(
+                "Project root checkout is in detached HEAD state. Check out a branch before promoting."
+                    .into(),
+            ));
+        }
 
         let target_branch = match plan.requested_target_branch {
             Some(explicit) => explicit,
@@ -804,22 +934,7 @@ impl Host {
                 }
                 match resolved {
                     Some(b) => b,
-                    None => {
-                        let current = git
-                            .stdout(
-                                "thread.promote",
-                                &plan.workspace_root,
-                                &["symbolic-ref", "--quiet", "--short", "HEAD"],
-                            )
-                            .await
-                            .map_err(|err| {
-                                refuse(format!(
-                                    "Could not resolve target branch in project root: {}",
-                                    err.detail
-                                ))
-                            })?;
-                        validate_branch_name("Target", current.trim())?
-                    }
+                    None => validate_branch_name("Target", &root_branch)?,
                 }
             }
         };
@@ -828,6 +943,17 @@ impl Host {
                 Reason::InvalidRequest,
                 format!("Source and target branch cannot both be \"{target_branch}\"."),
             ));
+        }
+
+        let updating_checked_out_root = root_branch == target_branch;
+        if updating_checked_out_root {
+            if self.has_active_local_thread_for_root(&plan.workspace_root, id) {
+                return Err(refuse(format!(
+                    "Another active local thread is running in {}. Stop it before promoting into \"{target_branch}\".",
+                    plan.workspace_root.display()
+                )));
+            }
+            ensure_clean_checkout(&git, &plan.workspace_root, "Project root checkout").await?;
         }
 
         let source_ref = format!("refs/heads/{}", plan.source_branch);
@@ -901,31 +1027,6 @@ impl Host {
             )));
         }
 
-        // Ensure project root is checked out on target_branch before merging.
-        let current_root_branch = git
-            .lenient(
-                "thread.promote",
-                &plan.workspace_root,
-                &["symbolic-ref", "--quiet", "--short", "HEAD"],
-            )
-            .await
-            .unwrap_or_default();
-        if current_root_branch.trim() != target_branch {
-            git.run(
-                "thread.promote",
-                &plan.workspace_root,
-                &["checkout", "--quiet", &target_branch],
-                GitOptions::default(),
-            )
-            .await
-            .map_err(|err| {
-                refuse(format!(
-                    "Could not switch project root to target branch \"{target_branch}\": {}",
-                    err.detail
-                ))
-            })?;
-        }
-
         let commit_msg = req
             .commit_message
             .as_deref()
@@ -934,144 +1035,277 @@ impl Host {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Promote thread {} ({})", id, plan.source_branch));
 
-        match req.mode {
+        let candidate_oid = match req.mode {
             PromoteMode::FastForward => {
+                let ancestor = git
+                    .run(
+                        "thread.promote",
+                        &plan.workspace_root,
+                        &[
+                            "merge-base",
+                            "--is-ancestor",
+                            &previous_target_oid,
+                            &source_oid,
+                        ],
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(|err| {
+                        refuse(format!(
+                            "Fast-forward promote of \"{}\" into \"{target_branch}\" failed: {}",
+                            plan.source_branch, err.detail
+                        ))
+                    })?;
+                if !ancestor.success() {
+                    return Err(refuse(format!(
+                        "Fast-forward promote of \"{}\" into \"{target_branch}\" failed: target branch is not an ancestor of source branch.",
+                        plan.source_branch
+                    )));
+                }
+                source_oid.clone()
+            }
+            PromoteMode::MergeNoFf | PromoteMode::Squash => {
+                let scratch_parent = self.inner.opts.data_dir.join("scratch");
+                std::fs::create_dir_all(&scratch_parent).map_err(|err| {
+                    Refusal::new(
+                        Reason::Internal,
+                        format!("Could not prepare scratch directory for promotion: {err}"),
+                    )
+                })?;
+                let tmp_wt =
+                    scratch_parent.join(format!("promote-{}", uuid::Uuid::new_v4().simple()));
+                let tmp_wt_str = tmp_wt.to_string_lossy().into_owned();
+
                 git.run(
                     "thread.promote",
                     &plan.workspace_root,
                     &[
-                        "merge",
-                        "--ff-only",
-                        "--no-overwrite-ignore",
+                        "worktree",
+                        "add",
                         "--quiet",
-                        &plan.source_branch,
+                        "--detach",
+                        &tmp_wt_str,
+                        &previous_target_oid,
                     ],
                     GitOptions::default(),
                 )
                 .await
                 .map_err(|err| {
-                    refuse(format!(
-                        "Fast-forward promote of \"{}\" into \"{target_branch}\" failed: {}",
-                        plan.source_branch, err.detail
-                    ))
+                    Refusal::new(
+                        Reason::Internal,
+                        format!(
+                            "Could not create temporary promotion worktree: {}",
+                            err.detail
+                        ),
+                    )
                 })?;
-            }
-            PromoteMode::MergeNoFf => {
-                if let Err(err) = git
+
+                let merge_result: Result<String, Refusal> = async {
+                    match req.mode {
+                        PromoteMode::MergeNoFf => {
+                            git.run(
+                                "thread.promote",
+                                &tmp_wt,
+                                &["merge", "--no-ff", "-m", &commit_msg, &source_oid],
+                                GitOptions::default(),
+                            )
+                            .await
+                            .map_err(|err| {
+                                refuse(format!(
+                                    "Merge promote of \"{}\" into \"{target_branch}\" failed: {}",
+                                    plan.source_branch, err.detail
+                                ))
+                            })?;
+                        }
+                        PromoteMode::Squash => {
+                            git.run(
+                                "thread.promote",
+                                &tmp_wt,
+                                &["merge", "--squash", &source_oid],
+                                GitOptions::default(),
+                            )
+                            .await
+                            .map_err(|err| {
+                                refuse(format!(
+                                    "Squash promote of \"{}\" into \"{target_branch}\" failed: {}",
+                                    plan.source_branch, err.detail
+                                ))
+                            })?;
+                            git.run(
+                                "thread.promote",
+                                &tmp_wt,
+                                &["commit", "-m", &commit_msg],
+                                GitOptions::default(),
+                            )
+                            .await
+                            .map_err(|err| {
+                                refuse(format!(
+                                    "Squash commit for \"{}\" into \"{target_branch}\" failed: {}",
+                                    plan.source_branch, err.detail
+                                ))
+                            })?;
+                        }
+                        PromoteMode::FastForward => unreachable!(),
+                    }
+                    let oid = git
+                        .stdout("thread.promote", &tmp_wt, &["rev-parse", "HEAD"])
+                        .await
+                        .map_err(|err| {
+                            Refusal::new(
+                                Reason::Internal,
+                                format!("Could not read promoted commit OID: {}", err.detail),
+                            )
+                        })?
+                        .trim()
+                        .to_owned();
+                    Ok(oid)
+                }
+                .await;
+
+                // Always remove temporary detached worktree on both success and failure.
+                let _ = git
                     .run(
                         "thread.promote",
                         &plan.workspace_root,
-                        &["merge", "--no-ff", "-m", &commit_msg, &plan.source_branch],
-                        GitOptions::default(),
+                        &["worktree", "remove", "--force", &tmp_wt_str],
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            ..Default::default()
+                        },
                     )
-                    .await
-                {
-                    let _ = git
-                        .run(
-                            "thread.promote",
-                            &plan.workspace_root,
-                            &["merge", "--abort"],
-                            GitOptions {
-                                allow_non_zero_exit: true,
-                                ..Default::default()
-                            },
-                        )
-                        .await;
-                    return Err(refuse(format!(
-                        "Merge promote of \"{}\" into \"{target_branch}\" failed: {}",
-                        plan.source_branch, err.detail
-                    )));
+                    .await;
+                if tmp_wt.exists() {
+                    let _ = std::fs::remove_dir_all(&tmp_wt);
                 }
-            }
-            PromoteMode::Squash => {
-                if let Err(err) = git
+                let _ = git
                     .run(
                         "thread.promote",
                         &plan.workspace_root,
-                        &["merge", "--squash", &plan.source_branch],
-                        GitOptions::default(),
+                        &["worktree", "prune"],
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            ..Default::default()
+                        },
                     )
-                    .await
-                {
-                    let _ = git
-                        .run(
-                            "thread.promote",
-                            &plan.workspace_root,
-                            &["reset", "--hard", &previous_target_oid],
-                            GitOptions {
-                                allow_non_zero_exit: true,
-                                ..Default::default()
-                            },
-                        )
-                        .await;
-                    return Err(refuse(format!(
-                        "Squash promote of \"{}\" into \"{target_branch}\" failed: {}",
-                        plan.source_branch, err.detail
-                    )));
-                }
-                if let Err(err) = git
-                    .run(
-                        "thread.promote",
-                        &plan.workspace_root,
-                        &["commit", "-m", &commit_msg],
-                        GitOptions::default(),
-                    )
-                    .await
-                {
-                    let _ = git
-                        .run(
-                            "thread.promote",
-                            &plan.workspace_root,
-                            &["reset", "--hard", &previous_target_oid],
-                            GitOptions {
-                                allow_non_zero_exit: true,
-                                ..Default::default()
-                            },
-                        )
-                        .await;
-                    return Err(refuse(format!(
-                        "Squash commit for \"{}\" into \"{target_branch}\" failed: {}",
-                        plan.source_branch, err.detail
-                    )));
-                }
+                    .await;
+
+                merge_result?
             }
+        };
+
+        // Re-verify source thread did not start running before updating the target ref (TOCTOU guard).
+        if self.is_thread_running(id) {
+            return Err(refuse(format!(
+                "Thread {id} started running before promotion completed."
+            )));
         }
 
-        let promoted_oid = git
-            .stdout(
+        if updating_checked_out_root {
+            if self.has_active_local_thread_for_root(&plan.workspace_root, id) {
+                return Err(refuse(format!(
+                    "Another active local thread started in {} before promotion completed.",
+                    plan.workspace_root.display()
+                )));
+            }
+            ensure_clean_checkout(&git, &plan.workspace_root, "Project root checkout").await?;
+            let current_target_oid = git
+                .stdout(
+                    "thread.promote",
+                    &plan.workspace_root,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--end-of-options",
+                        &format!("{target_ref}^{{commit}}"),
+                    ],
+                )
+                .await
+                .map_err(|err| {
+                    refuse(format!(
+                        "Could not re-verify target branch \"{target_branch}\": {}",
+                        err.detail
+                    ))
+                })?
+                .trim()
+                .to_owned();
+            if current_target_oid != previous_target_oid {
+                return Err(refuse(format!(
+                    "Target branch \"{target_branch}\" moved concurrently during promotion."
+                )));
+            }
+            git.run(
                 "thread.promote",
                 &plan.workspace_root,
-                &["rev-parse", "HEAD"],
+                &[
+                    "merge",
+                    "--ff-only",
+                    "--no-overwrite-ignore",
+                    "--quiet",
+                    &candidate_oid,
+                ],
+                GitOptions::default(),
             )
             .await
             .map_err(|err| {
-                Refusal::new(
-                    Reason::Internal,
-                    format!("Could not read promoted commit OID: {}", err.detail),
-                )
-            })?
-            .trim()
-            .to_owned();
+                refuse(format!(
+                    "Could not fast-forward project root on \"{target_branch}\": {}",
+                    err.detail
+                ))
+            })?;
+        } else {
+            // Target branch is not checked out in workspace.root: update ref atomically via CAS
+            // without touching workspace.root's checked-out branch or working tree.
+            git.run(
+                "thread.promote",
+                &plan.workspace_root,
+                &[
+                    "update-ref",
+                    &target_ref,
+                    &candidate_oid,
+                    &previous_target_oid,
+                ],
+                GitOptions::default(),
+            )
+            .await
+            .map_err(|err| {
+                refuse(format!(
+                    "Atomic ref update for \"{target_branch}\" failed: {}",
+                    err.detail
+                ))
+            })?;
+        }
 
         Ok(PromoteOutcome {
             thread_id: id.clone(),
             source_branch: plan.source_branch,
             target_branch,
             previous_target_oid,
-            promoted_oid,
+            promoted_oid: candidate_oid,
             mode: req.mode,
         })
     }
 
     /// Delete a thread and record a 7-day soft-delete recovery receipt with a durable snapshot.
     pub async fn delete_thread(&self, id: &ThreadId) -> Result<(), Refusal> {
-        self.delete_thread_with_receipt(id).await.map(|_| ())
+        Box::pin(self.delete_thread_with_receipt(id))
+            .await
+            .map(|_| ())
     }
 
     /// Delete a thread, persisting a 7-day recovery snapshot and returning its
     /// [`ThreadDeleteReceipt`]. If deleting from the store fails before removing the card, the
     /// snapshot and receipt are rolled back cleanly.
     pub async fn delete_thread_with_receipt(
+        &self,
+        id: &ThreadId,
+    ) -> Result<ThreadDeleteReceipt, Refusal> {
+        Box::pin(self.delete_thread_with_receipt_inner(id)).await
+    }
+
+    async fn delete_thread_with_receipt_inner(
         &self,
         id: &ThreadId,
     ) -> Result<ThreadDeleteReceipt, Refusal> {
@@ -1104,7 +1338,7 @@ impl Host {
         let receipt_id = format!("del_{}", uuid::Uuid::new_v4().simple());
         let deleted_ms = now_ms();
         let expires_ms = deleted_ms + THREAD_DELETE_RECEIPT_RETENTION_DAYS * rules::DAY_MS;
-        let data_dir = &self.inner.opts.data_dir;
+        let data_dir = self.inner.opts.data_dir.clone();
         let snapshot_dir = data_dir.join(DELETED_THREADS_DIR).join(&receipt_id);
 
         let lines = self.inner.store.read_after(id, 0).unwrap_or_default();
@@ -1117,32 +1351,6 @@ impl Host {
                 0,
                 LogEvent::ThreadCreated(Box::new(fallback_thread_created_from_card(&card))),
             );
-        }
-
-        let snapshot_result: std::io::Result<()> = (|| {
-            std::fs::create_dir_all(&snapshot_dir)?;
-            let thread_store_dir = data_dir.join("threads").join(id.as_str());
-            if thread_store_dir.is_dir() {
-                copy_dir_recursive(&thread_store_dir, &snapshot_dir.join("thread-files"))?;
-            }
-            let bundle = ThreadRestoreBundle {
-                version: RESTORE_BUNDLE_VERSION,
-                card: card.clone(),
-                events,
-            };
-            let mut bytes = serde_json::to_vec_pretty(&bundle)
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-            bytes.push(b'\n');
-            std::fs::write(snapshot_dir.join(RESTORE_BUNDLE_FILE), bytes)?;
-            Ok(())
-        })();
-        if let Err(err) = snapshot_result {
-            let _ = std::fs::remove_dir_all(&snapshot_dir);
-            self.retire_actor(id, &actor);
-            return Err(Refusal::new(
-                Reason::Internal,
-                format!("could not create soft-delete recovery snapshot: {err}"),
-            ));
         }
 
         let receipt = ThreadDeleteReceipt {
@@ -1162,19 +1370,72 @@ impl Host {
             restored_at: None,
         };
 
-        {
-            let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            let _ = prune_expired_delete_receipts(data_dir, deleted_ms);
-            let mut receipts = read_delete_receipts(data_dir).unwrap_or_default();
-            receipts.push(receipt.clone());
-            if let Err(err) = write_delete_receipts(data_dir, &receipts) {
-                let _ = std::fs::remove_dir_all(&snapshot_dir);
-                self.retire_actor(id, &actor);
-                return Err(Refusal::new(
-                    Reason::Internal,
-                    format!("could not persist soft-delete receipt: {err}"),
-                ));
-            }
+        // Run blocking filesystem snapshot copy and fail-closed receipt persistence off the async runtime.
+        let persist_result = {
+            let data_dir = data_dir.clone();
+            let snapshot_dir = snapshot_dir.clone();
+            let thread_id_str = id.as_str().to_owned();
+            let card_clone = card.clone();
+            let receipt_clone = receipt.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let snapshot_write = (|| -> std::io::Result<()> {
+                    std::fs::create_dir_all(&snapshot_dir)?;
+                    let thread_store_dir = data_dir.join("threads").join(&thread_id_str);
+                    if thread_store_dir.is_dir() {
+                        copy_dir_recursive(&thread_store_dir, &snapshot_dir.join("thread-files"))?;
+                    }
+                    let bundle = ThreadRestoreBundle {
+                        version: RESTORE_BUNDLE_VERSION,
+                        card: card_clone,
+                        events,
+                    };
+                    let mut bytes = serde_json::to_vec_pretty(&bundle)
+                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+                    bytes.push(b'\n');
+                    std::fs::write(snapshot_dir.join(RESTORE_BUNDLE_FILE), bytes)?;
+                    Ok(())
+                })();
+                if let Err(err) = snapshot_write {
+                    let _ = std::fs::remove_dir_all(&snapshot_dir);
+                    return Err(format!(
+                        "could not create soft-delete recovery snapshot: {err}"
+                    ));
+                }
+
+                let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                let existing = match read_delete_receipts(&data_dir) {
+                    Ok(receipts) => receipts,
+                    Err(err) => {
+                        let _ = std::fs::remove_dir_all(&snapshot_dir);
+                        return Err(format!("could not read soft-delete receipts: {err}"));
+                    }
+                };
+                let mut kept = Vec::with_capacity(existing.len() + 1);
+                let mut expired = Vec::new();
+                for item in existing {
+                    if is_receipt_expired(&item, deleted_ms) {
+                        expired.push(item);
+                    } else {
+                        kept.push(item);
+                    }
+                }
+                kept.push(receipt_clone);
+                if let Err(err) = write_delete_receipts(&data_dir, &kept) {
+                    let _ = std::fs::remove_dir_all(&snapshot_dir);
+                    return Err(format!("could not persist soft-delete receipt: {err}"));
+                }
+                for item in &expired {
+                    remove_snapshot_safely(&data_dir, &item.snapshot_dir);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|err| format!("soft-delete persistence task failed: {err}"))
+            .and_then(|res| res)
+        };
+        if let Err(message) = persist_result {
+            self.retire_actor(id, &actor);
+            return Err(Refusal::new(Reason::Internal, message));
         }
 
         // The deleted actor still holds the id (and refuses everything) through the store delete,
@@ -1200,14 +1461,24 @@ impl Host {
             )),
             // Nothing changed in the store: roll back snapshot and receipt cleanly.
             (None, Err(err)) => {
-                {
+                let rollback_snapshot = receipt.snapshot_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || {
                     let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Ok(mut receipts) = read_delete_receipts(data_dir) {
-                        receipts.retain(|r| r.receipt_id != receipt_id);
-                        let _ = write_delete_receipts(data_dir, &receipts);
+                    match read_delete_receipts(&data_dir) {
+                        Ok(mut receipts) => {
+                            receipts.retain(|r| r.receipt_id != receipt_id);
+                            let _ = write_delete_receipts(&data_dir, &receipts);
+                        }
+                        Err(read_err) => {
+                            tracing::warn!(
+                                %read_err,
+                                "could not read delete receipts during delete rollback"
+                            );
+                        }
                     }
-                    remove_snapshot_safely(data_dir, &receipt.snapshot_dir);
-                }
+                    remove_snapshot_safely(&data_dir, &rollback_snapshot);
+                })
+                .await;
                 Err(Refusal::new(
                     crate::api::Reason::Internal,
                     format!("the thread could not be deleted: {err}"),
@@ -1254,8 +1525,22 @@ impl Host {
         })
     }
 
-    /// Restores a soft-deleted thread from its 7-day recovery receipt back into the live store.
-    pub fn restore_deleted_thread(&self, receipt_id: &str) -> Result<ThreadCard, Refusal> {
+    /// Restores a soft-deleted thread from its 7-day recovery receipt back into the live store,
+    /// performing blocking filesystem I/O off the async runtime.
+    pub async fn restore_deleted_thread(&self, receipt_id: &str) -> Result<ThreadCard, Refusal> {
+        let host = self.clone();
+        let receipt_id = receipt_id.to_owned();
+        tokio::task::spawn_blocking(move || host.restore_deleted_thread_blocking(&receipt_id))
+            .await
+            .map_err(|err| {
+                Refusal::new(
+                    Reason::Internal,
+                    format!("restore task failed for delete receipt: {err}"),
+                )
+            })?
+    }
+
+    fn restore_deleted_thread_blocking(&self, receipt_id: &str) -> Result<ThreadCard, Refusal> {
         let _guard = RECEIPTS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let data_dir = &self.inner.opts.data_dir;
         let now = now_ms();
@@ -1292,7 +1577,13 @@ impl Host {
             )));
         }
 
-        let snapshot_dir = PathBuf::from(&receipt.snapshot_dir);
+        // Enforce strict path containment inside <data_dir>/deleted-threads/ before reading any file.
+        let snapshot_dir = validate_snapshot_dir(data_dir, &receipt.snapshot_dir).map_err(|err| {
+            Refusal::new(
+                Reason::NotAllowed,
+                format!("Recovery snapshot path for delete receipt \"{receipt_id}\" is invalid: {err}"),
+            )
+        })?;
         let bundle_path = snapshot_dir.join(RESTORE_BUNDLE_FILE);
         if !snapshot_dir.is_dir() || !bundle_path.is_file() {
             return Err(Refusal::new(
@@ -1300,8 +1591,22 @@ impl Host {
                 format!("Recovery snapshot for delete receipt \"{receipt_id}\" is missing."),
             ));
         }
+        let real_bundle = std::fs::canonicalize(&bundle_path).map_err(|err| {
+            Refusal::new(
+                Reason::Internal,
+                format!("Could not resolve recovery snapshot bundle for \"{receipt_id}\": {err}"),
+            )
+        })?;
+        if !real_bundle.starts_with(&snapshot_dir) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                format!(
+                    "Recovery snapshot bundle for delete receipt \"{receipt_id}\" escapes its snapshot directory."
+                ),
+            ));
+        }
 
-        let bundle_bytes = std::fs::read(&bundle_path).map_err(|err| {
+        let bundle_bytes = std::fs::read(&real_bundle).map_err(|err| {
             Refusal::new(
                 Reason::Internal,
                 format!("Could not read recovery snapshot for \"{receipt_id}\": {err}"),

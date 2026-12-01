@@ -1194,7 +1194,10 @@ mod promote_and_delete_receipt_tests {
         assert_eq!(host.list_delete_receipts().unwrap().len(), 1);
 
         // Restore recovers thread & card intact.
-        let restored = host.restore_deleted_thread(&receipt.receipt_id).unwrap();
+        let restored = host
+            .restore_deleted_thread(&receipt.receipt_id)
+            .await
+            .unwrap();
         assert_eq!(restored.id, tid);
         assert_eq!(restored.title, "Updated Recoverable Title");
         assert_eq!(
@@ -1217,6 +1220,7 @@ mod promote_and_delete_receipt_tests {
         // Double restore is refused fail-closed.
         let double_err = host
             .restore_deleted_thread(&receipt.receipt_id)
+            .await
             .unwrap_err();
         assert!(
             double_err.message.contains("already been restored"),
@@ -1241,6 +1245,7 @@ mod promote_and_delete_receipt_tests {
 
         let exp_err = host
             .restore_deleted_thread(&receipt2.receipt_id)
+            .await
             .unwrap_err();
         assert!(exp_err.message.contains("expired"), "{}", exp_err.message);
         assert!(
@@ -1259,6 +1264,224 @@ mod promote_and_delete_receipt_tests {
         let pruned = host.prune_expired_delete_receipts(future_ms).unwrap();
         assert_eq!(pruned, 1);
         assert!(!Path::new(&receipt.snapshot_dir).exists());
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn promote_thread_into_non_checked_out_branch_preserves_root_branch_and_rejects_detached_head()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, wt) = init_repo_with_worktree(tmp.path(), "feat/non-checked-out");
+        let data = tmp.path().join("data");
+        let host = open_host(&data, &root).await;
+        let tid = create_worktree_thread(&host, "thr-non-root", &root, &wt, "feat/non-checked-out");
+
+        // Switch project root to `develop` (and even leave an uncommitted file there) while promoting into `main`.
+        git(&root, &["checkout", "-q", "-b", "develop"]);
+        std::fs::write(root.join("DEVELOP_LOCAL.txt"), "wip on develop\n").unwrap();
+        assert_eq!(git(&root, &["symbolic-ref", "--short", "HEAD"]), "develop");
+
+        // 1. FastForward into `main` while root is on `develop`.
+        let main_before = git(&root, &["rev-parse", "main"]);
+        std::fs::write(wt.join("FF_FILE.txt"), "ff content\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "ff commit"]);
+        let ff_oid = git(&wt, &["rev-parse", "HEAD"]);
+
+        let ff_outcome = host
+            .promote_thread(
+                &tid,
+                PromoteRequest {
+                    target_branch: Some("main".into()),
+                    mode: PromoteMode::FastForward,
+                    commit_message: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ff_outcome.previous_target_oid, main_before);
+        assert_eq!(ff_outcome.promoted_oid, ff_oid);
+        assert_eq!(git(&root, &["rev-parse", "main"]), ff_oid);
+        assert_eq!(
+            git(&root, &["symbolic-ref", "--short", "HEAD"]),
+            "develop",
+            "project root branch must never be switched"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("DEVELOP_LOCAL.txt")).unwrap(),
+            "wip on develop\n"
+        );
+
+        // 2. MergeNoFf into `main` while root stays on `develop` (uses temporary detached worktree).
+        std::fs::write(wt.join("MERGE_FILE.txt"), "merge content\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "merge commit"]);
+        let merge_outcome = host
+            .promote_thread(
+                &tid,
+                PromoteRequest {
+                    target_branch: Some("main".into()),
+                    mode: PromoteMode::MergeNoFf,
+                    commit_message: Some("Merge into main without switching root".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            git(&root, &["rev-parse", "main"]),
+            merge_outcome.promoted_oid
+        );
+        assert_eq!(
+            git(&root, &["log", "-1", "--pretty=%s", "main"]),
+            "Merge into main without switching root"
+        );
+        assert_eq!(git(&root, &["symbolic-ref", "--short", "HEAD"]), "develop");
+
+        // 3. Detached HEAD in workspace.root fails closed.
+        std::fs::remove_file(root.join("DEVELOP_LOCAL.txt")).unwrap();
+        git(&root, &["checkout", "-q", "--detach", "HEAD"]);
+        std::fs::write(wt.join("DETACHED_TEST.txt"), "x\n").unwrap();
+        git(&wt, &["add", "."]);
+        git(&wt, &["commit", "-q", "-m", "after detach"]);
+
+        let detached_err = host
+            .promote_thread(
+                &tid,
+                PromoteRequest {
+                    target_branch: Some("main".into()),
+                    mode: PromoteMode::FastForward,
+                    commit_message: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            detached_err.message.contains("detached HEAD"),
+            "{}",
+            detached_err.message
+        );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn corrupt_delete_receipts_and_snapshot_path_escape_fail_closed_and_sweep_prunes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let root = tmp.path().join("repo");
+        let wt = tmp.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        let host = open_host(&data, &root).await;
+
+        // 1. Corrupt thread-delete-receipts.json fails closed and is never silently wiped.
+        let receipts_path = data.join(THREAD_DELETE_RECEIPTS_FILE);
+        std::fs::write(&receipts_path, "{corrupt json").unwrap();
+        let tid_corrupt = create_worktree_thread(&host, "thr-corrupt", &root, &wt, "feat/corrupt");
+        let del_err = host
+            .delete_thread_with_receipt(&tid_corrupt)
+            .await
+            .unwrap_err();
+        assert!(
+            del_err
+                .message
+                .contains("could not read soft-delete receipts"),
+            "{}",
+            del_err.message
+        );
+        assert_eq!(
+            std::fs::read_to_string(&receipts_path).unwrap(),
+            "{corrupt json",
+            "corrupt receipts file must never be silently overwritten"
+        );
+        assert!(
+            host.inner.store.card(&tid_corrupt).is_some(),
+            "thread must not be deleted when receipt store is corrupt"
+        );
+        assert!(host.list_delete_receipts().is_err());
+
+        // Reset to clean receipts file.
+        std::fs::remove_file(&receipts_path).unwrap();
+
+        // 2. Receipt pointing outside <data_dir>/deleted-threads/ is rejected fail-closed by restore_deleted_thread.
+        let tid_escape = create_worktree_thread(&host, "thr-escape", &root, &wt, "feat/escape");
+        let receipt_escape = host.delete_thread_with_receipt(&tid_escape).await.unwrap();
+        let outside_dir = tmp.path().join("outside-snapshot");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::copy(
+            Path::new(&receipt_escape.snapshot_dir).join("restore-bundle.json"),
+            outside_dir.join("restore-bundle.json"),
+        )
+        .unwrap();
+
+        let mut all = read_delete_receipts(&data).unwrap();
+        for item in &mut all {
+            if item.receipt_id == receipt_escape.receipt_id {
+                item.snapshot_dir = outside_dir.display().to_string();
+            }
+        }
+        write_delete_receipts(&data, &all).unwrap();
+
+        let escape_err = host
+            .restore_deleted_thread(&receipt_escape.receipt_id)
+            .await
+            .unwrap_err();
+        assert!(
+            escape_err.message.contains("outside") || escape_err.message.contains("invalid"),
+            "{}",
+            escape_err.message
+        );
+        assert!(host.inner.store.card(&tid_escape).is_none());
+
+        // Also reject `..` traversal in snapshot_dir.
+        let mut all = read_delete_receipts(&data).unwrap();
+        for item in &mut all {
+            if item.receipt_id == receipt_escape.receipt_id {
+                item.snapshot_dir = data
+                    .join("deleted-threads")
+                    .join("..")
+                    .join("..")
+                    .join("outside-snapshot")
+                    .display()
+                    .to_string();
+            }
+        }
+        write_delete_receipts(&data, &all).unwrap();
+        let dotdot_err = host
+            .restore_deleted_thread(&receipt_escape.receipt_id)
+            .await
+            .unwrap_err();
+        assert!(
+            dotdot_err.message.contains("'..'"),
+            "{}",
+            dotdot_err.message
+        );
+
+        // 3. sweep_auto_settle prunes expired (>7 day) delete receipts and their snapshot dirs.
+        std::fs::remove_file(&receipts_path).unwrap();
+        let tid_sweep = create_worktree_thread(&host, "thr-sweep", &root, &wt, "feat/sweep");
+        let receipt_sweep = host.delete_thread_with_receipt(&tid_sweep).await.unwrap();
+        let snap_sweep = PathBuf::from(&receipt_sweep.snapshot_dir);
+        assert!(snap_sweep.is_dir());
+
+        let mut all = read_delete_receipts(&data).unwrap();
+        for item in &mut all {
+            if item.receipt_id == receipt_sweep.receipt_id {
+                item.expires_at = super::super::format_ms(super::super::now_ms() - 8 * DAY_MS);
+            }
+        }
+        write_delete_receipts(&data, &all).unwrap();
+
+        let _ = host.sweep_auto_settle().await;
+        assert!(
+            !snap_sweep.exists(),
+            "sweep_auto_settle must prune expired snapshot dir"
+        );
+        assert!(
+            read_delete_receipts(&data).unwrap().is_empty(),
+            "sweep_auto_settle must prune expired delete receipts"
+        );
 
         host.shutdown().await;
     }

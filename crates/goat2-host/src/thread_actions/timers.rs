@@ -35,12 +35,34 @@ async fn sweep_loop(host: Weak<Inner>) {
 
 /// One pass over the card index: every card v1 would settle by inactivity is settled
 /// ([settle_quiet], v1 `thread.auto-settle` with the card as its snapshot).
+/// Also performs best-effort pruning of expired 7-day thread soft-delete receipts and snapshots.
 pub(crate) async fn sweep(host: &Host, after: Option<std::time::Duration>) -> usize {
+    let now = now_ms();
+    let data_dir = host.inner.opts.data_dir.clone();
+    match tokio::task::spawn_blocking(move || {
+        let _guard = super::RECEIPTS_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        super::prune_expired_delete_receipts(&data_dir, now)
+    })
+    .await
+    {
+        Ok(Ok(pruned)) if pruned > 0 => {
+            tracing::info!(pruned, "pruned expired thread delete receipts");
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(%err, "failed to prune expired thread delete receipts during sweep");
+        }
+        Err(err) => {
+            tracing::warn!(%err, "expired thread delete receipt prune task failed");
+        }
+    }
+
     let Some(after) = after else {
         return 0;
     };
     let started = Instant::now();
-    let now = now_ms();
     let after_ms = i64::try_from(after.as_millis()).unwrap_or(i64::MAX);
     let due: Vec<(ThreadCard, i64)> = host
         .inner

@@ -1860,7 +1860,21 @@ async fn auto_pull_handles_disabled_dirty_fast_forward_diverged_detached_and_no_
     );
     assert_eq!(git_cmd(&clone, &["rev-parse", "HEAD"]), remote_head1);
 
-    // 5. Diverged history skips safely without creating merge commits.
+    // 5a. Local commit strictly ahead of upstream returns AheadOfUpstream without modifying HEAD.
+    std::fs::write(clone.join("AHEAD_L.txt"), "local-ahead\n").unwrap();
+    git_cmd(&clone, &["add", "."]);
+    git_cmd(&clone, &["commit", "-q", "-m", "local ahead"]);
+    let local_ahead_oid = git_cmd(&clone, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        run_auto_pull_for_project(&git, &project).await,
+        AutoPullOutcome::AheadOfUpstream {
+            local_oid: local_ahead_oid.clone(),
+            remote_oid: remote_head1.clone(),
+        }
+    );
+    assert_eq!(git_cmd(&clone, &["rev-parse", "HEAD"]), local_ahead_oid);
+
+    // 5b. Diverged history skips safely without creating merge commits.
     std::fs::write(pusher.join("DIVERGE_R.txt"), "remote\n").unwrap();
     git_cmd(&pusher, &["add", "."]);
     git_cmd(&pusher, &["commit", "-q", "-m", "remote diverge"]);
@@ -1968,7 +1982,6 @@ async fn sweep_auto_pull_and_project_id_helper_work_through_host() {
 #[cfg(unix)]
 #[tokio::test]
 async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharing_guard() {
-    use std::os::unix::process::CommandExt;
     use std::time::{Duration as StdDuration, Instant};
 
     use goat2_contracts::{
@@ -2073,48 +2086,50 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
     let t1 = make_thread("thr-stop-1");
     let t2 = make_thread("thr-stop-2");
 
-    let spawn_ready_sleeper = |ready_path: &Path| {
-        let mut child = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                "echo ready > '{}'; exec sleep 60",
-                ready_path.display()
-            ))
-            .process_group(0)
-            .spawn()
-            .expect("spawn child");
+    let wait_ready = |ready_path: &Path| {
         let start = Instant::now();
         while !ready_path.exists() {
             assert!(
                 start.elapsed() < StdDuration::from_secs(10),
-                "child did not signal readiness"
+                "child did not signal readiness at {}",
+                ready_path.display()
             );
             std::thread::sleep(StdDuration::from_millis(20));
         }
-        // Verify child has not already exited.
-        assert!(child.try_wait().unwrap().is_none());
-        child
     };
 
     let ready_stop = tmp.path().join("stop.ready");
     let ready_keep = tmp.path().join("keep.ready");
-    let mut stop_child = spawn_ready_sleeper(&ready_stop);
-    let mut keep_child = spawn_ready_sleeper(&ready_keep);
-
-    host.inner.project_scripts.register_running_script(
-        t1.clone(),
-        wt_dir.display().to_string(),
-        "dev-server",
-        stop_child.id(),
-        true,
-    );
-    host.inner.project_scripts.register_running_script(
-        t1.clone(),
-        wt_dir.display().to_string(),
-        "keep-alive",
-        keep_child.id(),
-        false,
-    );
+    let stop_handle = host
+        .inner
+        .project_scripts
+        .spawn_tracked_script(
+            t1.clone(),
+            wt_dir.display().to_string(),
+            "dev-server",
+            Path::new("/bin/sh"),
+            &format!("echo ready > '{}'; exec sleep 60", ready_stop.display()),
+            &repo_dir,
+            true,
+        )
+        .unwrap();
+    let keep_handle = host
+        .inner
+        .project_scripts
+        .spawn_tracked_script(
+            t1.clone(),
+            wt_dir.display().to_string(),
+            "keep-alive",
+            Path::new("/bin/sh"),
+            &format!("echo ready > '{}'; exec sleep 60", ready_keep.display()),
+            &repo_dir,
+            false,
+        )
+        .unwrap();
+    wait_ready(&ready_stop);
+    wait_ready(&ready_keep);
+    assert!(!stop_handle.is_reaped());
+    assert!(!keep_handle.is_reaped());
 
     // Settle t1 while t2 is still unsettled on the same worktree -> sharing guard protects both!
     let settled_at_1 = Utc::now().to_rfc3339();
@@ -2131,10 +2146,10 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
     .unwrap();
     super::scripts::run_settle_script_for_thread(&host, &t1).await;
     assert!(
-        stop_child.try_wait().unwrap().is_none(),
+        !stop_handle.is_reaped(),
         "sharing guard must keep stop_on_settle process running while t2 is unsettled"
     );
-    assert!(keep_child.try_wait().unwrap().is_none());
+    assert!(!keep_handle.is_reaped());
 
     // Now settle t2 so no unsettled thread remains on wt_dir.
     let settled_at_2 = Utc::now().to_rfc3339();
@@ -2151,26 +2166,70 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
     .unwrap();
     super::scripts::run_settle_script_for_thread(&host, &t2).await;
 
-    // Wait bounded for stop_child to exit and be reaped.
-    let wait_start = Instant::now();
-    let mut stop_exited = false;
-    while wait_start.elapsed() < StdDuration::from_secs(10) {
-        if stop_child.try_wait().unwrap().is_some() {
-            stop_exited = true;
-            break;
-        }
-        tokio::time::sleep(StdDuration::from_millis(25)).await;
-    }
-    assert!(stop_exited, "stop_on_settle process must be terminated");
-
-    // keep_child (stop_on_settle: false) must remain alive!
     assert!(
-        keep_child.try_wait().unwrap().is_none(),
+        stop_handle.is_reaped(),
+        "stop_on_settle process must be terminated and reaped on settle"
+    );
+    assert!(
+        !keep_handle.is_reaped(),
         "stop_on_settle: false process must remain untouched"
     );
 
-    // Cleanly terminate and reap keep_child before finishing test.
-    let _ = keep_child.kill();
-    let _ = keep_child.wait();
+    // Cleanly terminate and reap keep_handle before finishing test.
+    assert!(keep_handle.stop_and_reap().await);
+    assert!(keep_handle.is_reaped());
+    assert_eq!(host.inner.project_scripts.reap_finished_scripts(), 1);
+    assert!(host.inner.project_scripts.running_scripts().is_empty());
+
+    // An already-exited tracked script is reaped and NOT signaled (no PID-reuse kill!).
+    let exited_ready = tmp.path().join("exited.ready");
+    let exited_handle = host
+        .inner
+        .project_scripts
+        .spawn_tracked_script(
+            t2.clone(),
+            wt_dir.display().to_string(),
+            "short-lived",
+            Path::new("/bin/sh"),
+            &format!("echo done > '{}'; exit 0", exited_ready.display()),
+            &repo_dir,
+            true,
+        )
+        .unwrap();
+    wait_ready(&exited_ready);
+    // Wait until the short-lived child has actually terminated (still unreaped zombie on Linux).
+    #[cfg(target_os = "linux")]
+    {
+        let stat_path = format!("/proc/{}/stat", exited_handle.pid);
+        let wait_start = Instant::now();
+        while wait_start.elapsed() < StdDuration::from_secs(5) {
+            if std::fs::read_to_string(&stat_path)
+                .map(|s| s.contains(") Z "))
+                .unwrap_or(true)
+            {
+                break;
+            }
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    tokio::time::sleep(StdDuration::from_millis(100)).await;
+
+    let signaled = host
+        .inner
+        .project_scripts
+        .stop_scripts_on_settle(
+            &t2,
+            &wt_dir.display().to_string(),
+            &std::collections::HashSet::new(),
+        )
+        .await;
+    assert_eq!(
+        signaled, 0,
+        "already-exited tracked child must be reaped without sending any signal"
+    );
+    assert!(exited_handle.is_reaped());
+    assert!(host.inner.project_scripts.running_scripts().is_empty());
+
     host.shutdown().await;
 }
