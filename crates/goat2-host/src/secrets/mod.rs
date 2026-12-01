@@ -29,3 +29,88 @@ pub use requests::{
     SecretValue, UseError, normalize_secret_origin, read_reference, system_clock,
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
+
+/// Command input and output an engine reports are text an agent ran, and can quote a credential:
+/// a process listing shows another program's argv tokens, a curl line its Authorization header
+/// (incident 2026-12-01). Every command item the host stores, publishes or reads back from an
+/// engine passes the shared ruleset ([redact]) first, so neither goat.jsonl, a blob, a client nor
+/// a later model context (fork history, summaries) ever holds the value. The engine's own model
+/// saw its tool's output before GOAT did; that is the engine's turn, not something GOAT can undo.
+pub(crate) fn redact_tool_outputs(events: &mut [goat2_contracts::LogEvent]) {
+    for event in events {
+        if let goat2_contracts::LogEvent::ItemCompleted(completed) = event {
+            redact_item(&mut completed.item.body);
+        }
+    }
+}
+
+/// [redact_tool_outputs] for one item body.
+pub(crate) fn redact_item(body: &mut goat2_contracts::TurnItemBody) {
+    if let goat2_contracts::TurnItemBody::CommandExecution { input, output, .. } = body {
+        redact_in_place(input);
+        if let Some(output) = output {
+            redact_in_place(output);
+        }
+    }
+}
+
+/// The shared ruleset over one string, in place.
+pub(crate) fn redact_in_place(text: &mut String) {
+    let redacted = redact::redact_text(text);
+    if redacted != *text {
+        *text = redacted;
+    }
+}
+
+#[cfg(test)]
+mod tool_output_tests {
+    use goat2_contracts::{ItemCompleted, LogEvent, TurnItemBody};
+
+    const ARGV: &str = "ubuntu 4242 /opt/cursor/exec-daemon --port 50051 --auth-token cxd_9fK2mQ7xLp4vR8sT1uWz3yA6bC0dE5gH --pty-auth-token=ptyk_7Hq2Lm9Xc4Vb1Nn8Zz3Ss6Dd0Ff5Gg2 --trace-auth-token trk_1Aa2Bb3Cc4Dd5Ee6Ff7Gg8Hh9Ii0Jj --trace-endpoint https://api2.cursor.sh/v1/traces";
+
+    fn command(input: &str, output: &str) -> LogEvent {
+        let completed: ItemCompleted = serde_json::from_value(serde_json::json!({
+            "runId": "run-1",
+            "item": {
+                "id": "item-2", "threadId": "thr-1", "runId": "run-1",
+                "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                "parentItemId": null, "ordinal": 1, "status": "completed", "title": null,
+                "startedAt": null, "completedAt": "2026-12-01T00:00:00Z",
+                "updatedAt": "2026-12-01T00:00:00Z",
+                "type": "command_execution", "input": input, "output": output, "exitCode": 0
+            },
+            "engineLocator": null
+        }))
+        .unwrap();
+        LogEvent::ItemCompleted(Box::new(completed))
+    }
+
+    // Incident 2026-12-01: a process listing in a command's output carried another program's
+    // argv tokens. A stored command item keeps the listing and loses the values.
+    #[test]
+    fn a_stored_command_keeps_the_listing_and_loses_argv_tokens() {
+        let mut events = vec![command(
+            "curl -H 'Authorization: Bearer abcdefgh12345678' https://x.example",
+            ARGV,
+        )];
+        super::redact_tool_outputs(&mut events);
+        let LogEvent::ItemCompleted(completed) = &events[0] else {
+            unreachable!()
+        };
+        let TurnItemBody::CommandExecution { input, output, .. } = &completed.item.body else {
+            panic!("a command item");
+        };
+        let output = output.as_deref().unwrap();
+        for value in [
+            "cxd_9fK2mQ7xLp4vR8sT1uWz3yA6bC0dE5gH",
+            "ptyk_7Hq2Lm9Xc4Vb1Nn8Zz3Ss6Dd0Ff5Gg2",
+            "trk_1Aa2Bb3Cc4Dd5Ee6Ff7Gg8Hh9Ii0Jj",
+        ] {
+            assert!(!output.contains(value), "{value} survived");
+        }
+        assert!(output.contains("/opt/cursor/exec-daemon --port 50051 --auth-token [REDACTED]"));
+        assert!(output.contains("--trace-endpoint https://api2.cursor.sh/v1/traces"));
+        assert!(!input.contains("abcdefgh12345678"));
+        assert!(input.contains("Bearer [REDACTED]"));
+    }
+}

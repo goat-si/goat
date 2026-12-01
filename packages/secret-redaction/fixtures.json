@@ -307,6 +307,30 @@
     {
       "input": "--4111111111111111 x",
       "output": "--[REDACTED] x"
+    },
+    {
+      "input": "ubuntu  4242  0.3  1.2 /opt/cursor/exec-daemon --port 50051 --auth-token cxd_9fK2mQ7xLp4vR8sT1uWz3yA6bC0dE5gH --pty-auth-token=ptyk_7Hq2Lm9Xc4Vb1Nn8Zz3Ss6Dd0Ff5Gg2 --trace-auth-token \"trk_1Aa2Bb3Cc4Dd5Ee6Ff7Gg8Hh9Ii0Jj\" --trace-endpoint https://api2.cursor.sh/v1/traces --log-level info",
+      "output": "ubuntu  4242  0.3  1.2 /opt/cursor/exec-daemon --port 50051 --auth-token [REDACTED] --pty-auth-token=[REDACTED] --trace-auth-token [REDACTED] --trace-endpoint https://api2.cursor.sh/v1/traces --log-level info"
+    },
+    {
+      "input": "run --api-key AKfake1234567890 --secret=s3cr3tvalue --password 'two words' -v",
+      "output": "run --api-key [REDACTED] --secret=[REDACTED] --password [REDACTED] -v"
+    },
+    {
+      "input": "tool --client_secret abc123def --access-key=XYZ987 --private-key /dev/null",
+      "output": "tool --client_secret [REDACTED] --access-key=[REDACTED] --private-key [REDACTED]"
+    },
+    {
+      "input": "keep --token-file /etc/goat/token --author Jun --tokens 5 --bearer-token-env-var GOAT_MCP_TOKEN",
+      "output": "keep --token-file /etc/goat/token --author Jun --tokens 5 --bearer-token-env-var GOAT_MCP_TOKEN"
+    },
+    {
+      "input": "curl -H 'Authorization: Bearer abcdefgh12345678' https://x.example",
+      "output": "curl -H 'Authorization: Bearer [REDACTED]' https://x.example"
+    },
+    {
+      "input": "CMD --TOKEN abc\tnext",
+      "output": "CMD --TOKEN [REDACTED]\tnext"
     }
   ],
   "diagnosticTexts": [
