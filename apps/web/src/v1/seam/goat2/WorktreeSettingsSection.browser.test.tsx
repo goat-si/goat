@@ -66,3 +66,25 @@ it("leaves the section out when the host's storageCleanup cannot be read (never 
     host.remove(); client.close();
   }
 });
+
+it("keeps worktrees with local changes: shows the host value and saves the choice (v1 StorageSettings.tsx:707-750)", async () => {
+  const fake = new FakeHost(demoWorld());
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  const host = document.createElement("div");
+  host.style.width = "800px";
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><WorktreeSettingsSection /></HostProvider>));
+    await expect.poll(() => host.textContent).toContain("Keep worktrees with local changes");
+    expect(host.textContent).toContain("Uncommitted changes");
+    expect(host.textContent).toContain("Keeps edits and untracked files unless snapshots are enabled.");
+    await userEvent.click(page.getByRole("combobox", { name: "Keep worktrees with local changes" }));
+    await userEvent.click(page.getByRole("option", { name: "Edited tracked files" }));
+    await expect.poll(() => fake.received.some((frame) => frame.type === "update_settings" && JSON.stringify(frame.storageCleanup) === JSON.stringify({ worktreeKeepWhen: "tracked-changes" }))).toBe(true);
+    await expect.poll(() => host.textContent).toContain("Deletes untracked and ignored files, including .env.");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove(); client.close();
+  }
+});

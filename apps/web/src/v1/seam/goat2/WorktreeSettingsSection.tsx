@@ -1,7 +1,7 @@
-// Machine-scoped rows from StorageSettings.tsx:561-695 @ 916b5ccc1b2.
+// Machine-scoped rows from StorageSettings.tsx:561-750 @ 916b5ccc1b2 (keep-when row :707-750, labels :182-186).
 // The directory row and project-scope controls are omitted: GOAT 2 has no per-project cleanup UI yet.
 import { useRef, useState } from "react";
-import { useGT } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import { StorageCleanupSettings, type StorageCleanupSettingsPatch } from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -9,13 +9,24 @@ import { WorktreeRetentionRows } from "../../components/settings/WorktreeRetenti
 import { RetentionControl } from "../../components/settings/RetentionControl";
 import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Switch } from "../../components/ui/switch";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { V1Boundary } from "../V1Boundary";
 import { useHostSettingsFeed } from "./hostSettingsFeed";
+
+// v1 StorageSettings.tsx:182-186.
+const KEEP_WHEN_LABELS = {
+  "any-local-files": msg("Any local files"),
+  "uncommitted-changes": msg("Uncommitted changes"),
+  "tracked-changes": msg("Edited tracked files"),
+} as const;
+type KeepWhen = keyof typeof KEEP_WHEN_LABELS;
+const isKeepWhen = (value: string): value is KeepWhen => value === "any-local-files" || value === "uncommitted-changes" || value === "tracked-changes";
 
 const decodeStorageCleanup = Schema.decodeUnknownOption(StorageCleanupSettings);
 
 function WorktreeRows() {
   const gt = useGT();
+  const m = useMessages();
   const [errors, setErrors] = useState<Partial<Record<keyof StorageCleanupSettings, string>>>({});
   const revision = useRef(0);
   const { client, liveSettings, setLiveSettings, status } = useHostSettingsFeed({
@@ -29,6 +40,8 @@ function WorktreeRows() {
   // throws during render, which would take the whole settings screen down (lane F review P3 on ba16aa142).
   const decoded = decodeStorageCleanup(liveSettings.storageCleanup);
   if (Option.isNone(decoded)) return null;
+  const storedKeepWhen = liveSettings.storageCleanup.worktreeKeepWhen;
+  const keepWhen: KeepWhen | null = isKeepWhen(storedKeepWhen) ? storedKeepWhen : null;
 
   const update = (patch: typeof StorageCleanupSettingsPatch.Type, options?: { onFailed?: () => void }) => {
     const atStart = revision.current;
@@ -56,6 +69,37 @@ function WorktreeRows() {
     <SettingsRow title={gt("Delete settled worktrees")} status={errors.worktreeSettledAfterDays} description={gt("Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Worktrees with commits that are not merged stay. Branches and thread history are kept.")} serverScoped control={<RetentionControl label={gt("Delete settled worktrees")} value={liveSettings.storageCleanup.worktreeSettledAfterDays} minimum={0} onChange={(worktreeSettledAfterDays, onFailed) => update({ worktreeSettledAfterDays }, { onFailed })} />} />
     <SettingsRow title={gt("Delete merged worktrees")} status={errors.worktreeOnMerge} description={gt("Remove worktrees whose pull request is merged and whose commits are included in the default branch.")} serverScoped control={<Switch aria-label={gt("Delete merged worktrees")} checked={liveSettings.storageCleanup.worktreeOnMerge} onCheckedChange={(worktreeOnMerge) => update({ worktreeOnMerge })} />} />
     <SettingsRow title={gt("Delete unchanged worktrees")} status={errors.worktreeUnchanged} description={gt("Remove worktrees with no commits beyond the default branch.")} serverScoped control={<Switch aria-label={gt("Delete unchanged worktrees")} checked={liveSettings.storageCleanup.worktreeUnchanged} onCheckedChange={(worktreeUnchanged) => update({ worktreeUnchanged })} />} />
+    {/* v1 StorageSettings.tsx:707-750; v1 shows it when the server runs cleanup (storageCleanupRun): goat2-host applies
+        worktreeKeepWhen, so it is always live here. A value this client does not know shows no selection. */}
+    <SettingsRow
+      title={gt("Keep worktrees with local changes")}
+      status={errors.worktreeKeepWhen}
+      description={
+        keepWhen === "any-local-files"
+          ? gt("Includes ignored files, except node_modules.")
+          : keepWhen === "tracked-changes"
+            ? gt("Deletes untracked and ignored files, including .env.")
+            : gt("Keeps edits and untracked files unless snapshots are enabled. Deletes ignored files, including .env.")
+      }
+      serverScoped
+      control={
+        <Select
+          value={keepWhen}
+          onValueChange={(next) => {
+            if (next === "any-local-files" || next === "uncommitted-changes" || next === "tracked-changes") update({ worktreeKeepWhen: next });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt("Keep worktrees with local changes")}>
+            <SelectValue>{keepWhen === null ? null : m(KEEP_WHEN_LABELS[keepWhen])}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem value="any-local-files">{gt("Any local files")}</SelectItem>
+            <SelectItem value="uncommitted-changes">{gt("Uncommitted changes")}</SelectItem>
+            <SelectItem value="tracked-changes">{gt("Edited tracked files")}</SelectItem>
+          </SelectPopup>
+        </Select>
+      }
+    />
   </SettingsSection>;
 }
 
