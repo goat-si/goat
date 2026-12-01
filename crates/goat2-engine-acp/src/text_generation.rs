@@ -213,6 +213,7 @@ async fn run(
         instructions: None,
         instance: Some(target.clone()),
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     };
 
     let started = factory

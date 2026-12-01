@@ -54,3 +54,45 @@ impl Drop for StagingFile {
         let _ = fs::remove_file(&self.0);
     }
 }
+
+/// The per-session file the extension rereads at the start of every turn to decide whether Pi
+/// may start native subagents (`GOAT_SUBAGENT_GATE`, v1 `turnGates.ts` `subagentsPath`): `on`
+/// opens them, anything else (or an unreadable file) closes them. v1 writes `off` only for a
+/// session whose native subagent limit is 0; GOAT 2's engine API carries no such limit yet, so the
+/// gate is `on`, as v1 for every other session. The file is private to this user and removed
+/// when the session ends (v1 `makeTempFileScoped`).
+pub(crate) struct SubagentGate(PathBuf);
+
+impl SubagentGate {
+    pub(crate) fn create(cache_dir: &Path) -> io::Result<Self> {
+        let dir = cache_dir.join("gates");
+        fs::create_dir_all(&dir)?;
+        loop {
+            let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("subagents-{}-{serial}", std::process::id()));
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            match options.open(&path) {
+                Ok(mut file) => {
+                    let gate = Self(path);
+                    file.write_all(b"on")?;
+                    return Ok(gate);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for SubagentGate {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}

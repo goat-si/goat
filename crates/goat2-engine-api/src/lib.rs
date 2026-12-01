@@ -190,6 +190,11 @@ pub struct SessionSpec {
     pub instance: Option<ProviderTarget>,
     /// User-configured external MCP servers resolved by the host for this driver/session.
     pub external_mcp_servers: Vec<ResolvedExternalMcpServer>,
+    /// The most engine-native subagents this thread may run at once (GOAT v1 goatclaw `maxLanes`,
+    /// `McpProviderSessionConfig.nativeSubagentLimit`, packages/provider-core/src/server/
+    /// mcpSession.ts:65 @ 916b5ccc1b2). `Some(0)` turns them off; `None` leaves the engine's own
+    /// default (v1: goatclaw disabled). A driver whose engine has no such switch ignores it.
+    pub native_subagent_limit: Option<u32>,
 }
 
 /// Arguments for a native fork within the selected provider instance/account.

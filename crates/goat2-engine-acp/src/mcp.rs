@@ -201,6 +201,7 @@ mod tests {
             instructions: None,
             instance: None,
             external_mcp_servers: external,
+            native_subagent_limit: None,
         }
     }
 

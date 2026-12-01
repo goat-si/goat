@@ -621,6 +621,9 @@ struct Actor {
     pgen: u64,
     held: bool,
     fork_holds: std::collections::HashSet<String>,
+    /// The run's shared hold on its working folder (worktree/lease.rs): from just before the
+    /// engine starts the run until the run ends, so cleanup never moves the folder under it.
+    workspace_hold: Option<crate::worktree::lease::SharedHold>,
     portable_delivered: bool,
     /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
     /// that starts with it consumes it; a Stop clears it.
@@ -730,6 +733,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         pgen: 0,
         held,
         fork_holds: std::collections::HashSet::new(),
+        workspace_hold: None,
         portable_delivered: false,
         start_only: None,
         start_reply: None,
@@ -2756,6 +2760,10 @@ impl Actor {
     }
 
     fn maybe_start(&mut self) {
+        // Idle with no run: a hold left by a start that did not become a run goes now.
+        if matches!(self.phase, Phase::Idle) {
+            self.workspace_hold = None;
+        }
         if !matches!(self.phase, Phase::Idle)
             || (self.held && self.start_only.is_none())
             || !self.fork_holds.is_empty()
@@ -2856,6 +2864,20 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
+        // removal): a cleanup removing it holds it exclusively, and then the start waits, with
+        // its inputs queued, and tries again shortly.
+        match crate::worktree::lease::try_share(std::path::Path::new(&card.engine.cwd)) {
+            Ok(hold) => self.workspace_hold = Some(hold),
+            Err(reason) => {
+                self.phase = Phase::Idle;
+                self.withdraw_starts();
+                tracing::info!(thread = %self.id, reason, "the start waits: its worktree is being cleaned up");
+                self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+                self.arm_tick();
+                return;
+            }
+        }
         // A bot whose profile or notes changed since its session was briefed starts a fresh
         // engine session (v1 channelBotSessionRotation.ts).
         let rotate = crate::bot::rotation_due(&self.host, &card, card.engine_ref.as_ref());
@@ -2904,6 +2926,10 @@ impl Actor {
             instructions: None,
             instance: None,
             external_mcp_servers: Vec::new(),
+            native_subagent_limit: Some(native_subagent_limit(
+                &card.kind,
+                self.host.inner.opts.max_children,
+            )),
         };
         self.phase = Phase::Starting(permit);
         // The process start waits for a start slot when every one is in use: then the input
@@ -4297,6 +4323,7 @@ impl Actor {
         let Phase::Running(run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };
+        self.workspace_hold = None;
         // Publish the end alongside the phase change, before any async cleanup.
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
@@ -4323,6 +4350,23 @@ impl Actor {
                     text: Some("the run ended".to_owned()),
                     answers: None,
                 }));
+            }
+        }
+        // Lane P3-U: the computer use app approvals the host opened for this run (cua::desk)
+        // close with it; they are no engine request, and a closed one grants nothing.
+        if let Some(fold) = self.host.inner.store.fold(&self.id) {
+            for request in &fold.open_requests {
+                if request.run_id.as_ref() == Some(&run.run_id)
+                    && crate::cua::desk::is_desk_request(&request.request_id)
+                {
+                    events.push(LogEvent::RequestResolved(RequestResolved {
+                        request_id: request.request_id.clone(),
+                        outcome: RequestOutcome::Cancel,
+                        option_id: None,
+                        text: Some("the run ended".to_owned()),
+                        answers: None,
+                    }));
+                }
             }
         }
         // Preserve open in-turn sign-in requests when the run failed while the session is still
@@ -5686,6 +5730,25 @@ fn cut_off_item(
     })
 }
 
+/// v1's worker profile `maxLanes` (packages/contracts/src/permissionProfiles.ts:43 @ 916b5ccc1b2):
+/// a worker's native subagents may research and review (RoleTemplates.ts:64), although it cannot
+/// start GOAT children.
+const WORKER_NATIVE_SUBAGENTS: u32 = 3;
+
+/// The most engine-native subagents a thread's engine may run (GOAT v1 goatclaw `maxLanes` as
+/// `nativeSubagentLimit`, apps/server/src/orchestration-v2/goatSessionConfig.ts:10-26 @
+/// 916b5ccc1b2), as v1 with goatclaw on (lane E): a person's thread gets its child budget (4,
+/// between v1's worker 3 and manager 6); a worker gets v1's worker profile
+/// ([WORKER_NATIVE_SUBAGENTS]); a bot thread none, as v1's bot session (`sessionNativeSubagentLimit`
+/// 0), and delegates through workers; a kind this build does not know none (fail closed).
+fn native_subagent_limit(kind: &goat2_contracts::ThreadKind, max_children: usize) -> u32 {
+    match kind {
+        goat2_contracts::ThreadKind::User => u32::try_from(max_children).unwrap_or(u32::MAX),
+        goat2_contracts::ThreadKind::Worker => WORKER_NATIVE_SUBAGENTS,
+        _ => 0,
+    }
+}
+
 /// Queued inputs no run carries yet.
 fn pending_in(fold: &goat2_contracts::Fold) -> Vec<QueuedInput> {
     fold.queued_inputs
@@ -5723,6 +5786,26 @@ fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
         .take_while(|q| same(head, q))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod native_subagent_limit_tests {
+    use super::native_subagent_limit;
+    use goat2_contracts::ThreadKind;
+
+    /// v1 goatclaw maxLanes as nativeSubagentLimit (goatSessionConfig.ts:10-26 @ 916b5ccc1b2), as
+    /// v1 with goatclaw on: a person's thread its child budget, a worker v1's worker profile (3,
+    /// permissionProfiles.ts:43), a bot thread (v1 bot session 0) and an unknown kind none.
+    #[test]
+    fn the_limit_follows_v1s_profiles() {
+        assert_eq!(native_subagent_limit(&ThreadKind::User, 4), 4);
+        assert_eq!(native_subagent_limit(&ThreadKind::Worker, 4), 3);
+        assert_eq!(native_subagent_limit(&ThreadKind::Bot, 4), 0);
+        assert_eq!(
+            native_subagent_limit(&ThreadKind::Unknown("team".into()), 4),
+            0
+        );
+    }
 }
 
 #[cfg(test)]

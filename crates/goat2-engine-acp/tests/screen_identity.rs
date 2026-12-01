@@ -116,6 +116,7 @@ fn spec(dir: &Path, url: &str, env: &[(&str, &str)]) -> SessionSpec {
             server_password: None,
         }),
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     }
 }
 

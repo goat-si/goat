@@ -3142,3 +3142,108 @@ async fn a_bot_run_stopped_mid_answer_reports_the_cut_answer() {
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!(results[0].text, "the answer, cut");
 }
+
+/// P3-U (E2 review P1 on 404f7bc0): the computer use app approval is a person's alone. The
+/// worker's desk request reaches the parent bot as human-required, the parent's decision.answer
+/// is refused, and the person's resolve_request answers it (accept = Allow once).
+#[tokio::test]
+async fn a_computer_use_app_approval_is_answered_only_by_the_person() {
+    use goat2_host::cua::engine::ApprovalDesk;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cu-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Use TextEdit").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let desk = goat2_host::cua::desk::HostDesk::default();
+    desk.attach(&t.host);
+    desk.ask(&worker, &wme.run_id, "com.apple.TextEdit")
+        .await
+        .expect("the approval opens");
+    assert_eq!(
+        desk.answer(&worker, &wme.run_id, "com.apple.TextEdit")
+            .await,
+        None
+    );
+    let mut items = Vec::new();
+    for _ in 0..50 {
+        items = listed(&t, &me).await;
+        if !items.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["humanRequired"], true, "{}", items[0]);
+    let refused = t
+        .host
+        .decision_answer(
+            &me,
+            goat2_contracts::DecisionAnswerInput {
+                id: items[0]["id"].as_str().unwrap().into(),
+                option_id: None,
+                answers: None,
+                decision: Some(goat2_contracts::DecisionApprovalAnswer::Accept),
+                reason: "go ahead".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(refused, SurfaceResult::Error { ref error } if error.reason == "human_required"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        desk.answer(&worker, &wme.run_id, "com.apple.TextEdit")
+            .await,
+        None
+    );
+    let request = goat2_host::cua::desk::request_id(&worker, &wme.run_id, "com.apple.TextEdit");
+    command(
+        &t,
+        serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": "cu-accept",
+            "threadId": worker, "requestId": request.as_str(), "outcome": "accept",
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        desk.answer(&worker, &wme.run_id, "com.apple.TextEdit")
+            .await,
+        Some(goat2_host::cua::approvals::AppAnswer::AllowOnce)
+    );
+}
+
+/// P3-U (E2 P3 on 2ff869ec): the app approval is run-scoped, so the run's end closes it and the
+/// desk reads no answer from it (no grant without the person).
+#[tokio::test]
+async fn the_runs_end_closes_an_unanswered_computer_use_app_approval() {
+    use goat2_host::cua::engine::ApprovalDesk;
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cu-end-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let request = goat2_host::cua::desk::request_id(&id, &me.run_id, "com.apple.TextEdit");
+    let desk = goat2_host::cua::desk::HostDesk::default();
+    desk.attach(&t.host);
+    desk.ask(&id, &me.run_id, "com.apple.TextEdit")
+        .await
+        .expect("the approval opens");
+    let open = |t: &T| {
+        t.host
+            .store()
+            .fold(&id)
+            .is_some_and(|f| f.open_requests.iter().any(|r| r.request_id == request))
+    };
+    assert!(open(&t));
+    t.fake.finish_turn(&id, "Done.");
+    eventually("the run ends", || !running(&t, &id)).await;
+    eventually("the run's end closes the approval", || !open(&t)).await;
+    assert_eq!(
+        desk.answer(&id, &me.run_id, "com.apple.TextEdit").await,
+        None
+    );
+}

@@ -252,15 +252,27 @@ fn tab_refusal(
     }
 }
 
+/// The relay switch: GOAT2_SCREEN_RELAY "0" off, "1" on, anything else (unset) the platform
+/// default, on for macOS (GOAT 2 Dev, owner 2026-12-01), off elsewhere until a desktop there is
+/// accepted.
+pub fn relay_switch(value: Option<&str>, macos: bool) -> bool {
+    match value {
+        Some("0") => false,
+        Some("1") => true,
+        _ => macos,
+    }
+}
+
 pub struct TabRelay {
     credential: String,
     /// Random per host start (16 hex, not secret): request ids name it, so a restarted host
     /// never reuses an id the desktop's receipt ledger still holds (review r1 P1 on df50d014).
     start: String,
-    /// Off until the desktop side enforces each request's deadline (round 2 P1 on 05a7a2cd:
-    /// a frame already on the socket can reach the desktop after the cell gave up). On only
-    /// with GOAT2_SCREEN_RELAY=1.
-    enabled: bool,
+    /// The switch ([relay_switch]): on by default on macOS (GOAT 2 Dev, owner 2026-12-01),
+    /// GOAT2_SCREEN_RELAY=0 turns it off, =1 turns it on elsewhere.
+    enabled: std::sync::atomic::AtomicBool,
+    /// Wakes the host_status feed when a desktop attaches or goes (screenRelayReady).
+    on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
     environment: OnceLock<String>,
     state: Arc<Mutex<State>>,
 }
@@ -322,11 +334,25 @@ impl Drop for PendingGuard<'_> {
 }
 
 impl TabRelay {
-    /// The host's relay: on only when GOAT2_SCREEN_RELAY=1.
+    /// The host's relay, switched by GOAT2_SCREEN_RELAY ([relay_switch]).
     pub fn new() -> Self {
         let mut relay = Self::with_credential(new_credential());
-        relay.enabled = std::env::var("GOAT2_SCREEN_RELAY").is_ok_and(|v| v == "1");
+        relay.enabled = std::sync::atomic::AtomicBool::new(relay_switch(
+            std::env::var("GOAT2_SCREEN_RELAY").ok().as_deref(),
+            cfg!(target_os = "macos"),
+        ));
         relay
+    }
+
+    /// Called whenever a desktop attaches or its attachment ends (the host wakes host_status).
+    pub fn set_on_change(&self, on_change: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.on_change.set(on_change);
+    }
+
+    fn changed(&self) {
+        if let Some(on_change) = self.on_change.get() {
+            on_change();
+        }
     }
 
     /// A relay that takes attachments (tests, and the switch on).
@@ -337,7 +363,8 @@ impl TabRelay {
                 use rand::RngCore;
                 format!("{:016x}", rand::rng().next_u64())
             },
-            enabled: true,
+            enabled: std::sync::atomic::AtomicBool::new(true),
+            on_change: OnceLock::new(),
             environment: OnceLock::new(),
             state: Arc::default(),
         }
@@ -345,13 +372,21 @@ impl TabRelay {
 
     /// Whether this host serves the relay (host_status.screenRelay; the GOAT2_SCREEN_RELAY switch).
     pub fn serves(&self) -> bool {
-        self.enabled
+        self.enabled.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Turns attaching off (the switch, and its tests).
-    pub fn disabled(mut self) -> Self {
-        self.enabled = false;
+    pub fn disabled(self) -> Self {
+        self.enabled
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self
+    }
+
+    /// Tests on a platform where the relay is off by default turn it on.
+    #[cfg(test)]
+    pub(crate) fn serve_for_tests(&self) {
+        self.enabled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The credential, for host.json only.
@@ -368,7 +403,7 @@ impl TabRelay {
     /// missing, malformed or wrong one is not_authorized, so nothing else is told to a caller
     /// without it), then the version (anything but 1 is version_unsupported).
     pub fn check_attach(&self, frame: &serde_json::Value) -> Result<(), AttachRefusal> {
-        if !self.enabled {
+        if !self.serves() {
             return Err(AttachRefusal::Disabled);
         }
         let authorized = frame
@@ -403,6 +438,8 @@ impl TabRelay {
             sink,
             pending: HashMap::new(),
         }));
+        drop(state);
+        self.changed();
         seq
     }
 
@@ -412,6 +449,8 @@ impl TabRelay {
         if state.current.as_ref().is_some_and(|a| a.seq == seq) {
             // Settled under the lock, like a replacement.
             drop(state.current.take());
+            drop(state);
+            self.changed();
         }
     }
 
@@ -487,7 +526,7 @@ impl Default for TabRelay {
 #[async_trait]
 impl TabPort for TabRelay {
     fn enabled(&self) -> bool {
-        self.enabled
+        self.serves()
     }
 
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {
@@ -577,6 +616,8 @@ impl TabPort for TabRelay {
                 current.pending.remove(id.as_str());
                 // Settled under the lock, like a replacement.
                 drop(state.current.take());
+                drop(state);
+                self.changed();
                 return TabSend::Unavailable;
             }
             let guard = PendingGuard {
@@ -1274,6 +1315,45 @@ mod tests {
             "{deadline_at_ms} {before}"
         );
         waiting.abort();
+    }
+
+    /// Owner 2026-12-01: on by default on macOS (GOAT 2 Dev), GOAT2_SCREEN_RELAY=0 is the off
+    /// switch, =1 turns it on elsewhere.
+    #[test]
+    fn the_relay_switch_defaults_on_for_macos_and_the_env_overrides() {
+        for (value, macos, on) in [
+            (None, true, true),
+            (None, false, false),
+            (Some("0"), true, false),
+            (Some("1"), false, true),
+            (Some("yes"), true, true),
+            (Some("yes"), false, false),
+        ] {
+            assert_eq!(relay_switch(value, macos), on, "{value:?} {macos}");
+        }
+    }
+
+    /// host_status.screenRelayReady follows the attachment: attach and detach wake the feed.
+    #[test]
+    fn attaching_and_detaching_wake_the_host_status_feed() {
+        let relay = TabRelay::with_credential(new_credential());
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = woken.clone();
+        relay.set_on_change(Box::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        let seq = relay.attach(ScreenRelayEpoch::new(EPOCH).unwrap(), Arc::new(|_, _| true));
+        assert!(relay.is_attached());
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
+        relay.detach(seq);
+        assert!(!relay.is_attached());
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 2);
+        relay.detach(seq);
+        assert_eq!(
+            woken.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a stale detach changes nothing"
+        );
     }
 
     impl TabSend {

@@ -79,6 +79,7 @@ async fn start_with(
             server_password: None,
         }),
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     };
     let handle = AcpEngineFactory::new(Arc::new(Grok::default()))
         .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(

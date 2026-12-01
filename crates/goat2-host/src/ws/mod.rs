@@ -1640,6 +1640,7 @@ async fn host_status(
                     computer_use_permissions: host.serves_computer_use_permissions(),
                     // P3-S: the desktop attaches only when this host serves the relay (the switch).
                     screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
+                    screen_relay_ready: value.screen_relay_ready,
                 },
             );
             last = Some(value);

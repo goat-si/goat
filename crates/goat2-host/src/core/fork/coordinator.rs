@@ -281,7 +281,14 @@ pub(crate) async fn fork_thread(
             let captured = crate::worktree::carry::capture::capture_snapshot(&git, cwd)
                 .await
                 .map_err(|e| {
-                    if e.detail == "The uncommitted changes changed during snapshot capture. Retry the fork." {
+                    if e.reason == crate::worktree::git::GitFailureReason::WorkspaceBusy {
+                        // Refused before anything was written (the shared hold): a same-key retry
+                        // after the cleanup runs again (P5-K).
+                        Refused::passing(
+                            Reason::NotAvailable,
+                            "this worktree is being cleaned up; retry the fork when it finishes",
+                        )
+                    } else if e.detail == "The uncommitted changes changed during snapshot capture. Retry the fork." {
                         Refused::passing(Reason::NotAvailable, e.detail)
                     } else {
                         command_error(Reason::NotAvailable, format!("cannot capture uncommitted changes: {}", e.detail)).into()

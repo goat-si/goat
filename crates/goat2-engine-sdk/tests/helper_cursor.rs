@@ -68,6 +68,7 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
         instructions: None,
         instance: None,
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     };
     let settings = TurnSettings {
         run_id: None,

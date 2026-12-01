@@ -52,6 +52,7 @@ fn spec(cwd: &std::path::Path, resume: Option<goat2_contracts::EngineRef>) -> Se
         instructions: None,
         instance: None,
         external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
     }
 }
 

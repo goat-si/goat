@@ -3504,6 +3504,10 @@ async fn get_turn_item(
             ) => {
                 *output = full;
                 *output_omitted = None;
+                // Read back from the engine: the same ruleset as every stored command item.
+                if let Some(output) = output {
+                    crate::secrets::redact_in_place(output);
+                }
             }
             (
                 TurnItemBody::DynamicTool {
@@ -4263,6 +4267,8 @@ impl WsHost for Host {
                     .max_runs
                     .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
             },
+            screen_relay_ready: self.inner.screen_relay.serves()
+                && self.inner.screen_relay.is_attached(),
         })
     }
 

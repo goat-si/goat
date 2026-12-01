@@ -2378,3 +2378,24 @@ async fn fork_in_flight_conflicts_with_refresh_same_key() {
     task.await.unwrap().unwrap();
     assert_eq!(t.fake.fork_specs().len(), 1);
 }
+
+// P5-K on goat2_worktree_removal: a fork refused by a cleanup's exclusive hold on its source is a
+// passing refusal, so the same key runs again once the cleanup lets go.
+#[tokio::test]
+async fn a_fork_refused_by_a_cleanup_reruns_on_the_same_key() {
+    let t = harness_with_git(true).await;
+    let repo = t._dir.path().join("repo");
+    std::fs::write(repo.join("tracked"), "busy capture\n").unwrap();
+    let mut request = serde_json::to_value(child_frame(&t.source, "busy-fork", &t.source)).unwrap();
+    request["worktree"] = serde_json::json!({"includeUncommitted": true});
+    let request: ClientFrame = serde_json::from_value(request).unwrap();
+    let before = t.host.store().cards().len();
+    let cleanup = goat2_host::worktree::lease::try_lease(&repo).unwrap();
+    let error = t.host.command(request.clone()).await.unwrap_err();
+    assert_eq!(error.reason, "not_available", "{error:?}");
+    assert!(error.message.contains("being cleaned up"), "{error:?}");
+    assert_eq!(t.host.store().cards().len(), before, "nothing was written");
+    drop(cleanup);
+    let id = t.host.command(request).await.unwrap().thread_id;
+    assert!(id.is_some(), "the same key ran again");
+}

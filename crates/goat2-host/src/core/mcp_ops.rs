@@ -661,8 +661,16 @@ impl Host {
         if reset {
             truncated.push("context_reset");
         }
+        // Tabs are available only while a desktop adapter is attached to the relay (P3-S); else the
+        // desktop helper is missing and tab calls answer browser_unavailable with a next step.
+        let relay = &self.inner.screen_relay;
+        let tabs_ready = relay.serves() && relay.is_attached();
+        let mut tab_availability = json!({"kind":"tab", "available": tabs_ready});
+        if !tabs_ready {
+            tab_availability["reason"] = json!("helper_unavailable");
+        }
         let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
-            "status":status, "console":frame["console"], "availability":[], "possiblyLandedCallIds":possibly_landed});
+            "status":status, "console":frame["console"], "availability":[tab_availability], "possiblyLandedCallIds":possibly_landed});
         if let Some(result) = frame.get("value") {
             value["value"] = result.clone();
         }
@@ -1881,22 +1889,27 @@ impl McpHost for Host {
             };
         }
         // Held until the child's first input made it busy, so parallel starts cannot pass the cap.
-        // G9c: the child runs on this thread's provider instance, so a model id another provider
-        // lists (and this one does not) would run under the wrong driver; refused before any
-        // write. Ids nobody lists (custom models) stay allowed.
-        if let (Some(model), Some(parent)) = (&args.model, self.inner.store.card(&caller.thread_id))
+        let Some(parent_card) = self.inner.store.card(&caller.thread_id) else {
+            return internal("caller thread missing");
+        };
+        let selection = match child_selection(self, &parent_card, &args) {
+            Ok(selection) => selection,
+            Err(e) => return *e,
+        };
+        // v1 task.create runtimeMode: a child never runs above this thread (an unknown mode on
+        // either side counts as above).
+        if let Some(mode) = &args.runtime_mode
+            && crate::bot::routing::exceeds(&parent_card.engine.runtime_mode, mode)
         {
-            let instance = parent.engine.provider_instance_id.to_string();
-            if let Some(other) = self.inner.providers.model_elsewhere(&instance, model) {
-                let (own, theirs) = crate::core::commands::provider_names(self, &instance, &other);
-                return err(
-                    ErrorCode::InvalidRequest,
-                    "model_provider",
-                    format!(
-                        "This thread runs on {own}, and {model} is a {theirs} model. Omit model to give the child this thread's model."
-                    ),
-                );
-            }
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                format!(
+                    "runtimeMode {} is above this thread's {}; a child never runs above its parent.",
+                    mode.as_str(),
+                    parent_card.engine.runtime_mode.as_str()
+                ),
+            );
         }
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
@@ -1937,16 +1950,10 @@ impl McpHost for Host {
                     by_item_id: by_item_id.clone(),
                 }),
                 engine: EngineConfig {
-                    provider_instance_id: parent.engine.provider_instance_id.clone(),
-                    model_selection: goat2_contracts::ModelSelection {
-                        model: args
-                            .model
-                            .clone()
-                            .unwrap_or_else(|| parent.engine.model_selection.model.clone()),
-                        ..parent.engine.model_selection.clone()
-                    },
+                    provider_instance_id: selection.instance_id.clone(),
+                    model_selection: selection,
                     runtime_mode: crate::core::commands::start_runtime_mode(
-                        None,
+                        args.runtime_mode.clone(),
                         Some(&parent.engine.runtime_mode),
                     ),
                     cwd: args
@@ -1996,6 +2003,10 @@ impl McpHost for Host {
         let started = json!({
             "childThreadId": child.id,
             "title": child.title,
+            "providerInstanceId": child.engine.provider_instance_id,
+            "model": child.engine.model_selection.model,
+            "options": child.engine.model_selection.options,
+            "runtimeMode": child.engine.runtime_mode,
             "mode": if wait { "wait" } else { "async" },
             "link": format!("[{}](goat-thread://v1/{})", child.title, child.id),
         });
@@ -3687,6 +3698,47 @@ mod handoff_tests {
         assert_eq!(value["value"], 1, "{value}");
     }
 
+    /// P3-S (owner 2026-12-01): screen_run says whether tabs are ready, host_status follows the
+    /// desktop's attachment, and nothing is ready without an attached desktop.
+    #[tokio::test]
+    async fn tabs_are_ready_only_while_a_desktop_is_attached() {
+        use crate::api::WsHost;
+        crate::screen::test_support::ensure_helper();
+        let (_dir, host, _thread, caller) = test_host();
+        let run = |host: Host, caller: Caller| async move {
+            let SurfaceResult::Ok { value, .. } = host
+                .screen_run(
+                    &caller,
+                    serde_json::from_value(serde_json::json!({"code":"1"})).unwrap(),
+                    true,
+                )
+                .await
+            else {
+                panic!("unexpected result")
+            };
+            value["availability"].clone()
+        };
+        assert_eq!(
+            run(host.clone(), caller.clone()).await,
+            serde_json::json!([{"kind":"tab","available":false,"reason":"helper_unavailable"}])
+        );
+        assert!(!host.host_status().unwrap().screen_relay_ready);
+        let mut status = host.watch_host_status().unwrap();
+        status.borrow_and_update();
+        let relay = host.inner.screen_relay.clone();
+        relay.serve_for_tests();
+        relay.set_environment("env".into());
+        let desktop = crate::screen::relay::fake::FakeDesktop::attach(&relay, |_| None);
+        assert!(status.has_changed().unwrap(), "attaching wakes host_status");
+        assert!(host.host_status().unwrap().screen_relay_ready);
+        assert_eq!(
+            run(host.clone(), caller.clone()).await,
+            serde_json::json!([{"kind":"tab","available":true}])
+        );
+        relay.detach(desktop.seq);
+        assert!(!host.host_status().unwrap().screen_relay_ready);
+    }
+
     #[tokio::test]
     async fn screen_cell_does_not_follow_finished_run() {
         crate::screen::test_support::ensure_helper();
@@ -4209,4 +4261,297 @@ mod fork_workspace_tests {
             assert_eq!(options.include_uncommitted, expected);
         }
     }
+}
+
+/// The child's provider, model and options (v1 OrchestratorMcpService.resolveTarget,
+/// OrchestratorMcpService.ts:796-923, ProviderConstraints.ts:9-34, ModelSelectionValidation.ts,
+/// antigravityDelegatedModel.ts and modelOptionOverrides.ts @ 916b5ccc1b2).
+/// Without `target.providerInstanceId` the child inherits this thread's instance, and a model
+/// another provider lists is refused (G9c: it would run under the wrong driver). With one, the
+/// child runs there: an unknown instance, or one that cannot run (turned off, not installed, in
+/// error, signed out), is refused as `provider_unavailable`. The model defaults to this thread's
+/// on the same instance, else the instance's first listed model; one the instance's list does not
+/// hold (slug or alias) is `model_unavailable` (an instance with no list yet takes any id). An
+/// Antigravity `<family>-<thinking>` id becomes the family model with that thinking option.
+/// Options inherit only on the same instance and model; each requested id replaces its
+/// inherited value, others stay, an empty list clears them; options the model's descriptors do
+/// not allow are refused as `invalid_request`.
+#[allow(clippy::result_large_err)]
+fn child_selection(
+    host: &Host,
+    parent: &goat2_contracts::ThreadCard,
+    args: &ThreadStartArgs,
+) -> Result<goat2_contracts::ModelSelection, Box<SurfaceResult>> {
+    use goat2_contracts::{
+        ProviderOptionDescriptor, ProviderOptionSelection, ProviderOptionSelectionValue,
+    };
+    let invalid =
+        |message: String| Box::new(err(ErrorCode::InvalidRequest, "invalid_params", message));
+    let unavailable = |reason: &str, message: String| {
+        Box::new(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            reason,
+            message,
+            false,
+        ))
+    };
+    let target = args.target.clone().unwrap_or_default();
+    if args.model.is_some() && target.model.is_some() {
+        return Err(invalid(
+            "Name the model once: target.model (model is its older spelling).".into(),
+        ));
+    }
+    let requested_model = target.model.clone().or_else(|| args.model.clone());
+    let requested_options = target.options.as_ref().map(|o| o.selections());
+    let inherited = &parent.engine.model_selection;
+    let own = parent.engine.provider_instance_id.to_string();
+    let explicit = target.provider_instance_id.is_some();
+    let wanted = target
+        .provider_instance_id
+        .clone()
+        .unwrap_or_else(|| own.clone());
+    if !explicit
+        && let Some(model) = &requested_model
+        && let Some(other) = host.inner.providers.model_elsewhere(&own, model)
+    {
+        let (own, theirs) = crate::core::commands::provider_names(host, &own, &other);
+        return Err(Box::new(err(
+            ErrorCode::InvalidRequest,
+            "model_provider",
+            format!(
+                "This thread runs on {own}, and {model} is a {theirs} model. Omit model to give the child this thread's model, or name its provider with target.providerInstanceId."
+            ),
+        )));
+    }
+    let entry = host.inner.providers.current().and_then(|list| {
+        list.into_iter()
+            .find(|e| e.instance_id.to_string() == wanted)
+    });
+    if explicit {
+        let Some(instance) = host.inner.providers.instance(&wanted) else {
+            return Err(unavailable(
+                "provider_unavailable",
+                format!("Provider instance {wanted} is not registered."),
+            ));
+        };
+        let mut constraints = Vec::new();
+        if !instance.enabled || entry.as_ref().is_some_and(|e| !e.enabled) {
+            constraints.push("Provider instance is disabled.".to_owned());
+        } else if let Some(entry) = &entry {
+            if !entry.probe.installed {
+                constraints.push("Provider executable is not installed.".to_owned());
+            }
+            if matches!(
+                entry.probe.status,
+                goat2_contracts::ServerProviderState::Error
+                    | goat2_contracts::ServerProviderState::Disabled
+            ) {
+                constraints.push(entry.probe.message.clone().unwrap_or_else(|| {
+                    format!(
+                        "Provider status is {}.",
+                        serde_json::to_value(entry.probe.status)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .unwrap_or_default()
+                    )
+                }));
+            }
+            if entry.probe.auth.status == goat2_contracts::ServerProviderAuthStatus::Unauthenticated
+            {
+                constraints.push("Provider is not authenticated.".to_owned());
+            }
+        }
+        if !constraints.is_empty() {
+            return Err(unavailable(
+                "provider_unavailable",
+                format!(
+                    "Provider {wanted} cannot run a child task: {}",
+                    constraints.join(" ")
+                ),
+            ));
+        }
+    }
+    let models: &[goat2_contracts::ServerProviderModel] =
+        entry.as_ref().map_or(&[], |e| e.probe.models.as_slice());
+    let advertised = |model: &str| {
+        models.iter().find(|m| m.slug == model).or_else(|| {
+            models.iter().find(|m| {
+                m.aliases
+                    .as_ref()
+                    .is_some_and(|a| a.iter().any(|alias| alias.eq_ignore_ascii_case(model)))
+            })
+        })
+    };
+    let descriptors = |model: &str| {
+        advertised(model)
+            .and_then(|m| m.capabilities.as_ref())
+            .and_then(|c| c.option_descriptors.clone())
+    };
+    // v1 antigravityDelegatedModel: "<family>-<thinking>" on Antigravity is the family model with
+    // its reasoning option set.
+    let mut thinking: Option<ProviderOptionSelection> = None;
+    let mut model = requested_model.clone();
+    if let (Some(name), Some(entry)) = (&requested_model, &entry)
+        && entry.driver == "antigravity"
+        && advertised(name).is_none()
+        && let Some((family, value)) = name.rsplit_once('-')
+        && let Some(id) = descriptors(family).and_then(|d| {
+            d.into_iter().find_map(|d| match d {
+                ProviderOptionDescriptor::Select {
+                    id, options, role, ..
+                } if role == Some(goat2_contracts::ProviderOptionRole::Reasoning)
+                    && options.iter().any(|c| c.id == value) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            })
+        })
+    {
+        thinking = Some(ProviderOptionSelection {
+            id,
+            value: ProviderOptionSelectionValue::Text(value.to_owned()),
+        });
+        model = Some(family.to_owned());
+    }
+    let same = wanted == own;
+    let model = match model {
+        Some(model) => {
+            if explicit && !models.is_empty() && advertised(&model).is_none() {
+                return Err(unavailable(
+                    "model_unavailable",
+                    format!(
+                        "Model {} is not advertised by provider {wanted}.",
+                        requested_model.as_deref().unwrap_or(&model)
+                    ),
+                ));
+            }
+            model
+        }
+        None if same => inherited.model.clone(),
+        None => match models.first() {
+            Some(first) => first.slug.clone(),
+            None => {
+                return Err(unavailable(
+                    "model_unavailable",
+                    format!("Provider {wanted} has no model available for inheritance."),
+                ));
+            }
+        },
+    };
+    let model_descriptors = descriptors(&model);
+    if let Some(requested) = &requested_options {
+        let mut problems = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for selection in requested {
+            if !seen.insert(selection.id.clone()) {
+                problems.push(format!(
+                    "Option {} was specified more than once.",
+                    selection.id
+                ));
+                continue;
+            }
+            let Some(list) = &model_descriptors else {
+                continue;
+            };
+            match list.iter().find(|d| descriptor_id(d) == selection.id) {
+                None => problems.push(format!(
+                    "Unknown option {}; supported options: {}.",
+                    selection.id,
+                    if list.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        list.iter()
+                            .map(descriptor_id)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                )),
+                Some(ProviderOptionDescriptor::Boolean { .. })
+                    if !matches!(selection.value, ProviderOptionSelectionValue::Flag(_)) =>
+                {
+                    problems.push(format!("Option {} expects a boolean value.", selection.id));
+                }
+                Some(ProviderOptionDescriptor::Select { options, .. }) if !matches!(&selection.value, ProviderOptionSelectionValue::Text(v) if options.iter().any(|c| &c.id == v)) =>
+                {
+                    problems.push(format!(
+                        "Option {} must be one of: {}.",
+                        selection.id,
+                        options
+                            .iter()
+                            .map(|c| c.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        if !problems.is_empty() {
+            return Err(invalid(format!(
+                "Model {model} on provider {wanted} rejected options: {}",
+                problems.join(" ")
+            )));
+        }
+    }
+    // Options inherit only for the same instance and model (v1 inheritsOptions), filtered to
+    // ids the model still knows (knownOptions).
+    let canonical = |m: &str| advertised(m).map_or(m.to_owned(), |a| a.slug.clone());
+    let inherits = same && canonical(&model) == canonical(&inherited.model);
+    let base = if inherits {
+        inherited
+            .options
+            .clone()
+            .map(|list| match &model_descriptors {
+                Some(d) => list
+                    .into_iter()
+                    .filter(|o| d.iter().any(|x| descriptor_id(x) == o.id))
+                    .collect(),
+                None => list,
+            })
+    } else {
+        None
+    };
+    let base = match (&thinking, &requested_options) {
+        (Some(t), r) if r.as_ref().is_none_or(|r| !r.is_empty()) => {
+            override_options(base, Some(vec![t.clone()]))
+        }
+        _ => base,
+    };
+    let options = override_options(base, requested_options);
+    Ok(goat2_contracts::ModelSelection {
+        instance_id: wanted.into(),
+        model,
+        options,
+    })
+}
+
+fn descriptor_id(d: &goat2_contracts::ProviderOptionDescriptor) -> String {
+    match d {
+        goat2_contracts::ProviderOptionDescriptor::Select { id, .. }
+        | goat2_contracts::ProviderOptionDescriptor::Boolean { id, .. } => id.clone(),
+    }
+}
+
+/// v1 overrideOptionSelections (modelOptionOverrides.ts): each requested id replaces its
+/// inherited value, other inherited values stay, and an empty request clears them.
+fn override_options(
+    inherited: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
+    requested: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
+) -> Option<Vec<goat2_contracts::ProviderOptionSelection>> {
+    let Some(requested) = requested else {
+        return inherited;
+    };
+    let mut out = if requested.is_empty() {
+        Vec::new()
+    } else {
+        inherited.unwrap_or_default()
+    };
+    for selection in requested {
+        match out.iter_mut().find(|o| o.id == selection.id) {
+            Some(slot) => *slot = selection,
+            None => out.push(selection),
+        }
+    }
+    Some(out)
 }

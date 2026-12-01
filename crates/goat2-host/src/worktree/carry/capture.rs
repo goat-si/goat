@@ -244,6 +244,11 @@ pub(crate) async fn capture_snapshot(
     git: &Git,
     source: &Path,
 ) -> Result<Snapshot, GitCommandError> {
+    // Shared hold for the capture (lane E, removal claim ordering): a cleanup never moves the
+    // source while it is read, and a capture never starts in a source being removed.
+    let _hold = crate::worktree::lease::try_share(source).map_err(|reason| {
+        GitCommandError::new(OP, source, GitFailureReason::WorkspaceBusy, reason)
+    })?;
     let root = line(
         source,
         &run(

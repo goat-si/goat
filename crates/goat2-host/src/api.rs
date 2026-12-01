@@ -173,6 +173,8 @@ pub struct HostStatusValue {
     pub pressure: goat2_contracts::HostPressure,
     pub disk: goat2_contracts::HostDiskPressure,
     pub admission: goat2_contracts::HostAdmission,
+    /// A desktop adapter is attached to the tab relay (host_status.screenRelayReady, P3-S).
+    pub screen_relay_ready: bool,
 }
 
 /// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell
@@ -480,6 +482,14 @@ pub struct ThreadStartArgs {
     pub cwd: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Where the child runs (v1 task.create `target`, orchestratorMcp.ts:153 @ 916b5ccc1b2):
+    /// provider instance, model and model options; omitted fields inherit from this thread.
+    #[serde(default)]
+    pub target: Option<ChildTarget>,
+    /// The child's runtime mode (v1 task.create `runtimeMode`); omit to inherit this thread's.
+    /// Never above this thread's.
+    #[serde(default)]
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
     /// `async` (default) or `wait` (v1 task.create mode; owner 2026-11-28).
     #[serde(default)]
     pub mode: Option<goat2_contracts::StartMode>,
@@ -488,6 +498,43 @@ pub struct ThreadStartArgs {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+}
+
+/// `thread.start` `target` (v1 `OrchestratorMcpTarget`, orchestratorMcp.ts:153-172 @ 916b5ccc1b2,
+/// without `driverKind` and `host`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChildTarget {
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub options: Option<TargetOptions>,
+}
+
+/// v1 `OrchestratorMcpTargetOptions` (orchestratorMcp.ts:96-116): a list of `{id, value}` or an
+/// object of id to value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TargetOptions {
+    List(Vec<goat2_contracts::ProviderOptionSelection>),
+    Map(std::collections::BTreeMap<String, goat2_contracts::ProviderOptionSelectionValue>),
+}
+
+impl TargetOptions {
+    pub fn selections(&self) -> Vec<goat2_contracts::ProviderOptionSelection> {
+        match self {
+            TargetOptions::List(list) => list.clone(),
+            TargetOptions::Map(map) => map
+                .iter()
+                .map(|(id, value)| goat2_contracts::ProviderOptionSelection {
+                    id: id.clone(),
+                    value: value.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// `thread.send`.
