@@ -100,6 +100,57 @@ pub trait ApprovalDesk: Send + Sync {
     async fn close_permissions(&self, _thread: &ThreadId, _run: &RunId) {}
 }
 
+/// G36 (C5-44): the desktop's permission guide, the window v1 showed beside System Settings
+/// (MacPermissionHelper.ts), reached through the attached desktop (the screen relay's
+/// ShowPermissionGuide / ClosePermissionGuide). server.rs implements it over the relay.
+#[async_trait]
+pub trait PermissionGuide: Send + Sync {
+    /// Show the guide for `permission` ("accessibility" | "screen_recording") with `app` (the
+    /// helper bundle, a real path) as the app to drag in. Returns the shown guide's id, or None
+    /// when no desktop showed it (refused, none attached). The engine bounds the call by
+    /// `deadline` itself.
+    async fn show(
+        &self,
+        thread: &ThreadId,
+        permission: &'static str,
+        app: &std::path::Path,
+        name: &'static str,
+        deadline: tokio::time::Instant,
+    ) -> Option<String>;
+    /// Close the guide `show` returned `id` for (one waiting call never closes another's).
+    async fn close(&self, id: &str);
+}
+
+/// Closes a shown guide however the wait ends, also when the call's future is dropped (Stop,
+/// the cell's deadline: H3b review P2-2): the close then runs on its own task.
+struct ShownGuide {
+    guide: Arc<dyn PermissionGuide>,
+    id: Option<String>,
+}
+
+impl ShownGuide {
+    /// Keep `id` as the shown guide; the previous one is closed on its own task, so a drop
+    /// in the middle can never leave it open (H3b light check P3-1).
+    fn replace(&mut self, id: Option<String>) {
+        let old = std::mem::replace(&mut self.id, id);
+        drop(ShownGuide {
+            guide: self.guide.clone(),
+            id: old,
+        });
+    }
+}
+
+impl Drop for ShownGuide {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let guide = self.guide.clone();
+            runtime.spawn(async move { guide.close(&id).await });
+        }
+    }
+}
+
 /// How long a readiness answer is reused (the probe starts a driver).
 const READY_FOR: Duration = Duration::from_secs(10);
 
@@ -144,6 +195,8 @@ pub struct CuaAppEngine {
     /// Runs whose person declined computer use: refused for the rest of the run, even if the
     /// grants arrive through another run (H2+H3 review P2-2).
     declined: std::sync::Mutex<HashSet<(ThreadId, RunId)>>,
+    /// The desktop's permission guide, attached by server.rs after the host opens (G36, C5-44).
+    guide: std::sync::OnceLock<Arc<dyn PermissionGuide>>,
 }
 
 fn now_ms() -> i64 {
@@ -485,7 +538,13 @@ impl CuaAppEngine {
             restart_driver: Default::default(),
             prompted: Default::default(),
             declined: Default::default(),
+            guide: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Attach the desktop's permission guide (once).
+    pub fn set_guide(&self, guide: Arc<dyn PermissionGuide>) {
+        let _ = self.guide.set(guide);
     }
 
     /// The running driver, restarted when the apps it must admit changed (v1 restarted its
@@ -1252,25 +1311,76 @@ impl CuaAppEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((ctx.thread.clone(), ctx.run_id.clone()));
-        if first_prompt && read(true).await.is_some_and(|g| g.complete()) {
-            granted().await;
-            return Ok(());
+        let mut last = first;
+        if first_prompt {
+            last = read(true).await.or(last);
+            if last.is_some_and(|g| g.complete()) {
+                granted().await;
+                return Ok(());
+            }
         }
-        while tokio::time::Instant::now() + Duration::from_secs(2) < until {
+        // The guide beside System Settings (v1 MacPermissionHelper): one permission at a time,
+        // Accessibility first, then Screen Recording once Accessibility is on; closed however
+        // the wait ends, the call's future dropped included. A refused guide is not asked
+        // again during this wait (H3b review P3-1).
+        let mut shown = self.guide.get().map(|guide| ShownGuide {
+            guide: guide.clone(),
+            id: None,
+        });
+        let mut showing: Option<&'static str> = None;
+        let mut refused: HashSet<&'static str> = HashSet::new();
+        let outcome = loop {
+            let want = match last {
+                Some(g) if g.accessibility => "screen_recording",
+                _ => "accessibility",
+            };
+            if let Some(guide) = shown.as_mut()
+                && showing != Some(want)
+                && !refused.contains(want)
+            {
+                let id = tokio::time::timeout_at(
+                    until,
+                    guide
+                        .guide
+                        .show(&ctx.thread, want, &helper.app, helper.display_name(), until),
+                )
+                .await
+                .ok()
+                .flatten();
+                if id.is_none() {
+                    refused.insert(want);
+                    // The guide still shown is for a permission already on: close it (P3-2).
+                    if showing.take().is_some() {
+                        guide.replace(None);
+                    }
+                } else {
+                    showing = Some(want);
+                    guide.replace(id);
+                }
+            }
+            if tokio::time::Instant::now() + Duration::from_secs(2) >= until {
+                break Err(pending());
+            }
             tokio::time::sleep(Duration::from_secs(2)).await;
             if self
                 .desk
                 .permissions_declined(&ctx.thread, &ctx.run_id)
                 .await
             {
-                return Err(declined());
+                break Err(declined());
             }
-            if read(false).await.is_some_and(|g| g.complete()) {
-                granted().await;
-                return Ok(());
+            if let Some(g) = read(false).await {
+                last = Some(g);
+                if g.complete() {
+                    granted().await;
+                    break Ok(());
+                }
             }
+        };
+        if let Some(guide) = shown.as_mut() {
+            guide.replace(None);
         }
-        Err(pending())
+        outcome
     }
 
     /// The host-wide screen pause (poison-tolerant: a panicked holder leaves a usable state).
@@ -2005,6 +2115,117 @@ read line
             .unwrap_err();
         assert_eq!(error.code(), "computer_use_permission_declined");
         assert!(error.nothing_sent());
+    }
+
+    #[derive(Default)]
+    struct Guide {
+        shown: std::sync::Mutex<Vec<&'static str>>,
+        closed: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl PermissionGuide for Guide {
+        async fn show(
+            &self,
+            _: &ThreadId,
+            permission: &'static str,
+            app: &std::path::Path,
+            name: &'static str,
+            _: tokio::time::Instant,
+        ) -> Option<String> {
+            assert!(app.ends_with("Fake.app"));
+            assert_eq!(name, "GOAT 2 Computer Use (Dev)");
+            let mut shown = self.shown.lock().unwrap();
+            shown.push(permission);
+            Some(format!("guide-{}", shown.len()))
+        }
+        async fn close(&self, id: &str) {
+            assert!(id.starts_with("guide-"));
+            self.closed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// G36 H3 part 2: the guide shows the missing permission while the call waits and closes
+    /// when the grants arrive.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_guide_shows_while_the_call_waits_and_closes_on_the_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = dir.path().join("granted");
+        let desk = Arc::new(Desk::default());
+        let engine = helper_engine(desk.clone(), fake_helper(dir.path(), &flag), dir.path());
+        let guide = Arc::new(Guide::default());
+        engine.set_guide(guide.clone());
+        let mut c = ctx(None, None);
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let grant = async {
+            // Bounded: the guide is shown (proof the wait started) before the grant appears.
+            let started = std::time::Instant::now();
+            while guide.shown.lock().unwrap().is_empty() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "no guide shown"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            std::fs::write(&flag, "").unwrap();
+        };
+        let (waited, ()) = tokio::join!(engine.wait_for_grants(&c), grant);
+        waited.expect("goes on once granted");
+        assert_eq!(*guide.shown.lock().unwrap(), vec!["accessibility"]);
+        // Closed on its own task: bounded wait for it.
+        let started = std::time::Instant::now();
+        while guide.closed.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the guide was not closed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(guide.closed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// H3b review P2-2: a call dropped while it waits (Stop, the cell's deadline) still closes
+    /// the guide it showed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dropped_wait_closes_its_guide() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = dir.path().join("never");
+        let desk = Arc::new(Desk::default());
+        let engine = helper_engine(desk.clone(), fake_helper(dir.path(), &flag), dir.path());
+        let guide = Arc::new(Guide::default());
+        engine.set_guide(guide.clone());
+        let mut c = ctx(None, None);
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+        {
+            let waiting = engine.wait_for_grants(&c);
+            tokio::pin!(waiting);
+            // Bounded: run the wait until it has shown the guide, then drop it.
+            let started = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    _ = &mut waiting => panic!("the wait ended on its own"),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+                if !guide.shown.lock().unwrap().is_empty() {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "no guide shown"
+                );
+            }
+        }
+        let started = std::time::Instant::now();
+        while guide.closed.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the guide was not closed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// G36: without the grants by the cell's deadline the call is refused pending, nothing sent;

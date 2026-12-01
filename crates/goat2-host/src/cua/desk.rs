@@ -71,6 +71,30 @@ pub fn permission_request_id(thread: &ThreadId, run: &RunId) -> RequestId {
     ))
 }
 
+/// The allow-computer-use request currently open for `thread`'s `run` among `open` (the
+/// thread's open requests, e.g. its fold): the base id or a later attempt `<base>_<n>` (an
+/// Accept that left the grants missing closes an attempt and the next call opens n+1). The
+/// screen dispatcher's needs_human handoff names this one (P3-S G36 review P2).
+pub fn open_permission_request<'a>(
+    open: impl IntoIterator<Item = &'a RequestId>,
+    thread: &ThreadId,
+    run: &RunId,
+) -> Option<RequestId> {
+    let base = permission_request_id(thread, run);
+    open.into_iter()
+        .filter_map(|id| {
+            let rest = id.as_str().strip_prefix(base.as_str())?;
+            let n = if rest.is_empty() {
+                0
+            } else {
+                rest.strip_prefix('_')?.parse::<u32>().ok()?
+            };
+            Some((n, id))
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, id)| id.clone())
+}
+
 fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
     if attempt == 0 {
         base.clone()
@@ -524,6 +548,24 @@ mod tests {
             opened(id(&t, "r1", app), "r2", RequestOrigin::Engine),
             resolved(id(&t, "r1", app), RequestOutcome::AcceptForSession),
         ]));
+    }
+
+    #[test]
+    fn the_open_permission_request_is_its_latest_attempt() {
+        let t = ThreadId::new("t");
+        let r = RunId::new("r");
+        let base = permission_request_id(&t, &r);
+        let later = RequestId::new(format!("{base}_2"));
+        let other = permission_request_id(&t, &RunId::new("r2"));
+        let unrelated = RequestId::new("ask_1");
+        assert_eq!(open_permission_request([&base], &t, &r), Some(base.clone()));
+        assert_eq!(
+            open_permission_request([&other, &later, &unrelated], &t, &r),
+            Some(later)
+        );
+        assert_eq!(open_permission_request([&other, &unrelated], &t, &r), None);
+        let forged = RequestId::new(format!("{base}_x"));
+        assert_eq!(open_permission_request([&forged], &t, &r), None);
     }
 
     #[test]

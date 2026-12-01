@@ -188,6 +188,11 @@ pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePerm
             };
             let next_step = (!missing.is_empty()).then(|| {
                 let mut steps = grant_steps(&missing, app);
+                // Through the helper no restart is needed: every check starts a fresh helper and
+                // the host restarts the driver once the grants arrive (G36).
+                if status.helper.is_some() {
+                    steps.retain(|step| !step.starts_with("Quit and reopen"));
+                }
                 steps.push("Then check again.".into());
                 steps.join(" ")
             });
@@ -200,7 +205,7 @@ pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePerm
         }
     };
     ComputerUsePermissions {
-        grantee: None,
+        grantee: grantee(probe, host),
         platform: platform(),
         state,
         accessibility,
@@ -209,6 +214,45 @@ pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePerm
         panes: panes(),
         checked_at,
     }
+}
+
+/// The app whose grants the answer reports (C5-44 `grantee`): through the helper the helper
+/// (G36), else the GOAT app the host runs in; absent when the host cannot name it.
+fn grantee(
+    probe: &Probe,
+    host: &HostTcc,
+) -> Option<goat2_contracts::computer_use_permissions::ComputerUseGrantee> {
+    match probe {
+        // Named only for a host that is a GOAT app itself (grantee light check P3): from a
+        // terminal the answer is identity_unverified and names no app.
+        Probe::Answered(PermissionStatus {
+            helper: Some(helper),
+            ..
+        }) if host.is_goat_app() && status_attributed(probe, host) => Some(
+            goat2_contracts::computer_use_permissions::ComputerUseGrantee {
+                bundle_id: helper.bundle_id.clone(),
+                name: super::driver::helper_display_name(&helper.bundle_id).to_owned(),
+            },
+        ),
+        _ => match host {
+            HostTcc::Responsible {
+                bundle_id: Some(id),
+                ..
+            } if host.is_goat_app() => Some(
+                goat2_contracts::computer_use_permissions::ComputerUseGrantee {
+                    bundle_id: id.clone(),
+                    name: app_name(host).to_owned(),
+                },
+            ),
+            _ => None,
+        },
+    }
+}
+
+/// Whether the probe's grants are provably the reported app's (H3b review P3-2: an
+/// identity_unverified answer names no grantee).
+fn status_attributed(probe: &Probe, host: &HostTcc) -> bool {
+    matches!(probe, Probe::Answered(status) if status.host_attributed(host))
 }
 
 fn platform() -> ComputerUsePlatform {
@@ -357,6 +401,50 @@ mod tests {
                     .contains("not from a terminal")
             );
         }
+    }
+
+    /// G36: through the helper the answer names the helper as the grantee and asks for no
+    /// restart; for the host app it names the app.
+    #[test]
+    fn through_the_helper_the_grantee_is_the_helper() {
+        let mut through = status(true, false, 4242);
+        through.helper = Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+        });
+        let v = wire(&answer(
+            &Probe::Answered(through),
+            &goat("si.goat.goat2.dev"),
+            1,
+        ));
+        assert_eq!(v["state"], "permission_missing");
+        assert_eq!(v["grantee"]["bundleId"], "si.goat.goat2.dev.computer-use");
+        assert_eq!(v["grantee"]["name"], "GOAT 2 Computer Use (Dev)");
+        let next = v["nextStep"].as_str().unwrap();
+        assert!(next.contains("turn on GOAT 2 Computer Use (Dev)"), "{next}");
+        assert!(!next.contains("Quit and reopen"), "{next}");
+        let direct = wire(&answer(
+            &Probe::Answered(status(true, true, 500)),
+            &goat("si.goat.goat2.dev"),
+            1,
+        ));
+        assert_eq!(direct["grantee"]["bundleId"], "si.goat.goat2.dev");
+        assert_eq!(direct["grantee"]["name"], "GOAT 2 (Dev)");
+        let unknown = wire(&answer(&Probe::NoDriver, &HostTcc::Unknown, 1));
+        assert!(unknown.get("grantee").is_none());
+        // Through the helper but from a terminal: identity_unverified, no grantee.
+        let mut from_terminal = status(true, true, 4242);
+        from_terminal.helper = Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+        });
+        let terminal = wire(&answer(
+            &Probe::Answered(from_terminal),
+            &goat("com.apple.Terminal"),
+            1,
+        ));
+        assert_eq!(terminal["state"], "identity_unverified");
+        assert!(terminal.get("grantee").is_none());
     }
 
     #[test]
