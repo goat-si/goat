@@ -116,6 +116,12 @@ type Options struct {
 	// InterfaceAddrs, when set, replaces this machine's interface addresses where the addrs record looks for Tailscale
 	// ones (tests).
 	InterfaceAddrs func() []IfaceAddr
+	// OnPushRevoke, when set, is called during DeleteAccountCascade step 2 to revoke push device
+	// registrations remotely.
+	OnPushRevoke func(ctx context.Context, accountID string, deviceIDs []string) error
+	// ZeroRelayAnonymous disconnects relay uplinks when an account is deleted so anonymous mode
+	// holds zero relay uplinks.
+	ZeroRelayAnonymous bool
 }
 
 // Daemon is one running node.
@@ -127,6 +133,8 @@ type Daemon struct {
 
 	// leaving is set while a leave runs: a second one is refused instead of running beside it.
 	leaving atomic.Bool
+	// accountDeleting is set while DeleteAccountCascade runs: rejects concurrent deletes and new account joins.
+	accountDeleting atomic.Bool
 
 	cfgMu sync.Mutex
 	// cfgSave and versionsSave hold one save of config.json or versions.json from snapshot to file.
@@ -171,6 +179,9 @@ type Daemon struct {
 	versions map[string]string
 	// acct are the running kind 0x04 sessions, oldest first.
 	acct []*acctSlot
+	// localAcct holds cached local account identities, push devices, and sensitive key copies
+	// cleared and zeroed by DeleteAccountCascade.
+	localAcct *LocalAccountState
 	// inviteWait holds the callers waiting on an invite's join.
 	inviteWait map[string]chan joinOutcome
 	// boundCreated, when set, runs after a bound invite is made and before its waiter is registered (tests).

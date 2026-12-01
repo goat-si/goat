@@ -130,6 +130,15 @@ type Server struct {
 	// Meter meters sessions per account (meter.go); the zero value meters nothing. Set it before
 	// the relay serves.
 	Meter Meter
+	// Entitlements verifies Ed25519 JWT entitlements on uplinks and account rooms (entitlement.go).
+	// Set it before the relay serves.
+	Entitlements *EntitlementVerifier
+	// RequireEntitlement refuses uplinks without a verified relay-allowed entitlement
+	// (anonymous zero-relay gate). Also active whenever Entitlements != nil && !AllowAnonymousUplink.
+	RequireEntitlement bool
+	// AllowAnonymousUplink, when true with Entitlements != nil (and RequireEntitlement == false),
+	// permits uplinks without an entitlement to fall back to per-nodeID billing.
+	AllowAnonymousUplink bool
 
 	queued, reading atomic.Int64
 	traffic         traffic
@@ -147,6 +156,11 @@ type Server struct {
 	perIP     map[string]int
 	shares    map[string]*source
 	unauth    map[string][]*sock // unauthenticated uplinks per node, oldest first
+
+	// acctMu guards acctRooms and acctClosing (accountroom.go).
+	acctMu      sync.Mutex
+	acctRooms   map[string]*acctRoom
+	acctClosing bool
 
 	// meterMu guards accounts and each account's rooms; it is taken under s.mu, never the reverse.
 	meterMu  sync.Mutex
@@ -255,6 +269,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"ok":true,"version":"` + Version + `"}`))
 		return
 	}
+	if am := accountRoomRoute.FindStringSubmatch(r.URL.Path); am != nil {
+		s.serveAccountRoom(w, r, am[1])
+		return
+	}
 	m := route.FindStringSubmatch(r.URL.Path)
 	if m == nil {
 		http.Error(w, "not found", http.StatusNotFound)
@@ -265,11 +283,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad node id", http.StatusBadRequest)
 		return
 	}
+	var ent *Entitlement
+	if role == "node" {
+		var status int
+		var msg string
+		ent, status, msg = s.verifyUplinkEntitlement(r, nodeID)
+		if status != 0 {
+			http.Error(w, msg, status)
+			return
+		}
+	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
 		return
 	}
-	k := &sock{srv: s, nodeID: nodeID, ip: sourceKey(r.RemoteAddr)}
+	k := &sock{srv: s, nodeID: nodeID, ip: sourceKey(r.RemoteAddr), ent: ent}
 	k.control = role == "client" && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl
 	ok, victim := s.reserve(k, role == "node")
 	if !ok {
@@ -315,9 +343,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	abort := s.closing
 	rm := s.rooms[nodeID]
 	if rm == nil {
-		rm = &room{srv: s, nodeID: nodeID, clients: map[uint32]*sock{}}
+		rm = &room{srv: s, nodeID: nodeID, accountID: nodeID, clients: map[uint32]*sock{}}
 		if s.metering() {
-			rm.acct = s.accountLocked(nodeID)
+			rm.acct = s.accountLocked(rm.accountID, rm)
 		}
 		s.rooms[nodeID] = rm
 	}
@@ -458,8 +486,60 @@ func (s *Server) release(k *sock) {
 	delete(s.socks, k)
 	if k.room.refs--; k.room.refs == 0 && s.rooms[k.nodeID] == k.room {
 		delete(s.rooms, k.nodeID)
-		s.dropAccountLocked(k.nodeID, k.room.acct)
+		acctID := k.room.accountID
+		if acctID == "" {
+			acctID = k.nodeID
+		}
+		s.dropAccountLocked(acctID, k.room, k.room.acct)
 	}
+}
+
+// RoomAccount returns the billing account id currently bound to nodeID's room, or "" when offline.
+func (s *Server) RoomAccount(nodeID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rm := s.rooms[nodeID]; rm != nil {
+		return rm.accountID
+	}
+	return ""
+}
+
+func (s *Server) entitlementRequired() bool {
+	return s.RequireEntitlement || (s.Entitlements != nil && !s.AllowAnonymousUplink)
+}
+
+func (s *Server) verifyEntitlementToken(token string) (*Entitlement, error) {
+	if s.Entitlements == nil {
+		return nil, ErrEntitlementUntrusted
+	}
+	if s.Entitlements.Now != nil {
+		return s.Entitlements.Verify(token)
+	}
+	return s.Entitlements.VerifyAt(token, s.traffic.clock())
+}
+
+func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entitlement, int, string) {
+	token := extractEntitlementToken(r)
+	if token == "" {
+		if s.entitlementRequired() {
+			return nil, http.StatusForbidden, "relay entitlement required"
+		}
+		return nil, 0, ""
+	}
+	if s.Entitlements == nil {
+		return nil, http.StatusForbidden, "relay entitlement verifier not configured"
+	}
+	ent, err := s.verifyEntitlementToken(token)
+	if err != nil {
+		return nil, http.StatusForbidden, "invalid relay entitlement"
+	}
+	if !ent.CanRelay() {
+		return nil, http.StatusForbidden, "relay disabled for entitlement"
+	}
+	if ent.NodeID != "" && ent.NodeID != nodeID {
+		return nil, http.StatusForbidden, "entitlement node mismatch"
+	}
+	return ent, 0, ""
 }
 
 // Rooms is the number of nodes with open sockets.
@@ -516,6 +596,7 @@ func (s *Server) close() {
 	for _, k := range all {
 		k.ws.CloseNow()
 	}
+	s.closeAccountRooms()
 	if s.TrafficLog != nil {
 		done := make(chan struct{})
 		go func() {
@@ -585,6 +666,7 @@ type sock struct {
 	authed    bool
 	origin    string
 	challenge []byte
+	ent       *Entitlement
 	// client
 	sid     uint32
 	order   uint64
@@ -615,7 +697,10 @@ type room struct {
 	srv    *Server
 	nodeID string
 	refs   int // guarded by srv.mu
-	// acct is the account its sessions are charged to; nil when metering is off. Set once at creation.
+	// accountID is the billing key (canonical accountId when authenticated with an entitlement,
+	// else nodeID). Guarded by srv.mu.
+	accountID string
+	// acct is the account its sessions are charged to; nil when metering is off.
 	acct *account
 
 	mu      sync.Mutex
@@ -854,6 +939,9 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	k.deadline.Stop()
 	rm.srv.mu.Lock()
 	rm.srv.authedLocked(k)
+	if k.ent != nil {
+		rm.srv.bindRoomAccountLocked(rm, k.ent)
+	}
 	rm.srv.mu.Unlock()
 	rm.uplink = k
 	if f := rm.srv.Hooks.OnUplink; f != nil {

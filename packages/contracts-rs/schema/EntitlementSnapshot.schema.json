@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "EntitlementTier": {
+      "description": "Service plan tier reflected by an [`EntitlementSnapshot`].",
+      "enum": [
+        "anonymous",
+        "free",
+        "pro",
+        "team",
+        "enterprise"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Relay and control-plane entitlement snapshot for an account or anonymous node.",
+  "properties": {
+    "accountId": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "controlBurstBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "controlRateBps": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "expiresAt": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "issuedAt": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "monthUtc": {
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+      "type": "string"
+    },
+    "monthlyCapBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "monthlyUsedBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "relayAllowed": {
+      "type": "boolean"
+    },
+    "tier": {
+      "$ref": "#/$defs/EntitlementTier"
+    },
+    "verified": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "tier",
+    "relayAllowed",
+    "monthlyCapBytes",
+    "monthlyUsedBytes",
+    "monthUtc",
+    "controlRateBps",
+    "controlBurstBytes",
+    "verified"
+  ],
+  "title": "EntitlementSnapshot",
+  "type": "object"
+}

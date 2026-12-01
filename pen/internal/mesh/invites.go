@@ -440,3 +440,44 @@ func (iv *Invites) Ack(id, mintID string, clock func() time.Time) (string, error
 	}
 	return "acked", nil
 }
+
+// CancelAllLive cancels every live invite (ordinary and bound), closes their cancel signals,
+// zeroes any held invite secrets, and persists the updated book.
+func (iv *Invites) CancelAllLive(now time.Time) (int, error) {
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	byID, fences := maps.Clone(iv.byID), maps.Clone(iv.fences)
+	var sigs []*Signals
+	var secrets [][]byte
+	cancelled := 0
+	for id, x := range iv.byID {
+		if x.State != "" || expired(x, now) {
+			continue
+		}
+		cancelled++
+		if len(x.Secret) > 0 {
+			secrets = append(secrets, x.Secret)
+		}
+		if sig := iv.signals[id]; sig != nil {
+			sigs = append(sigs, sig)
+		}
+		if x.Subject == nil {
+			delete(byID, id)
+		} else {
+			byID[id] = terminal(x, InviteCancelled, now, "")
+		}
+	}
+	if cancelled == 0 {
+		return 0, nil
+	}
+	if err := iv.commitLocked(now, byID, fences); err != nil {
+		return 0, err
+	}
+	for _, sec := range secrets {
+		clear(sec)
+	}
+	for _, sig := range sigs {
+		close(sig.Cancelled)
+	}
+	return cancelled, nil
+}

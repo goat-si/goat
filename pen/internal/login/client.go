@@ -30,17 +30,41 @@ func New(url string) *Client {
 
 // Start is the device/start answer.
 type Start struct {
-	DeviceCode      string `json:"deviceCode"`
-	UserCode        string `json:"userCode"`
-	VerificationURI string `json:"verificationUri"`
-	Interval        int    `json:"interval"`
-	ExpiresIn       int    `json:"expiresIn"`
+	DeviceCode              string `json:"deviceCode"`
+	UserCode                string `json:"userCode"`
+	VerificationURI         string `json:"verificationUri"`
+	VerificationURIComplete string `json:"verificationUriComplete,omitempty"`
+	Provider                string `json:"provider,omitempty"`
+	Interval                int    `json:"interval"`
+	ExpiresIn               int    `json:"expiresIn"`
 }
 
-// Account is the signed-in Google account.
+// AccountIdentity is one linked external identity under a canonical account.
+type AccountIdentity struct {
+	Provider    string `json:"provider"`
+	ProviderSub string `json:"providerSub"`
+	Email       string `json:"email,omitempty"`
+	DisplayName string `json:"displayName,omitempty"`
+	Verified    bool   `json:"verified,omitempty"`
+	LinkedAt    int64  `json:"linkedAt,omitempty"`
+}
+
+// Account is the signed-in account, carrying canonical accountId and linked account_identities.
 type Account struct {
-	Sub   string `json:"sub"`
-	Email string `json:"email"`
+	AccountID   string            `json:"accountId,omitempty"`
+	Sub         string            `json:"sub"`
+	Email       string            `json:"email"`
+	Provider    string            `json:"provider,omitempty"`
+	DisplayName string            `json:"displayName,omitempty"`
+	Identities  []AccountIdentity `json:"account_identities,omitempty"`
+}
+
+// CanonicalAccountID returns AccountID when set, falling back to Sub for legacy responses.
+func (a Account) CanonicalAccountID() string {
+	if a.AccountID != "" {
+		return a.AccountID
+	}
+	return a.Sub
 }
 
 // OfferedMember is a node the registry lists under the account.
@@ -65,7 +89,7 @@ type Token struct {
 	Mesh      *OfferedMesh `json:"mesh"`
 }
 
-// Status errors of device/token.
+// Status errors of device/token, sign-in, linking, registry, and account deletion.
 var (
 	ErrExpired = errors.New("the sign-in code expired; run goat2-pen login again")
 	ErrDenied  = errors.New("the sign-in was denied")
@@ -73,7 +97,94 @@ var (
 	ErrOtherMesh = errors.New("this Google account is registered with another mesh")
 	// ErrAssertionUsed is the registry's 409 for an assertion that already registered.
 	ErrAssertionUsed = errors.New("this sign-in was already used to register; run goat2-pen login again")
+	// ErrIdentityAlreadyLinked is a 409 when a provider identity already belongs to another account.
+	ErrIdentityAlreadyLinked = errors.New("this identity is already linked to another account")
+	// ErrAccountDeleting is a 409 when the account is currently being deleted.
+	ErrAccountDeleting = errors.New("this account is currently being deleted")
+	// ErrEmailConflict is a 409 when an email collides with another account during sign-in or linking.
+	ErrEmailConflict = errors.New("this email is already associated with another account")
 )
+
+// ConflictError is a structured HTTP 409 Conflict from the login service. It wraps its matching
+// sentinel error so errors.Is works alongside errors.As.
+type ConflictError struct {
+	Code              string `json:"error"`
+	Message           string `json:"message,omitempty"`
+	ExistingAccountID string `json:"existingAccountId,omitempty"`
+	ExistingMeshID    string `json:"existingMeshId,omitempty"`
+	Provider          string `json:"provider,omitempty"`
+	Sentinel          error  `json:"-"`
+}
+
+func (e *ConflictError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Sentinel != nil {
+		return e.Sentinel.Error()
+	}
+	if e.Code != "" {
+		return fmt.Sprintf("login conflict (%s)", e.Code)
+	}
+	return "login conflict (409)"
+}
+
+func (e *ConflictError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Sentinel
+}
+
+func parseConflictError(body []byte, fallbackSentinel error) error {
+	var raw struct {
+		Error             string `json:"error"`
+		Code              string `json:"code"`
+		Message           string `json:"message"`
+		ExistingAccountID string `json:"existingAccountId"`
+		AccountID         string `json:"accountId"`
+		ExistingMeshID    string `json:"existingMeshId"`
+		MeshID            string `json:"meshId"`
+		Provider          string `json:"provider"`
+	}
+	_ = json.Unmarshal(body, &raw)
+	code := raw.Error
+	if code == "" {
+		code = raw.Code
+	}
+	acctID := raw.ExistingAccountID
+	if acctID == "" {
+		acctID = raw.AccountID
+	}
+	meshID := raw.ExistingMeshID
+	if meshID == "" {
+		meshID = raw.MeshID
+	}
+	sentinel := fallbackSentinel
+	switch code {
+	case "assertion_used":
+		sentinel = ErrAssertionUsed
+	case "mesh_mismatch", "other_mesh":
+		sentinel = ErrOtherMesh
+	case "identity_already_linked", "identity_linked":
+		sentinel = ErrIdentityAlreadyLinked
+	case "account_deleting", "deleting":
+		sentinel = ErrAccountDeleting
+	case "email_conflict", "email_in_use":
+		sentinel = ErrEmailConflict
+	}
+	return &ConflictError{
+		Code:              code,
+		Message:           raw.Message,
+		ExistingAccountID: acctID,
+		ExistingMeshID:    meshID,
+		Provider:          raw.Provider,
+		Sentinel:          sentinel,
+	}
+}
 
 // HTTPError is an unexpected answer.
 type HTTPError struct {
@@ -85,17 +196,21 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("login service answered %d: %s", e.Status, strings.TrimSpace(e.Body))
 }
 
-func (c *Client) post(ctx context.Context, path string, in any) (int, []byte, error) {
+func (c *Client) sendJSON(ctx context.Context, method, path string, in any) (int, []byte, error) {
 	b, err := json.Marshal(in)
 	if err != nil {
 		return 0, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, bytes.NewReader(b))
 	if err != nil {
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	return c.do(req)
+}
+
+func (c *Client) post(ctx context.Context, path string, in any) (int, []byte, error) {
+	return c.sendJSON(ctx, http.MethodPost, path, in)
 }
 
 func (c *Client) do(req *http.Request) (int, []byte, error) {
@@ -112,14 +227,51 @@ func (c *Client) do(req *http.Request) (int, []byte, error) {
 	return res.StatusCode, body, err
 }
 
-// Start begins a device flow for id under name.
+// Start begins a Google device flow for id under name.
 func (c *Client) Start(ctx context.Context, id *ident.Identity, name string) (Start, error) {
+	return c.startDeviceFlow(ctx, id, name, "")
+}
+
+// StartWithProvider begins a device flow for provider ("google" or "github").
+// Apple Sign-In does not use device flow; call SignInApple instead.
+func (c *Client) StartWithProvider(ctx context.Context, id *ident.Identity, name, provider string) (Start, error) {
+	if provider == "" {
+		provider = ProviderGoogle
+	}
+	if provider == ProviderApple {
+		return Start{}, errors.New("login: apple sign-in uses SignInApple, not device flow")
+	}
+	if !ValidProvider(provider) {
+		return Start{}, fmt.Errorf("login: unsupported provider %q", provider)
+	}
+	return c.startDeviceFlow(ctx, id, name, provider)
+}
+
+// StartGitHub begins a GitHub device flow for id under name.
+func (c *Client) StartGitHub(ctx context.Context, id *ident.Identity, name string) (Start, error) {
+	return c.StartWithProvider(ctx, id, name, ProviderGitHub)
+}
+
+func (c *Client) startDeviceFlow(ctx context.Context, id *ident.Identity, name, provider string) (Start, error) {
+	if id == nil {
+		return Start{}, errors.New("login: identity is required")
+	}
 	proof := ed25519.Sign(id.SignPriv, StartMessage(id.SignPub, id.NoisePub, name))
-	code, body, err := c.post(ctx, "/v1/device/start", map[string]string{
-		"signPub": ident.B64.EncodeToString(id.SignPub), "noisePub": ident.B64.EncodeToString(id.NoisePub),
-		"name": name, "proof": ident.B64.EncodeToString(proof)})
+	reqBody := map[string]string{
+		"signPub":  ident.B64.EncodeToString(id.SignPub),
+		"noisePub": ident.B64.EncodeToString(id.NoisePub),
+		"name":     name,
+		"proof":    ident.B64.EncodeToString(proof),
+	}
+	if provider != "" {
+		reqBody["provider"] = provider
+	}
+	code, body, err := c.post(ctx, "/v1/device/start", reqBody)
 	if err != nil {
 		return Start{}, err
+	}
+	if code == http.StatusConflict {
+		return Start{}, parseConflictError(body, ErrAccountDeleting)
 	}
 	if code != http.StatusOK {
 		return Start{}, &HTTPError{Status: code, Body: string(body)}
@@ -128,10 +280,104 @@ func (c *Client) Start(ctx context.Context, id *ident.Identity, name string) (St
 	if err := json.Unmarshal(body, &s); err != nil || s.DeviceCode == "" || s.UserCode == "" {
 		return Start{}, errors.New("login: malformed device/start answer")
 	}
+	if s.Provider == "" && provider != "" {
+		s.Provider = provider
+	}
 	if s.Interval < 1 {
 		s.Interval = 2
 	}
 	return s, nil
+}
+
+// SignInApple completes an Apple Sign-In exchange at POST /v1/apple/signin with an Ed25519 node
+// proof, verifying the returned assertion against LoginKey, id's keys, issuer, and account.
+func (c *Client) SignInApple(ctx context.Context, id *ident.Identity, name, identityToken, authorizationCode, nonce string) (*Token, error) {
+	if id == nil {
+		return nil, errors.New("login: identity is required")
+	}
+	if !ident.ValidName(name) {
+		return nil, fmt.Errorf("login: invalid node name %q", name)
+	}
+	if strings.TrimSpace(identityToken) == "" {
+		return nil, errors.New("login: apple identityToken is required")
+	}
+	proof := ed25519.Sign(id.SignPriv, AppleSignInMessage(id.SignPub, id.NoisePub, name, identityToken, nonce))
+	reqBody := map[string]string{
+		"signPub":       ident.B64.EncodeToString(id.SignPub),
+		"noisePub":      ident.B64.EncodeToString(id.NoisePub),
+		"name":          name,
+		"identityToken": identityToken,
+		"proof":         ident.B64.EncodeToString(proof),
+	}
+	if authorizationCode != "" {
+		reqBody["authorizationCode"] = authorizationCode
+	}
+	if nonce != "" {
+		reqBody["nonce"] = nonce
+	}
+	code, body, err := c.post(ctx, "/v1/apple/signin", reqBody)
+	if err != nil {
+		return nil, err
+	}
+	switch code {
+	case http.StatusOK:
+		var t Token
+		if err := json.Unmarshal(body, &t); err != nil || t.Assertion == nil {
+			return nil, fmt.Errorf("login: malformed apple/signin answer: %v", err)
+		}
+		if err := c.verifyToken(id, &t); err != nil {
+			return nil, err
+		}
+		return &t, nil
+	case http.StatusForbidden:
+		return nil, ErrDenied
+	case http.StatusConflict:
+		return nil, parseConflictError(body, ErrIdentityAlreadyLinked)
+	}
+	return nil, &HTTPError{Status: code, Body: string(body)}
+}
+
+// LinkIdentity links an additional identity provider to the account asserted by a.
+func (c *Client) LinkIdentity(ctx context.Context, id *ident.Identity, a *Assertion, provider, identityToken, authorizationCode, nonce string) (*Account, error) {
+	if id == nil || a == nil {
+		return nil, errors.New("login: identity and assertion are required")
+	}
+	if !ValidProvider(provider) {
+		return nil, fmt.Errorf("login: unsupported provider %q", provider)
+	}
+	if strings.TrimSpace(identityToken) == "" {
+		return nil, errors.New("login: identityToken is required")
+	}
+	proof := ed25519.Sign(id.SignPriv, LinkIdentityMessage(a.Body, provider, identityToken))
+	reqBody := map[string]any{
+		"assertion":     a,
+		"provider":      provider,
+		"identityToken": identityToken,
+		"proof":         ident.B64.EncodeToString(proof),
+	}
+	if authorizationCode != "" {
+		reqBody["authorizationCode"] = authorizationCode
+	}
+	if nonce != "" {
+		reqBody["nonce"] = nonce
+	}
+	code, body, err := c.post(ctx, "/v1/account/identities/link", reqBody)
+	if err != nil {
+		return nil, err
+	}
+	switch code {
+	case http.StatusOK:
+		var out struct {
+			Account Account `json:"account"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil, fmt.Errorf("login: malformed link answer: %v", err)
+		}
+		return &out.Account, nil
+	case http.StatusConflict:
+		return nil, parseConflictError(body, ErrIdentityAlreadyLinked)
+	}
+	return nil, &HTTPError{Status: code, Body: string(body)}
 }
 
 // Poll asks once; it returns the token, or pending (false, nil), or an error. slowDown reports 429.
@@ -156,8 +402,22 @@ func (c *Client) Poll(ctx context.Context, id *ident.Identity, deviceCode string
 		return nil, false, ErrExpired
 	case http.StatusForbidden:
 		return nil, false, ErrDenied
+	case http.StatusConflict:
+		return nil, false, parseConflictError(body, ErrEmailConflict)
 	}
 	return nil, false, &HTTPError{Status: code, Body: string(body)}
+}
+
+func (c *Client) verifyToken(id *ident.Identity, tok *Token) error {
+	if err := tok.Assertion.Verify(tok.LoginKey); err != nil {
+		return fmt.Errorf("login: the service's assertion does not verify: %w", err)
+	}
+	acctMatches := tok.Assertion.A.Sub == tok.Account.Sub ||
+		(tok.Account.CanonicalAccountID() != "" && tok.Assertion.A.CanonicalAccountID() == tok.Account.CanonicalAccountID())
+	if !tok.Assertion.ForKeys(id.SignPub, id.NoisePub) || tok.Assertion.A.Iss != c.URL || !acctMatches {
+		return errors.New("login: the service's assertion is not for this node, service or account")
+	}
+	return nil
 }
 
 func (c *Client) after(d time.Duration) <-chan time.Time {
@@ -188,11 +448,8 @@ func (c *Client) Wait(ctx context.Context, id *ident.Identity, s Start) (*Token,
 		if tok == nil {
 			continue
 		}
-		if err := tok.Assertion.Verify(tok.LoginKey); err != nil {
-			return nil, fmt.Errorf("login: the service's assertion does not verify: %w", err)
-		}
-		if !tok.Assertion.ForKeys(id.SignPub, id.NoisePub) || tok.Assertion.A.Iss != c.URL || tok.Assertion.A.Sub != tok.Account.Sub {
-			return nil, errors.New("login: the service's assertion is not for this node, service or account")
+		if err := c.verifyToken(id, tok); err != nil {
+			return nil, err
 		}
 		return tok, nil
 	}
@@ -232,15 +489,56 @@ func (c *Client) Register(ctx context.Context, id *ident.Identity, a *Assertion,
 	case http.StatusOK:
 		return nil
 	case http.StatusConflict:
-		var e struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(body, &e) == nil && e.Error == "assertion_used" {
-			return ErrAssertionUsed
-		}
-		return ErrOtherMesh
+		return parseConflictError(body, ErrOtherMesh)
 	}
 	return &HTTPError{Status: code, Body: string(body)}
+}
+
+// DeleteAccountResponse is the outcome of DELETE /v1/account.
+type DeleteAccountResponse struct {
+	Deleted   bool   `json:"deleted"`
+	AccountID string `json:"accountId,omitempty"`
+	Already   bool   `json:"alreadyDeleted,omitempty"`
+}
+
+// DeleteAccount sends a signed DELETE /v1/account request for accountID.
+// HTTP 200 and 204 return Deleted=true; HTTP 404 returns Deleted=true, Already=true (idempotent);
+// HTTP 409 returns a *ConflictError wrapping ErrAccountDeleting.
+func (c *Client) DeleteAccount(ctx context.Context, id *ident.Identity, accountID string, now time.Time) (DeleteAccountResponse, error) {
+	if id == nil {
+		return DeleteAccountResponse{}, errors.New("login: identity is required")
+	}
+	if strings.TrimSpace(accountID) == "" {
+		return DeleteAccountResponse{}, errors.New("login: accountId is required")
+	}
+	ts := uint64(now.UnixMilli())
+	proof := ed25519.Sign(id.SignPriv, DeleteAccountMessage(accountID, ts))
+	code, body, err := c.sendJSON(ctx, http.MethodDelete, "/v1/account", map[string]any{
+		"accountId": accountID,
+		"by":        ident.B64.EncodeToString(id.SignPub),
+		"ts":        ts,
+		"proof":     ident.B64.EncodeToString(proof),
+	})
+	if err != nil {
+		return DeleteAccountResponse{}, err
+	}
+	switch code {
+	case http.StatusOK, http.StatusNoContent:
+		res := DeleteAccountResponse{Deleted: true, AccountID: accountID}
+		if code == http.StatusOK && len(bytes.TrimSpace(body)) > 0 {
+			_ = json.Unmarshal(body, &res)
+			res.Deleted = true
+			if res.AccountID == "" {
+				res.AccountID = accountID
+			}
+		}
+		return res, nil
+	case http.StatusNotFound:
+		return DeleteAccountResponse{Deleted: true, AccountID: accountID, Already: true}, nil
+	case http.StatusConflict:
+		return DeleteAccountResponse{}, parseConflictError(body, ErrAccountDeleting)
+	}
+	return DeleteAccountResponse{}, &HTTPError{Status: code, Body: string(body)}
 }
 
 // Forget removes nodeID from the registry, signed by id (that node or another under the account).

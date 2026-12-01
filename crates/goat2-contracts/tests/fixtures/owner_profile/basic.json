@@ -1,0 +1,18 @@
+{
+  "accountId": "acct_01JABC123",
+  "displayName": "Alex Rivera",
+  "email": "owner@example.com",
+  "avatarUrl": "https://cdn.example.com/avatar.png",
+  "identities": [
+    {
+      "provider": "google",
+      "providerSub": "google-sub-12345",
+      "email": "owner@example.com",
+      "displayName": "Alex Rivera",
+      "verified": true,
+      "linkedAt": "2026-12-01T10:00:00Z"
+    }
+  ],
+  "createdAt": "2026-11-01T08:00:00Z",
+  "updatedAt": "2026-12-01T10:05:00Z"
+}

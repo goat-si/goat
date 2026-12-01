@@ -546,3 +546,370 @@ fn parses_usage_command_and_formats_output() {
     assert_eq!(decoded["window"], "today");
     assert_eq!(decoded["bucket"]["totals"]["totalTokens"], 1800);
 }
+
+#[test]
+fn parses_all_connect_subcommands_and_flags() {
+    use crate::connect::{ConnectCommand, DEFAULT_INVITE_TTL_SECS};
+    use goat2_contracts::AccountProvider;
+
+    // `goat2 connect` defaults to status.
+    assert_eq!(
+        parse_slice(&["connect"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Status)
+    );
+    assert_eq!(
+        parse_slice(&["connect", "status"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Status)
+    );
+
+    // invite defaults and explicit --ttl forms.
+    assert_eq!(
+        parse_slice(&["connect", "invite"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Invite {
+            ttl_secs: DEFAULT_INVITE_TTL_SECS,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "invite", "--ttl", "1200"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Invite { ttl_secs: 1200 })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "invite", "--ttl=300"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Invite { ttl_secs: 300 })
+    );
+
+    // join with and without --name.
+    assert_eq!(
+        parse_slice(&["connect", "join", "pen1:ABC123"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Join {
+            token: "pen1:ABC123".into(),
+            name: None,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "join", "--name", "Studio Mac", "pen1:ABC123"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Join {
+            token: "pen1:ABC123".into(),
+            name: Some("Studio Mac".into()),
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "join", "pen1:ABC123", "--name=Lab"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Join {
+            token: "pen1:ABC123".into(),
+            name: Some("Lab".into()),
+        })
+    );
+
+    // login defaults, providers, and --login-url.
+    assert_eq!(
+        parse_slice(&["connect", "login"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Login {
+            provider: AccountProvider::Google,
+            login_url: None,
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "connect",
+            "login",
+            "--provider",
+            "github",
+            "--login-url",
+            "https://accounts.example.com/"
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Connect(ConnectCommand::Login {
+            provider: AccountProvider::Github,
+            login_url: Some("https://accounts.example.com".into()),
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "connect",
+            "login",
+            "--provider=apple",
+            "--login-url=http://127.0.0.1:8787"
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Connect(ConnectCommand::Login {
+            provider: AccountProvider::Apple,
+            login_url: Some("http://127.0.0.1:8787".into()),
+        })
+    );
+
+    // logout, unbind, leave, revoke.
+    assert_eq!(
+        parse_slice(&["connect", "logout"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Logout {
+            delete_account: false,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "logout", "--delete-account"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Logout {
+            delete_account: true,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "unbind"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Unbind)
+    );
+    assert_eq!(
+        parse_slice(&["connect", "leave"]).unwrap().command,
+        CliCommand::Connect(ConnectCommand::Leave { force: false })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "leave", "--force"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Leave { force: true })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "revoke", "bbbbbbbbbbbbbbbbbbbbbbbbbb"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Revoke {
+            target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        })
+    );
+}
+
+#[test]
+fn rejects_invalid_connect_arguments_without_echoing_join_tokens() {
+    assert!(parse_slice(&["connect", "status", "extra"]).is_err());
+    assert!(parse_slice(&["connect", "unknown"]).is_err());
+    assert!(parse_slice(&["connect", "invite", "--ttl", "5"]).is_err());
+    assert!(parse_slice(&["connect", "invite", "--ttl", "999999"]).is_err());
+    assert!(parse_slice(&["connect", "invite", "--ttl", "abc"]).is_err());
+    assert!(parse_slice(&["connect", "invite", "--ttl"]).is_err());
+    assert!(parse_slice(&["connect", "join"]).is_err());
+    assert!(parse_slice(&["connect", "join", "--unknown"]).is_err());
+    assert!(parse_slice(&["connect", "login", "--provider", "twitter"]).is_err());
+    assert!(
+        parse_slice(&[
+            "connect",
+            "login",
+            "--login-url",
+            "http://remote.example.com"
+        ])
+        .is_err()
+    );
+    assert!(parse_slice(&["connect", "login", "--login-url", "javascript:alert(1)"]).is_err());
+    assert!(parse_slice(&["connect", "logout", "--bogus"]).is_err());
+    assert!(parse_slice(&["connect", "unbind", "extra"]).is_err());
+    assert!(parse_slice(&["connect", "leave", "--bogus"]).is_err());
+    assert!(parse_slice(&["connect", "revoke"]).is_err());
+    assert!(parse_slice(&["connect", "revoke", "../bad"]).is_err());
+    assert!(parse_slice(&["connect", "revoke", "--flag"]).is_err());
+
+    // Invalid join token (contains space) must not be echoed in ParseError.
+    let bad_tok = parse_slice(&["connect", "join", "SECRET_JOIN_CANARY with space"]).unwrap_err();
+    assert_eq!(bad_tok.code, "invalid_join_token");
+    assert!(!bad_tok.message.contains("SECRET_JOIN_CANARY"));
+
+    // Extra positional token must not be echoed either.
+    let extra_tok =
+        parse_slice(&["connect", "join", "tok-first-secret", "tok-second-secret"]).unwrap_err();
+    assert_eq!(extra_tok.code, "invalid_arguments");
+    assert!(!extra_tok.message.contains("tok-first-secret"));
+    assert!(!extra_tok.message.contains("tok-second-secret"));
+}
+
+#[test]
+fn formats_connect_human_and_json_outputs_cleanly() {
+    use crate::connect::ConnectCommand;
+    use goat2_contracts::AccountProvider;
+
+    let status_cmd = CliCommand::Connect(ConnectCommand::Status);
+    let status_payload = json!({
+        "hostRunning": true,
+        "pid": 4242,
+        "owner": "service",
+        "version": "0.2.0",
+        "wsUrl": "ws://127.0.0.1:41234/ws",
+        "dataDir": "/tmp/goat2-test",
+        "hint": "The token is in host.json (0600, readable only by this user).",
+        "penNodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "relayMode": "directAndRelay",
+        "linkedMachines": 2,
+        "pairedDevices": 1,
+        "account": {
+            "status": "signedIn",
+            "accountId": "acct-1",
+            "anonymousMode": false
+        }
+    });
+    let human = format_outcome(
+        &CliOutcome::Applied(status_payload.clone()),
+        Some(&status_cmd),
+        false,
+    );
+    assert_eq!(human.exit_code, EXIT_OK);
+    assert!(human.stdout.contains("Host: running (pid 4242"));
+    assert!(human.stdout.contains("Relay mode: directAndRelay"));
+    assert!(human.stdout.contains("Account: signedIn (acct-1)"));
+
+    let json_out = format_outcome(
+        &CliOutcome::Applied(status_payload),
+        Some(&status_cmd),
+        true,
+    );
+    let parsed: Value = serde_json::from_str(&json_out.stdout).unwrap();
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["relayMode"], "directAndRelay");
+
+    // Invite formatting preserves code, URI, and nested invite.status ("active").
+    let invite_cmd = CliCommand::Connect(ConnectCommand::Invite { ttl_secs: 600 });
+    let invite_payload = json!({
+        "invite": {
+            "inviteId": "inv-1",
+            "code": "pen1:JOINCODE123",
+            "uri": "goat2://connect/join?code=pen1:JOINCODE123",
+            "createdAt": "2026-12-01T12:00:00Z",
+            "expiresAt": "2026-12-01T12:10:00Z",
+            "singleUse": true,
+            "status": "active"
+        }
+    });
+    let invite_human = format_outcome(
+        &CliOutcome::Applied(invite_payload.clone()),
+        Some(&invite_cmd),
+        false,
+    );
+    assert!(invite_human.stdout.contains("Invite ID: inv-1"));
+    assert!(invite_human.stdout.contains("Code: pen1:JOINCODE123"));
+    assert!(
+        invite_human
+            .stdout
+            .contains("URI: goat2://connect/join?code=pen1:JOINCODE123")
+    );
+    assert!(invite_human.stdout.contains("Status: active"));
+
+    let invite_json = format_outcome(
+        &CliOutcome::Applied(invite_payload),
+        Some(&invite_cmd),
+        true,
+    );
+    let invite_decoded: Value = serde_json::from_str(&invite_json.stdout).unwrap();
+    assert_eq!(invite_decoded["status"], "ok");
+    assert_eq!(invite_decoded["invite"]["status"], "active");
+    assert_eq!(invite_decoded["invite"]["code"], "pen1:JOINCODE123");
+
+    // Login formatting.
+    let login_cmd = CliCommand::Connect(ConnectCommand::Login {
+        provider: AccountProvider::Github,
+        login_url: None,
+    });
+    let login_payload = json!({
+        "provider": "github",
+        "loginUrl": "https://accounts.example.com",
+        "verificationUri": "https://accounts.example.com/device",
+        "userCode": "ABCD-EFGH",
+        "account": { "status": "anonymous", "anonymousMode": true }
+    });
+    let login_human = format_outcome(&CliOutcome::Applied(login_payload), Some(&login_cmd), false);
+    assert!(login_human.stdout.contains("Login provider: github"));
+    assert!(login_human.stdout.contains("User code: ABCD-EFGH"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_args_connect_status_and_invite_end_to_end() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let dir = tempfile::Builder::new()
+        .prefix("p10cli")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let data = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(data.join("pen")).unwrap();
+    std::fs::write(data.join("pen/channel"), "release\n").unwrap();
+    let listener = tokio::net::UnixListener::bind(data.join("pen/control.sock")).unwrap();
+
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let reply = match req["op"].as_str() {
+                Some("ls") => json!({
+                    "self": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+                    "relay": "https://relay.example.com",
+                    "uplink": "up",
+                    "members": [{"nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "self": true}]
+                }),
+                Some("invite") => json!({
+                    "id": "inv_cli_01",
+                    "token": "pen1:CLI_INVITE_999",
+                    "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+                    "expiresAt": "2026-12-01T15:00:00Z"
+                }),
+                other => json!({"error": format!("unexpected {other:?}")}),
+            };
+            reader
+                .get_mut()
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+
+    let data_arg = data.display().to_string();
+    let status_out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data_arg.clone(),
+        "connect".into(),
+    ])
+    .await;
+    assert_eq!(
+        status_out.exit_code, EXIT_OK,
+        "stderr: {}",
+        status_out.stderr
+    );
+    let status_json: Value = serde_json::from_str(&status_out.stdout).unwrap();
+    assert_eq!(status_json["status"], "ok");
+    assert_eq!(status_json["penNodeId"], "aaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+    let invite_out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data_arg,
+        "connect".into(),
+        "invite".into(),
+        "--ttl".into(),
+        "600".into(),
+    ])
+    .await;
+    server.await.unwrap();
+
+    assert_eq!(
+        invite_out.exit_code, EXIT_OK,
+        "stderr: {}",
+        invite_out.stderr
+    );
+    let invite_json: Value = serde_json::from_str(&invite_out.stdout).unwrap();
+    assert_eq!(invite_json["status"], "ok");
+    assert_eq!(invite_json["invite"]["inviteId"], "inv_cli_01");
+    assert_eq!(invite_json["invite"]["code"], "pen1:CLI_INVITE_999");
+    assert_eq!(invite_json["invite"]["status"], "active");
+}

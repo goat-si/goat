@@ -49,9 +49,10 @@ type Usage struct {
 	ToNode, FromNode, ControlFree, ControlOver uint64
 }
 
-// account is one account's counts. rooms is guarded by Server.meterMu, the rest by mu (a leaf).
+// account is one account's counts. rooms and roomSet are guarded by Server.meterMu, the rest by mu (a leaf).
 type account struct {
-	rooms int
+	rooms   int
+	roomSet map[*room]struct{}
 
 	mu    sync.Mutex
 	month int // UTC year*12 + month - 1
@@ -60,16 +61,57 @@ type account struct {
 	// tokens is the control allowance left, as of refilled.
 	tokens   float64
 	refilled time.Time
+	// Optional per-account entitlement overrides (0 falls back to Server.Meter).
+	cap          uint64
+	controlRate  float64
+	controlBurst float64
+}
+
+func (a *account) effectiveMeterLocked(base Meter) Meter {
+	m := base
+	if a.cap > 0 {
+		m.Cap = a.cap
+	}
+	if a.controlRate > 0 {
+		m.ControlRate = a.controlRate
+	}
+	if a.controlBurst > 0 {
+		m.ControlBurst = a.controlBurst
+	}
+	return m
+}
+
+func (a *account) hasCap(base Meter) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.effectiveMeterLocked(base).Cap > 0
+}
+
+func (a *account) applyEntitlement(ent *Entitlement, now time.Time, base Meter) {
+	if ent == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cap = ent.CapBytes
+	a.controlRate = ent.ControlRate
+	a.controlBurst = ent.ControlBurst
+	if !a.refilled.IsZero() {
+		_, burst := a.refillLocked(now, a.effectiveMeterLocked(base))
+		if a.tokens > burst {
+			a.tokens = burst
+		}
+	}
 }
 
 func (s *Server) metering() bool { return s.Meter.Cap > 0 }
 
-// accountLocked is nodeID's account, held once more by a room, or nil when the relay keeps
+// accountLocked is accountID's account, held once more by rm, or nil when the relay keeps
 // MaxAccounts already and none of them is idle from an earlier month. s.mu held.
-func (s *Server) accountLocked(nodeID string) *account {
+func (s *Server) accountLocked(accountID string, rm *room) *account {
 	s.meterMu.Lock()
 	defer s.meterMu.Unlock()
-	a := s.accounts[nodeID]
+	a := s.accounts[accountID]
 	if a == nil {
 		max := MaxAccounts
 		if s.maxAccounts > 0 {
@@ -87,10 +129,42 @@ func (s *Server) accountLocked(nodeID string) *account {
 			s.accounts = map[string]*account{}
 		}
 		a = &account{month: -1}
-		s.accounts[nodeID] = a
+		s.accounts[accountID] = a
 	}
 	a.rooms++
+	if rm != nil {
+		if a.roomSet == nil {
+			a.roomSet = map[*room]struct{}{}
+		}
+		a.roomSet[rm] = struct{}{}
+	}
 	return a
+}
+
+// bindRoomAccountLocked rebinds rm from its initial billing key (typically nodeID) to the
+// authenticated entitlement's canonical accountId. Caller holds rm.mu and s.mu.
+func (s *Server) bindRoomAccountLocked(rm *room, ent *Entitlement) {
+	if ent == nil {
+		return
+	}
+	oldID, oldAcct := rm.accountID, rm.acct
+	newID := ent.AccountID
+	rm.accountID = newID
+	if !s.metering() && ent.CapBytes == 0 {
+		return
+	}
+	if oldAcct != nil && oldID == newID {
+		oldAcct.applyEntitlement(ent, s.traffic.clock(), s.Meter)
+		return
+	}
+	if oldAcct != nil {
+		s.dropAccountLocked(oldID, rm, oldAcct)
+	}
+	newAcct := s.accountLocked(newID, rm)
+	if newAcct != nil {
+		newAcct.applyEntitlement(ent, s.traffic.clock(), s.Meter)
+	}
+	rm.acct = newAcct
 }
 
 // pruneAccountsLocked forgets accounts no room holds whose counts are from an earlier month, or
@@ -106,18 +180,47 @@ func (s *Server) pruneAccountsLocked() {
 
 // dropAccountLocked lets go of a room's account; an idle one is forgotten once no room holds it,
 // so a reconnect never resets metered bytes or the control allowance. s.mu held.
-func (s *Server) dropAccountLocked(nodeID string, a *account) {
+func (s *Server) dropAccountLocked(accountID string, rm *room, a *account) {
 	if a == nil {
 		return
 	}
 	s.meterMu.Lock()
 	defer s.meterMu.Unlock()
+	if rm != nil && a.roomSet != nil {
+		delete(a.roomSet, rm)
+	}
 	if a.rooms--; a.rooms > 0 {
 		return
 	}
-	if a.idle(s.traffic.clock(), s.Meter) && s.accounts[nodeID] == a {
-		delete(s.accounts, nodeID)
+	if a.idle(s.traffic.clock(), s.Meter) && s.accounts[accountID] == a {
+		delete(s.accounts, accountID)
 	}
+}
+
+// overCapSiblings ends metered sessions on all other rooms sharing acct (without taking another
+// room's lock while holding exclude.mu).
+func (s *Server) overCapSiblings(a *account, exclude *room) {
+	if a == nil {
+		return
+	}
+	s.meterMu.Lock()
+	var others []*room
+	for o := range a.roomSet {
+		if o != exclude {
+			others = append(others, o)
+		}
+	}
+	s.meterMu.Unlock()
+	if len(others) == 0 {
+		return
+	}
+	go func() {
+		for _, o := range others {
+			o.mu.Lock()
+			o.overCap()
+			o.mu.Unlock()
+		}
+	}()
 }
 
 // controlOverLine is logged once per control session that runs past its account's allowance.
@@ -152,11 +255,12 @@ func (a *account) idle(now time.Time, m Meter) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.rollLocked(now)
-	_, burst := a.refillLocked(now, m)
+	eff := a.effectiveMeterLocked(m)
+	_, burst := a.refillLocked(now, eff)
 	return a.usage.Used == 0 && a.tokens >= burst
 }
 
-// Usage is account's counts now (an account is a node id until account rooms exist).
+// Usage is account's counts now (keyed by canonical accountId when bound, or nodeId when anonymous).
 func (s *Server) Usage(account string) (Usage, bool) {
 	s.meterMu.Lock()
 	a := s.accounts[account]
@@ -223,7 +327,8 @@ func (a *account) over(now time.Time, m Meter) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.rollLocked(now)
-	return a.usage.Used >= m.Cap
+	eff := a.effectiveMeterLocked(m)
+	return eff.Cap > 0 && a.usage.Used >= eff.Cap
 }
 
 // fits reports whether n payload bytes of a session may go: control bytes the allowance covers
@@ -232,8 +337,12 @@ func (a *account) fits(now time.Time, n uint64, control bool, m Meter) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.rollLocked(now)
-	_, metered := a.splitLocked(now, n, control, m)
-	return metered == 0 || a.usage.Used < m.Cap
+	eff := a.effectiveMeterLocked(m)
+	if eff.Cap == 0 {
+		return true
+	}
+	_, metered := a.splitLocked(now, n, control, eff)
+	return metered == 0 || a.usage.Used < eff.Cap
 }
 
 // charge counts n payload bytes the relay queued for a session; control bytes come from the
@@ -244,7 +353,11 @@ func (a *account) charge(now time.Time, n uint64, control, toNode bool, m Meter)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.rollLocked(now)
-	free, metered := a.splitLocked(now, n, control, m)
+	eff := a.effectiveMeterLocked(m)
+	if eff.Cap == 0 {
+		return false, false
+	}
+	free, metered := a.splitLocked(now, n, control, eff)
 	a.tokens -= float64(free)
 	a.usage.ControlFree += free
 	a.usage.Used += metered
@@ -256,7 +369,7 @@ func (a *account) charge(now time.Time, n uint64, control, toNode bool, m Meter)
 	if control {
 		a.usage.ControlOver += metered
 	}
-	return metered > 0 && a.usage.Used >= m.Cap, control && metered > 0
+	return metered > 0 && a.usage.Used >= eff.Cap, control && metered > 0
 }
 
 // admit reports whether a new session may open in this room: a control one always, a metered one
@@ -264,13 +377,17 @@ func (a *account) charge(now time.Time, n uint64, control, toNode bool, m Meter)
 // then) asks again. rm.mu held.
 func (rm *room) admit(control bool) (bool, uint16) {
 	s := rm.srv
-	if !s.metering() {
+	if !s.metering() && (rm.acct == nil || !rm.acct.hasCap(s.Meter)) {
 		return true, 0
 	}
 	if rm.acct == nil {
 		// Set under s.mu as well: release reads it there.
 		s.mu.Lock()
-		rm.acct = s.accountLocked(rm.nodeID)
+		acctID := rm.accountID
+		if acctID == "" {
+			acctID = rm.nodeID
+		}
+		rm.acct = s.accountLocked(acctID, rm)
 		s.mu.Unlock()
 	}
 	if control {
@@ -286,7 +403,8 @@ func (rm *room) admit(control bool) (bool, uint16) {
 }
 
 // mayForward reports whether c may forward n payload bytes. Past the cap c ends
-// wire.CodeOverCap, and so does every other metered session in the room. rm.mu held.
+// wire.CodeOverCap, and so does every other metered session in the room and on sibling rooms
+// sharing the same accountId. rm.mu held.
 func (rm *room) mayForward(c *sock, n int) bool {
 	s := rm.srv
 	if rm.acct == nil || n == 0 {
@@ -298,12 +416,14 @@ func (rm *room) mayForward(c *sock, n int) bool {
 	}
 	rm.endSession(c, wire.CodeOverCap)
 	rm.overCap()
+	s.overCapSiblings(rm.acct, rm)
 	return false
 }
 
 // forwarded counts n payload bytes the relay queued for c (toward the node when toNode). When
-// they reach the cap every metered session in the room ends after them; the first time a control
-// session runs past the allowance it is counted and, for a listed node, logged. rm.mu held.
+// they reach the cap every metered session in the room (and sibling rooms sharing the accountId)
+// ends after them; the first time a control session runs past the allowance it is counted and,
+// for a listed node, logged. rm.mu held.
 func (rm *room) forwarded(c *sock, n int, toNode bool) {
 	s := rm.srv
 	if rm.acct == nil || n == 0 {
@@ -321,6 +441,7 @@ func (rm *room) forwarded(c *sock, n int, toNode bool) {
 	}
 	if reached {
 		rm.overCap()
+		s.overCapSiblings(rm.acct, rm)
 	}
 }
 

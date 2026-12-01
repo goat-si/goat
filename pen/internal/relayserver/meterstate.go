@@ -8,8 +8,6 @@ import (
 	"io"
 	"math"
 	"time"
-
-	"github.com/goat-si/goat/apps/pen/internal/ident"
 )
 
 // Meter persistence: a relay that meters saves its accounts so a restart resets neither the
@@ -116,7 +114,7 @@ func (s *Server) RestoreMeter(b []byte) error {
 	for _, a := range st.Accounts {
 		id := a.ID
 		bad := func(what string) error { return fmt.Errorf("meter state: account %q: %s", id, what) }
-		if !ident.ValidNodeID(id) {
+		if !ValidAccountID(id) {
 			return bad("bad id")
 		}
 		if accounts[id] != nil {

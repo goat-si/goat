@@ -188,6 +188,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "slack_lease_state" => roundtrip::<SlackLeaseState>(value),
         "slack_outbox_entry" => roundtrip::<SlackOutboxEntry>(value),
         "slack_outbox_status" => roundtrip::<SlackOutboxStatus>(value),
+        "owner_profile" => roundtrip::<OwnerProfile>(value),
+        "account_state" => roundtrip::<AccountState>(value),
+        "entitlement_snapshot" => roundtrip::<EntitlementSnapshot>(value),
+        "connect_status" => roundtrip::<ConnectStatus>(value),
+        "connect_invite" => roundtrip::<ConnectInvite>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -369,6 +374,11 @@ fn schema(root: &str) -> Value {
         "slack_lease_state" => s!(SlackLeaseState),
         "slack_outbox_entry" => s!(SlackOutboxEntry),
         "slack_outbox_status" => s!(SlackOutboxStatus),
+        "owner_profile" => s!(OwnerProfile),
+        "account_state" => s!(AccountState),
+        "entitlement_snapshot" => s!(EntitlementSnapshot),
+        "connect_status" => s!(ConnectStatus),
+        "connect_invite" => s!(ConnectInvite),
         _ => panic!("unknown root {root}"),
     }
 }

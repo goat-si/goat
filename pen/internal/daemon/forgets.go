@@ -130,6 +130,19 @@ func (b *forgetBook) refusedList() []PendingForget {
 	return out
 }
 
+// clearAll removes all queued registry forgets and refused markers.
+func (b *forgetBook) clearAll() (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(b.list)
+	if n == 0 && len(b.refused) == 0 {
+		return 0, nil
+	}
+	b.list = nil
+	clear(b.refused)
+	return n, b.saveLocked()
+}
+
 // answered reports a final reply: success, or a refusal that can never succeed (400 malformed,
 // 404 gone, 409 conflict). Everything else is retried with the backoff: 400 "stale" (the ts was
 // outside the service's window, so a later try with a fresh ts can pass), 401, 403 (the signing

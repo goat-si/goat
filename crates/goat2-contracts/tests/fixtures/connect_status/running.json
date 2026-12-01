@@ -1,0 +1,18 @@
+{
+  "hostRunning": true,
+  "pid": 4242,
+  "owner": "service",
+  "version": "0.2.0",
+  "wsUrl": "ws://127.0.0.1:41234/ws",
+  "dataDir": "/Users/test/.goat2",
+  "hint": "The token is in host.json (0600, readable only by this user).",
+  "penNodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+  "relayMode": "directAndRelay",
+  "linkedMachines": 2,
+  "pairedDevices": 1,
+  "account": {
+    "status": "anonymous",
+    "anonymousMode": true
+  }
+}

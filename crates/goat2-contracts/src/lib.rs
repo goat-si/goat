@@ -12,6 +12,7 @@ mod open_enum;
 pub(crate) use open_enum::open_enum;
 
 pub mod appearance;
+pub mod account;
 pub mod attachment_upload;
 pub mod attention;
 pub mod bot;
@@ -20,6 +21,7 @@ pub mod capabilities;
 pub mod card;
 pub mod codegen;
 pub mod computer_use_permissions;
+pub mod connect;
 pub mod cursor;
 pub mod decision;
 pub mod desktop_apps;
@@ -73,6 +75,7 @@ pub mod worktree_inventory;
 pub mod worktrees_directory;
 
 pub use appearance::*;
+pub use account::*;
 pub use attachment_upload::{
     AttachmentImageMimeType, AttachmentUploadRequest, AttachmentUploadUrl,
 };
@@ -87,6 +90,7 @@ pub use computer_use_permissions::{
     ComputerUsePanes, ComputerUsePermissions, ComputerUsePlatform, ComputerUsePlatformKnown,
     ComputerUseReadiness, ComputerUseReadinessKnown,
 };
+pub use connect::*;
 pub use cursor::*;
 pub use decision::*;
 pub use desktop_apps::{

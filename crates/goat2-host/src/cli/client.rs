@@ -520,6 +520,17 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::MachinesForget { node_id } => execute_machines_forget(data_dir, node_id).await,
         CliCommand::ComputerUse { enabled } => execute_computer_use(data_dir, *enabled).await,
         CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
+        CliCommand::Connect(connect_cmd) => execute_connect(data_dir, connect_cmd).await,
+    }
+}
+
+async fn execute_connect(data_dir: &Path, command: &crate::connect::ConnectCommand) -> CliOutcome {
+    let outcome = crate::connect::execute(data_dir, command).await;
+    match (command, outcome) {
+        (crate::connect::ConnectCommand::Invite { .. }, CliOutcome::Applied(invite)) => {
+            CliOutcome::Applied(json!({ "invite": invite }))
+        }
+        (_, other) => other,
     }
 }
 

@@ -23,6 +23,7 @@ import (
 type Device struct {
 	UserCode string
 	Name     string
+	Provider string
 	SignPub  []byte
 	NoisePub []byte
 }
@@ -52,18 +53,24 @@ type Server struct {
 	// ForgetStatus, when set, is the HTTP status every forget answers (503 as a service that is down,
 	// 401 as one that refuses for clock skew).
 	ForgetStatus atomic.Int32
+	// DeleteStatus, when set, overrides the HTTP status for DELETE /v1/account (e.g. 409 or 503).
+	DeleteStatus atomic.Int32
 
-	mu       sync.Mutex
-	keys     []ed25519.PrivateKey
-	devices  map[string]*device
-	byUser   map[string]*device
-	registry map[string]*entry
-	used     map[string]bool
-	names    map[string]string // assertion hash -> device name
-	started  chan Device
-	forgot   chan string
-	attempts chan int
-	http     *httptest.Server
+	mu            sync.Mutex
+	keys          []ed25519.PrivateKey
+	devices       map[string]*device
+	byUser        map[string]*device
+	registry      map[string]*entry
+	used          map[string]bool
+	names         map[string]string // assertion hash -> device name
+	appleTokens   map[string]login.Account
+	deletedAccts  map[string]bool
+	deletingAccts map[string]bool
+	started       chan Device
+	forgot        chan string
+	deleted       chan string
+	attempts      chan int
+	http          *httptest.Server
 }
 
 // New builds an unstarted fake with a fresh login key.
@@ -71,7 +78,9 @@ func New() *Server {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	return &Server{MinPoll: 2 * time.Second, keys: []ed25519.PrivateKey{priv},
 		devices: map[string]*device{}, byUser: map[string]*device{}, registry: map[string]*entry{},
-		used: map[string]bool{}, names: map[string]string{}, started: make(chan Device, 64), forgot: make(chan string, 64),
+		used: map[string]bool{}, names: map[string]string{}, appleTokens: map[string]login.Account{},
+		deletedAccts: map[string]bool{}, deletingAccts: map[string]bool{},
+		started: make(chan Device, 64), forgot: make(chan string, 64), deleted: make(chan string, 64),
 		attempts: make(chan int, 64)}
 }
 
@@ -96,6 +105,27 @@ func (s *Server) Forgotten() <-chan string { return s.forgot }
 
 // ForgetAttempts delivers the HTTP status of each forget request.
 func (s *Server) ForgetAttempts() <-chan int { return s.attempts }
+
+// DeletedAccounts delivers each accountId deleted via DELETE /v1/account.
+func (s *Server) DeletedAccounts() <-chan string { return s.deleted }
+
+// RegisterAppleToken registers a mock Apple identityToken -> Account mapping for tests.
+func (s *Server) RegisterAppleToken(identityToken string, acct login.Account) {
+	s.mu.Lock()
+	s.appleTokens[identityToken] = acct
+	s.mu.Unlock()
+}
+
+// SetAccountDeleting marks accountID as currently deleting (triggers 409 account_deleting).
+func (s *Server) SetAccountDeleting(accountID string, deleting bool) {
+	s.mu.Lock()
+	if deleting {
+		s.deletingAccts[accountID] = true
+	} else {
+		delete(s.deletingAccts, accountID)
+	}
+	s.mu.Unlock()
+}
 
 // Key is the current login key.
 func (s *Server) Key() login.Key {
@@ -192,6 +222,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"keys": keys})
 		return
 	}
+	if r.Method == http.MethodDelete && r.URL.Path == "/v1/account" {
+		body := http.MaxBytesReader(w, r.Body, 16<<10)
+		if code := int(s.DeleteStatus.Load()); code != 0 {
+			if code == http.StatusConflict {
+				reply(w, code, map[string]string{"error": "account_deleting", "message": "account deletion already in progress"})
+				return
+			}
+			reply(w, code, map[string]string{"error": http.StatusText(code)})
+			return
+		}
+		s.deleteAccount(w, body)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.NotFound(w, r)
 		return
@@ -202,6 +245,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.start(w, body)
 	case "/v1/device/token":
 		s.token(w, body)
+	case "/v1/apple/signin":
+		s.appleSignIn(w, body)
 	case "/v1/mesh/register":
 		s.register(w, body)
 	case "/v1/mesh/forget":
@@ -246,9 +291,14 @@ func (s *Server) start(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 		NoisePub string `json:"noisePub"`
 		Name     string `json:"name"`
 		Proof    string `json:"proof"`
+		Provider string `json:"provider,omitempty"`
 	}
 	if !decode(r, &in) {
 		reply(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	if in.Provider != "" && in.Provider != login.ProviderGoogle && in.Provider != login.ProviderGitHub {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "unsupported provider"})
 		return
 	}
 	sp, err1 := ident.DecodeKey(in.SignPub)
@@ -262,7 +312,7 @@ func (s *Server) start(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 	raw := make([]byte, 32)
 	rand.Read(raw)
 	user := randCode(8)
-	d := &device{Device: Device{UserCode: user[:4] + "-" + user[4:], Name: in.Name, SignPub: sp, NoisePub: np},
+	d := &device{Device: Device{UserCode: user[:4] + "-" + user[4:], Name: in.Name, Provider: in.Provider, SignPub: sp, NoisePub: np},
 		code: ident.B64.EncodeToString(raw), created: s.now(), state: "pending"}
 	s.mu.Lock()
 	s.devices[d.code] = d
@@ -275,7 +325,21 @@ func (s *Server) start(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 	case s.started <- d.Device:
 	default:
 	}
-	reply(w, http.StatusOK, login.Start{DeviceCode: d.code, UserCode: d.UserCode, VerificationURI: s.URL + "/device", Interval: 2, ExpiresIn: 600})
+	uri := s.URL + "/device"
+	var uriComplete string
+	if in.Provider == login.ProviderGitHub {
+		uri = s.URL + "/github/device"
+		uriComplete = uri + "?user_code=" + d.UserCode
+	}
+	reply(w, http.StatusOK, login.Start{
+		DeviceCode:              d.code,
+		UserCode:                d.UserCode,
+		VerificationURI:         uri,
+		VerificationURIComplete: uriComplete,
+		Provider:                in.Provider,
+		Interval:                2,
+		ExpiresIn:               600,
+	})
 }
 
 func (s *Server) token(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
@@ -316,17 +380,114 @@ func (s *Server) token(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 	}
 	d.state = "done"
 	priv := s.keys[len(s.keys)-1]
-	a, err := login.Issue(priv, s.URL, d.acct.Sub, d.acct.Email, d.SignPub, d.NoisePub, now)
+	provider := d.acct.Provider
+	if provider == "" {
+		provider = d.Provider
+	}
+	a, err := login.IssueWithAccount(priv, s.URL, d.acct.Sub, d.acct.Email, d.acct.AccountID, provider, d.SignPub, d.NoisePub, now)
 	if err != nil {
 		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	s.names[a.Hash()] = d.Name
 	var m *login.OfferedMesh
-	if e := s.registry[d.acct.Sub]; e != nil {
+	if e := s.registry[d.acct.CanonicalAccountID()]; e != nil {
+		m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
+	} else if e := s.registry[d.acct.Sub]; e != nil {
 		m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
 	}
 	reply(w, http.StatusOK, login.Token{Assertion: a, Account: d.acct, LoginKey: keyOf(priv), Mesh: m})
+}
+
+func (s *Server) appleSignIn(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
+	var in struct {
+		SignPub           string `json:"signPub"`
+		NoisePub          string `json:"noisePub"`
+		Name              string `json:"name"`
+		IdentityToken     string `json:"identityToken"`
+		AuthorizationCode string `json:"authorizationCode,omitempty"`
+		Nonce             string `json:"nonce,omitempty"`
+		Proof             string `json:"proof"`
+	}
+	if !decode(r, &in) || in.IdentityToken == "" {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	sp, err1 := ident.DecodeKey(in.SignPub)
+	np, err2 := ident.DecodeKey(in.NoisePub)
+	proof, err3 := ident.B64.DecodeString(in.Proof)
+	if err1 != nil || err2 != nil || err3 != nil || !ident.ValidName(in.Name) ||
+		!ed25519.Verify(sp, login.AppleSignInMessage(sp, np, in.Name, in.IdentityToken, in.Nonce), proof) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad proof"})
+		return
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acct, ok := s.appleTokens[in.IdentityToken]
+	if !ok {
+		reply(w, http.StatusForbidden, map[string]string{"error": "denied"})
+		return
+	}
+	if s.deletingAccts[acct.CanonicalAccountID()] {
+		reply(w, http.StatusConflict, map[string]string{"error": "account_deleting", "existingAccountId": acct.CanonicalAccountID(), "provider": login.ProviderApple})
+		return
+	}
+	priv := s.keys[len(s.keys)-1]
+	provider := acct.Provider
+	if provider == "" {
+		provider = login.ProviderApple
+	}
+	a, err := login.IssueWithAccount(priv, s.URL, acct.Sub, acct.Email, acct.AccountID, provider, sp, np, now)
+	if err != nil {
+		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.names[a.Hash()] = in.Name
+	var m *login.OfferedMesh
+	if e := s.registry[acct.CanonicalAccountID()]; e != nil {
+		m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
+	}
+	reply(w, http.StatusOK, login.Token{Assertion: a, Account: acct, LoginKey: keyOf(priv), Mesh: m})
+}
+
+func (s *Server) deleteAccount(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
+	var in struct {
+		AccountID string `json:"accountId"`
+		By        string `json:"by"`
+		TS        uint64 `json:"ts"`
+		Proof     string `json:"proof"`
+	}
+	if !decode(r, &in) || in.AccountID == "" {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
+		return
+	}
+	by, err1 := ident.DecodeKey(in.By)
+	proof, err2 := ident.B64.DecodeString(in.Proof)
+	now := s.now()
+	skew := now.Sub(time.UnixMilli(int64(in.TS)))
+	if err1 != nil || err2 != nil || skew > login.ForgetWindow || skew < -login.ForgetWindow ||
+		!ed25519.Verify(by, login.DeleteAccountMessage(in.AccountID, in.TS), proof) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad proof or stale ts"})
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deletingAccts[in.AccountID] {
+		reply(w, http.StatusConflict, map[string]string{"error": "account_deleting", "existingAccountId": in.AccountID})
+		return
+	}
+	if s.deletedAccts[in.AccountID] {
+		reply(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	delete(s.registry, in.AccountID)
+	s.deletedAccts[in.AccountID] = true
+	select {
+	case s.deleted <- in.AccountID:
+	default:
+	}
+	reply(w, http.StatusOK, login.DeleteAccountResponse{Deleted: true, AccountID: in.AccountID})
 }
 
 func (s *Server) register(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {

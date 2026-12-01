@@ -128,3 +128,16 @@ func (b *pendingBook) remove(p Pending, deny bool, now time.Time) error {
 	}
 	return b.saveLocked()
 }
+
+// clearAll removes all pending account join requests and denial records.
+func (b *pendingBook) clearAll() (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(b.list)
+	if n == 0 && len(b.denied) == 0 {
+		return 0, nil
+	}
+	b.list = nil
+	clear(b.denied)
+	return n, b.saveLocked()
+}

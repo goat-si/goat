@@ -3,6 +3,7 @@ package login_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func TestDeviceFlowYieldsAnAssertionForThisNodeOnce(t *testing.T) {
 	s := fake(t)
 	id := newID(t)
 	tok := signIn(t, s, id, "laptop")
-	if tok.Account != alice || tok.Mesh != nil || !tok.Assertion.ForKeys(id.SignPub, id.NoisePub) {
+	if !reflect.DeepEqual(tok.Account, alice) || tok.Mesh != nil || !tok.Assertion.ForKeys(id.SignPub, id.NoisePub) {
 		t.Fatalf("token %+v", tok)
 	}
 	if err := tok.Assertion.Check(login.Binding{LoginURL: s.URL, Key: tok.LoginKey, Sub: alice.Sub}, time.Now()); err != nil {

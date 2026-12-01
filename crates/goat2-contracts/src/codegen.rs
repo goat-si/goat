@@ -28,7 +28,12 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 169] = [
+pub const ROOTS: [&str; 174] = [
+    "OwnerProfile",
+    "AccountState",
+    "EntitlementSnapshot",
+    "ConnectStatus",
+    "ConnectInvite",
     "WorktreeInventory",
     "WorktreeInventoryRow",
     "WorktreeInventoryThread",
@@ -453,6 +458,15 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SlackLeaseState>(&cfg)?;
         export::<SlackOutboxEntry>(&cfg)?;
         export::<SlackOutboxStatus>(&cfg)?;
+        export::<OwnerProfile>(&cfg)?;
+        export::<AccountState>(&cfg)?;
+        export::<EntitlementSnapshot>(&cfg)?;
+        export::<ConnectStatus>(&cfg)?;
+        export::<ConnectInvite>(&cfg)?;
+        export::<ConnectJoinResult>(&cfg)?;
+        export::<ConnectLoginStart>(&cfg)?;
+        export::<ConnectRevokeResult>(&cfg)?;
+        export::<ConnectActionResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -823,6 +837,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SlackLeaseState>(&mut files, "SlackLeaseState");
     schema_file::<SlackOutboxEntry>(&mut files, "SlackOutboxEntry");
     schema_file::<SlackOutboxStatus>(&mut files, "SlackOutboxStatus");
+    schema_file::<OwnerProfile>(&mut files, "OwnerProfile");
+    schema_file::<AccountState>(&mut files, "AccountState");
+    schema_file::<EntitlementSnapshot>(&mut files, "EntitlementSnapshot");
+    schema_file::<ConnectStatus>(&mut files, "ConnectStatus");
+    schema_file::<ConnectInvite>(&mut files, "ConnectInvite");
     files
 }
 
@@ -1038,6 +1057,11 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "slack_lease_state",
         "slack_outbox_entry",
         "slack_outbox_status",
+        "owner_profile",
+        "account_state",
+        "entitlement_snapshot",
+        "connect_status",
+        "connect_invite",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

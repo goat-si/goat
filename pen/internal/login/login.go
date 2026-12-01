@@ -26,11 +26,26 @@ const DefaultURL = ""
 const NoServiceYet = "No Pen 2 login service yet (Part 10)"
 
 const (
-	startPrefix     = "pen-login/1 start"
-	pollPrefix      = "pen-login/1 poll"
-	forgetPrefix    = "pen-login/1 forget"
-	registerPrefix  = "pen-login/1 register"
-	assertionPrefix = "pen-login/1 assertion"
+	// Supported identity providers.
+	ProviderGoogle = "google"
+	ProviderGitHub = "github"
+	ProviderApple  = "apple"
+)
+
+// ValidProvider reports whether p is a supported identity provider.
+func ValidProvider(p string) bool {
+	return p == ProviderGoogle || p == ProviderGitHub || p == ProviderApple
+}
+
+const (
+	startPrefix         = "pen-login/1 start"
+	pollPrefix          = "pen-login/1 poll"
+	forgetPrefix        = "pen-login/1 forget"
+	registerPrefix      = "pen-login/1 register"
+	assertionPrefix     = "pen-login/1 assertion"
+	appleSignInPrefix   = "pen-login/1 apple-signin"
+	deleteAccountPrefix = "pen-login/1 delete-account"
+	linkIdentityPrefix  = "pen-login/1 link-identity"
 	// AssertionLifetime is exp - iat.
 	AssertionLifetime = 600 * time.Second
 	// Skew is the clock difference a member tolerates on iat and exp.
@@ -39,6 +54,7 @@ const (
 	ForgetWindow = 2 * time.Minute
 	maxAssertion = 2048
 	maxEmail     = 254
+	maxAccountID = 128
 )
 
 var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
@@ -110,17 +126,54 @@ func RegisterMessage(assertionBody []byte, meshID string) []byte {
 	return append(m, meshID...)
 }
 
+// AppleSignInMessage is what an /v1/apple/signin proof signs.
+func AppleSignInMessage(signPub, noisePub []byte, name, identityToken, nonce string) []byte {
+	tokSum := sha256.Sum256([]byte(identityToken))
+	nonceSum := sha256.Sum256([]byte(nonce))
+	m := append([]byte(appleSignInPrefix), signPub...)
+	m = append(m, noisePub...)
+	m = append(m, tokSum[:]...)
+	m = append(m, nonceSum[:]...)
+	return append(m, name...)
+}
+
+// DeleteAccountMessage is what a DELETE /v1/account proof signs; ts is in milliseconds.
+func DeleteAccountMessage(accountID string, ts uint64) []byte {
+	m := append([]byte(deleteAccountPrefix), accountID...)
+	return binary.BigEndian.AppendUint64(m, ts)
+}
+
+// LinkIdentityMessage is what an /v1/account/identities/link proof signs.
+func LinkIdentityMessage(assertionBody []byte, provider, identityToken string) []byte {
+	aSum := sha256.Sum256(assertionBody)
+	tSum := sha256.Sum256([]byte(identityToken))
+	m := append([]byte(linkIdentityPrefix), aSum[:]...)
+	m = append(m, provider...)
+	m = append(m, 0)
+	return append(m, tSum[:]...)
+}
+
 // AssertionBody is an assertion's signed content.
 type AssertionBody struct {
-	V        int    `json:"v"`
-	Iss      string `json:"iss"`
-	Kid      string `json:"kid"`
-	Sub      string `json:"sub"`
-	Email    string `json:"email"`
-	SignPub  string `json:"signPub"`
-	NoisePub string `json:"noisePub"`
-	Iat      int64  `json:"iat"`
-	Exp      int64  `json:"exp"`
+	V         int    `json:"v"`
+	Iss       string `json:"iss"`
+	Kid       string `json:"kid"`
+	Sub       string `json:"sub"`
+	Email     string `json:"email"`
+	SignPub   string `json:"signPub"`
+	NoisePub  string `json:"noisePub"`
+	Iat       int64  `json:"iat"`
+	Exp       int64  `json:"exp"`
+	AccountID string `json:"accountId,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+}
+
+// CanonicalAccountID returns AccountID when present, falling back to Sub for legacy assertions.
+func (b AssertionBody) CanonicalAccountID() string {
+	if b.AccountID != "" {
+		return b.AccountID
+	}
+	return b.Sub
 }
 
 // Assertion is the login service's statement that a node key belongs to a Google account.
@@ -171,9 +224,14 @@ func assertionDigest(body []byte) []byte {
 
 // Issue signs an assertion (the login service's side; the Go fake uses it).
 func Issue(priv ed25519.PrivateKey, iss, sub, email string, signPub, noisePub []byte, now time.Time) (*Assertion, error) {
+	return IssueWithAccount(priv, iss, sub, email, "", "", signPub, noisePub, now)
+}
+
+// IssueWithAccount signs an assertion with optional canonical accountId and identity provider.
+func IssueWithAccount(priv ed25519.PrivateKey, iss, sub, email, accountID, provider string, signPub, noisePub []byte, now time.Time) (*Assertion, error) {
 	ab := AssertionBody{V: 1, Iss: iss, Kid: Kid(priv.Public().(ed25519.PublicKey)), Sub: sub, Email: email,
 		SignPub: ident.B64.EncodeToString(signPub), NoisePub: ident.B64.EncodeToString(noisePub),
-		Iat: now.Unix(), Exp: now.Add(AssertionLifetime).Unix()}
+		Iat: now.Unix(), Exp: now.Add(AssertionLifetime).Unix(), AccountID: accountID, Provider: provider}
 	body, err := json.Marshal(ab)
 	if err != nil {
 		return nil, err
@@ -208,6 +266,12 @@ func (a *Assertion) Verify(key Key) error {
 	if b.Sub == "" || len(b.Email) > maxEmail || !Printable(b.Sub) || !Printable(b.Email) || b.Exp-b.Iat != int64(AssertionLifetime/time.Second) {
 		return errors.New("login: assertion body")
 	}
+	if b.AccountID != "" && (len(b.AccountID) > maxAccountID || !Printable(b.AccountID)) {
+		return errors.New("login: assertion accountId")
+	}
+	if b.Provider != "" && !ValidProvider(b.Provider) {
+		return errors.New("login: assertion provider")
+	}
 	if _, err := ident.DecodeKey(b.SignPub); err != nil {
 		return err
 	}
@@ -227,7 +291,7 @@ func (a *Assertion) Check(b Binding, now time.Time) error {
 	if a.A.Iss != b.LoginURL {
 		return errors.New("login: assertion from another login service")
 	}
-	if a.A.Sub != b.Sub {
+	if a.A.Sub != b.Sub && (a.A.AccountID == "" || a.A.AccountID != b.Sub) {
 		return errors.New("login: assertion for another Google account")
 	}
 	if time.Unix(a.A.Iat, 0).After(now.Add(Skew)) {

@@ -1,0 +1,11 @@
+{
+  "inviteId": "inv_01JXYZ9876",
+  "meshId": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+  "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "code": "pen1:SAMPLE_INVITE_CODE",
+  "uri": "goat2://connect/join?code=pen1:SAMPLE_INVITE_CODE",
+  "createdAt": "2026-12-01T12:00:00Z",
+  "expiresAt": "2026-12-01T12:10:00Z",
+  "singleUse": true,
+  "status": "active"
+}

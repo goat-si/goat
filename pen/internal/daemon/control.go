@@ -35,6 +35,8 @@ type Request struct {
 	// Port and Key are a service.register's loopback port and base64url key.
 	Port int    `json:"port,omitempty"`
 	Key  string `json:"key,omitempty"`
+	// DeleteAccount configures op "account.delete".
+	DeleteAccount *DeleteAccountOptions `json:"deleteAccount,omitempty"`
 }
 
 // LsMember is a member as ls reports it.
@@ -357,6 +359,14 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		return d.openDashboard()
 	case "dashboard-stop":
 		return map[string]bool{"stopped": d.stopDashboard(false)}, nil
+	case "account.status":
+		return d.AccountStatus(), nil
+	case "account.delete":
+		var opts DeleteAccountOptions
+		if req.DeleteAccount != nil {
+			opts = *req.DeleteAccount
+		}
+		return d.DeleteAccountCascade(ctx, opts)
 	}
 	return nil, fmt.Errorf("unknown op %q", req.Op)
 }

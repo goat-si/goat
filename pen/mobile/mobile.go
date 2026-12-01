@@ -1,9 +1,9 @@
-// Package mobile is Pen 2's phone client, built with gomobile into an iOS xcframework and an Android aar (owner decision
-// 2026-11-30, PRD part9/stack §5): a phone pairs with a node's service from the service invite it scanned, then dials
-// that service as a listed client. Every exported signature uses only types gomobile binds (string, []byte, int, bool,
-// error, pointers to this package's structs), and the package depends on nothing desktop-only or cgo.
-//
-// Not here yet: the account room's presence read, which waits for the relay's account room (lane R-B).
+// Package mobile is Pen 2's phone client, built with gomobile into an iOS xcframework and an Android aar:
+// a phone pairs with a node's service from the service invite it scanned, dials that service as a listed client,
+// subscribes to its account room's encrypted presence stream, registers push devices / silent badge syncs,
+// and optionally buffers encrypted sleep-ingress envelopes with a P-256 keypair.
+// Every exported signature uses only types gomobile binds (string, []byte, int, int64, bool, error,
+// interfaces using only gomobile types, and pointers to this package's structs), with zero desktop-only or cgo deps.
 package mobile
 
 import (
@@ -76,6 +76,9 @@ func IdentityFromNoiseKey(noisePriv []byte) (*Identity, error) {
 
 // NoisePub is the phone's Noise public key, base64url without padding: the key a node lists for it.
 func (i *Identity) NoisePub() string { return ident.B64.EncodeToString(i.id.NoisePub) }
+
+// SignPub is the phone's Ed25519 signing public key, base64url without padding.
+func (i *Identity) SignPub() string { return ident.B64.EncodeToString(i.id.SignPub) }
 
 // AllowedRelays is the relays this build's channel may dial (pen/internal/relays), one URL per line: the compiled list a
 // pairing QR check accepts relays from (GOAT 1's decodePairQr compiledRelays).

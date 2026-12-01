@@ -2,7 +2,12 @@
 
 use std::path::PathBuf;
 
-use goat2_contracts::{MachineInterest, UsageLedgerWindow};
+use goat2_contracts::{AccountProvider, MachineInterest, UsageLedgerWindow};
+
+use crate::connect::{
+    ConnectCommand, DEFAULT_INVITE_TTL_SECS, MAX_INVITE_TTL_SECS, MIN_INVITE_TTL_SECS,
+    validate_join_token, validate_login_url, validate_target_id,
+};
 
 /// Top-level usage text printed for `-h` / `--help`.
 pub const HELP_TEXT: &str = "\
@@ -14,6 +19,14 @@ Global options (may appear anywhere):
   -h, --help             Show this help message
 
 Commands:
+  connect [status]
+  connect invite [--ttl <seconds>]
+  connect join <token_or_code> [--name <name>]
+  connect login [--provider google|github|apple] [--login-url <url>]
+  connect logout [--delete-account]
+  connect unbind
+  connect leave [--force]
+  connect revoke <target_id>
   settings get [key]
   settings set <key> <value>
   provider list
@@ -84,6 +97,7 @@ pub enum CliCommand {
         window: UsageLedgerWindow,
         refresh: bool,
     },
+    Connect(ConnectCommand),
 }
 
 /// Structured parse failure (never echoes secret-bearing values).
@@ -211,6 +225,7 @@ fn parse_command(rest: &[String], json: bool) -> Result<CliCommand, ParseError> 
     };
 
     match head.as_str() {
+        "connect" => parse_connect(tail, json),
         "settings" => parse_settings(tail, json),
         "provider" | "providers" => parse_provider(tail, json),
         "machines" | "machine" => parse_machines(tail, json),
@@ -224,6 +239,280 @@ fn parse_command(rest: &[String], json: bool) -> Result<CliCommand, ParseError> 
         other => Err(ParseError::new(
             "unknown_command",
             format!("unknown command '{other}'; run `goat2 --help` for usage"),
+            json,
+        )),
+    }
+}
+
+fn parse_connect(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let Some((sub, rest)) = args.split_first() else {
+        return Ok(CliCommand::Connect(ConnectCommand::Status));
+    };
+    match sub.as_str() {
+        "status" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 connect status",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Connect(ConnectCommand::Status))
+        }
+        "invite" => parse_connect_invite(rest, json),
+        "join" => parse_connect_join(rest, json),
+        "login" => parse_connect_login(rest, json),
+        "logout" => parse_connect_logout(rest, json),
+        "unbind" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 connect unbind",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Connect(ConnectCommand::Unbind))
+        }
+        "leave" => parse_connect_leave(rest, json),
+        "revoke" => parse_connect_revoke(rest, json),
+        other if other.starts_with('-') => Err(ParseError::new(
+            "invalid_arguments",
+            format!("unknown option for connect: {other}"),
+            json,
+        )),
+        other => Err(ParseError::new(
+            "invalid_arguments",
+            format!(
+                "unknown connect subcommand '{other}'; expected status, invite, join, login, logout, unbind, leave, or revoke"
+            ),
+            json,
+        )),
+    }
+}
+
+fn parse_ttl_secs(raw: &str, json: bool) -> Result<u64, ParseError> {
+    let ttl: u64 = raw.parse().map_err(|_| {
+        ParseError::new(
+            "invalid_arguments",
+            format!(
+                "invalid --ttl value; expected an integer between {MIN_INVITE_TTL_SECS} and {MAX_INVITE_TTL_SECS}"
+            ),
+            json,
+        )
+    })?;
+    if !(MIN_INVITE_TTL_SECS..=MAX_INVITE_TTL_SECS).contains(&ttl) {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            format!(
+                "--ttl must be between {MIN_INVITE_TTL_SECS} and {MAX_INVITE_TTL_SECS} seconds"
+            ),
+            json,
+        ));
+    }
+    Ok(ttl)
+}
+
+fn parse_connect_invite(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut ttl_secs = DEFAULT_INVITE_TTL_SECS;
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--ttl" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--ttl requires a number of seconds",
+                        json,
+                    ));
+                };
+                ttl_secs = parse_ttl_secs(val, json)?;
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--ttl=") {
+                    ttl_secs = parse_ttl_secs(val, json)?;
+                    idx += 1;
+                } else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "usage: goat2 connect invite [--ttl <seconds>]",
+                        json,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(CliCommand::Connect(ConnectCommand::Invite { ttl_secs }))
+}
+
+fn parse_connect_join(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut token: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--name" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--name requires a value",
+                        json,
+                    ));
+                };
+                name = Some(validate_machine_name(val, json)?);
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--name=") {
+                    name = Some(validate_machine_name(val, json)?);
+                } else if other.starts_with('-') {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        format!("unknown option for connect join: {other}"),
+                        json,
+                    ));
+                } else {
+                    if token.is_some() {
+                        // Never echo extra positional tokens in parse errors.
+                        return Err(ParseError::new(
+                            "invalid_arguments",
+                            "usage: goat2 connect join <token_or_code> [--name <name>]",
+                            json,
+                        ));
+                    }
+                    // Validate without echoing the raw secret token.
+                    validate_join_token(other)
+                        .map_err(|msg| ParseError::new("invalid_join_token", msg, json))?;
+                    token = Some(other.to_owned());
+                }
+                idx += 1;
+            }
+        }
+    }
+    let Some(token) = token else {
+        return Err(ParseError::new(
+            "invalid_arguments",
+            "usage: goat2 connect join <token_or_code> [--name <name>]",
+            json,
+        ));
+    };
+    Ok(CliCommand::Connect(ConnectCommand::Join { token, name }))
+}
+
+fn parse_provider_arg(raw: &str, json: bool) -> Result<AccountProvider, ParseError> {
+    raw.parse::<AccountProvider>()
+        .map_err(|msg| ParseError::new("invalid_provider", msg, json))
+}
+
+fn parse_connect_login(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut provider = AccountProvider::Google;
+    let mut login_url: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = &args[idx];
+        match arg.as_str() {
+            "--provider" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--provider requires one of: google, github, apple",
+                        json,
+                    ));
+                };
+                provider = parse_provider_arg(val, json)?;
+                idx += 1;
+            }
+            "--login-url" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--login-url requires a URL",
+                        json,
+                    ));
+                };
+                login_url = Some(
+                    validate_login_url(val)
+                        .map_err(|msg| ParseError::new("invalid_login_url", msg, json))?,
+                );
+                idx += 1;
+            }
+            other => {
+                if let Some(val) = other.strip_prefix("--provider=") {
+                    provider = parse_provider_arg(val, json)?;
+                    idx += 1;
+                } else if let Some(val) = other.strip_prefix("--login-url=") {
+                    login_url = Some(
+                        validate_login_url(val)
+                            .map_err(|msg| ParseError::new("invalid_login_url", msg, json))?,
+                    );
+                    idx += 1;
+                } else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "usage: goat2 connect login [--provider google|github|apple] [--login-url <url>]",
+                        json,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(CliCommand::Connect(ConnectCommand::Login {
+        provider,
+        login_url,
+    }))
+}
+
+fn parse_connect_logout(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut delete_account = false;
+    for arg in args {
+        if arg == "--delete-account" {
+            delete_account = true;
+        } else {
+            return Err(ParseError::new(
+                "invalid_arguments",
+                "usage: goat2 connect logout [--delete-account]",
+                json,
+            ));
+        }
+    }
+    Ok(CliCommand::Connect(ConnectCommand::Logout {
+        delete_account,
+    }))
+}
+
+fn parse_connect_leave(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let mut force = false;
+    for arg in args {
+        if arg == "--force" {
+            force = true;
+        } else {
+            return Err(ParseError::new(
+                "invalid_arguments",
+                "usage: goat2 connect leave [--force]",
+                json,
+            ));
+        }
+    }
+    Ok(CliCommand::Connect(ConnectCommand::Leave { force }))
+}
+
+fn parse_connect_revoke(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    match args {
+        [target] => {
+            reject_flag(target, json)?;
+            let target_id = validate_target_id(target)
+                .map_err(|msg| ParseError::new("invalid_target_id", msg, json))?;
+            Ok(CliCommand::Connect(ConnectCommand::Revoke { target_id }))
+        }
+        _ => Err(ParseError::new(
+            "invalid_arguments",
+            "usage: goat2 connect revoke <target_id>",
             json,
         )),
     }

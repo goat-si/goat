@@ -1,0 +1,403 @@
+{
+  "$defs": {
+    "AccountAuthStatus": {
+      "description": "Lifecycle state of the local owner account session.",
+      "enum": [
+        "anonymous",
+        "signedIn",
+        "expired",
+        "deleting"
+      ],
+      "type": "string"
+    },
+    "AccountIdentity": {
+      "additionalProperties": false,
+      "description": "One linked external OAuth/OIDC identity belonging to an [`OwnerProfile`].",
+      "properties": {
+        "displayName": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "maxLength": 320,
+          "minLength": 3,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "linkedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "$ref": "#/$defs/AccountProvider"
+        },
+        "providerSub": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "verified": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provider",
+        "providerSub",
+        "verified"
+      ],
+      "type": "object"
+    },
+    "AccountProvider": {
+      "description": "Supported external identity providers for owner sign-in.",
+      "enum": [
+        "google",
+        "github",
+        "apple"
+      ],
+      "type": "string"
+    },
+    "AccountState": {
+      "additionalProperties": false,
+      "description": "Complete local account and mesh-binding state exposed to UI and CLI consumers.",
+      "properties": {
+        "accountId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "anonymousMode": {
+          "type": "boolean"
+        },
+        "boundAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entitlement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntitlementSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loginUrl": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "meshId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OwnerProfile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/AccountAuthStatus"
+        }
+      },
+      "required": [
+        "status",
+        "anonymousMode"
+      ],
+      "type": "object"
+    },
+    "ConnectRelayMode": {
+      "description": "Effective transport/relay posture of this machine's Pen node.",
+      "enum": [
+        "directOnly",
+        "directAndRelay",
+        "offline",
+        "disabledAnonymous"
+      ],
+      "type": "string"
+    },
+    "EntitlementSnapshot": {
+      "additionalProperties": false,
+      "description": "Relay and control-plane entitlement snapshot for an account or anonymous node.",
+      "properties": {
+        "accountId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "controlBurstBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "controlRateBps": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issuedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "monthUtc": {
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+          "type": "string"
+        },
+        "monthlyCapBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "monthlyUsedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relayAllowed": {
+          "type": "boolean"
+        },
+        "tier": {
+          "$ref": "#/$defs/EntitlementTier"
+        },
+        "verified": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tier",
+        "relayAllowed",
+        "monthlyCapBytes",
+        "monthlyUsedBytes",
+        "monthUtc",
+        "controlRateBps",
+        "controlBurstBytes",
+        "verified"
+      ],
+      "type": "object"
+    },
+    "EntitlementTier": {
+      "description": "Service plan tier reflected by an [`EntitlementSnapshot`].",
+      "enum": [
+        "anonymous",
+        "free",
+        "pro",
+        "team",
+        "enterprise"
+      ],
+      "type": "string"
+    },
+    "OwnerProfile": {
+      "additionalProperties": false,
+      "description": "Signed-in owner profile shared across devices and CLI status reports.",
+      "properties": {
+        "accountId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "avatarUrl": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "email": {
+          "maxLength": 320,
+          "minLength": 3,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identities": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AccountIdentity"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "updatedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "accountId",
+        "displayName"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Combined host-attachment, Pen mesh, and account connectivity status for `goat2 connect status`.",
+  "properties": {
+    "account": {
+      "$ref": "#/$defs/AccountState"
+    },
+    "dataDir": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "type": "string"
+    },
+    "hint": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "hostRunning": {
+      "type": "boolean"
+    },
+    "linkedMachines": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "meshId": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "owner": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pairedDevices": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "penNodeId": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pid": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reason": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "relayMode": {
+      "$ref": "#/$defs/ConnectRelayMode"
+    },
+    "version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "wsUrl": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "hostRunning",
+    "dataDir",
+    "hint",
+    "relayMode",
+    "linkedMachines",
+    "pairedDevices",
+    "account"
+  ],
+  "title": "ConnectStatus",
+  "type": "object"
+}
