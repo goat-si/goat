@@ -1982,3 +1982,108 @@ async fn list_worktrees_shows_snapshots_and_flags_what_it_leaves_out() {
     );
     assert!(snapshot.restored_at.is_none());
 }
+
+// P5-W A2b: the cleanup run plans with the rules, previews first (nothing removed), removes after
+// confirm with a snapshot, and keeps a worktree no thread uses that changed within the hour.
+#[tokio::test]
+async fn storage_cleanup_previews_first_then_removes_after_confirm() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-sc", "title": "p-sc", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let t = open(&data).await;
+    let wt_dir = data.join("worktrees").join("project");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let add = |name: &str, old: bool| {
+        let path = wt_dir.join(name);
+        git(
+            &root,
+            &["worktree", "add", "-q", "-b", name, &path.to_string_lossy()],
+        );
+        if old {
+            let status = std::process::Command::new("touch")
+                .args(["-t", "202601010000", &path.to_string_lossy()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        path.canonicalize().unwrap()
+    };
+    let stale = add("sc-stale", true);
+    let dirty = add("sc-dirty", false);
+    std::fs::write(dirty.join("draft.txt"), "unsaved").unwrap();
+    let status = std::process::Command::new("touch")
+        .args(["-t", "202601010000", &dirty.to_string_lossy()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let fresh = add("sc-fresh", false);
+    let frame = |v: serde_json::Value| -> ClientFrame { serde_json::from_value(v).unwrap() };
+    t.host
+        .command(frame(serde_json::json!({"type":"update_settings","reqId":"s","clientRequestId":"sc-settings",
+            "worktreeCleanup":{"mode":"custom","rules":{"worktreeAfterDays":null,"worktreeKeepRecent":null,
+            "worktreeOnDelete":true,"worktreeOnMerge":false,"worktreeOnArchive":false,"worktreeSnapshotChanges":true}}})))
+        .await
+        .unwrap();
+
+    // First run: a preview, nothing removed.
+    let report = t
+        .host
+        .command(frame(serde_json::json!({"type":"run_storage_cleanup","reqId":"r1","clientRequestId":"sc-run-1"})))
+        .await
+        .unwrap()
+        .storage_cleanup_report
+        .expect("a report");
+    let preview = report
+        .worktree_preview
+        .clone()
+        .expect("a first-run preview");
+    assert_eq!(preview.planned_count, 2, "{report:?}");
+    assert!(stale.exists() && dirty.exists());
+    let entry = |r: &goat2_contracts::storage_cleanup::StorageCleanupReport, p: &Path| {
+        r.entries
+            .iter()
+            .find(|e| e.path.as_ref().map(|x| x.0.as_str()) == Some(&*p.to_string_lossy()))
+            .cloned()
+            .unwrap_or_else(|| panic!("{} in {r:?}", p.display()))
+    };
+    assert_eq!(entry(&report, &stale).planned, Some(true));
+    assert!(
+        entry(&report, &fresh)
+            .reason
+            .0
+            .contains("less than an hour")
+    );
+
+    // Confirm: the planned worktrees go, each with a snapshot; the fresh one stays.
+    let report = t
+        .host
+        .command(frame(
+            serde_json::json!({"type":"respond_worktree_cleanup_preview","reqId":"r2",
+            "clientRequestId":"sc-confirm","previewId":preview.id.0,"response":"confirm"}),
+        ))
+        .await
+        .unwrap()
+        .storage_cleanup_report
+        .expect("the run's report");
+    assert!(report.worktree_preview.is_none(), "{report:?}");
+    assert_eq!(report.counts.removed, 2, "{report:?}");
+    assert!(!stale.exists() && !dirty.exists() && fresh.exists());
+    let dirty_entry = entry(&report, &dirty);
+    let snapshot = dirty_entry.snapshot_ref.expect("a snapshot ref").0;
+    assert_eq!(
+        git(&root, &["show", &format!("{snapshot}:draft.txt")]).trim(),
+        "unsaved"
+    );
+}

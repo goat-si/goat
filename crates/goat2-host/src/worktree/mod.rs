@@ -17,6 +17,7 @@
 pub mod admin;
 pub mod attach;
 pub(crate) mod carry;
+pub mod cleanup_run;
 pub mod create;
 pub mod directory;
 pub mod git;

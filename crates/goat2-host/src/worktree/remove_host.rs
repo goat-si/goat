@@ -343,7 +343,7 @@ pub async fn host_remove_worktree_with_path(
 }
 
 /// One line of `git` output, or None.
-async fn line(git: &Git, cwd: &Path, args: &[&str], secs: u64) -> Option<String> {
+pub(crate) async fn line(git: &Git, cwd: &Path, args: &[&str], secs: u64) -> Option<String> {
     let out = git
         .run(
             "worktree.remove",
@@ -366,7 +366,7 @@ async fn line(git: &Git, cwd: &Path, args: &[&str], secs: u64) -> Option<String>
 
 /// v1 `remoteDefaultBranch` (WorktreeInventoryService.ts:544-562): the recorded remote HEAD, or
 /// the remote's own answer when none is recorded.
-async fn remote_default_branch(git: &Git, repo: &Path, remote: &str) -> Option<String> {
+pub(crate) async fn remote_default_branch(git: &Git, repo: &Path, remote: &str) -> Option<String> {
     if let Some(recorded) = line(
         git,
         repo,
@@ -547,9 +547,8 @@ fn write_receipts(data_dir: &Path, file: &Path, receipts: Vec<Receipt>) -> Resul
         f.sync_all().map_err(|e| e.to_string())?;
     }
     std::fs::rename(&tmp, file).map_err(|e| e.to_string())?;
-    std::fs::File::open(data_dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| e.to_string())
+    super::snapshot::sync_dir_after_rename(data_dir);
+    Ok(())
 }
 
 /// Text of a pending receipt: written right before the folder moves, replaced by the outcome.

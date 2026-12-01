@@ -640,9 +640,8 @@ impl SnapshotStore {
             f.sync_all().map_err(|e| e.to_string())?;
         }
         std::fs::rename(&tmp, &self.file).map_err(|e| e.to_string())?;
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| e.to_string())
+        sync_dir_after_rename(dir);
+        Ok(())
     }
 
     /// Read, change and write the ledger under its lock; an unreadable ledger is never
@@ -817,4 +816,16 @@ impl SnapshotStore {
         let cutoff = now_ms - i64::from(days) * DAY_MS;
         self.remove(git, |r| r.created_at <= cutoff).await
     }
+}
+
+/// After a successful rename: sync the folder so the new name survives a power loss (Unix only:
+/// Windows cannot open a folder this way); a failure is only logged, the file is already written
+/// (lane E P2, as settings.rs).
+pub(crate) fn sync_dir_after_rename(dir: &std::path::Path) {
+    #[cfg(unix)]
+    if let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        tracing::warn!(%error, dir = %dir.display(), "saved, but the folder sync failed");
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }

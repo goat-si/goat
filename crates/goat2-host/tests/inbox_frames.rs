@@ -545,11 +545,6 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     }
     // Cleanup commands pass not_available, including the second use of the same key.
     for (kind, extra) in [
-        ("run_storage_cleanup", json!({})),
-        (
-            "respond_worktree_cleanup_preview",
-            json!({"previewId":"p","response":"seen"}),
-        ),
         ("get_thread_workspace_status", json!({"threadId":"t"})),
         (
             "restore_thread_workspace",
@@ -655,6 +650,17 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         as_run["error"]["reason"], "idempotency_conflict",
         "{as_run}"
     );
+    // P5-W A2b: run_storage_cleanup answers with the run's report (no project: no entries).
+    ws.send(Message::text(json!({"type":"run_storage_cleanup","reqId":"run-1","clientRequestId":"run_storage_cleanup"}).to_string())).await.unwrap();
+    let run = until(&mut ws, &mut all, |f| {
+        f["type"] == "command_result" && f["reqId"] == "run-1"
+    })
+    .await;
+    assert_eq!(run["ok"], true, "{run}");
+    assert_eq!(
+        run["value"]["storageCleanupReport"]["trigger"], "manual",
+        "{run}"
+    );
     ws.send(Message::text(json!({"type":"get_thread_workspace_status","reqId":"run-as-status","clientRequestId":"run_storage_cleanup","threadId":"t"}).to_string())).await.unwrap();
     let as_status = until(&mut ws, &mut all, |f| {
         f["type"] == "command_result" && f["reqId"] == "run-as-status"
@@ -669,10 +675,10 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     ))
     .await
     .unwrap();
-    // P5-W A1: the feed answers with the latest report, absent until a run (v1 reportRef null).
+    // P5-W A1/A2b: the feed answers with the latest report: the manual run's above.
     let cleanup = until(&mut ws, &mut all, |f| f["subId"] == "cleanup").await;
     assert_eq!(cleanup["type"], "storage_cleanup_report", "{cleanup}");
-    assert!(cleanup.get("report").is_none(), "{cleanup}");
+    assert_eq!(cleanup["report"]["trigger"], "manual", "{cleanup}");
     // Update merges nullable storage fields and custom rules, then null clears the override.
     ws.send(Message::text(json!({"type":"update_settings","reqId":"cleanup-update","clientRequestId":"cleanup-update","storageCleanup":{"worktreeAfterDays":null},"worktreeCleanup":{"mode":"custom","rules":{"worktreeOnMerge":false}}}).to_string())).await.unwrap();
     let updated = until(&mut ws, &mut all, |f| {

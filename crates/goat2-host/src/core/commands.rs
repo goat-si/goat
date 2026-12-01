@@ -1209,6 +1209,8 @@ async fn handle_merge_back_inner(
             | Command::StopAgents { .. }
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
+            | Command::RunStorageCleanup { .. }
+            | Command::RespondWorktreeCleanupPreview { .. }
     );
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.
@@ -2300,9 +2302,64 @@ async fn execute_1(host: &Host, frame: Command, arrived: tokio::time::Instant) -
 async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
-        Command::RunStorageCleanup { .. }
-        | Command::RespondWorktreeCleanupPreview { .. }
-        | Command::GetThreadWorkspaceStatus { .. }
+        // P5-W A2b: one cleanup run now (v1 runNow); the report is the answer and is published.
+        Command::RunStorageCleanup { .. } => {
+            match Box::pin(crate::worktree::cleanup_run::run(
+                host,
+                goat2_contracts::storage_cleanup::StorageCleanupTrigger::Manual,
+            ))
+            .await
+            {
+                Ok(report) => Ok(CommandValue {
+                    storage_cleanup_report: Some(report),
+                    ..CommandValue::default()
+                }),
+                Err(e) => Err(Refused::passing(Reason::Internal, e)),
+            }
+        }
+        // v1 respondPreview: seen starts the one-day wait, confirm removes the planned worktrees now.
+        Command::RespondWorktreeCleanupPreview {
+            preview_id,
+            response,
+            ..
+        } => {
+            let data_dir = host.inner.opts.data_dir.clone();
+            let id = preview_id.0.clone();
+            let confirm = matches!(
+                response,
+                goat2_contracts::storage_cleanup::CleanupPreviewResponse::Confirm
+            );
+            let answered = tokio::task::spawn_blocking(move || {
+                crate::worktree::cleanup_run::respond(&data_dir, &id, &response)
+            })
+            .await
+            .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?
+            .map_err(|e| Refused::passing(Reason::Internal, e))?;
+            if answered && confirm {
+                match Box::pin(crate::worktree::cleanup_run::run(
+                    host,
+                    goat2_contracts::storage_cleanup::StorageCleanupTrigger::Manual,
+                ))
+                .await
+                {
+                    Ok(report) => Ok(CommandValue {
+                        storage_cleanup_report: Some(report),
+                        ..CommandValue::default()
+                    }),
+                    Err(e) => Err(Refused::passing(Reason::Internal, e)),
+                }
+            } else {
+                Ok(CommandValue {
+                    storage_cleanup_report: host
+                        .inner
+                        .storage_cleanup
+                        .latest()
+                        .map(|r| (*r).clone()),
+                    ..CommandValue::default()
+                })
+            }
+        }
+        Command::GetThreadWorkspaceStatus { .. }
         | Command::ListWorktrees { .. }
         | Command::RestoreThreadWorkspace { .. } => Err(Refused::passing(
             Reason::NotAvailable,

@@ -42,7 +42,11 @@ verify the snapshot again. GOAT 2 adds:
    **unknown** with the path when it still exists.
 
 The branch is never deleted. Retained trash expires after 7 days, or oldest first under disk pressure,
-never younger than 1 hour (the cleanup run slice).
+never younger than 1 hour (the cleanup run slice). Its age is the move time in the folder's name
+(`<name>-<UTC stamp>-<id>`), never the folder's mtime: a rename keeps the old mtime, so an inactive
+worktree would look weeks old the moment it moved. A trash entry whose name has no valid stamp is never
+removed automatically. The cleanup run's last check before each move also refuses while the worktree's
+thread has an active run, live subagents or an open agent session, not only a busy card.
 
 ## Accepted residual risks (owner)
 
