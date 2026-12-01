@@ -2921,9 +2921,21 @@ impl Actor {
             },
             host_generation: self.host.inner.opts.host_generation,
             process_generation: pgen,
-            // Driver defaults: bot instructions come with Part 2 bots. The provider instance
-            // (launch settings, private home) is filled in when the factory is picked.
-            instructions: None,
+            // GOAT's rules for every session (audit item 1, v1 goatInstructionsText): the
+            // development discipline, and the orchestration section when it has GOAT's tools.
+            // The provider instance (launch settings, private home) is filled in when the
+            // factory is picked.
+            instructions: Some(crate::engine::Instructions {
+                append_system_prompt: Some(super::instructions::session_text(
+                    self.host
+                        .inner
+                        .mcp_url
+                        .get()
+                        .is_some_and(|url| !url.is_empty()),
+                    crate::mcp::listed,
+                )),
+                first_message_preamble: None,
+            }),
             instance: None,
             external_mcp_servers: Vec::new(),
             native_subagent_limit: Some(native_subagent_limit(

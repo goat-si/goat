@@ -53,6 +53,10 @@ fn entry(name: &str) -> Option<&'static Value> {
                 .is_some_and(|a| a.iter().any(|v| v == name))
     })
 }
+/// Whether this host's agent surface lists `path` (registry and catalog; core::instructions).
+pub(crate) fn listed(path: &str) -> bool {
+    registry().iter().any(|e| e["path"] == path)
+}
 fn described(e: &Value, detail: &str, path: bool) -> Value {
     if detail == "full" && path {
         return e.clone();

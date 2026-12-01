@@ -10,6 +10,7 @@ mod card_forward;
 pub mod commands;
 pub(crate) mod fork;
 pub mod inbox_feed;
+pub mod instructions;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
