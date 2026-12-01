@@ -1,4 +1,3 @@
-import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 // @effect-diagnostics preferSchemaOverJson:off
 import * as Effect from "effect/Effect";
@@ -10,6 +9,8 @@ import { responsePayloads } from "@goat/shared/mcpResponsePayloads";
 
 const MAX_CONNECTIONS = 16;
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
+/** How long a request may wait behind initialize, and initialize may take, before both fail. */
+const HANDSHAKE_TIMEOUT_MS = 30_000;
 
 interface JsonRpcEnvelope {
   readonly id?: unknown;
@@ -104,7 +105,21 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
   // Only initialization needs ordering; negotiated calls may wait independently.
   const untilNegotiated = <A, E>(connection: Connection, effect: Effect.Effect<A, E>) =>
     Effect.suspend(() =>
-      connection.protocolVersion === null ? connection.mutex.withPermits(1)(effect) : effect,
+      connection.protocolVersion === null
+        ? connection.mutex
+            .withPermits(1)(effect)
+            .pipe(
+              Effect.timeoutOrElse({
+                duration: HANDSHAKE_TIMEOUT_MS,
+                orElse: () =>
+                  Effect.fail(
+                    new AcpMcpOverAcpError(
+                      `GOAT MCP session handshake did not finish within ${HANDSHAKE_TIMEOUT_MS / 1000}s.`,
+                    ),
+                  ),
+              }),
+            )
+        : effect,
     );
 
   const sendNow = (
@@ -171,17 +186,21 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
     return yield* Effect.acquireUseRelease(
       connectionFor(request.connectionId, true),
       (connection) =>
-        disconnectRemote(connection).pipe(
+        // An in-flight initialize may still issue the session ID, so close after negotiation.
+        untilNegotiated(connection, disconnectRemote(connection)).pipe(
           Effect.timeoutOrElse({
             duration: "5 seconds",
             orElse: () =>
               Effect.fail(new AcpMcpOverAcpError("GOAT MCP endpoint did not answer disconnect.")),
           }),
         ),
-      (connection, result) =>
+      // The slot is freed even when the remote close fails: the agent may never retry, and
+      // sixteen failed closes would otherwise refuse every later connection.
+      (connection) =>
         Effect.sync(() => {
-          if (Exit.isSuccess(result)) connections.delete(request.connectionId);
-          connection.closing = false;
+          if (connections.get(request.connectionId) === connection) {
+            connections.delete(request.connectionId);
+          }
         }),
     );
   });

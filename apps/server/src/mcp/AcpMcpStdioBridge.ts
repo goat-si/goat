@@ -6,8 +6,10 @@ import { ignoreClosedPipe } from "@goat/shared/closedPipe";
 import { discardResponseBody, responsePayloads } from "@goat/shared/mcpResponsePayloads";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Fiber from "effect/Fiber";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 /** ACP mandates stdio MCP support; HTTP/SSE support varies. */
@@ -67,12 +69,23 @@ interface JsonRpcEnvelope {
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 
+/** Ending a session is best effort; a server that does not answer must not hold the caller. */
+const SESSION_END_TIMEOUT_MS = 2_000;
+
 export interface AcpMcpStdioBridgeOptions {
   readonly endpoint: string;
   readonly authorization: string;
   readonly input: NodeJS.ReadableStream;
   readonly output: { write(chunk: string): unknown };
   readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
+  /** How long initialize may take before it, and the requests queued behind it, fail. */
+  readonly handshakeTimeoutMs?: number;
+  /** Deadline for one forwarded request other than tools/call. */
+  readonly requestTimeoutMs?: number;
+  /** Deadline for one tools/call; GOAT tools may block for minutes by design. */
+  readonly toolCallTimeoutMs?: number;
+  /** Requests in flight at once; a request past it is refused at once. */
+  readonly maxConcurrentRequests?: number;
 }
 
 function asEnvelope(value: unknown): JsonRpcEnvelope | null {
@@ -109,6 +122,22 @@ export interface AcpMcpToolCallOptions<E = never, R = never> {
 }
 
 type FetchImplementation = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** Sends DELETE for an HTTP MCP session, giving up after SESSION_END_TIMEOUT_MS. */
+const endMcpSession = (
+  fetchImplementation: FetchImplementation,
+  endpoint: string,
+  headers: Record<string, string>,
+): Effect.Effect<void> =>
+  Effect.tryPromise((signal) =>
+    fetchImplementation(endpoint, { method: "DELETE", signal, headers }),
+  ).pipe(
+    Effect.flatMap(discardResponseBody),
+    // Finalizers run uninterruptibly; the deadline must still abort a hung request.
+    Effect.interruptible,
+    Effect.timeout(SESSION_END_TIMEOUT_MS),
+    Effect.ignore,
+  );
 
 /** A sender bound to one HTTP MCP session, and the request that ends that session. */
 function makeAcpMcpSender(options: {
@@ -166,9 +195,7 @@ function makeAcpMcpSender(options: {
   const terminate = Effect.suspend(() =>
     sessionId === null
       ? Effect.void
-      : Effect.tryPromise(() =>
-          fetchImplementation(options.endpoint, { method: "DELETE", headers: headers() }),
-        ).pipe(Effect.flatMap(discardResponseBody), Effect.ignore),
+      : endMcpSession(fetchImplementation, options.endpoint, headers()),
   );
 
   return { send, terminate };
@@ -201,18 +228,22 @@ const initializeAcpMcpSession = Effect.fn("AcpMcpStdioBridge.initialize")(functi
   yield* send({ jsonrpc: "2.0", method: "notifications/initialized" });
 });
 
-/** Opens an authenticated HTTP MCP session and returns a sender bound to it. */
-function openAcpMcpSession(options: {
-  readonly endpoint: string;
-  readonly authorization: string;
-  readonly fetchImplementation?: FetchImplementation | undefined;
-}) {
-  return Effect.gen(function* () {
-    const { send } = makeAcpMcpSender(options);
-    yield* initializeAcpMcpSession(send, "t3-code-acp-cli");
-    return send;
-  });
-}
+/** Opens an authenticated HTTP MCP session, ended with DELETE when the scope closes. */
+const openAcpMcpSession = Effect.fn("AcpMcpStdioBridge.openSession")(function* (
+  options: {
+    readonly endpoint: string;
+    readonly authorization: string;
+    readonly fetchImplementation?: FetchImplementation | undefined;
+  },
+  clientName: string,
+) {
+  const { send, terminate } = makeAcpMcpSender(options);
+  // Registered before the handshake so a session the server opened is ended
+  // even when the handshake fails.
+  yield* Effect.addFinalizer(() => terminate);
+  yield* initializeAcpMcpSession(send, clientName);
+  return send;
+});
 
 export interface McpToolSessionOptions {
   readonly endpoint: string;
@@ -233,11 +264,7 @@ export interface McpToolSession {
 export const mcpToolSession = Effect.fn("AcpMcpStdioBridge.mcpToolSession")(function* (
   options: McpToolSessionOptions,
 ) {
-  const { send, terminate } = makeAcpMcpSender(options);
-  // Registered before the handshake so a session the server opened is ended
-  // even when the handshake fails.
-  yield* Effect.addFinalizer(() => terminate);
-  yield* initializeAcpMcpSession(send, options.clientName);
+  const send = yield* openAcpMcpSession(options, options.clientName);
   let nextId = 0;
   return {
     call: (tool, args) =>
@@ -296,7 +323,7 @@ export function callAcpMcpTool<E = never, R = never>(
   options: AcpMcpToolCallOptions<E, R>,
 ): Effect.Effect<unknown, AcpMcpBridgeError | E, R> {
   return Effect.gen(function* () {
-    const send = yield* openAcpMcpSession(options);
+    const send = yield* openAcpMcpSession(options, "t3-code-acp-cli");
     if (options.beforeToolCall !== undefined) yield* options.beforeToolCall;
 
     const callId = "t3-acp-cli-tool-call";
@@ -307,7 +334,7 @@ export function callAcpMcpTool<E = never, R = never>(
       params: { name: options.tool, arguments: options.arguments },
     });
     return yield* requestResult(responses, callId, "GOAT MCP tool call");
-  });
+  }).pipe(Effect.scoped);
 }
 
 /** A tool as `tools/list` describes it: its name and the arguments it declares. */
@@ -349,7 +376,7 @@ export function listAcpMcpTools(options: {
     | undefined;
 }): Effect.Effect<ReadonlyArray<AcpMcpListedTool>, AcpMcpBridgeError> {
   return Effect.gen(function* () {
-    const send = yield* openAcpMcpSession(options);
+    const send = yield* openAcpMcpSession(options, "t3-code-acp-cli");
     const listId = "t3-acp-cli-tools-list";
     const responses = yield* send({ jsonrpc: "2.0", id: listId, method: "tools/list" });
     const result = yield* requestResult(responses, listId, "GOAT MCP tool listing");
@@ -413,15 +440,26 @@ export function listAcpMcpTools(options: {
         },
       ];
     });
-  });
+  }).pipe(Effect.scoped);
 }
 
 export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.Effect<void> {
   const fetchImplementation = options.fetchImplementation ?? fetch;
+  const handshakeTimeoutMs = options.handshakeTimeoutMs ?? 30_000;
+  const requestTimeoutMs = options.requestTimeoutMs ?? 60_000;
+  const toolCallTimeoutMs = options.toolCallTimeoutMs ?? 15 * 60_000;
+  const maxConcurrentRequests = options.maxConcurrentRequests ?? 16;
   return Effect.gen(function* () {
     let sessionId: string | null = null;
     let protocolVersion: string | null = null;
-    const running = new Set<Fiber.Fiber<void>>();
+    const running = new Set<Fiber.Fiber<unknown>>();
+    const requestPermits = yield* Semaphore.make(maxConcurrentRequests);
+
+    const sessionHeaders = (): Record<string, string> => ({
+      authorization: options.authorization,
+      ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
+      ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
+    });
 
     const writeMessage = (message: unknown): Effect.Effect<void> =>
       Effect.sync(() => {
@@ -448,10 +486,13 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
         error: { code, message },
       });
 
-    const forward: (line: string, envelope: JsonRpcEnvelope) => Effect.Effect<void> = Effect.fn(
-      "AcpMcpStdioBridge.forward",
-    )(
-      function* (line: string, envelope: JsonRpcEnvelope) {
+    /** True when the endpoint answered with a 2xx response that was relayed in full. */
+    const forward: (
+      line: string,
+      envelope: JsonRpcEnvelope,
+      timeoutMs: number,
+    ) => Effect.Effect<boolean> = Effect.fn("AcpMcpStdioBridge.forward")(
+      function* (line: string, envelope: JsonRpcEnvelope, _timeoutMs: number) {
         const response = yield* Effect.tryPromise({
           try: (signal) =>
             fetchImplementation(options.endpoint, {
@@ -459,9 +500,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
               headers: {
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
-                authorization: options.authorization,
-                ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
-                ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
+                ...sessionHeaders(),
               },
               body: line,
               signal,
@@ -476,31 +515,45 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
               `GOAT MCP endpoint responded with HTTP ${response.status}.`,
             );
           }
-          return yield* discardResponseBody(response);
+          yield* discardResponseBody(response);
+          return false;
         }
         yield* Stream.runForEach(responsePayloads(response, bridgeError), handleServerPayload);
+        return true;
       },
-      (effect, _line, envelope) =>
+      (effect, _line, envelope, timeoutMs) =>
         effect.pipe(
+          // Interrupting the request aborts its fetch.
+          Effect.timeoutOrElse({
+            duration: timeoutMs,
+            orElse: () =>
+              Effect.fail(
+                new AcpMcpBridgeError(
+                  `GOAT MCP endpoint did not answer within ${timeoutMs / 1000}s.`,
+                ),
+              ),
+          }),
           Effect.catchCause((cause) => {
-            if (envelope.id === undefined) return Effect.void;
+            if (envelope.id === undefined) return Effect.succeed(false);
             const error = Cause.squash(cause);
             return respondWithError(
               envelope.id,
               `GOAT MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
+            ).pipe(Effect.as(false));
           }),
         ),
     );
 
     // Order only session establishment; SSE responses must bypass it to avoid deadlock. Calls remain concurrent after initialization.
-    let sessionBarrier: Effect.Effect<void> = Effect.void;
+    // The barrier says whether the last handshake step was answered; requests queued behind a
+    // failed one are refused instead of sent without a session.
+    let sessionBarrier: Effect.Effect<boolean> = Effect.succeed(true);
     let sessionBarrierPending = false;
 
     const launch = Effect.fn("AcpMcpStdioBridge.launch")(function* (
-      task: Effect.Effect<void>,
+      task: Effect.Effect<unknown>,
     ): Effect.fn.Return<void> {
-      const fiber = yield* Effect.forkChild(task);
+      const fiber = yield* Effect.forkChild(Effect.asVoid(task));
       running.add(fiber);
       yield* Effect.forkChild(
         Fiber.await(fiber).pipe(
@@ -528,13 +581,30 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       const isSessionHandshake =
         envelope.method === "initialize" || envelope.method === "notifications/initialized";
       if (isResponse) {
-        return yield* launch(forward(line, envelope));
+        return yield* launch(forward(line, envelope, requestTimeoutMs));
       }
+      // Responses and notifications never wait for a permit: a call in flight may need them.
+      const isRequest = envelope.id !== undefined;
+      if (isRequest && !(yield* Semaphore.takeIfAvailable(requestPermits, 1))) {
+        return yield* respondWithError(
+          envelope.id,
+          `GOAT MCP bridge already has ${maxConcurrentRequests} requests in flight.`,
+          -32000,
+        );
+      }
+      const releasePermit = isRequest ? Semaphore.release(requestPermits, 1) : Effect.void;
       if (isSessionHandshake) {
         const prior = sessionBarrier;
-        const fiber = yield* Effect.forkChild(prior.pipe(Effect.andThen(forward(line, envelope))));
+        const fiber = yield* Effect.forkChild(
+          prior.pipe(
+            Effect.andThen(forward(line, envelope, handshakeTimeoutMs)),
+            Effect.ensuring(releasePermit),
+          ),
+        );
         running.add(fiber);
-        const barrier = Fiber.await(fiber).pipe(Effect.asVoid);
+        const barrier = Fiber.await(fiber).pipe(
+          Effect.map((exit) => Exit.isSuccess(exit) && exit.value),
+        );
         sessionBarrier = barrier;
         sessionBarrierPending = true;
         yield* Effect.forkChild(
@@ -549,17 +619,34 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
         );
         return;
       }
+      const timeoutMs = envelope.method === "tools/call" ? toolCallTimeoutMs : requestTimeoutMs;
       const task = sessionBarrierPending
-        ? sessionBarrier.pipe(Effect.andThen(forward(line, envelope)))
-        : forward(line, envelope);
-      return yield* launch(task);
+        ? sessionBarrier.pipe(
+            Effect.flatMap((established) =>
+              established
+                ? forward(line, envelope, timeoutMs)
+                : isRequest
+                  ? respondWithError(envelope.id, "GOAT MCP session handshake did not complete.")
+                  : Effect.void,
+            ),
+          )
+        : forward(line, envelope, timeoutMs);
+      return yield* launch(task.pipe(Effect.ensuring(releasePermit)));
     });
+
+    const endSession = Effect.suspend(() =>
+      sessionId === null
+        ? Effect.void
+        : endMcpSession(fetchImplementation, options.endpoint, sessionHeaders()),
+    );
 
     yield* Stream.runForEach(
       Stream.fromAsyncIterable(readAcpMcpLines(options.input), bridgeError),
       dispatch,
     ).pipe(Effect.ignoreCause);
     yield* Fiber.awaitAll(running);
+    // The ACP agent closed stdin: end the HTTP session it opened instead of leaving it to expire.
+    yield* endSession;
   });
 }
 
