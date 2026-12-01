@@ -15,7 +15,9 @@ import {
   __resetGlobalSkillsFeedForTests,
   ensureGlobalSkillsLoaded,
   getGlobalSkillsFeedSnapshot,
+  notifyGlobalSkillsSettingsChanged,
   rescanGlobalSkillsFeed,
+  syncGlobalSkillsSettingsFromHost,
 } from "./globalSkillsFeed.ts";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost.ts";
 import {
@@ -414,6 +416,201 @@ describe("globalSkillsFeed — shared reactive store across Settings and Compose
     } finally {
       client.close();
       fake.close();
+    }
+  });
+
+  it("P1-1: prevents a stale in-flight rescan() from overwriting a concurrent notifySettingsChanged() toggle", async () => {
+    const deferredResolvers: Array<() => void> = [];
+    const baseSkill: GlobalSkillEntry = {
+      name: "goat:review-pr",
+      path: "/skills/review-pr",
+      scope: "goat",
+      enabled: true,
+      displayName: "Review PR",
+    };
+
+    const transport = new ReconnectableTransport("open", (frame, emit) => {
+      if (frame.type === "rescan_global_skills") {
+        // Defer reply so we can toggle disabledGlobalSkills while the rescan is in flight
+        deferredResolvers.push(() => {
+          emit({
+            type: "command_result",
+            reqId: frame.reqId,
+            ok: true,
+            value: {
+              globalSkills: {
+                globalSkillsDir: "/skills",
+                skills: [{ ...baseSkill, enabled: true }],
+              },
+            },
+          });
+        });
+      }
+    });
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+
+    try {
+      // Seed initial inventory so we can verify stale rescan never flips enabled back to true
+      const seedPromise = rescanGlobalSkillsFeed(client, { force: true });
+      deferredResolvers.shift()?.();
+      await seedPromise;
+      expect(getGlobalSkillsFeedSnapshot(client).skills[0]?.enabled).toBe(true);
+
+      // Start an in-flight rescan
+      const staleRescanPromise = rescanGlobalSkillsFeed(client, { force: true });
+      expect(getGlobalSkillsFeedSnapshot(client).loading).toBe(true);
+
+      // Toggle skill off while rescan is still in flight -> cancels stale rescan & updates state immediately
+      notifyGlobalSkillsSettingsChanged(client, { disabledGlobalSkills: ["goat:review-pr"] });
+      const midSnap = getGlobalSkillsFeedSnapshot(client);
+      expect(midSnap.loading).toBe(false);
+      expect(midSnap.fetchedAt).toBeNull();
+      expect(midSnap.skills[0]?.enabled).toBe(false);
+      expect(midSnap.disabledGlobalSkillsPatch).toEqual(["goat:review-pr"]);
+
+      // Now let the pre-toggle in-flight rescan resolve with stale `enabled: true`
+      deferredResolvers.shift()?.();
+      await staleRescanPromise;
+
+      // Must NOT overwrite inventory or restore fetchedAt!
+      const afterStaleSnap = getGlobalSkillsFeedSnapshot(client);
+      expect(afterStaleSnap.fetchedAt).toBeNull();
+      expect(afterStaleSnap.skills[0]?.enabled).toBe(false);
+
+      // A fresh rescan started AFTER the toggle also applies any still-active disabledGlobalSkillsPatch
+      const postToggleRescan = rescanGlobalSkillsFeed(client, { force: true });
+      deferredResolvers.shift()?.();
+      await postToggleRescan;
+      expect(getGlobalSkillsFeedSnapshot(client).skills[0]?.enabled).toBe(false);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("P1-2: ignores cached HostClient.watchSettings() replay of the same settings reference so an active optimistic patch is never clobbered", async () => {
+    const initialSettings: HostSettings = {
+      ...DEFAULT_HOST_SETTINGS,
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+    };
+    const transport = new ReconnectableTransport("open", (frame, emit) => {
+      if (frame.type === "rescan_global_skills") {
+        emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: true,
+          value: {
+            globalSkills: {
+              globalSkillsDir: "/skills",
+              skills: [
+                {
+                  name: "goat:review-pr",
+                  path: "/skills/review-pr",
+                  scope: "goat",
+                  enabled: true,
+                  displayName: "Review PR",
+                },
+              ],
+            },
+          },
+        });
+      }
+    });
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+
+    try {
+      await rescanGlobalSkillsFeed(client, { force: true });
+      // First live settings frame arrives
+      syncGlobalSkillsSettingsFromHost(client, initialSettings);
+
+      // User toggles settings optimistically before host broadcasts updated frame
+      notifyGlobalSkillsSettingsChanged(client, {
+        disabledGlobalSkills: ["goat:review-pr"],
+        disabledBuiltInSkills: ["goat-docs"],
+      });
+      expect(getGlobalSkillsFeedSnapshot(client).disabledGlobalSkillsPatch).toEqual(["goat:review-pr"]);
+      expect(getGlobalSkillsFeedSnapshot(client).disabledBuiltInSkillsPatch).toEqual(["goat-docs"]);
+      expect(getGlobalSkillsFeedSnapshot(client).skills[0]?.enabled).toBe(false);
+
+      // A newly mounted second composer receives a synchronous cached replay of the exact same `initialSettings` ref
+      syncGlobalSkillsSettingsFromHost(client, initialSettings);
+      expect(getGlobalSkillsFeedSnapshot(client).disabledGlobalSkillsPatch).toEqual(["goat:review-pr"]);
+      expect(getGlobalSkillsFeedSnapshot(client).disabledBuiltInSkillsPatch).toEqual(["goat-docs"]);
+      expect(getGlobalSkillsFeedSnapshot(client).skills[0]?.enabled).toBe(false);
+
+      // When a genuinely new settings frame arrives from the host, it supersedes the optimistic patches cleanly
+      const updatedSettings: HostSettings = {
+        ...initialSettings,
+        disabledGlobalSkills: [],
+        disabledBuiltInSkills: [],
+      };
+      syncGlobalSkillsSettingsFromHost(client, updatedSettings);
+      expect(getGlobalSkillsFeedSnapshot(client).disabledGlobalSkillsPatch).toBeNull();
+      expect(getGlobalSkillsFeedSnapshot(client).disabledBuiltInSkillsPatch).toBeNull();
+      expect(getGlobalSkillsFeedSnapshot(client).skills[0]?.enabled).toBe(true);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("P2-4: deduplicates reconnect rescan_global_skills RPC when SkillsMcpSettings is mounted", async () => {
+    let rescanCalls = 0;
+    const transport = new ReconnectableTransport("open", (frame, emit) => {
+      if (frame.type === "subscribe_settings") {
+        emit({ type: "settings", subId: frame.subId, settings: { ...DEFAULT_HOST_SETTINGS } });
+        return;
+      }
+      if (frame.type === "rescan_global_skills") {
+        rescanCalls += 1;
+        emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: true,
+          value: { globalSkills: { globalSkillsDir: "/skills", skills: [] } },
+        });
+      }
+    });
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    function SettingsOnlyHarness() {
+      useHostSkillsMcpSettings();
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            HostProvider,
+            {
+              value: {
+                client,
+                now: () => new Date("2026-12-01T09:00:00.000Z"),
+                desktop: false,
+                build: null,
+              },
+              children: createElement(SettingsOnlyHarness),
+            },
+          ),
+        );
+      });
+      await flush();
+      expect(rescanCalls).toBe(1);
+
+      // Disconnect & reconnect -> shared feed rescans once, and Settings auto-load reuses it (no duplicate RPC!)
+      act(() => transport.setState("closed"));
+      await flush();
+      act(() => transport.setState("open"));
+      await flush();
+      expect(rescanCalls).toBe(2);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      client.close();
     }
   });
 });

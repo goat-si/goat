@@ -204,6 +204,34 @@ describe("Web-S2 — optional providerSkills, providerSlashCommands & driver/del
       ).map((item) => item.kind),
     ).toEqual(["slash-command", "skill"]);
   });
+
+  it("deduplicates duplicate providerSlashCommands names case-insensitively to prevent duplicate React keys", () => {
+    const duplicateCommands: ServerProviderSlashCommand[] = [
+      { name: "compact", description: "First compact" },
+      { name: "compact", description: "Exact duplicate" },
+      { name: "COMPACT", description: "Case duplicate" },
+      { name: "review-branch", description: "Review branch" },
+    ];
+
+    const items = buildSlashMenuItems({
+      query: "",
+      rangeStart: 0,
+      sideChatAvailable: false,
+      canFork: false,
+      showSkillsInSlashMenu: false,
+      globalSkills: [],
+      providerDriver: "claudeAgent",
+      providerSlashCommands: duplicateCommands,
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+    });
+
+    const providerItems = items.filter((item) => item.kind === "provider-slash-command");
+    expect(providerItems.map((item) => [item.id, item.description])).toEqual([
+      ["provider-slash-command:claudeAgent:compact", "First compact"],
+      ["provider-slash-command:claudeAgent:review-branch", "Review branch"],
+    ]);
+  });
 });
 
 describe("Web-S3 — GOAT 1 skill & trigger ranking, Korean/multi-token/NFKD, 8-kind badges, /skill:<name>, /plan", () => {

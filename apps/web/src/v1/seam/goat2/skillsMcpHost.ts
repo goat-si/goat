@@ -11,6 +11,7 @@ import type {
 import type { HostClient } from "../../../host/client.ts";
 import { DEFAULT_HOST_SETTINGS, type HostGeneralSettingsStatus } from "./generalSettingsHost.ts";
 import {
+  ensureGlobalSkillsLoaded,
   notifyGlobalSkillsSettingsChanged,
   removeGlobalSkillFromFeed,
   rescanGlobalSkillsFeed,
@@ -96,12 +97,13 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     return rescanGlobalSkillsFeed(client, { force: true });
   }, [client]);
 
-  // Automatically load the global skills inventory whenever the host settings feed becomes live.
+  // Automatically load the global skills inventory whenever the host settings feed becomes live,
+  // reusing any in-flight reconnect rescan instead of issuing a duplicate RPC.
   useEffect(() => {
     if (status === "live" && client) {
-      void rescanGlobalSkills();
+      void ensureGlobalSkillsLoaded(client);
     }
-  }, [status, client, rescanGlobalSkills]);
+  }, [status, client]);
 
   const removeGlobalSkill = useCallback(
     async (name: string): Promise<HostActionOutcome<GlobalSkillsInventory>> => {

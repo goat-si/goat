@@ -69,6 +69,10 @@ class GlobalSkillsClientStore {
   private error: string | null = null;
   private disabledGlobalSkillsPatch: ReadonlyArray<string> | null = null;
   private disabledBuiltInSkillsPatch: ReadonlyArray<string> | null = null;
+  private lastSyncedSettingsRef: Pick<
+    HostSettings,
+    "disabledGlobalSkills" | "disabledBuiltInSkills"
+  > | null = null;
   private snapshot: GlobalSkillsFeedSnapshot = EMPTY_SNAPSHOT;
   private seq = 0;
   private inFlightRescan: Promise<GlobalSkillsActionOutcome> | null = null;
@@ -110,6 +114,7 @@ class GlobalSkillsClientStore {
         this.seq += 1;
         this.inFlightRescan = null;
         this.fetchedAt = null;
+        this.lastSyncedSettingsRef = null;
         if (this.loading) {
           this.loading = false;
         }
@@ -118,13 +123,14 @@ class GlobalSkillsClientStore {
       }
 
       if (prevConnection !== undefined && prevConnection !== "open" && nextConnection === "open") {
-        // Reconnected: invalidate cache and refresh all subscribed composers & settings screens.
-        this.fetchedAt = null;
+        // Reconnected: clear stale optimistic patches; only start a rescan if one hasn't already
+        // been started or completed since the disconnect invalidated `fetchedAt`.
         this.disabledGlobalSkillsPatch = null;
         this.disabledBuiltInSkillsPatch = null;
+        this.lastSyncedSettingsRef = null;
         this.publish();
-        if (this.listeners.size > 0) {
-          void this.rescan({ force: true });
+        if (this.listeners.size > 0 && this.fetchedAt === null && this.inFlightRescan === null) {
+          void this.rescan({ force: false });
         }
       }
     });
@@ -167,6 +173,10 @@ class GlobalSkillsClientStore {
   }): void {
     let changed = false;
     if (patch.disabledGlobalSkills !== undefined) {
+      // Cancel any pre-toggle in-flight rescan so a stale response can never overwrite the toggle.
+      this.seq += 1;
+      this.inFlightRescan = null;
+      this.loading = false;
       this.disabledGlobalSkillsPatch = [...patch.disabledGlobalSkills];
       const updated = applyDisabledGlobalToInventory(this.inventory, patch.disabledGlobalSkills);
       this.inventory = updated.inventory;
@@ -185,6 +195,12 @@ class GlobalSkillsClientStore {
   syncSettingsFromHost(
     settings: Pick<HostSettings, "disabledGlobalSkills" | "disabledBuiltInSkills">,
   ): void {
+    // Ignore synchronous cached replays of the exact same HostSettings reference (e.g. a newly
+    // mounted watcher receiving an older cached frame) so they cannot clobber an active patch.
+    if (settings === this.lastSyncedSettingsRef) {
+      return;
+    }
+    this.lastSyncedSettingsRef = settings;
     const hadPatch =
       this.disabledGlobalSkillsPatch !== null || this.disabledBuiltInSkillsPatch !== null;
     this.disabledGlobalSkillsPatch = null;
@@ -221,8 +237,14 @@ class GlobalSkillsClientStore {
     this.error = null;
     this.publish();
 
-    const run = Promise.resolve()
-      .then(() => this.client.rescanGlobalSkills())
+    let request: Promise<Awaited<ReturnType<HostClient["rescanGlobalSkills"]>>>;
+    try {
+      request = this.client.rescanGlobalSkills();
+    } catch (err: unknown) {
+      request = Promise.reject(err);
+    }
+
+    const run = request
       .then((result): GlobalSkillsActionOutcome => {
         if (this.seq !== seq) {
           return result.ok && result.value?.globalSkills
@@ -237,7 +259,12 @@ class GlobalSkillsClientStore {
           this.publish();
           return { ok: false, error };
         }
-        const nextInventory = result.value.globalSkills;
+        const rawInventory = result.value.globalSkills;
+        const nextInventory =
+          this.disabledGlobalSkillsPatch !== null
+            ? (applyDisabledGlobalToInventory(rawInventory, this.disabledGlobalSkillsPatch)
+                .inventory ?? rawInventory)
+            : rawInventory;
         this.inventory = nextInventory;
         this.fetchedAt = Date.now();
         this.error = null;
@@ -287,15 +314,20 @@ class GlobalSkillsClientStore {
         this.publish();
         return { ok: false, error };
       }
-      const nextInventory = result.value.globalSkills;
-      this.inventory = nextInventory;
-      this.fetchedAt = Date.now();
-      this.error = null;
       if (this.disabledGlobalSkillsPatch?.includes(name)) {
         this.disabledGlobalSkillsPatch = this.disabledGlobalSkillsPatch.filter(
           (entry) => entry !== name,
         );
       }
+      const rawInventory = result.value.globalSkills;
+      const nextInventory =
+        this.disabledGlobalSkillsPatch !== null
+          ? (applyDisabledGlobalToInventory(rawInventory, this.disabledGlobalSkillsPatch)
+              .inventory ?? rawInventory)
+          : rawInventory;
+      this.inventory = nextInventory;
+      this.fetchedAt = Date.now();
+      this.error = null;
       this.publish();
       return { ok: true, value: nextInventory };
     } catch (err: unknown) {
@@ -315,6 +347,7 @@ class GlobalSkillsClientStore {
   teardown(): void {
     this.seq += 1;
     this.inFlightRescan = null;
+    this.lastSyncedSettingsRef = null;
     this.detachConnectionWatcher();
     this.listeners.clear();
   }

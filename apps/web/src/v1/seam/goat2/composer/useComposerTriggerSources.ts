@@ -3,14 +3,10 @@
 // - @ Open browser tabs: client-local useGoat2BrowserTabsStore for the active thread key
 // - @ Threads: client-local HostClient cards (excluding active thread, bots, archived, side chats)
 // - @ Models: live provider entries (enabled && probe.status !== "disabled" && !m.isLegacy, >= 2 query chars)
-// - $ Skills: shared reactive globalSkillsFeed + optional providerSkills + message-invocable BUILTIN_SKILL_ITEMS
-//   with GOAT 1 scoreProviderSkill + multi-token NFKD ranking, 8-kind sourceKind badges, and driver gating
-// - / Slash commands: /side, /model, optional /plan & /default (when planModeUiEnabled), /fork,
-//   optional deduped providerSlashCommands (gated to rangeStart === 0), and /skill:<name> entries
+// - $ Skills & / Slash commands: shared reactive globalSkillsFeed + composerSkillSlashSources.ts
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
-  BuiltInSkillName,
   GlobalSkillEntry,
   ServerProviderEntry,
   ServerProviderModel,
@@ -18,26 +14,13 @@ import type {
   WorkspaceEntry,
 } from "@goat2/contracts-rs";
 import { scopedThreadKey } from "@goat/client-runtime/environment";
-import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { resolveModelShortName } from "../../../packages/client-runtime/src/modelShortName.ts";
-import {
-  getProviderSlashCommandsForSlashMenu,
-  isProviderSkillUserInvocable,
-  resolveProviderSkillSourceKind,
-  type ProviderSkillSourceKind,
-} from "../../../packages/client-runtime/src/providerSkills.ts";
-import {
-  BUILTIN_SKILL_PROVIDER_DRIVERS,
-  BUILTIN_SKILL_SCOPE,
-  environmentDeliversBuiltInSkill,
-} from "../../../packages/contracts/src/builtinSkills.ts";
-import { GOAT_SKILL_SCOPE, isGoatSkillName } from "../../../packages/contracts/src/globalSkills.ts";
+import type { ProviderSkillSourceKind } from "../../../packages/client-runtime/src/providerSkills.ts";
 import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
 } from "../../../packages/contracts/src/server.ts";
-import { formatProviderSkillDisplayName } from "../../../packages/shared/src/inlineSkills.ts";
 import { useGoat2BrowserTabsStore, type Goat2BrowserTab } from "../../previewStateStore.ts";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import {
@@ -47,22 +30,45 @@ import {
   useGlobalSkillsFeed,
 } from "../globalSkillsFeed.ts";
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";
-import { BUILTIN_SKILL_ITEMS } from "../skillsMcpLogic.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
+import {
+  buildProviderSlashCommandItems,
+  buildSkillTriggerItems,
+  buildSlashCommandItems,
+  buildSlashMenuItems,
+  isTriggerAtPromptStart,
+  MESSAGE_INVOCABLE_BUILTIN_SKILLS,
+  type BuildSkillTriggerItemsInput,
+  type ComposerProviderSlashCommandTriggerItem,
+  type ComposerSkillCategory,
+  type ComposerSkillTriggerItem,
+  type ComposerSlashCommandName,
+  type ComposerSlashCommandTriggerItem,
+} from "./composerSkillSlashSources.ts";
 import type { ComposerTrigger, ComposerTriggerKind } from "./composerTriggerEngine.ts";
 import {
   normalizeTriggerQuery,
-  scoreProviderSkillMultiToken,
   scoreTriggerMatch,
   scoreWeightedFields,
-  SKILL_QUERY_LEADING_PATTERN,
-  SLASH_QUERY_LEADING_PATTERN,
   slashCommandItemsForPromptPosition,
 } from "./composerTriggerSearch.ts";
 
-export { scoreTriggerMatch, slashCommandItemsForPromptPosition };
-export type { ProviderSkillSourceKind };
+export {
+  buildProviderSlashCommandItems,
+  buildSkillTriggerItems,
+  buildSlashCommandItems,
+  buildSlashMenuItems,
+  MESSAGE_INVOCABLE_BUILTIN_SKILLS,
+  scoreTriggerMatch,
+  slashCommandItemsForPromptPosition,
+};
+export type {
+  BuildSkillTriggerItemsInput,
+  ComposerSkillCategory,
+  ComposerSlashCommandName,
+  ProviderSkillSourceKind,
+};
 
 export interface WorkspacePathEntry {
   readonly path: string;
@@ -89,10 +95,6 @@ export interface ComposerPullRequestSuggestion {
   readonly url: string;
   readonly state?: "open" | "draft" | "merged" | "closed";
 }
-
-export type ComposerSlashCommandName = "side" | "model" | "fork" | "plan" | "default";
-
-export type ComposerSkillCategory = "Global skills" | "Provider skills" | "Built-in skills";
 
 export type ComposerTriggerItem =
   | {
@@ -133,33 +135,9 @@ export type ComposerTriggerItem =
       readonly label: string;
       readonly description: string;
     }
-  | {
-      readonly id: string;
-      readonly kind: "skill";
-      readonly category: ComposerSkillCategory;
-      readonly name: string;
-      readonly displayName: string;
-      readonly sourceKind: ProviderSkillSourceKind;
-      readonly label: string;
-      readonly description: string;
-    }
-  | {
-      readonly id: string;
-      readonly kind: "slash-command";
-      readonly category: "Commands";
-      readonly command: ComposerSlashCommandName;
-      readonly label: string;
-      readonly description: string;
-    }
-  | {
-      readonly id: string;
-      readonly kind: "provider-slash-command";
-      readonly category: "Commands";
-      readonly command: ServerProviderSlashCommand;
-      readonly provider: string;
-      readonly label: string;
-      readonly description: string;
-    }
+  | ComposerSkillTriggerItem
+  | ComposerSlashCommandTriggerItem
+  | ComposerProviderSlashCommandTriggerItem
   | {
       readonly id: string;
       readonly kind: "pull-request";
@@ -182,12 +160,6 @@ const MAX_FILE_RESULTS = 20;
 const MAX_TAB_RESULTS = 6;
 const MAX_THREAD_RESULTS = 6;
 const MAX_MODEL_RESULTS = 8;
-
-/** Built-in skills that can be invoked directly in a composer message via `$<name>` (matching BUILTIN_SKILL_ITEMS). */
-export const MESSAGE_INVOCABLE_BUILTIN_SKILLS: ReadonlySet<BuiltInSkillName> = new Set([
-  "goat-discipline",
-  "goat-docs",
-]);
 
 export const BFS_SKIP_DIR_NAMES: ReadonlySet<string> = new Set([
   "node_modules",
@@ -612,500 +584,6 @@ export function buildBrowserTabMentionItems(
   return matches.slice(0, MAX_TAB_RESULTS).map((m) => m.item);
 }
 
-function globalEntryToProviderSkill(skill: GlobalSkillEntry): ServerProviderSkill {
-  return {
-    name: skill.name,
-    path: skill.path,
-    scope: skill.scope,
-    enabled: skill.enabled,
-    ...(skill.displayName !== undefined ? { displayName: skill.displayName } : {}),
-    ...(skill.description !== undefined ? { description: skill.description } : {}),
-    ...(skill.userInvocationOnly !== undefined
-      ? { userInvocationOnly: skill.userInvocationOnly }
-      : {}),
-    ...(skill.userInvocable !== undefined ? { userInvocable: skill.userInvocable } : {}),
-  };
-}
-
-function formatSkillDescription(skill: ServerProviderSkill): string {
-  return (
-    skill.shortDescription?.trim() ||
-    skill.description?.trim() ||
-    (skill.scope ? `${skill.scope} skill` : "")
-  );
-}
-
-export interface BuildSkillTriggerItemsInput {
-  readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
-  readonly disabledGlobalSkills: ReadonlyArray<string>;
-  readonly disabledBuiltInSkills: ReadonlyArray<string>;
-  readonly query: string;
-  /** Optional active provider driver; when set, gates `goat:*` & built-in skills by `BUILTIN_SKILL_PROVIDER_DRIVERS`. */
-  readonly providerDriver?: string | null | undefined;
-  /** Optional provider-discovered skills (repo/project/personal/app/system/other); merged & deduped. */
-  readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
-  /** Optional list of built-in skills advertised as delivered by the host environment. */
-  readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
-  /** When true, formats item `label` as `/skill:<name>` for the `/` slash menu (GOAT 1 useComposerMenuItems.ts:347-357). */
-  readonly formatForSlashMenu?: boolean | undefined;
-}
-
-/**
- * Filters, ranks, and formats `$` / `/` skill suggestions using lifted GOAT 1 `scoreProviderSkill`
- * + multi-token NFKD search, 8-kind `resolveProviderSkillSourceKind`, and optional driver/delivery gating.
- */
-export function buildSkillTriggerItems(
-  input: BuildSkillTriggerItemsInput,
-): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "skill" }>> {
-  const {
-    globalSkills,
-    disabledGlobalSkills,
-    disabledBuiltInSkills,
-    query,
-    providerDriver,
-    providerSkills,
-    deliveredBuiltInSkills,
-    formatForSlashMenu = false,
-  } = input;
-  const q = normalizeTriggerQuery(query, SKILL_QUERY_LEADING_PATTERN);
-  const disabledGlobal = new Set(disabledGlobalSkills);
-  const disabledBuiltIn = new Set(disabledBuiltInSkills);
-  const allowsBuiltInAndGoat =
-    !providerDriver || BUILTIN_SKILL_PROVIDER_DRIVERS.has(providerDriver);
-
-  const seenNames = new Set<string>();
-  const globalMatches: Array<{
-    item: Extract<ComposerTriggerItem, { kind: "skill" }>;
-    score: number;
-  }> = [];
-  const providerMatches: Array<{
-    item: Extract<ComposerTriggerItem, { kind: "skill" }>;
-    score: number;
-  }> = [];
-  const builtInMatches: Array<{
-    item: Extract<ComposerTriggerItem, { kind: "skill" }>;
-    score: number;
-  }> = [];
-
-  if (allowsBuiltInAndGoat) {
-    for (const rawSkill of globalSkills) {
-      if (!rawSkill.enabled) continue;
-      if (disabledGlobal.has(rawSkill.name)) continue;
-      if (rawSkill.userInvocable === false) continue;
-      const normalizedName = rawSkill.name.trim().toLowerCase();
-      if (seenNames.has(normalizedName)) continue;
-      seenNames.add(normalizedName);
-
-      const skill = globalEntryToProviderSkill(rawSkill);
-      const score = scoreProviderSkillMultiToken(skill, q);
-      if (score === null) continue;
-      const displayName = formatProviderSkillDisplayName(skill);
-      const sourceKind = resolveProviderSkillSourceKind(skill);
-      globalMatches.push({
-        score,
-        item: {
-          id: `skill:global:${skill.name}`,
-          kind: "skill",
-          category: "Global skills",
-          name: skill.name,
-          displayName,
-          sourceKind,
-          label: formatForSlashMenu ? `/skill:${skill.name}` : displayName,
-          description: formatSkillDescription(skill),
-        },
-      });
-    }
-  }
-
-  for (const skill of providerSkills ?? []) {
-    // Match GOAT 1 withBuiltInProviderSkills: the `goat:` namespace belongs to GOAT alone.
-    if (isGoatSkillName(skill.name) && skill.scope !== GOAT_SKILL_SCOPE) continue;
-    if (!isProviderSkillUserInvocable(skill)) continue;
-
-    const sourceKind = resolveProviderSkillSourceKind(skill);
-    if (
-      !allowsBuiltInAndGoat &&
-      (sourceKind === "goat" || sourceKind === "builtin" || isGoatSkillName(skill.name))
-    ) {
-      continue;
-    }
-    if (sourceKind === "goat" && disabledGlobal.has(skill.name)) continue;
-    if (sourceKind === "builtin" && disabledBuiltIn.has(skill.name)) continue;
-
-    const normalizedName = skill.name.trim().toLowerCase();
-    if (seenNames.has(normalizedName)) continue;
-    seenNames.add(normalizedName);
-
-    const score = scoreProviderSkillMultiToken(skill, q);
-    if (score === null) continue;
-    const displayName = formatProviderSkillDisplayName(skill);
-    const label = formatForSlashMenu ? `/skill:${skill.name}` : displayName;
-    const description = formatSkillDescription(skill);
-
-    if (sourceKind === "goat") {
-      globalMatches.push({
-        score,
-        item: {
-          id: `skill:global:${skill.name}`,
-          kind: "skill",
-          category: "Global skills",
-          name: skill.name,
-          displayName,
-          sourceKind,
-          label,
-          description,
-        },
-      });
-    } else if (sourceKind === "builtin") {
-      builtInMatches.push({
-        score,
-        item: {
-          id: `skill:builtin:${skill.name}`,
-          kind: "skill",
-          category: "Built-in skills",
-          name: skill.name,
-          displayName,
-          sourceKind,
-          label,
-          description,
-        },
-      });
-    } else {
-      providerMatches.push({
-        score,
-        item: {
-          id: `skill:provider:${skill.name}`,
-          kind: "skill",
-          category: "Provider skills",
-          name: skill.name,
-          displayName,
-          sourceKind,
-          label,
-          description,
-        },
-      });
-    }
-  }
-
-  if (allowsBuiltInAndGoat) {
-    for (const builtIn of BUILTIN_SKILL_ITEMS) {
-      if (!MESSAGE_INVOCABLE_BUILTIN_SKILLS.has(builtIn.name)) continue;
-      if (disabledBuiltIn.has(builtIn.name)) continue;
-      if (
-        deliveredBuiltInSkills !== undefined &&
-        deliveredBuiltInSkills !== null &&
-        !environmentDeliversBuiltInSkill({ builtInSkills: deliveredBuiltInSkills }, builtIn.name)
-      ) {
-        continue;
-      }
-      const normalizedName = builtIn.name.trim().toLowerCase();
-      if (seenNames.has(normalizedName)) continue;
-      seenNames.add(normalizedName);
-
-      const asSkill: ServerProviderSkill = {
-        name: builtIn.name,
-        displayName: builtIn.label,
-        description: builtIn.description,
-        path: `goat:builtin/${builtIn.name}`,
-        scope: BUILTIN_SKILL_SCOPE,
-        enabled: true,
-      };
-      const score = scoreProviderSkillMultiToken(asSkill, q);
-      if (score === null) continue;
-      const sourceKind = resolveProviderSkillSourceKind(asSkill);
-      builtInMatches.push({
-        score,
-        item: {
-          id: `skill:builtin:${builtIn.name}`,
-          kind: "skill",
-          category: "Built-in skills",
-          name: builtIn.name,
-          displayName: builtIn.label,
-          sourceKind,
-          label: formatForSlashMenu ? `/skill:${builtIn.name}` : builtIn.label,
-          description: formatForSlashMenu
-            ? builtIn.description
-            : `$${builtIn.name} · ${builtIn.description}`,
-        },
-      });
-    }
-  }
-
-  globalMatches.sort((a, b) => a.score - b.score || a.item.name.localeCompare(b.item.name));
-  providerMatches.sort((a, b) => a.score - b.score || a.item.name.localeCompare(b.item.name));
-  builtInMatches.sort((a, b) => a.score - b.score || a.item.name.localeCompare(b.item.name));
-
-  return [
-    ...globalMatches.map((m) => m.item),
-    ...providerMatches.map((m) => m.item),
-    ...builtInMatches.map((m) => m.item),
-  ];
-}
-
-/** Builds `/` built-in slash command suggestions (`/side`, `/model`, optional `/plan` & `/default`, `/fork`). */
-export function buildSlashCommandItems(input: {
-  readonly query: string;
-  readonly sideChatAvailable: boolean;
-  readonly canFork: boolean;
-  /** Enables GOAT 1 `/plan` & `/default` mode commands only when the host composer wires interaction-mode switching. */
-  readonly planModeUiEnabled?: boolean | undefined;
-}): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "slash-command" }>> {
-  const all: Array<Extract<ComposerTriggerItem, { kind: "slash-command" }>> = [];
-  if (input.sideChatAvailable) {
-    all.push({
-      id: "slash:side",
-      kind: "slash-command",
-      category: "Commands",
-      command: "side",
-      label: "/side",
-      description: "Ask a quick question in a side chat",
-    });
-  }
-  all.push({
-    id: "slash:model",
-    kind: "slash-command",
-    category: "Commands",
-    command: "model",
-    label: "/model",
-    description: "Switch model, effort, or speed",
-  });
-  if (input.planModeUiEnabled) {
-    all.push(
-      {
-        id: "slash:plan",
-        kind: "slash-command",
-        category: "Commands",
-        command: "plan",
-        label: "/plan",
-        description: "Switch this thread into plan mode",
-      },
-      {
-        id: "slash:default",
-        kind: "slash-command",
-        category: "Commands",
-        command: "default",
-        label: "/default",
-        description: "Switch this thread back to normal build mode",
-      },
-    );
-  }
-  if (input.canFork) {
-    all.push({
-      id: "slash:fork",
-      kind: "slash-command",
-      category: "Commands",
-      command: "fork",
-      label: "/fork",
-      description: "Fork this thread into a new conversation",
-    });
-  }
-
-  const q = normalizeTriggerQuery(input.query, SLASH_QUERY_LEADING_PATTERN);
-  if (q.length === 0) return all;
-  const scored: Array<{
-    item: Extract<ComposerTriggerItem, { kind: "slash-command" }>;
-    score: number;
-  }> = [];
-  for (const item of all) {
-    const score = scoreWeightedFields(q, [
-      {
-        value: item.command,
-        exactBase: 0,
-        prefixBase: 2,
-        boundaryBase: 4,
-        includesBase: 6,
-        fuzzyBase: 100,
-        boundaryMarkers: ["-", "_", "/"],
-      },
-      ...(q.length >= 2
-        ? [
-            {
-              value: item.description,
-              exactBase: 20,
-              prefixBase: 22,
-              boundaryBase: 24,
-            },
-          ]
-        : []),
-    ]);
-    if (score !== null) {
-      scored.push({ item, score });
-    }
-  }
-  scored.sort((a, b) => a.score - b.score);
-  return scored.map((entry) => entry.item);
-}
-
-function buildProviderSlashCommandItems(input: {
-  readonly providerSlashCommands: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
-  readonly visibleSkillNames: ReadonlyArray<{ readonly name: string }>;
-  readonly providerDriver: string;
-  readonly query: string;
-  readonly isAtPromptStart: boolean;
-}): ReadonlyArray<Extract<ComposerTriggerItem, { kind: "provider-slash-command" }>> {
-  const { providerSlashCommands, visibleSkillNames, providerDriver, query, isAtPromptStart } = input;
-  if (!providerSlashCommands || providerSlashCommands.length === 0) return [];
-
-  const deduped = getProviderSlashCommandsForSlashMenu(
-    providerSlashCommands,
-    visibleSkillNames as ReadonlyArray<ServerProviderSkill>,
-  );
-  const items: Array<Extract<ComposerTriggerItem, { kind: "provider-slash-command" }>> =
-    deduped.map((command) => ({
-      id: `provider-slash-command:${providerDriver}:${command.name}`,
-      kind: "provider-slash-command",
-      category: "Commands",
-      command,
-      provider: providerDriver,
-      label: `/${command.name}`,
-      description: command.description ?? command.input?.hint ?? "Run provider command",
-    }));
-
-  const positionFiltered = slashCommandItemsForPromptPosition(items, isAtPromptStart);
-  if (query.length === 0) return positionFiltered;
-
-  const scored: Array<{
-    item: Extract<ComposerTriggerItem, { kind: "provider-slash-command" }>;
-    score: number;
-  }> = [];
-  for (const item of positionFiltered) {
-    const score = scoreWeightedFields(query, [
-      {
-        value: item.command.name,
-        exactBase: 0,
-        prefixBase: 2,
-        boundaryBase: 4,
-        includesBase: 6,
-        fuzzyBase: 100,
-        boundaryMarkers: ["-", "_", "/"],
-      },
-      ...(query.length >= 2
-        ? [
-            {
-              value: item.description,
-              exactBase: 20,
-              prefixBase: 22,
-              boundaryBase: 24,
-              includesBase: 26,
-            },
-          ]
-        : []),
-    ]);
-    if (score !== null) {
-      scored.push({ item, score });
-    }
-  }
-  scored.sort((a, b) => a.score - b.score || a.item.command.name.localeCompare(b.item.command.name));
-  return scored.map((entry) => entry.item);
-}
-
-/**
- * Builds `/` slash menu items: built-in slash commands, optional deduped provider slash commands
- * (enforcing `rangeStart === 0` prompt-position filtering), plus `/skill:<name>` entries when
- * `showSkillsInSlashMenu` is enabled (matching GOAT v1 `useComposerMenuItems.ts` + `composerSlashCommandSearch.ts` @916b5ccc1b2).
- */
-export function buildSlashMenuItems(input: {
-  readonly query: string;
-  readonly rangeStart?: number | undefined;
-  readonly isAtPromptStart?: boolean | undefined;
-  readonly sideChatAvailable: boolean;
-  readonly canFork: boolean;
-  readonly planModeUiEnabled?: boolean | undefined;
-  readonly showSkillsInSlashMenu: boolean;
-  readonly globalSkills: ReadonlyArray<GlobalSkillEntry>;
-  readonly disabledGlobalSkills: ReadonlyArray<string>;
-  readonly disabledBuiltInSkills: ReadonlyArray<string>;
-  readonly providerDriver?: string | null | undefined;
-  readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
-  readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
-  readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
-}): ReadonlyArray<
-  Extract<ComposerTriggerItem, { kind: "slash-command" | "provider-slash-command" | "skill" }>
-> {
-  const normalizedQuery = normalizeTriggerQuery(input.query, SLASH_QUERY_LEADING_PATTERN);
-  const isAtPromptStart =
-    input.isAtPromptStart ?? (input.rangeStart === undefined || input.rangeStart === 0);
-
-  const commandItems = buildSlashCommandItems({
-    query: normalizedQuery,
-    sideChatAvailable: input.sideChatAvailable,
-    canFork: input.canFork,
-    planModeUiEnabled: input.planModeUiEnabled,
-  });
-
-  const allSkills = input.showSkillsInSlashMenu
-    ? buildSkillTriggerItems({
-        globalSkills: input.globalSkills,
-        disabledGlobalSkills: input.disabledGlobalSkills,
-        disabledBuiltInSkills: input.disabledBuiltInSkills,
-        providerDriver: input.providerDriver,
-        providerSkills: input.providerSkills,
-        deliveredBuiltInSkills: input.deliveredBuiltInSkills,
-        formatForSlashMenu: true,
-        query: "",
-      })
-    : [];
-
-  const providerCommandItems = buildProviderSlashCommandItems({
-    providerSlashCommands: input.providerSlashCommands,
-    visibleSkillNames: allSkills,
-    providerDriver: input.providerDriver ?? "provider",
-    query: normalizedQuery,
-    isAtPromptStart,
-  });
-
-  if (!input.showSkillsInSlashMenu) {
-    return [...commandItems, ...providerCommandItems];
-  }
-
-  const skillQuery =
-    normalizedQuery === "skill"
-      ? ""
-      : normalizedQuery.startsWith("skill:")
-        ? normalizedQuery.slice("skill:".length)
-        : normalizedQuery;
-
-  const matchedSkills =
-    skillQuery.length === 0
-      ? allSkills
-      : buildSkillTriggerItems({
-          globalSkills: input.globalSkills,
-          disabledGlobalSkills: input.disabledGlobalSkills,
-          disabledBuiltInSkills: input.disabledBuiltInSkills,
-          providerDriver: input.providerDriver,
-          providerSkills: input.providerSkills,
-          deliveredBuiltInSkills: input.deliveredBuiltInSkills,
-          formatForSlashMenu: true,
-          query: skillQuery,
-        });
-
-  // Match GOAT v1 composerSlashCommandSearch.ts: typing a prefix of "skill" (e.g. `/sk`) also surfaces skills.
-  if (
-    normalizedQuery.length > 0 &&
-    normalizedQuery !== "skill" &&
-    !normalizedQuery.startsWith("skill:") &&
-    "skill".startsWith(normalizedQuery)
-  ) {
-    const matchedIds = new Set(matchedSkills.map((item) => item.id));
-    const fallbackSkills = allSkills.filter((item) => !matchedIds.has(item.id));
-    // Keep categories contiguous ("Global skills" -> "Provider skills" -> "Built-in skills") so
-    // ComposerTriggerMenu never splits a category into two groups with duplicate React keys.
-    const orderedCategories: ReadonlyArray<ComposerSkillCategory> = [
-      "Global skills",
-      "Provider skills",
-      "Built-in skills",
-    ];
-    const mergedSkills: Array<Extract<ComposerTriggerItem, { kind: "skill" }>> = [];
-    for (const category of orderedCategories) {
-      mergedSkills.push(...matchedSkills.filter((item) => item.category === category));
-      mergedSkills.push(...fallbackSkills.filter((item) => item.category === category));
-    }
-    return [...commandItems, ...providerCommandItems, ...mergedSkills];
-  }
-
-  return [...commandItems, ...providerCommandItems, ...matchedSkills];
-}
-
 /** Builds `#` pull request suggestions when a pluggable source is supplied. */
 export function buildPullRequestItems(
   pullRequests: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined,
@@ -1172,14 +650,6 @@ function useOptionalHostCards(
   );
   const live = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_CARDS);
   return override ?? live;
-}
-
-function isTriggerAtPromptStart(trigger: ComposerTrigger): boolean {
-  if (trigger.rangeStart !== 0) return false;
-  if ("pmFrom" in trigger && typeof trigger.pmFrom === "number") {
-    return trigger.pmFrom <= 1;
-  }
-  return true;
 }
 
 export interface UseComposerTriggerSourcesInput {
