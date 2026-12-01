@@ -232,6 +232,9 @@ pub struct TurnStartParams {
     pub service_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collaboration_mode: Option<Value>,
+    /// GOAT's instructions as context entries (crate::context), on every turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_context: Option<Map<String, Value>>,
 }
 
 /// `turn/steer` params. `expectedTurnId` is required: Codex refuses the steer when it does not
@@ -499,6 +502,7 @@ pub fn turn_start_params(
         summary: None,
         service_tier: None,
         collaboration_mode: None,
+        additional_context: None,
     }
 }
 

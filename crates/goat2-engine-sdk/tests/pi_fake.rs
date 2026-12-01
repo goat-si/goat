@@ -1570,3 +1570,170 @@ async fn failed_startup_and_probe_calls_never_pass_pi_error_text() {
     let probed = factory(PiProfile::Pi).probe_instance(&target).await;
     assert!(!format!("{probed:?}").contains("SECRET123"), "{probed:?}");
 }
+
+/// The probe's skills and slash commands from `get_commands` (v1 provider-pi commands.ts:1-100,
+/// status.ts:211-213,296-313,325-360, driver.ts:271-297 @916b5ccc1b2): the machine lists, a folder's
+/// from Pi run in that folder, and a failed folder read as Failed.
+#[tokio::test]
+async fn probe_catalog_lists_pi_commands_and_skills_for_the_machine_and_a_folder() {
+    use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
+    let target = |env: &[(&str, String)]| goat2_engine_api::ProviderTarget {
+        instance_id: "pi".into(),
+        launch: Some(LaunchSpec {
+            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
+            args: vec![],
+            env: env
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let compact = serde_json::json!({"name":"compact","description":"Summarize the conversation and reduce context usage","input":{"hint":"Optional instructions"}});
+    let commands = serde_json::json!({"commands":[
+        {"name":"review","description":" Review "},
+        {"name":"compact","description":"engine compact"},
+        {"name":" "},
+        {"name":"skill:docs","source":"skill","description":"Docs","sourceInfo":{"path":"/s/docs/SKILL.md","scope":"Global","displayName":"Docs Skill"},"interface":{"displayName":"ignored","shortDescription":"short"}}
+    ]});
+    let factory = factory(PiProfile::Pi);
+    let (probe, machine) = factory
+        .probe_instance_with_catalog(&target(&[("FAKE_PI_COMMANDS", commands.to_string())]), None)
+        .await
+        .expect("machine probe");
+    assert!(probe.installed);
+    let ProbeCatalogUpdate::Listed(machine) = machine else {
+        panic!("{machine:?}")
+    };
+    assert_eq!(
+        serde_json::to_value(&machine).unwrap(),
+        serde_json::json!({
+            "skills":[{"name":"docs","description":"Docs","path":"/s/docs/SKILL.md","scope":"user","enabled":true,"displayName":"Docs Skill","shortDescription":"short"}],
+            "slashCommands":[compact, {"name":"review","description":"Review"}]
+        })
+    );
+
+    let folder = std::env::temp_dir().join(format!("goat2-pi-commands-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("fake-pi-commands.json"),
+        r#"{"commands":[{"name":"local","source":"skill","location":"workspace"}]}"#,
+    )
+    .unwrap();
+    let (_, listed) = factory
+        .probe_instance_with_catalog(&target(&[]), Some(&folder))
+        .await
+        .expect("folder probe");
+    let ProbeCatalogUpdate::Listed(listed) = listed else {
+        panic!("{listed:?}")
+    };
+    assert_eq!(
+        serde_json::to_value(&listed).unwrap(),
+        serde_json::json!({"skills":[{"name":"local","path":"pi:skill:local","scope":"project","enabled":true}],"slashCommands":[compact]})
+    );
+
+    // A failed command read lists only /compact for the machine and fails the folder.
+    let failing = target(&[("FAKE_PI_COMMANDS_ERROR", "1".into())]);
+    let (_, machine) = factory
+        .probe_instance_with_catalog(&failing, None)
+        .await
+        .expect("machine probe");
+    assert_eq!(
+        serde_json::to_value(match machine {
+            ProbeCatalogUpdate::Listed(catalog) => catalog,
+            other => panic!("{other:?}"),
+        })
+        .unwrap(),
+        serde_json::json!({"skills":[],"slashCommands":[compact]})
+    );
+    let (_, failed) = factory
+        .probe_instance_with_catalog(&failing, Some(&folder))
+        .await
+        .expect("folder probe");
+    assert_eq!(
+        failed,
+        ProbeCatalogUpdate::Failed("Failed to discover Pi workspace commands.".into())
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+// v1 turnGates.ts / mcpInjection.ts:30-44,378-380: GOAT owns the subagent gate. A caller-provided
+// GOAT_SUBAGENT_GATE never reaches Pi; Pi gets a private per-session file reading "on" (GOAT 2
+// has no native subagent limit), removed when the session ends.
+#[tokio::test]
+async fn subagent_gate_is_goat_owned_per_session_and_removed_at_the_end() {
+    for profile in [PiProfile::Pi, PiProfile::Omo] {
+        let mut gated = spec("pi-subagent-gate");
+        if let Some(launch) = gated.instance.as_mut().and_then(|t| t.launch.as_mut()) {
+            launch
+                .env
+                .insert("GOAT_SUBAGENT_GATE".into(), "/caller/gate".into());
+        }
+        let mut h = factory(profile).start(gated).await.expect("fake starts");
+        accepted(
+            h.session
+                .start_turn(input("inspect-subagent-gate"), &settings())
+                .await,
+        );
+        let reply = text(&finished(&mut h).await);
+        let (path, value) = reply
+            .strip_prefix("gate: ")
+            .and_then(|rest| rest.split_once('|'))
+            .unwrap_or_else(|| panic!("{profile:?}: {reply}"));
+        assert_ne!(path, "/caller/gate", "{profile:?}");
+        assert!(!path.is_empty(), "{profile:?}: no gate");
+        assert_eq!(value, "on", "{profile:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path)
+                .expect("gate exists")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{profile:?}");
+        }
+        h.session.shutdown().await;
+        drop(h);
+        assert!(
+            !std::path::Path::new(path).exists(),
+            "{profile:?}: gate left behind"
+        );
+    }
+}
+
+// A discovery Pi (machine or folder) never gets a caller's GOAT_* or T3CODE_* names, as the
+// session start strips them (cc-02 P3 on 0cbf936c2a).
+#[tokio::test]
+async fn probe_catalog_discovery_never_passes_caller_goat_names() {
+    use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: "pi".into(),
+        launch: Some(LaunchSpec {
+            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
+            args: vec![],
+            env: [("GOAT_MCP_URL".to_owned(), "http://caller".to_owned())].into(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let folder =
+        std::env::temp_dir().join(format!("goat2-pi-discovery-env-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    for cwd in [None, Some(folder.as_path())] {
+        let (_, update) = factory(PiProfile::Pi)
+            .probe_instance_with_catalog(&target, cwd)
+            .await
+            .expect("probe");
+        let ProbeCatalogUpdate::Listed(catalog) = update else {
+            panic!("{cwd:?}: {update:?}")
+        };
+        let listed = serde_json::to_string(&catalog).expect("json");
+        assert!(!listed.contains("goat-env-leaked"), "{cwd:?}: {listed}");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}

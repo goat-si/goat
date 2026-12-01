@@ -264,7 +264,7 @@ async fn model_change_uses_set_model_and_mode_change_reopens() {
     turn(
         &handle,
         "two",
-        "claude-opus-5-5",
+        "claude-sonnet-5",
         RuntimeMode::ApprovalRequired,
     )
     .await;
@@ -275,7 +275,7 @@ async fn model_change_uses_set_model_and_mode_change_reopens() {
     turn(
         &handle,
         "three",
-        "claude-opus-5-5",
+        "claude-sonnet-5",
         RuntimeMode::AutoAcceptEdits,
     )
     .await;
@@ -1297,7 +1297,7 @@ async fn set_config_refuses_option_changes_it_cannot_apply() {
     let mut changed = settings(MODEL, RuntimeMode::FullAccess);
     changed.model_selection.options = Some(vec![goat2_contracts::ProviderOptionSelection {
         id: "effort".into(),
-        value: goat2_contracts::ProviderOptionSelectionValue::Text("high".into()),
+        value: goat2_contracts::ProviderOptionSelectionValue::Text("low".into()),
     }]);
     let result = handle.session.set_config(&changed).await;
     assert!(
@@ -1372,7 +1372,7 @@ async fn set_config_refuses_before_changing_anything() {
     let handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
     let result = handle
         .session
-        .set_config(&settings("claude-opus-5-5", RuntimeMode::FullAccess))
+        .set_config(&settings("claude-sonnet-5", RuntimeMode::FullAccess))
         .await;
     assert!(
         matches!(result, Err(goat2_engine_api::EngineError::Unsupported(_))),
@@ -1536,7 +1536,7 @@ async fn a_failed_set_config_rolls_the_model_back() {
     let handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
     let result = handle
         .session
-        .set_config(&settings("claude-opus-5-5", RuntimeMode::AutoAcceptEdits))
+        .set_config(&settings("claude-sonnet-5", RuntimeMode::AutoAcceptEdits))
         .await;
     assert!(result.is_err(), "{result:?}");
     handle.session.shutdown().await;
@@ -1548,7 +1548,7 @@ async fn a_failed_set_config_rolls_the_model_back() {
         .collect();
     assert_eq!(
         models,
-        vec!["claude-opus-5-5".to_string(), MODEL.to_string()]
+        vec!["claude-sonnet-5".to_string(), MODEL.to_string()]
     );
     run.assert_replayed(1);
 }
@@ -2420,4 +2420,75 @@ async fn a_fake_slow_to_finish_after_shutdown_is_still_replayed() {
     assert_eq!(finished(&events), TurnOutcome::Done);
     handle.session.shutdown().await;
     run.assert_replayed(1);
+}
+
+/// GOAT 1's computer-use MCP server is `cua-driver` (mcpSession.ts:86), so its tools are
+/// `mcp__cua-driver__*` (ClaudeAdapterV2.ts:747). With no driver attached the request is denied
+/// with v1's text (ClaudeAdapterV2.ts:8261-8272), never shown as an approval card.
+#[tokio::test]
+async fn a_cua_driver_tool_is_denied_without_an_approval_card() {
+    let run = Run::new("wire/cua_driver_denied.ndjson");
+    let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
+    turn(
+        &handle,
+        "Take a screenshot.",
+        MODEL,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let events = until_finished(&mut handle).await;
+    assert_eq!(finished(&events), TurnOutcome::Done);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+        "no approval card for a cua-driver tool"
+    );
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+}
+
+/// The session's native subagent limit reaches the launch (v1 ClaudeAdapterV2.ts:8790-8803,
+/// 8970-8974, 8994): a cap on a CLI that reads it, Agent removed on an older one and for a bot (0).
+#[tokio::test]
+async fn the_subagent_limit_caps_or_removes_agent_at_launch() {
+    async fn launched(limit: Option<u32>, version: Option<&str>) -> Value {
+        let run = Run::new("wire/result_before_start_ack.ndjson");
+        let mut factory = run.factory();
+        if let Some(version) = version {
+            factory
+                .options
+                .launch
+                .env
+                .push(("GOAT2_FAKE_CLAUDE_VERSION".into(), version.into()));
+        }
+        let mut spec = run.spec(MODEL, RuntimeMode::FullAccess, None);
+        spec.native_subagent_limit = limit;
+        let handle = goat2_engine_api::EngineFactory::start(&factory, spec)
+            .await
+            .expect("start");
+        handle.session.shutdown().await;
+        run.starts().into_iter().next().expect("one launch")
+    }
+    let disallowed = |start: &Value| {
+        let args: Vec<&str> = start["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        args.windows(2)
+            .any(|w| w[0] == "--disallowedTools" && w[1] == "Agent,Task")
+    };
+    let capped = launched(Some(3), None).await;
+    assert_eq!(capped["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"], "3");
+    assert!(!disallowed(&capped));
+    let old_cli = launched(Some(3), Some("2.1.216")).await;
+    assert!(old_cli["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"].is_null());
+    assert!(disallowed(&old_cli));
+    let bot = launched(Some(0), None).await;
+    assert!(disallowed(&bot));
+    let default = launched(None, None).await;
+    assert!(!disallowed(&default));
+    assert!(default["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"].is_null());
 }

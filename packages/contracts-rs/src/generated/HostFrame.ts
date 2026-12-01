@@ -53,6 +53,8 @@ import type { TurnItem } from "./TurnItem.ts";
 export type HostFrame = { "type": "storage_cleanup_report", subId: string, report?: StorageCleanupReport, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "host_status", subId: string, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
 /**
  * Built-in skill names, canonicalized to trimmed, sorted unique names; omitted when empty.
+ * Serde rejects names that become duplicates after trimming; JSON Schema checks uniqueness
+ * on the raw strings and therefore accepts e.g. `["a", " a "]`.
  */
 builtInSkills?: Array<string>,
 /**
@@ -73,9 +75,19 @@ keepAwakeWhileAgentsWork?: boolean,
  */
 computerUsePermissions?: boolean,
 /**
- * True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on and relay protocol 2). The desktop attaches only when this is true. Omitted when false, as a host before this field sends.
+ * True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on
+ * and relay protocol 2). The desktop attaches only when this is true. Omitted when false,
+ * as a host before this field sends.
  */
-screenRelay?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+screenRelay?: boolean,
+/**
+ * True while a desktop adapter is attached to this host's screen relay, so screen cells
+ * can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
+ * it only when both hold, and a client ignores it without `screenRelay`. Omitted when
+ * false (no desktop attached, or the relay off), as a host before this field sends; tab
+ * calls then answer browser_unavailable with a next step.
+ */
+screenRelayReady?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
 /**
  * True when this host can move a started thread to another provider instance (G16,
  * `provider.switched`). A UI offers the switch only when this is true AND both

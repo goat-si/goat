@@ -1140,7 +1140,8 @@ describe("GeneralSettingsScreen component integration", () => {
       settingsTrigger!.click();
     });
 
-    const settingsPanel = settingsHost.querySelector<HTMLElement>('[data-model-panel]');
+    // The picker panel renders in the shared popup root (gap G33), outside the settings host.
+    const settingsPanel = document.querySelector<HTMLElement>('[data-model-panel]');
     expect(settingsPanel).not.toBeNull();
 
     // 2. Star a model inside Settings > General and verify goat2.favoriteModels is updated
@@ -1183,7 +1184,9 @@ describe("GeneralSettingsScreen component integration", () => {
       composerTrigger!.click();
     });
 
-    const composerFavorites = composerHost.querySelector<HTMLElement>('[data-model-section="favorites"]');
+    // Each picker panel renders in the shared popup root (gap G33); the composer's is the one opened last.
+    const composerPanel = [...document.querySelectorAll<HTMLElement>("[data-model-chip-popup]")].at(-1);
+    const composerFavorites = composerPanel?.querySelector<HTMLElement>('[data-model-section="favorites"]') ?? null;
     expect(composerFavorites).not.toBeNull();
     expect(composerFavorites!.textContent).toContain(pickedModel.name);
 

@@ -4,6 +4,7 @@
 
 pub mod auth;
 pub mod capabilities;
+pub mod catalog;
 pub mod engine;
 pub mod items;
 pub mod launch;

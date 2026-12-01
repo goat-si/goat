@@ -9,6 +9,93 @@ fn old_provider_entry_keeps_its_exact_wire_encoding() {
 }
 
 #[test]
+fn old_probe_keeps_its_exact_wire_encoding() {
+    let old = include_str!("fixtures/c542_old_probe_compact.txt");
+    let probe: ProviderProbeResult = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&probe).unwrap(), old);
+}
+
+#[test]
+fn inventory_truncated_is_absent_only_true() {
+    let old = include_str!("fixtures/c542_old_entry_compact.txt");
+    let mut value: serde_json::Value = serde_json::from_str(old).unwrap();
+    let schema = goat2_contracts::codegen::schema_value::<goat2_contracts::ServerProviderEntry>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    value["inventoryTruncated"] = json!(true);
+    assert!(validator.is_valid(&value));
+    let entry: goat2_contracts::ServerProviderEntry =
+        serde_json::from_value(value.clone()).unwrap();
+    assert!(entry.inventory_truncated);
+    assert_eq!(
+        serde_json::to_value(entry).unwrap()["inventoryTruncated"],
+        true
+    );
+    for invalid in [json!(false), json!(null)] {
+        value["inventoryTruncated"] = invalid;
+        assert!(!validator.is_valid(&value));
+        assert!(
+            serde_json::from_value::<goat2_contracts::ServerProviderEntry>(value.clone()).is_err()
+        );
+    }
+}
+
+#[test]
+fn inventory_at_budget_fits_a_representative_providers_envelope() {
+    use goat2_contracts::{
+        HostFrame, ServerProviderEntry, ServerProviderWorkspaceSnapshot, limits,
+    };
+    let mut entry: ServerProviderEntry =
+        serde_json::from_str(include_str!("fixtures/c542_old_entry_compact.txt")).unwrap();
+    let skill: ServerProviderSkill =
+        serde_json::from_value(json!({"name":"s", "path":"x".repeat(4096), "enabled":true}))
+            .unwrap();
+    let row = ServerProviderWorkspaceSnapshot {
+        cwd: "/work".into(),
+        checked_at: "2026-11-29T00:00:00Z".into(),
+        slash_commands: vec![],
+        slash_commands_pending: None,
+        skills: vec![skill; 500],
+        option_descriptors: None,
+        models: None,
+        removed_models: None,
+        models_pending: None,
+    };
+    let mut snapshots = vec![row.clone(), row.clone()];
+    let mut last = row;
+    let one = last.skills[0].clone();
+    last.skills.clear();
+    snapshots.push(last);
+    // Binary-search the last row, measuring JSON field names and punctuation as well.
+    let (mut low, mut high) = (0_usize, 500_usize);
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        snapshots.last_mut().unwrap().skills = vec![one.clone(); mid];
+        let bytes = serde_json::to_vec(&json!({"workspaceSnapshots":snapshots}))
+            .unwrap()
+            .len();
+        if bytes <= limits::PROVIDERS_INVENTORY_MAX_BYTES {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    snapshots.last_mut().unwrap().skills = vec![one; low];
+    let bytes = serde_json::to_vec(&json!({"workspaceSnapshots":snapshots}))
+        .unwrap()
+        .len();
+    assert!(bytes <= limits::PROVIDERS_INVENTORY_MAX_BYTES);
+    assert!(bytes > limits::PROVIDERS_INVENTORY_MAX_BYTES - 8192);
+    entry.workspace_snapshots = Some(snapshots);
+    entry.inventory_truncated = true;
+    let frame = HostFrame::Providers {
+        sub_id: "s".into(),
+        providers: vec![entry],
+        provider_handoff: false,
+    };
+    assert!(serde_json::to_vec(&frame).unwrap().len() < limits::HOST_FRAME_MAX_BYTES);
+}
+
+#[test]
 fn inventory_validation_and_compatibility() {
     let old = include_str!("fixtures/provider_probe_result/registry_signin.json");
     let decoded: ProviderProbeResult = serde_json::from_str(old).unwrap();

@@ -10,9 +10,12 @@
 }
 
 /* The portal root lets clicks through to GOAT 2 (seam/base-ui/portalRoot.ts); popups inside it take the pointer as they
-   would under v1's <body>. Zero specificity, so v1's own pointer-events-none (tooltips) still wins. */
-:where([data-v1-portal] *) {
-  pointer-events: auto;
+   would under v1's <body>. In @layer base, below Tailwind's utilities, so v1's own pointer-events-none (tooltips, the
+   browser surface slot's overlay) still wins: unlayered, this rule beat every layered utility (gap G33, P3-B's finding). */
+@layer base {
+  :where([data-v1-portal] *) {
+    pointer-events: auto;
+  }
 }
 
 /* Wave 2C: calm bot prose mode for BotChat's V1ThreadTimeline, strictly scoped inside [data-v1] so Paper bot-home

@@ -975,8 +975,18 @@ async fn start_inner(
     if let Some(after) = auto_settle_after_from_env()? {
         opts.auto_settle_after = after;
     }
+    // P3-U: the real computer use engine behind screen.app on macOS (the driver beside
+    // goat2-host; approvals through the thread's needs-you requests). The fake engine's hosts
+    // (tests) keep none, so app calls there answer computer_use_unavailable as before.
+    let cua_desk = std::sync::Arc::new(crate::cua::desk::HostDesk::default());
+    if real_engine && crate::cua::status::serves() {
+        opts.app_engine = Some(std::sync::Arc::new(
+            crate::cua::engine::CuaAppEngine::for_host(&data_dir, cua_desk.clone()),
+        ));
+    }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    cua_desk.attach(&host);
     if let Some(index) = search {
         host.set_search(index.clone());
         crate::search::catch_up_at_start(index, host.store().clone()).await;

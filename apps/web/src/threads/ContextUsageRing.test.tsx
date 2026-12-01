@@ -74,11 +74,11 @@ describe("ContextUsageRing", () => {
       }),
     );
 
-    const btn = host.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
+    const btn = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
     expect(btn?.getAttribute("aria-label")).toBe("Context window 25% used");
 
     act(() => btn!.click());
-    const popover = host.querySelector("[data-context-usage-popover]");
+    const popover = document.querySelector("[data-context-usage-popover]");
     expect(popover).not.toBeNull();
     expect(popover?.textContent).toContain("25% used (75% left)");
     expect(popover?.textContent).toContain("50k / 200k tokens");
@@ -89,7 +89,7 @@ describe("ContextUsageRing", () => {
 
   it("handles null usage honestly before first report", () => {
     const host = render(createElement(ContextUsageRing, { usage: null }));
-    const btn = host.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
+    const btn = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
     expect(btn?.getAttribute("aria-label")).toBe("Context window: No context usage reported yet");
   });
 });
@@ -141,7 +141,7 @@ describe("StatusBanners", () => {
     expect(detectRunRateLimitMessage(recoveredLines, "running")).toBeNull();
 
     const host = render(createElement(StatusBanners, { items: exhausted }));
-    expect(host.querySelector('[data-status-banner="rate-limit"]')?.textContent).toContain("5-hour window");
+    expect(document.querySelector('[data-status-banner="rate-limit"]')?.textContent).toContain("5-hour window");
   });
 
   it("does not trigger host-crash banner on clean HostClient.close() and guards invalid resetsAt timestamps", () => {
@@ -242,18 +242,18 @@ describe("threads danger CSS token discipline", () => {
       }),
     );
 
-    const ringRoot = host.querySelector("[data-context-usage-ring]");
+    const ringRoot = document.querySelector("[data-context-usage-ring]");
     expect(ringRoot?.getAttribute("data-context-overloaded")).toBe("true");
 
-    const circles = host.querySelectorAll("svg circle");
+    const circles = document.querySelectorAll("svg circle");
     expect(circles).toHaveLength(2);
     expect(circles[1]?.getAttribute("stroke")).toBe("var(--goat2-danger, #D83A3A)");
 
-    const btn = host.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
+    const btn = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
     expect(btn).not.toBeNull();
     act(() => btn?.click());
 
-    const popover = host.querySelector("[data-context-usage-popover]");
+    const popover = document.querySelector("[data-context-usage-popover]");
     expect(popover).not.toBeNull();
     const pctDiv = Array.from(popover?.querySelectorAll("div") ?? []).find((el) =>
       el.textContent?.includes("96% used"),
@@ -272,10 +272,10 @@ describe("threads danger CSS token discipline", () => {
       }),
     );
 
-    const urgentDot = host.querySelector<HTMLSpanElement>('[data-status-banner="host-crash"] > span[aria-hidden="true"]');
+    const urgentDot = document.querySelector<HTMLSpanElement>('[data-status-banner="host-crash"] > span[aria-hidden="true"]');
     expect(urgentDot?.style.backgroundColor).toBe("var(--goat2-danger, #D83A3A)");
 
-    const normalDot = host.querySelector<HTMLSpanElement>('[data-status-banner="offline"] > span[aria-hidden="true"]');
+    const normalDot = document.querySelector<HTMLSpanElement>('[data-status-banner="offline"] > span[aria-hidden="true"]');
     expect(normalDot?.style.backgroundColor).toBe("var(--goat2-muted, #5E5E64)");
   });
 

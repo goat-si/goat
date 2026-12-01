@@ -513,6 +513,16 @@ pub struct ServerProviderEntry {
     #[ts(optional, as = "Option<Vec<crate::ServerProviderWorkspaceSnapshot>>")]
     #[schemars(with = "Vec<crate::ServerProviderWorkspaceSnapshot>", length(max = 32))]
     pub workspace_snapshots: Option<Vec<crate::ServerProviderWorkspaceSnapshot>>,
+    /// True when the producer dropped inventory for this entry to meet the frame-wide inventory
+    /// budget. Absent otherwise; false and null are invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::serde_util::is_false",
+        deserialize_with = "crate::serde_util::true_when_present"
+    )]
+    #[ts(type = "true", optional)]
+    #[schemars(schema_with = "crate::serde_util::true_schema")]
+    pub inventory_truncated: bool,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

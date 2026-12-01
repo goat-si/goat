@@ -18,6 +18,7 @@ import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { FAINT, FONT, INK, LINE, Logo, MUTED, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 
 export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> | null }
 
@@ -170,6 +171,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   const entries = useProviderEntries() ?? [];
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const popupRef = useRef<HTMLDivElement | null>(null);
   const off = disabled === true || onChange === null;
   const prevOpenNonceRef = useRef(openRequestNonce ?? 0);
   useEffect(() => {
@@ -181,7 +183,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   }, [openRequestNonce, off]);
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const close = (e: MouseEvent) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
@@ -206,7 +208,9 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
     </span>
   );
   const align = popupAlign ?? (composer ? "end" : "start");
-  const place = { ...(composer ? { bottom: 36 } : { top: 36 }), ...(align === "end" ? { right: 0 } : { left: 0 }) };
+  // The panel used to sit 36 px from the chip's far edge (bottom: 36 / top: 36 inside the chip box): 8 px above the 28 px
+  // composer chip, 6 px below the 30 px chip elsewhere.
+  const placement = { side: composer ? "top" : "bottom", align, gap: composer ? 8 : 6 } as const;
   // v1 keeps the trigger on one line and truncates the name (ProviderModelPicker.tsx:284 "min-w-0 shrink
   // whitespace-nowrap", label :340 "min-w-0 flex-1 overflow-hidden truncate" @916b5ccc1b2): every box from the chip to
   // the label may shrink below its content, and the name ellipsizes instead of wrapping at its hyphens (gap G10). The
@@ -230,9 +234,10 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
       {error ? <span role="alert" title={error} style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
       {open && onChange ? (
-        <div style={{ position: "absolute", zIndex: 30, ...place }}>
+        // Gap G33: the shared popup root, so a narrow chat column's overflow clip never cuts the panel off.
+        <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker entries={entries} selection={selection} width={406} onPick={onChange} onClose={() => setOpen(false)} locked={locked} />
-        </div>
+        </AnchoredPopup>
       ) : null}
     </div>
   );

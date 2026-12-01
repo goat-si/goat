@@ -1,0 +1,248 @@
+//! The host's needs-you requests as the app engine's [ApprovalDesk]: one approval per thread,
+//! run and app, opened in the thread's log, and its answer read back from the log. It is a
+//! RequestKind::Approval so that only a person can answer it (bot::decisions::human_required;
+//! E2 review P1: a decision would be answerable by the parent agent). The person's outcome maps
+//! to GOAT 2's scopes (docs/parity/computer-use-approvals.md): Accept = Allow once,
+//! AcceptForSession = Always allow (for this conversation), Decline = Deny; anything else
+//! (cancel, withdrawn, the run's end) decides nothing. v1 asked
+//! through the computer_use.request / computer_use.grant handoff (ComputerUseLeases.ts @
+//! 25cd07b7ba5); GOAT 2 shows the same choice on the needs-you card.
+
+use std::sync::OnceLock;
+
+use async_trait::async_trait;
+use goat2_contracts::{
+    LogEvent, RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RunId, ThreadId,
+};
+
+use super::approvals::AppAnswer;
+use super::engine::ApprovalDesk;
+use super::manifest::app_key;
+use crate::core::Host;
+
+/// The desk for the host it is attached to after the host opens (the engine is built first).
+/// It holds the host weakly: the host owns the engine, which owns the desk (E2 review P3).
+#[derive(Default)]
+pub struct HostDesk {
+    host: OnceLock<std::sync::Weak<crate::core::Inner>>,
+}
+
+impl HostDesk {
+    pub fn attach(&self, host: &Host) {
+        let _ = self.host.set(std::sync::Arc::downgrade(&host.inner));
+    }
+}
+
+/// The requests' common id: one per thread, run and app. Attempt n, opened after an earlier
+/// attempt closed without a decision, is the id with _n appended.
+pub fn request_id(thread: &ThreadId, run: &RunId, app: &str) -> RequestId {
+    RequestId::new(format!(
+        "cua_{}",
+        crate::util::stable_id(&[
+            thread.as_str(),
+            "cua.app_approval",
+            run.as_str(),
+            &app_key(app)
+        ])
+    ))
+}
+
+fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
+    if attempt == 0 {
+        base.clone()
+    } else {
+        RequestId::new(format!("{base}_{attempt}"))
+    }
+}
+
+/// Whether a request is one of the desk's app approvals (any attempt); the actor closes them
+/// with their run.
+pub fn is_desk_request(id: &RequestId) -> bool {
+    id.as_str().starts_with("cua_")
+}
+
+/// The person's approval outcome as an app answer; None decides nothing.
+pub fn answer_of(outcome: &RequestOutcome) -> Option<AppAnswer> {
+    match outcome {
+        RequestOutcome::Accept => Some(AppAnswer::AllowOnce),
+        RequestOutcome::AcceptForSession => Some(AppAnswer::AlwaysAllow),
+        RequestOutcome::Decline => Some(AppAnswer::Deny),
+        _ => None,
+    }
+}
+
+impl HostDesk {
+    fn host(&self) -> Option<Host> {
+        let inner = self.host.get()?.upgrade()?;
+        Some(Host { inner })
+    }
+
+    /// The latest attempt's state in the thread. Only a decision counts as an answer (a cancel,
+    /// expiry or withdrawal decides nothing, whatever option it carries: 5a review P1); a closed
+    /// attempt without one lets the next call open attempt n+1.
+    async fn state(&self, thread: &ThreadId, base: &RequestId) -> Result<RequestState, ()> {
+        let host = self.host().ok_or(())?;
+        let thread = thread.clone();
+        let base = base.clone();
+        tokio::task::spawn_blocking(move || {
+            let store = host.store();
+            let lines = store.read_after(&thread, 0).map_err(|_| ())?;
+            let mut latest: Option<(u32, RequestState)> = None;
+            let attempt_of = |id: &RequestId| -> Option<u32> {
+                let id = id.as_str();
+                let rest = id.strip_prefix(base.as_str())?;
+                if rest.is_empty() {
+                    Some(0)
+                } else {
+                    rest.strip_prefix('_')?.parse().ok()
+                }
+            };
+            for line in &lines {
+                match &line.event {
+                    LogEvent::RequestOpened(o) => {
+                        if let Some(n) = attempt_of(&o.request_id)
+                            && latest.as_ref().is_none_or(|(m, _)| n >= *m)
+                        {
+                            latest = Some((n, RequestState::Open));
+                        }
+                    }
+                    LogEvent::RequestResolved(r) => {
+                        if let Some(n) = attempt_of(&r.request_id)
+                            && latest.as_ref().is_some_and(|(m, _)| *m == n)
+                        {
+                            let decided = answer_of(&r.outcome);
+                            latest = Some((
+                                n,
+                                match decided {
+                                    Some(answer) => RequestState::Decided(answer),
+                                    None => RequestState::Closed,
+                                },
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(match latest {
+                None => RequestState::None,
+                Some((n, state)) => match state {
+                    RequestState::Closed => RequestState::ClosedAt(n),
+                    other => other,
+                },
+            })
+        })
+        .await
+        .map_err(|_| ())?
+    }
+}
+
+enum RequestState {
+    None,
+    Open,
+    Decided(AppAnswer),
+    Closed,
+    /// The latest attempt (n) closed without a decision.
+    ClosedAt(u32),
+}
+
+#[async_trait]
+impl ApprovalDesk for HostDesk {
+    async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()> {
+        let base = request_id(thread, run, app);
+        let id = match self.state(thread, &base).await? {
+            RequestState::Open | RequestState::Decided(_) => return Ok(()),
+            RequestState::None | RequestState::Closed => attempt_id(&base, 0),
+            RequestState::ClosedAt(n) => attempt_id(&base, n + 1),
+        };
+        let host = self.host().ok_or(())?;
+        let opened = RequestOpened {
+            opened_at: None,
+            request_id: id,
+            run_id: Some(run.clone()),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: format!("Allow GOAT to use {app}?"),
+            context: Some(format!(
+                "GOAT's computer use wants to read and control {app} for this conversation. Approve: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run. Nothing is sent to {app} until you answer."
+            )),
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Engine),
+            expires_at: None,
+            secret: None,
+            handoff: None,
+        };
+        host.append(thread, vec![LogEvent::RequestOpened(opened)])
+            .map(|_| ())
+            .map_err(|e| {
+                tracing::warn!(target: "goat2_host::cua::desk", "app approval request not opened: {e}");
+            })
+    }
+
+    async fn answer(&self, thread: &ThreadId, run: &RunId, app: &str) -> Option<AppAnswer> {
+        match self.state(thread, &request_id(thread, run, app)).await {
+            Ok(RequestState::Decided(answer)) => Some(answer),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_request_per_thread_run_and_app() {
+        let t = ThreadId::new("t");
+        let r = RunId::new("r");
+        assert_eq!(
+            request_id(&t, &r, "com.apple.TextEdit"),
+            request_id(&t, &r, "com.apple.TextEdit")
+        );
+        assert_ne!(
+            request_id(&t, &r, "com.apple.TextEdit"),
+            request_id(&t, &RunId::new("r2"), "com.apple.TextEdit")
+        );
+        assert_ne!(
+            request_id(&t, &r, "com.apple.TextEdit"),
+            request_id(&t, &r, "com.apple.Keynote")
+        );
+    }
+
+    #[test]
+    fn attempts_follow_the_first_request() {
+        let base = request_id(&ThreadId::new("t"), &RunId::new("r"), "Keynote");
+        assert_eq!(attempt_id(&base, 0), base);
+        assert_eq!(attempt_id(&base, 2).as_str(), format!("{base}_2"));
+    }
+
+    #[test]
+    fn only_a_persons_three_approval_outcomes_decide() {
+        assert_eq!(
+            answer_of(&RequestOutcome::Accept),
+            Some(AppAnswer::AllowOnce)
+        );
+        assert_eq!(
+            answer_of(&RequestOutcome::AcceptForSession),
+            Some(AppAnswer::AlwaysAllow)
+        );
+        assert_eq!(answer_of(&RequestOutcome::Decline), Some(AppAnswer::Deny));
+        for other in [
+            RequestOutcome::Cancel,
+            RequestOutcome::Withdrawn,
+            RequestOutcome::Expired,
+            RequestOutcome::Decided,
+            RequestOutcome::AcceptAlways,
+        ] {
+            assert_eq!(answer_of(&other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_request_is_one_only_a_person_answers() {
+        assert!(crate::bot::decisions::human_required(
+            &RequestKind::Approval
+        ));
+    }
+}

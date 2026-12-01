@@ -14,7 +14,12 @@ import type { ServerProviderWorkspaceSnapshot } from "./ServerProviderWorkspaceS
  * One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
  * and any running sign-in or install flow.
  */
-export type ServerProviderEntry = { instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, slashCommands?: Array<ServerProviderSlashCommand>, skills?: Array<ServerProviderSkill>, workspaceSnapshots?: Array<ServerProviderWorkspaceSnapshot>, authFlow?: ProviderAuthState, install?: ProviderInstallState,
+export type ServerProviderEntry = { instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, slashCommands?: Array<ServerProviderSlashCommand>, skills?: Array<ServerProviderSkill>, workspaceSnapshots?: Array<ServerProviderWorkspaceSnapshot>,
+/**
+ * True when the producer dropped inventory for this entry to meet the frame-wide inventory
+ * budget. Absent otherwise; false and null are invalid.
+ */
+inventoryTruncated?: true, authFlow?: ProviderAuthState, install?: ProviderInstallState,
 /**
  * Wire-only latest engine-reported usage for this instance, never persisted; absent until an
  * engine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent), and

@@ -117,7 +117,7 @@ pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool,
 }
 
 /// `2.1.332 (Claude Code)` -> `2.1.332`.
-fn parse_version(text: &str) -> Option<String> {
+pub(crate) fn parse_version(text: &str) -> Option<String> {
     text.split_whitespace()
         .find(|word| word.chars().next().is_some_and(|c| c.is_ascii_digit()))
         .map(str::to_owned)

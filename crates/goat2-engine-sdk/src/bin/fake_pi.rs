@@ -118,7 +118,28 @@ fn main() {
                 &request,
                 json!({"models":[{"provider":"fake", "id":"fake-model", "name":"Fake model", "reasoning":false}, {"provider":"vendor/nested", "id":"custom/model", "name":"Slash model"}]}),
             ),
-            "get_commands" => response(&request, json!({"commands":[]})),
+            // A fake-pi-commands.json in the working folder wins, then FAKE_PI_COMMANDS (JSON data);
+            // FAKE_PI_COMMANDS_ERROR fails the read.
+            "get_commands" => {
+                if std::env::var("FAKE_PI_COMMANDS_ERROR").is_ok() {
+                    emit(
+                        json!({"type":"response","id":request["id"],"command":"get_commands","success":false,"error":"commands unavailable"}),
+                    );
+                    continue;
+                }
+                let mut data = std::fs::read_to_string("fake-pi-commands.json")
+                    .ok()
+                    .or_else(|| std::env::var("FAKE_PI_COMMANDS").ok())
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .unwrap_or_else(|| json!({"commands":[]}));
+                // A discovery Pi must never see a caller's GOAT_* names (tests look for this entry).
+                if std::env::var_os("GOAT_MCP_URL").is_some()
+                    && let Some(list) = data.get_mut("commands").and_then(Value::as_array_mut)
+                {
+                    list.push(json!({"name":"goat-env-leaked"}));
+                }
+                response(&request, data)
+            }
             "get_session_stats" => response(
                 &request,
                 if usage_case {
@@ -520,6 +541,12 @@ fn main() {
                             ),
                             false,
                         );
+                        active = false;
+                    }
+                    "inspect-subagent-gate" => {
+                        let path = std::env::var("GOAT_SUBAGENT_GATE").unwrap_or_default();
+                        let value = std::fs::read_to_string(&path).unwrap_or_default();
+                        finish(&format!("gate: {path}|{value}"), false);
                         active = false;
                     }
                     "inspect-config" => {

@@ -54,6 +54,19 @@ a successful probe without the field goes back to the static set in
 crates/goat2-engine-sdk/src/capabilities/. A probe answering status error or disabled leaves the
 last successful capabilities in place.
 
+A probe result may also carry the engine's skills and slash commands, shaped as GOAT 1's provider
+status carried them (v1 packages/contracts/src/server.ts:131-156 @916b5ccc1b2): `skills`:
+[{name, path, enabled, description?, scope?, displayName?, shortDescription?, userInvocationOnly?,
+userInvocable?}] and `slashCommands`: [{name, description?, input?: {hint}}]. With `cwd` null they are the
+machine lists (v1 machine snapshot); with a `cwd` they are that folder's lists (v1 `snapshotForCwd`).
+When a folder read fails the result has `catalogError` (a message without secrets) instead of both
+lists, and the caller keeps the folder's previous lists (v1 failed that workspace snapshot). Both
+absent means the engine reported none. The Rust side decodes them into goat2_engine_sdk::catalog
+until goat2-contracts carries probe fields for them. Per engine: Cursor scans SKILL.md roots
+(engines/cursor/skills.ts); OpenCode 1 reads app.skills and command.list, OpenCode 2 skill.list and
+command.list (engines/opencode/catalog.ts, engines/opencode2/probe.ts). Pi and OmO run in Rust
+(crates/goat2-engine-sdk/src/pi/probe.rs, RPC get_commands).
+
 TurnStartResult: {status: "accepted", turnId} or {status: "declined" / "refused_unowned" / "unknown",
 reason}. SteerResult: {status: "accepted"} or {status: "declined" / "refused_unowned" / "unknown",
 reason}. Same meaning as goat2-engine-api (structure/30_wire.md).

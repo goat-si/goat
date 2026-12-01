@@ -156,6 +156,10 @@ fn built_in_skills_are_canonical_and_absent_only() {
     );
     let legacy_json = serde_json::to_value(&legacy).unwrap();
     assert!(legacy_json.get("builtInSkills").is_none());
+    let mut trimmed_duplicate = legacy_json.clone();
+    trimmed_duplicate["builtInSkills"] = json!(["a", " a "]);
+    assert!(schema::<HostFrame>(&trimmed_duplicate));
+    assert!(serde_json::from_value::<HostFrame>(trimmed_duplicate).is_err());
     let mut value = legacy_json.clone();
     value["builtInSkills"] = json!([" zeta ", "alpha"]);
     let decoded: HostFrame = serde_json::from_value(value).unwrap();

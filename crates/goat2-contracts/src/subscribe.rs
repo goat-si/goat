@@ -3339,6 +3339,8 @@ pub enum HostFrame {
         disk: crate::HostDiskPressure,
         admission: crate::HostAdmission,
         /// Built-in skill names, canonicalized to trimmed, sorted unique names; omitted when empty.
+        /// Serde rejects names that become duplicates after trimming; JSON Schema checks uniqueness
+        /// on the raw strings and therefore accepts e.g. `["a", " a "]`.
         #[serde(
             default,
             skip_serializing_if = "Vec::is_empty",
@@ -3370,10 +3372,20 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         computer_use_permissions: bool,
-        /// True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on and relay protocol 2). The desktop attaches only when this is true. Omitted when false, as a host before this field sends.
+        /// True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on
+        /// and relay protocol 2). The desktop attaches only when this is true. Omitted when false,
+        /// as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         screen_relay: bool,
+        /// True while a desktop adapter is attached to this host's screen relay, so screen cells
+        /// can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
+        /// it only when both hold, and a client ignores it without `screenRelay`. Omitted when
+        /// false (no desktop attached, or the relay off), as a host before this field sends; tab
+        /// calls then answer browser_unavailable with a next step.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        screen_relay_ready: bool,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.

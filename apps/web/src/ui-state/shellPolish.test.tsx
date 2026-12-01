@@ -22,6 +22,7 @@ import {
 import { readDomShortcutContext, resolveDailyShortcut } from "./shortcuts.ts";
 import { NARROW_VIEWPORT_QUERY, useResponsiveSidebar } from "./useNarrowViewport.ts";
 import { ThreadFrame } from "../threads/ThreadFrame.tsx";
+import { popupRoot } from "../popup/popupRoot.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -407,7 +408,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     expect(store.get().railBots).toEqual([]);
   });
 
-  it("portals RailMorePopover to document.body, cleanly toggles closed via trigger click, restores focus on Escape, and wires all 3 sections", () => {
+  it("portals RailMorePopover to the shared popup root, cleanly toggles closed via trigger click, restores focus on Escape, and wires all 3 sections", () => {
     const onPinBot = vi.fn();
     const onUnpinBot = vi.fn();
     const onToggleDestination = vi.fn();
@@ -459,10 +460,11 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
 
     const host = render(createElement(PopoverHarness));
 
-    // Portaled directly under document.body (outside host), position fixed, zIndex 60!
+    // Portaled into the shared popup root under document.body (gap G33: one popup layer), outside host, position fixed.
     const popover = document.body.querySelector<HTMLDivElement>("[data-rail-more-popover]");
     expect(popover).not.toBeNull();
-    expect(popover?.parentElement).toBe(document.body);
+    expect(popover?.parentElement).toBe(popupRoot());
+    expect(popupRoot().parentElement).toBe(document.body);
     expect(host.contains(popover)).toBe(false);
     expect(popover?.style.position).toBe("fixed");
     expect(popover?.style.zIndex).toBe("60");

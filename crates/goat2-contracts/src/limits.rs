@@ -185,6 +185,9 @@ pub const WS_MAX_CLIENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 ///    for any part a host cannot send, that `acceptParts` subscription then ends (the client
 ///    subscribes again with a new `subId`).
 pub const HOST_FRAME_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Producers budget all serialized provider inventory fields (including probe copies) across a
+/// providers frame to this size. The independent host frame cap still applies to the envelope.
+pub const PROVIDERS_INVENTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum serialized worktree inventory, leaving half a host frame for its envelope.
 pub const WORKTREE_INVENTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Terminal grid bounds for `terminal_open`, `subscribe_terminal` and `terminal_resize`

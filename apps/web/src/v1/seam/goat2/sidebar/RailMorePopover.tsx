@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 import type { Goat2RailDestinationId } from "./railPrefs.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
+import { GOAT2_POPUP_TEXT, popupRoot } from "../../../../popup/popupRoot.ts";
 
 export interface RailMoreBotEntry {
   readonly botId: string;
@@ -142,6 +143,7 @@ export function RailMorePopover({
       data-rail-more-popover=""
       data-rail-search=""
       style={{
+        ...GOAT2_POPUP_TEXT,
         backgroundColor: "var(--goat2-popover)",
         border: "1px solid var(--goat2-border-strong)",
         borderRadius: 12,
@@ -584,5 +586,6 @@ export function RailMorePopover({
     </div>
   );
 
-  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
+  // Gap G33: the one popup root every popup shares (src/popup/popupRoot.ts), on its z-index scale, not a second layer on <body>.
+  return typeof document !== "undefined" ? createPortal(content, popupRoot()) : content;
 }

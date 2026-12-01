@@ -1,0 +1,8 @@
+import { V1Boundary, V1WorktreeTableSection } from "@v1/surfaces";
+
+/** Mount inside HostProvider on the machine's Storage page.
+ * Loads the worktree inventory on mount and supports manual refresh.
+ * Returns no visible section when the host does not serve inventory. */
+export function WorktreeTableSection() {
+  return <V1Boundary><V1WorktreeTableSection /></V1Boundary>;
+}

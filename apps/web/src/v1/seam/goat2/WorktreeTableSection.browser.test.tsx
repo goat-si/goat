@@ -1,0 +1,92 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { createHostFromLocation, HostProvider } from "../../../host/HostProvider";
+import type { FakeHost } from "../../../host/fakeHost";
+import { WorktreeTableSection } from "../../../settings/storage/WorktreeTableSection";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+for (const theme of ["light", "dark"] as const) {
+  it(`${theme}: shows the inventory and handles removal, restore and refresh`, async () => {
+    await page.viewport(1200, 1000);
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme;
+    const previous = location.href;
+    history.replaceState(null, "", "?fake=worktree-inventory");
+    const value = createHostFromLocation();
+    const host = document.createElement("div");
+    host.style.cssText = `width:900px;padding:24px;background:${theme === "dark" ? "#1a1a1a" : "#fff"}`;
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
+      await expect.poll(() => host.textContent).toContain("Worktrees on this Mac");
+      for (const text of ["Main checkout", "Set by hand", "Missing", "Busy", "2 uncommitted", "1 unpushed", "Inactive for 30 days", "Snapshots", "Missing worktree"]) expect(host.textContent).toContain(text);
+      const row = (path: string) => host.querySelector<HTMLElement>(`[data-worktree-path="${path}"]`);
+      expect(row("/demo/project/missing")?.textContent).toContain("Missing worktree · –");
+      expect(row("/demo/project/missing")?.textContent).not.toContain("yesterday");
+      expect(row("/demo/project/missing")?.textContent).not.toContain("Inactive for 30 days");
+      const main = row("/demo/project");
+      expect(main?.textContent).not.toContain("Remove");
+      await page.screenshot({ element: host, path: `../../../../../../.vitest/worktree-table-${theme}.png` });
+      const fake = (window as Window & { __goat2Fake?: FakeHost }).__goat2Fake;
+      if (!fake) throw new Error("Missing fake host");
+      const reads = () => fake.received.filter(frame => frame.type === "list_worktrees").length;
+      const before = reads();
+      await userEvent.click(page.getByRole("button", { name: "Refresh" }));
+      await expect.poll(reads).toBeGreaterThan(before);
+      const clean = row("/demo/project/clean");
+      const cleanRemove = clean?.querySelector<HTMLButtonElement>("button");
+      if (!cleanRemove) throw new Error("Missing clean removal");
+      await userEvent.click(cleanRemove);
+      await expect.element(page.getByRole("alertdialog")).toBeVisible();
+      // Plain removal wording (lane F review): not v1's thread-delete "Delete the worktree too?".
+      await expect.element(page.getByRole("alertdialog").getByText("Remove worktree?")).toBeVisible();
+      await expect.element(page.getByRole("alertdialog").getByText("Branches and thread history are kept.", { exact: false })).toBeVisible();
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
+      await expect.poll(() => row("/demo/project/clean")).toBeNull();
+      const dirtyRemove = row("/demo/project/dirty")?.querySelector<HTMLButtonElement>("button");
+      if (!dirtyRemove) throw new Error("Missing dirty removal");
+      await userEvent.click(dirtyRemove);
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
+      await expect.element(page.getByRole("alertdialog").getByText("2 uncommitted changes", { exact: false })).toBeVisible();
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove anyway" }));
+      await expect.poll(() => row("/demo/project/dirty")).toBeNull();
+      const missingRestore = row("/demo/project/missing")?.querySelector<HTMLButtonElement>("button");
+      if (!missingRestore) throw new Error("Missing restore");
+      await userEvent.click(missingRestore);
+      await expect.poll(() => fake.received.some(frame => frame.type === "restore_thread_workspace" && frame.threadId === "t-missing" && frame.mode === "restore")).toBe(true);
+      await expect.poll(() => row("/demo/project/missing")?.querySelector("button")?.textContent).toBe("Remove");
+    } finally {
+      await act(async () => root.unmount()); host.remove(); value.client.close();
+      history.replaceState(null, "", previous); document.documentElement.classList.remove("dark"); document.documentElement.style.colorScheme = "";
+    }
+  });
+}
+it("renders no section when inventory is unavailable", async () => {
+  const previous = location.href; history.replaceState(null, "", "?fake=demo");
+  const value = createHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  try {
+    await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
+    const fake = (window as Window & { __goat2Fake?: FakeHost }).__goat2Fake;
+    if (!fake) throw new Error("Missing fake host");
+    await expect.poll(() => fake.received.some(frame => frame.type === "list_worktrees")).toBe(true);
+    expect(host.textContent).toBe("");
+  } finally { await act(async () => root.unmount()); host.remove(); value.client.close(); history.replaceState(null, "", previous); }
+});
+it("hides all removal controls when the host does not serve removal", async () => {
+  const previous = location.href; history.replaceState(null, "", "?fake=worktree-inventory-no-remove");
+  const value = createHostFromLocation(); const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  try {
+    await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
+    await expect.poll(() => host.querySelector('[data-worktree-path="/demo/project/clean"] button')).not.toBeNull();
+    const button = host.querySelector<HTMLButtonElement>('[data-worktree-path="/demo/project/clean"] button');
+    if (!button) throw new Error("Missing removal control");
+    await userEvent.click(button);
+    await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
+    await expect.poll(() => host.textContent).toContain("Removing worktrees is not available on this host yet.");
+    expect([...host.querySelectorAll("button")].some(item => item.textContent === "Remove")).toBe(false);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  } finally { await act(async () => root.unmount()); host.remove(); value.client.close(); history.replaceState(null, "", previous); }
+});

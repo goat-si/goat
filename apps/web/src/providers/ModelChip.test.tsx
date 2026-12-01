@@ -79,14 +79,14 @@ describe("ModelChip IME guards (W7-3c)", () => {
       </ProvidersProvider>,
     );
 
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
     expect(trigger).not.toBeNull();
     act(() => {
       trigger?.click();
     });
-    expect(host.querySelector("[data-model-panel]")).not.toBeNull();
+    expect(document.querySelector("[data-model-panel]")).not.toBeNull();
 
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
     expect(search).not.toBeNull();
     search?.focus();
 
@@ -97,13 +97,13 @@ describe("ModelChip IME guards (W7-3c)", () => {
       document.dispatchEvent(keyDownEvent("Escape", { isComposing: true, keyCode: 27 }));
       document.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 229 }));
     });
-    expect(host.querySelector("[data-model-panel]")).not.toBeNull();
+    expect(document.querySelector("[data-model-panel]")).not.toBeNull();
 
     // Normal Escape closes the popover.
     act(() => {
       document.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 27 }));
     });
-    expect(host.querySelector("[data-model-panel]")).toBeNull();
+    expect(document.querySelector("[data-model-panel]")).toBeNull();
   });
 
   it("ignores ArrowDown, ArrowUp, and Enter in Search models and model list during IME composition", () => {
@@ -121,8 +121,8 @@ describe("ModelChip IME guards (W7-3c)", () => {
       </ProvidersProvider>,
     );
 
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
-    const rows = [...host.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)")];
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search models"]');
+    const rows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)")];
     expect(search).not.toBeNull();
     expect(rows.length).toBeGreaterThanOrEqual(2);
     search?.focus();
@@ -227,38 +227,38 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
       </ProvidersProvider>,
     );
 
-    const chipAlert = host.querySelector<HTMLElement>('[role="alert"]');
+    const chipAlert = document.querySelector<HTMLElement>('[role="alert"]');
     expect(chipAlert?.style.color).toBe("var(--goat2-danger, #D83A3A)");
 
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
     act(() => {
       trigger?.click();
     });
 
     // StatusDot on rail providers that need sign-in / repair.
-    const statusDot = host.querySelector<HTMLElement>("[data-status-dot]");
+    const statusDot = document.querySelector<HTMLElement>("[data-status-dot]");
     expect(statusDot).not.toBeNull();
     expect(statusDot?.style.backgroundColor).toBe("var(--goat2-danger, #D83A3A)");
 
     // EffortColumn slider thumb shadow token.
-    const effortThumb = host.querySelector<HTMLElement>('[data-effort-column] [style*="--goat2-effort-thumb"]');
+    const effortThumb = document.querySelector<HTMLElement>('[data-effort-column] [style*="--goat2-effort-thumb"]');
     expect(effortThumb).not.toBeNull();
     expect(effortThumb?.style.boxShadow).toBe("var(--goat2-shadow-effort-thumb)");
 
     // TraitSwitch thumb shadow token.
-    const switchBtn = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Cyber Access"]');
+    const switchBtn = document.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Cyber Access"]');
     const switchThumb = switchBtn?.querySelector<HTMLElement>("span") ?? null;
     expect(switchThumb).not.toBeNull();
     expect(switchThumb?.style.boxShadow).toBe("var(--goat2-shadow-switch-thumb)");
 
     // NeedsYouPanel failure alert uses --goat2-danger token.
-    const signInBtn = host.querySelector<HTMLButtonElement>('[data-needs-you] button');
+    const signInBtn = document.querySelector<HTMLButtonElement>('[data-needs-you] button');
     expect(signInBtn).not.toBeNull();
     await act(async () => {
       signInBtn?.click();
       await Promise.resolve();
     });
-    const alerts = [...host.querySelectorAll<HTMLElement>('[role="alert"]')];
+    const alerts = [...document.querySelectorAll<HTMLElement>('[role="alert"]')];
     const failureAlert = alerts.find((el) => el.textContent === "Auth start failed") ?? null;
     expect(failureAlert).not.toBeNull();
     expect(failureAlert?.style.color).toBe("var(--goat2-danger, #D83A3A)");

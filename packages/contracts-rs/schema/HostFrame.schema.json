@@ -8067,6 +8067,10 @@
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
         },
+        "inventoryTruncated": {
+          "const": true,
+          "description": "True when the producer dropped inventory for this entry to meet the frame-wide inventory\nbudget. Absent otherwise; false and null are invalid."
+        },
         "probe": {
           "$ref": "#/$defs/ProviderProbeResult"
         },
@@ -8274,7 +8278,7 @@
       "type": "object"
     },
     "ServerProviderSlashCommandInput": {
-      "description": "v1 server.ts:131-173. Skill paths identify local files; do not expose them through phone APIs.\nProvider frames may exceed HOST_FRAME_MAX_BYTES even with these per-field limits: the host\nrefuses oversized frames with payload_too_large, rather than truncating the inventory.",
+      "description": "v1 server.ts:131-173. Skill paths identify local files; do not expose them through phone APIs.\nProducers drop entries with blank or over-limit names or paths, cut descriptions,\nshort descriptions and hints to their limits at a character boundary, treat null lists as\nabsent, and retain at most the first 500 entries in each list. Omit blank optional descriptions\nand omit an input with a blank hint; omit blank or over-limit optional scope and display name.\nThese checks prevent one bad entry from refusing a providers frame.\n\nBefore publishing, producers budget the serialized inventory across the entire providers\nframe (including copies within probes) to [crate::limits::PROVIDERS_INVENTORY_MAX_BYTES].\nDrop workspace snapshots by oldest `checkedAt` first, then remove skills and slash commands\nfrom the ends of their lists; set `inventoryTruncated` on each entry that loses inventory.\nThis producer policy is required when engines start reporting inventory; this contract slice\ndoes not implement the future scan. The independent host frame cap still refuses a whole\noversized frame with `payload_too_large` when the remaining envelope itself is too large.",
       "properties": {
         "hint": {
           "maxLength": 1024,
@@ -12752,7 +12756,7 @@
           "$ref": "#/$defs/HostAdmission"
         },
         "builtInSkills": {
-          "description": "Built-in skill names, canonicalized to trimmed, sorted unique names; omitted when empty.",
+          "description": "Built-in skill names, canonicalized to trimmed, sorted unique names; omitted when empty.\nSerde rejects names that become duplicates after trimming; JSON Schema checks uniqueness\non the raw strings and therefore accepts e.g. `[\"a\", \" a \"]`.",
           "items": {
             "maxLength": 128,
             "pattern": "\\S",
@@ -12781,7 +12785,11 @@
           "$ref": "#/$defs/HostPressure"
         },
         "screenRelay": {
-          "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on and relay protocol 2). The desktop attaches only when this is true. Omitted when false, as a host before this field sends.",
+          "description": "True when this host serves the screen relay to the desktop (P3-S; GOAT2_SCREEN_RELAY on\nand relay protocol 2). The desktop attaches only when this is true. Omitted when false,\nas a host before this field sends.",
+          "type": "boolean"
+        },
+        "screenRelayReady": {
+          "description": "True while a desktop adapter is attached to this host's screen relay, so screen cells\ncan drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends\nit only when both hold, and a client ignores it without `screenRelay`. Omitted when\nfalse (no desktop attached, or the relay off), as a host before this field sends; tab\ncalls then answer browser_unavailable with a next step.",
           "type": "boolean"
         },
         "subId": {

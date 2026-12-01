@@ -14,6 +14,7 @@ import type {
   ThreadTokenUsageSnapshot,
   TurnItemKnown,
 } from "@goat2/contracts-rs";
+import type { ProviderSkill, ProviderSlashCommand } from "./catalog.ts";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -147,12 +148,16 @@ export interface AuthMethodsResult {
 /**
  * goat2-contracts `ProviderProbeResult` (v1 ServerProvider subset), plus optional capabilities
  * the engine selected (e.g. OpenCode's generation) and optional usage-limits update
- * (`usage` -> Snapshot, `usageClear: true` -> Clear, both absent -> Unchanged).
+ * (`usage` -> Snapshot, `usageClear: true` -> Clear, both absent -> Unchanged), plus the engine's
+ * skills and slash commands (see ./catalog.ts `ProbeCatalog`; absent = not reported).
  */
-export type ProbeResult = ProviderProbeResult & {
+export type ProbeResult = Omit<ProviderProbeResult, "skills" | "slashCommands"> & {
   readonly capabilities?: ProviderCapabilities | null;
   readonly usage?: ProviderUsageSnapshot | null;
   readonly usageClear?: boolean;
+  readonly skills?: ReadonlyArray<ProviderSkill>;
+  readonly slashCommands?: ReadonlyArray<ProviderSlashCommand>;
+  readonly catalogError?: string;
 };
 
 export interface EngineInput {

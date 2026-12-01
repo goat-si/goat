@@ -890,10 +890,25 @@ async fn handle_merge_back_inner(
     }
     // A status lookup is a read: its key is reserved with its arguments like the files reads (another
     // command or other arguments under it conflict), and each identical use asks again (review P1).
-    if matches!(
-        frame,
-        Command::GetThreadWorkspaceStatus { .. } | Command::ListWorktrees { .. }
-    ) {
+    // C5-39 list_worktrees: a read like the status lookup below (key reserved with its arguments,
+    // every identical use scans again).
+    if let Command::ListWorktrees { repo, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let repo = repo.as_ref().map(|r| std::path::PathBuf::from(r.as_str()));
+        return match crate::worktree::inventory::host_list_worktrees(host, repo.as_deref()).await {
+            Ok(inventory) => Ok(CommandValue {
+                worktree_inventory: Some(Box::new(inventory)),
+                ..CommandValue::default()
+            }),
+            Err(crate::worktree::inventory::InventoryError::InvalidRequest(message)) => {
+                Err(command_error(Reason::InvalidRequest, message))
+            }
+            Err(crate::worktree::inventory::InventoryError::Unavailable(message)) => {
+                Err(command_error(Reason::NotAvailable, message))
+            }
+        };
+    }
+    if matches!(frame, Command::GetThreadWorkspaceStatus { .. }) {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Err(command_error(
             Reason::NotAvailable,
@@ -1199,6 +1214,8 @@ async fn handle_merge_back_inner(
             | Command::CreateAssetUrl { .. }
             // Waits up to stop_agents_wait for runs to end: never under the command lock.
             | Command::StopAgents { .. }
+            // git, a snapshot and a folder move (P5-W): never under the command lock.
+            | Command::RemoveWorktree { .. }
     );
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.
@@ -2288,11 +2305,69 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         | Command::GetThreadWorkspaceStatus { .. }
         | Command::ListWorktrees { .. }
         | Command::RefreshProviderWorkspace { .. }
-        | Command::RemoveWorktree { .. }
         | Command::RestoreThreadWorkspace { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "storage cleanup is not available on this host yet",
         )),
+        // C5-39 remove_worktree (P5-W, worktree/remove_host.rs): keyed. Refusals made before the
+        // folder moved pass (a same-key retry runs again); an outcome after it is unknown and kept.
+        Command::RemoveWorktree {
+            path,
+            thread_id,
+            force,
+            delete_branch,
+            delete_unsaved_branch,
+            ..
+        } => {
+            use crate::worktree::remove_host::{
+                RemoveRefusal, RemoveRequest, host_remove_worktree,
+            };
+            use goat2_contracts::AgentSurfaceErrorCode as Code;
+            let request = RemoveRequest {
+                path: path.map(|p| std::path::PathBuf::from(p.as_str())),
+                thread_id: thread_id.map(|t| t.as_str().to_string()),
+                force: force.unwrap_or(false),
+                delete_branch: delete_branch.unwrap_or(false),
+                delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
+            };
+            let refuse = |code: Code, reason: &str, message: String| Refused {
+                error: CommandError {
+                    code,
+                    reason: reason.to_string(),
+                    message,
+                    retryable: false,
+                    details: None,
+                },
+                passing: true,
+                reconcile_fork: false,
+            };
+            match Box::pin(host_remove_worktree(host, &request)).await {
+                Ok(removal) => Ok(CommandValue {
+                    worktree_removal: Some(Box::new(removal)),
+                    ..CommandValue::default()
+                }),
+                Err(RemoveRefusal::Busy(m)) => Err(refuse(Code::FailedPrecondition, "busy", m)),
+                Err(RemoveRefusal::MainCheckout(m)) => {
+                    Err(refuse(Code::FailedPrecondition, "main_checkout", m))
+                }
+                Err(RemoveRefusal::ProjectFolder(m)) => {
+                    Err(refuse(Code::FailedPrecondition, "project_folder", m))
+                }
+                Err(RemoveRefusal::UnsavedWork(m)) => {
+                    Err(refuse(Code::FailedPrecondition, "unsaved_work", m))
+                }
+                Err(RemoveRefusal::InUse(m)) => Err(refuse(Code::Conflict, "in_use", m)),
+                Err(RemoveRefusal::NotAWorktree(m)) => {
+                    Err(refuse(Code::NotFound, "not_a_worktree", m))
+                }
+                Err(RemoveRefusal::Unavailable(m)) => {
+                    Err(Refused::passing(Reason::NotAvailable, m))
+                }
+                Err(RemoveRefusal::Unknown(m)) => {
+                    Err(command_error(Reason::UnknownOutcome, m).into())
+                }
+            }
+        }
         // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
         // record keeps the answer, so the same key replays it after a restart or once the command
         // cache let it go, also after the URL expired; other arguments under it are a conflict.
@@ -4276,6 +4351,8 @@ impl WsHost for Host {
                     .max_runs
                     .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
             },
+            screen_relay_ready: self.inner.screen_relay.serves()
+                && self.inner.screen_relay.is_attached(),
         })
     }
 
@@ -4438,7 +4515,14 @@ mod dedupe_tests {
             "type":"list_worktrees", "reqId":"r", "clientRequestId":"inventory-key"
         }))
         .unwrap();
-        assert!(host.command(frame).await.is_err());
+        // P5-W: the read answers now (no project: an empty inventory); its key is still only
+        // reserved, never a cached reply.
+        let answer = host.command(frame).await.unwrap();
+        assert!(
+            answer
+                .worktree_inventory
+                .is_some_and(|i| i.worktrees.is_empty())
+        );
         let entry = host
             .inner
             .dedupe

@@ -23,6 +23,7 @@ use goat2_engine_api::{
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
+use crate::catalog::ProbeCatalogUpdate;
 use crate::jsonl::{CallError, Connection, Dialect, Inbound, RemoteError};
 use crate::process::{ChildProcess, Launch, group_rss_bytes_of};
 
@@ -32,6 +33,9 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A probe's skills or slash commands that do not decode (never the engine's own text).
+const UNREADABLE_CATALOG: &str =
+    "The engine reported skills or slash commands GOAT could not read.";
 const LOG_TAIL_LINES: usize = 200;
 
 /// The engines the helper runs.
@@ -483,9 +487,16 @@ impl EngineFactory for HelperFactory {
     /// model checks) and exits. A `capabilities` field next to the probe result replaces the
     /// static capabilities until the next successful probe says otherwise.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
-        self.probe_full_with(Some(self.driver.driver_kind()), None, None, None, None)
-            .await
-            .map(|outcome| outcome.probe)
+        self.probe_full_with(
+            Some(self.driver.driver_kind()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .map(|(outcome, _)| outcome.probe)
     }
 
     /// Probe one provider instance with its launch settings (binary, args, env) and private home,
@@ -501,9 +512,10 @@ impl EngineFactory for HelperFactory {
             target.launch.as_ref(),
             target.server_url.as_deref(),
             target.server_password.as_deref(),
+            None,
         )
         .await
-        .map(|outcome| outcome.probe)
+        .map(|(outcome, _)| outcome.probe)
     }
 
     /// Probe one provider instance and return both the probe result and any optional usage-limits
@@ -519,8 +531,10 @@ impl EngineFactory for HelperFactory {
             target.launch.as_ref(),
             target.server_url.as_deref(),
             target.server_password.as_deref(),
+            None,
         )
         .await
+        .map(|(outcome, _)| outcome)
     }
 
     async fn generate_text(
@@ -718,6 +732,25 @@ impl Drop for HelperFactory {
 }
 
 impl HelperFactory {
+    /// [EngineFactory::probe_instance_full] plus the engine's skills and slash commands
+    /// ([crate::catalog]): with `cwd` None the machine lists, with a folder that folder's (v1
+    /// `snapshotForCwd`, e.g. provider-cursor/src/server/driver.ts:451-470 @916b5ccc1b2).
+    pub async fn probe_instance_with_catalog(
+        &self,
+        target: &ProviderTarget,
+        cwd: Option<&Path>,
+    ) -> Result<(ProbeOutcome, ProbeCatalogUpdate), EngineError> {
+        self.probe_full_with(
+            Some(target.instance_id.as_str()),
+            target.home.as_deref(),
+            target.launch.as_ref(),
+            target.server_url.as_deref(),
+            target.server_password.as_deref(),
+            cwd,
+        )
+        .await
+    }
+
     async fn probe_full_with(
         &self,
         instance_id: Option<&str>,
@@ -725,16 +758,20 @@ impl HelperFactory {
         launch: Option<&LaunchSpec>,
         server_url: Option<&str>,
         server_password: Option<&str>,
-    ) -> Result<ProbeOutcome, EngineError> {
+        cwd: Option<&Path>,
+    ) -> Result<(ProbeOutcome, ProbeCatalogUpdate), EngineError> {
         let (mut process, client, _inbound) = self.spawn(None)?;
-        let params = self.probe_params(instance_id, home, launch, server_url, server_password);
+        let mut params = self.probe_params(instance_id, home, launch, server_url, server_password);
+        if let Some(cwd) = cwd {
+            params["cwd"] = Value::String(cwd.to_string_lossy().into_owned());
+        }
         let answer = client.call("probe", params, PROBE_TIMEOUT).await;
         let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
         client.connection.close_input().await;
         process.shutdown().await;
         match answer {
             Ok(mut value) => {
-                let (reported, raw_usage, usage_clear) = match value.as_object_mut() {
+                let (reported, raw_usage, usage_clear, catalog) = match value.as_object_mut() {
                     Some(map) => (
                         map.remove("capabilities")
                             .filter(|capabilities| !capabilities.is_null()),
@@ -742,8 +779,13 @@ impl HelperFactory {
                         map.remove("usageClear")
                             .and_then(|clear| clear.as_bool())
                             .unwrap_or(false),
+                        // Lists GOAT cannot read never hide the models: the probe stands, and the
+                        // lists count as a failed read (keep what is shown), with a fixed text.
+                        ProbeCatalogUpdate::take_from(map).unwrap_or_else(|_| {
+                            ProbeCatalogUpdate::Failed(UNREADABLE_CATALOG.to_owned())
+                        }),
                     ),
-                    None => (None, None, false),
+                    None => (None, None, false, ProbeCatalogUpdate::Unchanged),
                 };
                 let result: ProviderProbeResult =
                     serde_json::from_value(value).map_err(|error| {
@@ -787,10 +829,13 @@ impl HelperFactory {
                 if succeeded && let Ok(mut probed) = self.probed_capabilities.lock() {
                     *probed = reported;
                 }
-                Ok(ProbeOutcome {
-                    probe: result,
-                    usage,
-                })
+                Ok((
+                    ProbeOutcome {
+                        probe: result,
+                        usage,
+                    },
+                    catalog,
+                ))
             }
             Err(CallError::Remote(RemoteError { code, message }))
                 if code.as_deref() == Some("unavailable") =>

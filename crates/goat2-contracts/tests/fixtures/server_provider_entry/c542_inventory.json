@@ -225,5 +225,6 @@
       "slashCommandsPending": false,
       "modelsPending": true
     }
-  ]
+  ],
+  "inventoryTruncated": true
 }

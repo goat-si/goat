@@ -3539,6 +3539,7 @@ export const host_frame__host_status_screen_relay = {
     "since": "2026-11-29T00:00:00Z"
   },
   "screenRelay": true,
+  "screenRelayReady": true,
   "subId": "status",
   "type": "host_status"
 } satisfies HostFrame;
@@ -9340,6 +9341,7 @@ export const server_provider_entry__c542_inventory = {
   "driver": "codex",
   "enabled": true,
   "instanceId": "codex",
+  "inventoryTruncated": true,
   "probe": {
     "auth": {
       "canLogout": true,

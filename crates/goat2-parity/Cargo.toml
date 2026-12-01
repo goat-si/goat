@@ -40,3 +40,7 @@ path = "src/bin/part1_demo.rs"
 [[bin]]
 name = "goat2-parity-mesh-host"
 path = "src/bin/mesh_host.rs"
+
+[[bin]]
+name = "goat2-parity-dev-screen-smoke"
+path = "src/bin/dev_screen_smoke.rs"

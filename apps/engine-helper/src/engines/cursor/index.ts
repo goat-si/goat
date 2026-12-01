@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { InteractionUpdate, Run, SDKAgent, CursorAgentPlatform, SDKImage } from "@cursor/sdk";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
-import { HelperError, type EngineInput, type InitializeParams, type LaunchSpec, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
+import { HelperError, type EngineInput, type InitializeParams, type LaunchSpec, type ProbeParams, type ProbeResult, type RequestAnswer, type TurnSettings } from "../../protocol.ts";
 import { containRejections } from "../../rejections.ts";
 import { fakeSdkPath, loadSdk } from "../../sdkLoader.ts";
 import { classifyCursorRejection } from "./rejections.ts";
@@ -15,6 +15,7 @@ import { FileCursorCredentialStore, readValidStoredCursorCredentials } from "./c
 import { createCursorKeychain, type CursorKeychain } from "./keychain.ts";
 import { CursorAuthController, defaultPendingStore } from "./auth.ts";
 import { CURSOR_USAGE_TIMEOUT_MS, readCursorUsageLimits } from "./usageLimits.ts";
+import { cursorProbeCatalog } from "./skills.ts";
 import type { ServerProviderAuth, ServerProviderModel } from "@goat2/contracts-rs";
 import { errorItem } from "../../items.ts";
 import { createDeadlineSignal, parseJsonReply, withTempDir } from "../../textGeneration.ts";
@@ -460,107 +461,9 @@ export const cursorEngine: EngineModule = {
     } finally { preparing = false; }
   },
   async probe(params, host) {
-    if (preparing || sessionOpen) throw new HelperError("unavailable", "Cursor helper is busy or already has a session.");
-    preparing = true;
-    const startedAt = Date.now();
-    try {
-      const scope = setupEnvironment(params);
-      guardDiagnostics(host);
-      const checkedAt = host.now();
-      let library: Sdk;
-      try { library = await sdk(); } catch (error) { if (error instanceof HelperError) throw error; return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor SDK could not be loaded.", usageClear: true }; }
-      const resolved = await resolveCursorKey(params.credentialPath, scope, library, host);
-      if (!resolved) {
-        return {
-          installed: true,
-          version: "1.2.0",
-          status: "error",
-          auth: { status: "unauthenticated", canLogout: false },
-          models: [],
-          checkedAt,
-          message: "Sign in with Cursor or add CURSOR_API_KEY in provider settings.",
-          usageClear: true,
-        };
-      }
-      try {
-        const { user, models: discovered } = await fetchCursorCatalog(resolved.apiKey);
-        const remainingUsageMs = Math.min(
-          CURSOR_USAGE_TIMEOUT_MS,
-          Math.max(0, startedAt + 25_000 - Date.now()),
-        );
-        const usageOutcome =
-          remainingUsageMs > 0
-            ? await readCursorUsageLimits({
-                providerInstanceId: params.instanceId ?? "cursor",
-                checkedAt,
-                resolved,
-                allowServerLogins: scope.serverLogins,
-                environment: process.env,
-                timeoutMs: remainingUsageMs,
-              })
-            : undefined;
-        return {
-          installed: true,
-          version: "1.2.0",
-          status: discovered.length ? "ready" : "warning",
-          auth: buildProbeAuth(resolved, user),
-          models: discovered,
-          checkedAt,
-          ...(discovered.length === 0 ? { message: "Cursor SDK model discovery returned no built-in models." } : {}),
-          ...(usageOutcome === undefined
-            ? {}
-            : usageOutcome.kind === "snapshot"
-              ? { usage: usageOutcome.usage }
-              : { usageClear: true }),
-        };
-      } catch (error) {
-        if (error instanceof CursorCatalogError) {
-          if (error.authenticationFailure) {
-            const message = resolved.source === "browser"
-              ? "Cursor sign-in expired or was rejected. Sign in again in provider settings."
-              : resolved.source === "keychain"
-                ? "Cursor Keychain credentials were rejected. Sign in with Cursor or add CURSOR_API_KEY in provider settings."
-                : "Cursor SDK authentication failed. Check CURSOR_API_KEY.";
-            return {
-              installed: true,
-              version: "1.2.0",
-              status: "error",
-              auth: { status: "unauthenticated", canLogout: resolved.canLogout },
-              models: [],
-              checkedAt,
-              message,
-              usageClear: true,
-            };
-          }
-          if (error.planRequired) {
-            const message = resolved.source === "browser"
-              ? "Cursor needs a paid plan to run in GOAT. Upgrade this account or sign in with a different one."
-              : "Cursor needs a paid plan to run in GOAT. Upgrade the account that owns CURSOR_API_KEY or use a key from a paid account.";
-            return {
-              installed: true,
-              version: "1.2.0",
-              status: "error",
-              auth: { status: "unknown", canLogout: resolved.canLogout },
-              models: [],
-              checkedAt,
-              message,
-              usageClear: true,
-            };
-          }
-        }
-        const unauthenticated = cursorFailure(error).auth;
-        return {
-          installed: true,
-          version: "1.2.0",
-          status: "error",
-          auth: { status: unauthenticated ? "unauthenticated" : "unknown", canLogout: resolved.canLogout },
-          models: [],
-          checkedAt,
-          message: unauthenticated ? "Cursor SDK authentication failed." : "Cursor SDK catalog request failed.",
-          ...(unauthenticated ? { usageClear: true } : {}),
-        };
-      }
-    } finally { preparing = false; }
+    const status = await probeCursorStatus(params, host);
+    // v1 driver.ts:451-470 scans with the instance environment: the host environment plus its launch env.
+    return { ...status, ...(await cursorProbeCatalog(params.cwd, { ...hostEnvironment, ...params.launch?.env })) };
   },
   async authMethods(_params, _host) {
     return authController.methods();
@@ -763,3 +666,107 @@ export const cursorEngine: EngineModule = {
     }
   },
 };
+
+async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise<ProbeResult> {
+  if (preparing || sessionOpen) throw new HelperError("unavailable", "Cursor helper is busy or already has a session.");
+  preparing = true;
+  const startedAt = Date.now();
+  try {
+    const scope = setupEnvironment(params);
+    guardDiagnostics(host);
+    const checkedAt = host.now();
+    let library: Sdk;
+    try { library = await sdk(); } catch (error) { if (error instanceof HelperError) throw error; return { installed: false, version: null, status: "error", auth: { status: "unknown" }, models: [], checkedAt, message: "Cursor SDK could not be loaded.", usageClear: true }; }
+    const resolved = await resolveCursorKey(params.credentialPath, scope, library, host);
+    if (!resolved) {
+      return {
+        installed: true,
+        version: "1.2.0",
+        status: "error",
+        auth: { status: "unauthenticated", canLogout: false },
+        models: [],
+        checkedAt,
+        message: "Sign in with Cursor or add CURSOR_API_KEY in provider settings.",
+        usageClear: true,
+      };
+    }
+    try {
+      const { user, models: discovered } = await fetchCursorCatalog(resolved.apiKey);
+      const remainingUsageMs = Math.min(
+        CURSOR_USAGE_TIMEOUT_MS,
+        Math.max(0, startedAt + 25_000 - Date.now()),
+      );
+      const usageOutcome =
+        remainingUsageMs > 0
+          ? await readCursorUsageLimits({
+              providerInstanceId: params.instanceId ?? "cursor",
+              checkedAt,
+              resolved,
+              allowServerLogins: scope.serverLogins,
+              environment: process.env,
+              timeoutMs: remainingUsageMs,
+            })
+          : undefined;
+      return {
+        installed: true,
+        version: "1.2.0",
+        status: discovered.length ? "ready" : "warning",
+        auth: buildProbeAuth(resolved, user),
+        models: discovered,
+        checkedAt,
+        ...(discovered.length === 0 ? { message: "Cursor SDK model discovery returned no built-in models." } : {}),
+        ...(usageOutcome === undefined
+          ? {}
+          : usageOutcome.kind === "snapshot"
+            ? { usage: usageOutcome.usage }
+            : { usageClear: true }),
+      };
+    } catch (error) {
+      if (error instanceof CursorCatalogError) {
+        if (error.authenticationFailure) {
+          const message = resolved.source === "browser"
+            ? "Cursor sign-in expired or was rejected. Sign in again in provider settings."
+            : resolved.source === "keychain"
+              ? "Cursor Keychain credentials were rejected. Sign in with Cursor or add CURSOR_API_KEY in provider settings."
+              : "Cursor SDK authentication failed. Check CURSOR_API_KEY.";
+          return {
+            installed: true,
+            version: "1.2.0",
+            status: "error",
+            auth: { status: "unauthenticated", canLogout: resolved.canLogout },
+            models: [],
+            checkedAt,
+            message,
+            usageClear: true,
+          };
+        }
+        if (error.planRequired) {
+          const message = resolved.source === "browser"
+            ? "Cursor needs a paid plan to run in GOAT. Upgrade this account or sign in with a different one."
+            : "Cursor needs a paid plan to run in GOAT. Upgrade the account that owns CURSOR_API_KEY or use a key from a paid account.";
+          return {
+            installed: true,
+            version: "1.2.0",
+            status: "error",
+            auth: { status: "unknown", canLogout: resolved.canLogout },
+            models: [],
+            checkedAt,
+            message,
+            usageClear: true,
+          };
+        }
+      }
+      const unauthenticated = cursorFailure(error).auth;
+      return {
+        installed: true,
+        version: "1.2.0",
+        status: "error",
+        auth: { status: unauthenticated ? "unauthenticated" : "unknown", canLogout: resolved.canLogout },
+        models: [],
+        checkedAt,
+        message: unauthenticated ? "Cursor SDK authentication failed." : "Cursor SDK catalog request failed.",
+        ...(unauthenticated ? { usageClear: true } : {}),
+      };
+    }
+  } finally { preparing = false; }
+}

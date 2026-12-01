@@ -208,8 +208,19 @@ pub struct ServerProviderModel {
 }
 
 /// v1 server.ts:131-173. Skill paths identify local files; do not expose them through phone APIs.
-/// Provider frames may exceed HOST_FRAME_MAX_BYTES even with these per-field limits: the host
-/// refuses oversized frames with payload_too_large, rather than truncating the inventory.
+/// Producers drop entries with blank or over-limit names or paths, cut descriptions,
+/// short descriptions and hints to their limits at a character boundary, treat null lists as
+/// absent, and retain at most the first 500 entries in each list. Omit blank optional descriptions
+/// and omit an input with a blank hint; omit blank or over-limit optional scope and display name.
+/// These checks prevent one bad entry from refusing a providers frame.
+///
+/// Before publishing, producers budget the serialized inventory across the entire providers
+/// frame (including copies within probes) to [crate::limits::PROVIDERS_INVENTORY_MAX_BYTES].
+/// Drop workspace snapshots by oldest `checkedAt` first, then remove skills and slash commands
+/// from the ends of their lists; set `inventoryTruncated` on each entry that loses inventory.
+/// This producer policy is required when engines start reporting inventory; this contract slice
+/// does not implement the future scan. The independent host frame cap still refuses a whole
+/// oversized frame with `payload_too_large` when the remaining envelope itself is too large.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerProviderSlashCommandInput {

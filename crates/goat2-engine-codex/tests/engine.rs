@@ -1902,16 +1902,21 @@ async fn an_elicitation_without_a_turn_waits_for_the_start_answer() {
 #[tokio::test]
 async fn host_launch_and_instructions_reach_codex() {
     // The factory's own binary does not exist: the host's LaunchSpec (binary + environment) must
-    // start the session, and its instructions must reach thread/start as developerInstructions.
+    // start the session, and its instructions must reach every turn/start as additionalContext
+    // (v1 CodexTurnStartParams.ts:142-181), never thread/start's developerInstructions, which
+    // model-catalog mode text overrides (the recorded thread/start has none, and the fake checks
+    // the frame exactly).
     let mut t = load("codex-0.167.0/basic.json");
     for e in &mut t.entries {
         if let Entry::ExpectOutbound { frame, .. } = e
-            && frame["method"] == "thread/start"
+            && frame["method"] == "turn/start"
         {
-            frame["params"]["developerInstructions"] = json!("GOAT rules\n\nBot brief");
+            frame["params"]["additionalContext"] = json!({
+                "goat_instructions_01": {"kind": "application", "value": "GOAT rules\n\nBot brief"}
+            });
         }
     }
-    let entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
+    let entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
     let path = write_temp(&synthetic("host-launch", entries));
     let factory = CodexEngineFactory::new(CodexEngineOptions {
         program: "/nonexistent/codex".into(),
@@ -1941,10 +1946,20 @@ async fn host_launch_and_instructions_reach_codex() {
         append_system_prompt: Some("GOAT rules".into()),
         first_message_preamble: Some("Bot brief".into()),
     });
-    let h = factory
+    let mut h = factory
         .start(s)
         .await
         .expect("started through the host launch");
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    // The fake checked turn/start (with additionalContext) before answering it.
+    until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
     // Codex applies model and mode per turn, so an in-session switch is accepted (v1 flags).
     assert_eq!(
         h.session
