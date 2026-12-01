@@ -1,0 +1,27 @@
+{
+  "root": "client_frame",
+  "input": {
+    "type": "set_provider_instance",
+    "reqId": "r",
+    "clientRequestId": "c",
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "customModels": [
+      "custom"
+    ]
+  },
+  "output": {
+    "type": "set_provider_instance",
+    "reqId": "r",
+    "clientRequestId": "c",
+    "instanceId": "codex",
+    "driver": "codex",
+    "enabled": true,
+    "customModels": [
+      {
+        "slug": "custom"
+      }
+    ]
+  }
+}

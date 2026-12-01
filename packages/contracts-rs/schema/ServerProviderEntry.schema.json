@@ -162,6 +162,37 @@
       ],
       "type": "string"
     },
+    "CustomModelEntry": {
+      "anyOf": [
+        {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "properties": {
+            "capabilities": {
+              "$ref": "#/$defs/ModelCapabilities"
+            },
+            "name": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "slug": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ExecutionLocation": {
       "description": "v1 session `executionLocation`.",
       "enum": [
@@ -1604,6 +1635,15 @@
       },
       "maxItems": 32,
       "type": "array"
+    },
+    "customModels": {
+      "description": "Custom model settings, omitted when empty; these are not secret.",
+      "items": {
+        "$ref": "#/$defs/CustomModelEntry"
+      },
+      "maxItems": 200,
+      "type": "array",
+      "uniqueItems": true
     },
     "displayName": {
       "type": [

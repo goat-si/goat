@@ -104,6 +104,7 @@ async fn world() -> World {
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     host.command(ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: "codex-off".into(),
         instance_id: "codex-off".into(),

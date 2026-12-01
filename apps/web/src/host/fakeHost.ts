@@ -640,7 +640,7 @@ export class FakeHost implements Transport {
     // Like goat2-host (core/commands.rs dedupe, e2a1add82a9): a refusal for a passing condition that applied
     // nothing (the session's terminal UI holding the thread) keeps the request id reserved for these arguments
     // but reruns on a retry with the same id, so Resend works once the terminal UI closes.
-    const passing = !result.ok && (result.error?.message === TUI_HOLDS || (result.error?.reason === "not_available" && (frame.type === "run_storage_cleanup" || frame.type === "respond_worktree_cleanup_preview" || frame.type === "restore_thread_workspace" || frame.type === "remove_worktree")));
+    const passing = !result.ok && (result.error?.message === TUI_HOLDS || (result.error?.reason === "not_available" && (frame.type === "set_model_preferences" || frame.type === "set_provider_instance" || frame.type === "run_storage_cleanup" || frame.type === "respond_worktree_cleanup_preview" || frame.type === "restore_thread_workspace" || frame.type === "remove_worktree")));
     this.results.set(clientRequestId, { args: key, result, ...(passing ? { rerun: true } : {}) });
     this.emit({ ...result, reqId } as CommandResult);
   }
@@ -1227,12 +1227,16 @@ export class FakeHost implements Transport {
       case "search_acp_registry":
       case "prepare_acp_registry_agent":
       case "set_provider_instance": {
+        if (frame.type === "set_provider_instance" && frame.customModels != null)
+          return this.fail("not_available", "custom models are not available on this host yet");
         if (frame.type === "set_provider_instance") this.deletedProviders.delete(frame.instanceId);
         // Provider scenes answer from fakeProviders.ts; without a provider world the demo host says it does not serve them.
         const outcome = this.world.providers?.run(frame);
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
+      case "set_model_preferences":
+        return this.fail("not_available", "model preferences are not available on this host yet");
       case "delete_provider_instance": {
         if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(frame.instanceId)) {

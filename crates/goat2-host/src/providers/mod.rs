@@ -1799,6 +1799,7 @@ impl Providers {
                 });
             }
             out.push(ServerProviderEntry {
+                custom_models: Vec::new(),
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
                 display_name: instance.display_name.clone(),
@@ -2727,6 +2728,7 @@ mod model_elsewhere_tests {
             .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "isDefault": false, "capabilities": null }))
             .collect();
         ServerProviderEntry {
+            custom_models: Vec::new(),
             instance_id: id.into(),
             driver: driver.into(),
             display_name: None,

@@ -1145,6 +1145,30 @@ pub enum ClientFrame {
         item_id: ItemId,
         request: crate::mcp_app::McpAppRequestBody,
     },
+    /// Apply preference operations and publish providers before answering with command_result {}.
+    /// Removed provider IDs remain in preferences. Until the host store lands this is not_available.
+    #[serde(deserialize_with = "closed_set_model_preferences")]
+    #[schemars(extend("additionalProperties" = false, "anyOf" = [{"required":["setModelFavorites"]},{"required":["setModelsHidden"]},{"required":["setProviderModelOrder"]}]))]
+    SetModelPreferences {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::SetModelFavorite>", length(max = 500))]
+        set_model_favorites: Option<Vec<crate::SetModelFavorite>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::SetModelHidden>", length(max = 500))]
+        set_models_hidden: Option<Vec<crate::SetModelHidden>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::SetProviderModelOrder")]
+        set_provider_model_order: Option<crate::SetProviderModelOrder>,
+    },
     RefreshProviders {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1289,6 +1313,15 @@ pub enum ClientFrame {
         #[ts(optional, as = "Option<Vec<ProviderEnvironmentPatch>>")]
         #[schemars(with = "Vec<ProviderEnvironmentPatch>", length(max = 32))]
         environment: Vec<ProviderEnvironmentPatch>,
+        /// Omitted leaves the list alone; an empty list clears it and a nonempty list replaces it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional, as = "Option<Vec<crate::CustomModelEntry>>")]
+        #[schemars(with = "crate::CustomModelList")]
+        custom_models: Option<crate::CustomModelList>,
     },
     /// Remove a user-added provider instance (extra account or ACP agent), its stored settings
     /// and its per-instance credentials. Refused for built-in default instances.
@@ -2977,6 +3010,9 @@ impl ClientFrame {
             | Self::RefreshProviders {
                 client_request_id, ..
             }
+            | Self::SetModelPreferences {
+                client_request_id, ..
+            }
             | Self::ProviderInstallStart {
                 client_request_id, ..
             }
@@ -3514,6 +3550,15 @@ pub enum HostFrame {
     Providers {
         sub_id: String,
         providers: Vec<ServerProviderEntry>,
+        /// Absent on older hosts; null is invalid. Compact encoding is bounded to 1 MiB.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::ModelPreferences")]
+        model_preferences: Option<crate::ModelPreferences>,
         /// True when this host can move a started thread to another provider instance (G16,
         /// `provider.switched`). A UI offers the switch only when this is true AND both
         /// instances report `supportsProviderSwitchingViaHandoff`, never on the engine flag
@@ -4176,6 +4221,52 @@ macro_rules! closed_frame {
             Ok($result(raw))
         }
     };
+}
+
+type ModelPreferencesFields = (
+    String,
+    String,
+    Option<Vec<crate::SetModelFavorite>>,
+    Option<Vec<crate::SetModelHidden>>,
+    Option<crate::SetProviderModelOrder>,
+);
+fn closed_set_model_preferences<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<ModelPreferencesFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        set_model_favorites: Option<Vec<crate::SetModelFavorite>>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        set_models_hidden: Option<Vec<crate::SetModelHidden>>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        set_provider_model_order: Option<crate::SetProviderModelOrder>,
+    }
+    let raw = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    let ops = crate::ModelPreferenceOperations {
+        set_model_favorites: raw.set_model_favorites,
+        set_models_hidden: raw.set_models_hidden,
+        set_provider_model_order: raw.set_provider_model_order,
+    };
+    if (ops.set_model_favorites.is_none()
+        && ops.set_models_hidden.is_none()
+        && ops.set_provider_model_order.is_none())
+        || ops.validate().is_err()
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        raw.req_id,
+        raw.client_request_id,
+        ops.set_model_favorites,
+        ops.set_models_hidden,
+        ops.set_provider_model_order,
+    ))
 }
 
 // Commands have a closed nested machine reference even though wire records are open.

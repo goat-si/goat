@@ -1881,6 +1881,37 @@
       ],
       "type": "string"
     },
+    "CustomModelEntry": {
+      "anyOf": [
+        {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "properties": {
+            "capabilities": {
+              "$ref": "#/$defs/ModelCapabilities"
+            },
+            "name": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "slug": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "DecisionDock": {
       "description": "Destination of an inbox item in the thread's needs-you dock.",
       "properties": {
@@ -4966,6 +4997,55 @@
       },
       "type": "object"
     },
+    "ModelFavorite": {
+      "description": "A favorite model, identified within a provider instance.",
+      "properties": {
+        "model": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model"
+      ],
+      "type": "object"
+    },
+    "ModelPreferences": {
+      "description": "Complete model preferences. Validation is performed when reading or writing serde values.",
+      "properties": {
+        "favorites": {
+          "items": {
+            "$ref": "#/$defs/ModelFavorite"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "providerModelPreferences": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProviderModelPreference"
+          },
+          "propertyNames": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "favorites",
+        "providerModelPreferences"
+      ],
+      "type": "object"
+    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -6413,6 +6493,32 @@
     "ProviderInstanceId": {
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
+    },
+    "ProviderModelPreference": {
+      "description": "Per-provider hidden models and explicit order.",
+      "properties": {
+        "hiddenModels": {
+          "items": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "modelOrder": {
+          "items": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxItems": 500,
+          "type": "array"
+        }
+      },
+      "required": [
+        "hiddenModels",
+        "modelOrder"
+      ],
+      "type": "object"
     },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
@@ -8024,6 +8130,15 @@
           },
           "maxItems": 32,
           "type": "array"
+        },
+        "customModels": {
+          "description": "Custom model settings, omitted when empty; these are not secret.",
+          "items": {
+            "$ref": "#/$defs/CustomModelEntry"
+          },
+          "maxItems": 200,
+          "type": "array",
+          "uniqueItems": true
         },
         "displayName": {
           "type": [
@@ -12991,6 +13106,10 @@
     },
     {
       "properties": {
+        "modelPreferences": {
+          "$ref": "#/$defs/ModelPreferences",
+          "description": "Absent on older hosts; null is invalid. Compact encoding is bounded to 1 MiB."
+        },
         "providerHandoff": {
           "const": true,
           "description": "True when this host can move a started thread to another provider instance (G16,\n`provider.switched`). A UI offers the switch only when this is true AND both\ninstances report `supportsProviderSwitchingViaHandoff`, never on the engine flag\nalone. Present only as `true`; absent on hosts before E2's handoff delivery (H2)."

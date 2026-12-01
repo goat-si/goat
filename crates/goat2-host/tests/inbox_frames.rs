@@ -515,7 +515,7 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         .await;
         assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
     }
-    // Cleanup commands pass not_available, including the second use of the same key.
+    // Unsupported commands pass not_available, including the second use of the same key.
     for (kind, extra) in [
         ("run_storage_cleanup", json!({})),
         (
@@ -526,6 +526,14 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         (
             "restore_thread_workspace",
             json!({"threadId":"t","mode":"restore"}),
+        ),
+        (
+            "set_provider_instance",
+            json!({"instanceId":"codex","driver":"codex","enabled":true,"customModels":[]}),
+        ),
+        (
+            "set_model_preferences",
+            json!({"setModelFavorites":[{"provider":"codex","model":"custom","favorite":true}]}),
         ),
     ] {
         for attempt in 0..2 {

@@ -3681,6 +3681,7 @@ fn refresh(key: &str, instance: Option<&str>) -> ClientFrame {
 
 fn set_instance(key: &str, id: &str, driver: &str, enabled: bool) -> ClientFrame {
     ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         instance_id: id.into(),
@@ -6871,6 +6872,7 @@ fn set_instance_with(
     environment: &[(&str, Option<&str>)],
 ) -> ClientFrame {
     ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         instance_id: id.into(),

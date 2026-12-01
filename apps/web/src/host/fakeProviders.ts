@@ -255,6 +255,8 @@ export class FakeProviders {
         return { ok: true, value: { registryPrepare: { agentId: a.id, version: a.version, distribution: a.distribution, prepared: true } } };
       }
       case "set_provider_instance": {
+        if (f.customModels != null)
+          return { ok: false, error: { code: "unavailable", reason: "not_available", message: "custom models are not available on this host yet", retryable: false } };
         // The real host's instance-id rule (crates/goat2-host/src/providers/mod.rs valid_instance_id) and its
         // refusal of a new id that differs from an existing one only in letter case.
         if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(f.instanceId))

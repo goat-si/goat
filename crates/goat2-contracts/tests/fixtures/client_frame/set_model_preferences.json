@@ -1,0 +1,25 @@
+{
+  "type": "set_model_preferences",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "setModelFavorites": [
+    {
+      "provider": "codex",
+      "model": "custom",
+      "favorite": true
+    }
+  ],
+  "setModelsHidden": [
+    {
+      "provider": "codex",
+      "model": "other",
+      "hidden": true
+    }
+  ],
+  "setProviderModelOrder": {
+    "provider": "codex",
+    "modelOrder": [
+      "custom"
+    ]
+  }
+}

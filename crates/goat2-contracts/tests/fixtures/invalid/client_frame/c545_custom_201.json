@@ -1,0 +1,613 @@
+{
+  "type": "set_provider_instance",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "instanceId": "codex",
+  "driver": "codex",
+  "enabled": true,
+  "customModels": [
+    {
+      "slug": "model0"
+    },
+    {
+      "slug": "model1"
+    },
+    {
+      "slug": "model2"
+    },
+    {
+      "slug": "model3"
+    },
+    {
+      "slug": "model4"
+    },
+    {
+      "slug": "model5"
+    },
+    {
+      "slug": "model6"
+    },
+    {
+      "slug": "model7"
+    },
+    {
+      "slug": "model8"
+    },
+    {
+      "slug": "model9"
+    },
+    {
+      "slug": "model10"
+    },
+    {
+      "slug": "model11"
+    },
+    {
+      "slug": "model12"
+    },
+    {
+      "slug": "model13"
+    },
+    {
+      "slug": "model14"
+    },
+    {
+      "slug": "model15"
+    },
+    {
+      "slug": "model16"
+    },
+    {
+      "slug": "model17"
+    },
+    {
+      "slug": "model18"
+    },
+    {
+      "slug": "model19"
+    },
+    {
+      "slug": "model20"
+    },
+    {
+      "slug": "model21"
+    },
+    {
+      "slug": "model22"
+    },
+    {
+      "slug": "model23"
+    },
+    {
+      "slug": "model24"
+    },
+    {
+      "slug": "model25"
+    },
+    {
+      "slug": "model26"
+    },
+    {
+      "slug": "model27"
+    },
+    {
+      "slug": "model28"
+    },
+    {
+      "slug": "model29"
+    },
+    {
+      "slug": "model30"
+    },
+    {
+      "slug": "model31"
+    },
+    {
+      "slug": "model32"
+    },
+    {
+      "slug": "model33"
+    },
+    {
+      "slug": "model34"
+    },
+    {
+      "slug": "model35"
+    },
+    {
+      "slug": "model36"
+    },
+    {
+      "slug": "model37"
+    },
+    {
+      "slug": "model38"
+    },
+    {
+      "slug": "model39"
+    },
+    {
+      "slug": "model40"
+    },
+    {
+      "slug": "model41"
+    },
+    {
+      "slug": "model42"
+    },
+    {
+      "slug": "model43"
+    },
+    {
+      "slug": "model44"
+    },
+    {
+      "slug": "model45"
+    },
+    {
+      "slug": "model46"
+    },
+    {
+      "slug": "model47"
+    },
+    {
+      "slug": "model48"
+    },
+    {
+      "slug": "model49"
+    },
+    {
+      "slug": "model50"
+    },
+    {
+      "slug": "model51"
+    },
+    {
+      "slug": "model52"
+    },
+    {
+      "slug": "model53"
+    },
+    {
+      "slug": "model54"
+    },
+    {
+      "slug": "model55"
+    },
+    {
+      "slug": "model56"
+    },
+    {
+      "slug": "model57"
+    },
+    {
+      "slug": "model58"
+    },
+    {
+      "slug": "model59"
+    },
+    {
+      "slug": "model60"
+    },
+    {
+      "slug": "model61"
+    },
+    {
+      "slug": "model62"
+    },
+    {
+      "slug": "model63"
+    },
+    {
+      "slug": "model64"
+    },
+    {
+      "slug": "model65"
+    },
+    {
+      "slug": "model66"
+    },
+    {
+      "slug": "model67"
+    },
+    {
+      "slug": "model68"
+    },
+    {
+      "slug": "model69"
+    },
+    {
+      "slug": "model70"
+    },
+    {
+      "slug": "model71"
+    },
+    {
+      "slug": "model72"
+    },
+    {
+      "slug": "model73"
+    },
+    {
+      "slug": "model74"
+    },
+    {
+      "slug": "model75"
+    },
+    {
+      "slug": "model76"
+    },
+    {
+      "slug": "model77"
+    },
+    {
+      "slug": "model78"
+    },
+    {
+      "slug": "model79"
+    },
+    {
+      "slug": "model80"
+    },
+    {
+      "slug": "model81"
+    },
+    {
+      "slug": "model82"
+    },
+    {
+      "slug": "model83"
+    },
+    {
+      "slug": "model84"
+    },
+    {
+      "slug": "model85"
+    },
+    {
+      "slug": "model86"
+    },
+    {
+      "slug": "model87"
+    },
+    {
+      "slug": "model88"
+    },
+    {
+      "slug": "model89"
+    },
+    {
+      "slug": "model90"
+    },
+    {
+      "slug": "model91"
+    },
+    {
+      "slug": "model92"
+    },
+    {
+      "slug": "model93"
+    },
+    {
+      "slug": "model94"
+    },
+    {
+      "slug": "model95"
+    },
+    {
+      "slug": "model96"
+    },
+    {
+      "slug": "model97"
+    },
+    {
+      "slug": "model98"
+    },
+    {
+      "slug": "model99"
+    },
+    {
+      "slug": "model100"
+    },
+    {
+      "slug": "model101"
+    },
+    {
+      "slug": "model102"
+    },
+    {
+      "slug": "model103"
+    },
+    {
+      "slug": "model104"
+    },
+    {
+      "slug": "model105"
+    },
+    {
+      "slug": "model106"
+    },
+    {
+      "slug": "model107"
+    },
+    {
+      "slug": "model108"
+    },
+    {
+      "slug": "model109"
+    },
+    {
+      "slug": "model110"
+    },
+    {
+      "slug": "model111"
+    },
+    {
+      "slug": "model112"
+    },
+    {
+      "slug": "model113"
+    },
+    {
+      "slug": "model114"
+    },
+    {
+      "slug": "model115"
+    },
+    {
+      "slug": "model116"
+    },
+    {
+      "slug": "model117"
+    },
+    {
+      "slug": "model118"
+    },
+    {
+      "slug": "model119"
+    },
+    {
+      "slug": "model120"
+    },
+    {
+      "slug": "model121"
+    },
+    {
+      "slug": "model122"
+    },
+    {
+      "slug": "model123"
+    },
+    {
+      "slug": "model124"
+    },
+    {
+      "slug": "model125"
+    },
+    {
+      "slug": "model126"
+    },
+    {
+      "slug": "model127"
+    },
+    {
+      "slug": "model128"
+    },
+    {
+      "slug": "model129"
+    },
+    {
+      "slug": "model130"
+    },
+    {
+      "slug": "model131"
+    },
+    {
+      "slug": "model132"
+    },
+    {
+      "slug": "model133"
+    },
+    {
+      "slug": "model134"
+    },
+    {
+      "slug": "model135"
+    },
+    {
+      "slug": "model136"
+    },
+    {
+      "slug": "model137"
+    },
+    {
+      "slug": "model138"
+    },
+    {
+      "slug": "model139"
+    },
+    {
+      "slug": "model140"
+    },
+    {
+      "slug": "model141"
+    },
+    {
+      "slug": "model142"
+    },
+    {
+      "slug": "model143"
+    },
+    {
+      "slug": "model144"
+    },
+    {
+      "slug": "model145"
+    },
+    {
+      "slug": "model146"
+    },
+    {
+      "slug": "model147"
+    },
+    {
+      "slug": "model148"
+    },
+    {
+      "slug": "model149"
+    },
+    {
+      "slug": "model150"
+    },
+    {
+      "slug": "model151"
+    },
+    {
+      "slug": "model152"
+    },
+    {
+      "slug": "model153"
+    },
+    {
+      "slug": "model154"
+    },
+    {
+      "slug": "model155"
+    },
+    {
+      "slug": "model156"
+    },
+    {
+      "slug": "model157"
+    },
+    {
+      "slug": "model158"
+    },
+    {
+      "slug": "model159"
+    },
+    {
+      "slug": "model160"
+    },
+    {
+      "slug": "model161"
+    },
+    {
+      "slug": "model162"
+    },
+    {
+      "slug": "model163"
+    },
+    {
+      "slug": "model164"
+    },
+    {
+      "slug": "model165"
+    },
+    {
+      "slug": "model166"
+    },
+    {
+      "slug": "model167"
+    },
+    {
+      "slug": "model168"
+    },
+    {
+      "slug": "model169"
+    },
+    {
+      "slug": "model170"
+    },
+    {
+      "slug": "model171"
+    },
+    {
+      "slug": "model172"
+    },
+    {
+      "slug": "model173"
+    },
+    {
+      "slug": "model174"
+    },
+    {
+      "slug": "model175"
+    },
+    {
+      "slug": "model176"
+    },
+    {
+      "slug": "model177"
+    },
+    {
+      "slug": "model178"
+    },
+    {
+      "slug": "model179"
+    },
+    {
+      "slug": "model180"
+    },
+    {
+      "slug": "model181"
+    },
+    {
+      "slug": "model182"
+    },
+    {
+      "slug": "model183"
+    },
+    {
+      "slug": "model184"
+    },
+    {
+      "slug": "model185"
+    },
+    {
+      "slug": "model186"
+    },
+    {
+      "slug": "model187"
+    },
+    {
+      "slug": "model188"
+    },
+    {
+      "slug": "model189"
+    },
+    {
+      "slug": "model190"
+    },
+    {
+      "slug": "model191"
+    },
+    {
+      "slug": "model192"
+    },
+    {
+      "slug": "model193"
+    },
+    {
+      "slug": "model194"
+    },
+    {
+      "slug": "model195"
+    },
+    {
+      "slug": "model196"
+    },
+    {
+      "slug": "model197"
+    },
+    {
+      "slug": "model198"
+    },
+    {
+      "slug": "model199"
+    },
+    {
+      "slug": "model200"
+    }
+  ]
+}

@@ -29,6 +29,7 @@ fn provider_usage_is_present_without_account_id() {
         serde_json::from_str(include_str!("fixtures/server_provider_entry/codex.json")).unwrap();
     parsed.usage = Some(safe);
     let frame = goat2_contracts::HostFrame::Providers {
+        model_preferences: None,
         sub_id: "sub".into(),
         providers: vec![parsed],
         provider_handoff: false,

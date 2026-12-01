@@ -249,6 +249,7 @@ fn prepare(agent_id: &str) -> ClientFrame {
 /// What the UI sends after a prepare (apps/web/src/providers/Catalog.tsx: `acp-<agentId>`).
 fn add_agent(agent_id: &str) -> ClientFrame {
     ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: format!("acp-{agent_id}").into(),
@@ -288,6 +289,7 @@ fn add_agent_with_env(agent_id: &str, environment: &[(&str, &str)]) -> ClientFra
         unreachable!()
     };
     ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id,
         client_request_id,
         instance_id,
@@ -2055,6 +2057,7 @@ async fn an_instance_keeps_its_driver_and_agent() {
 
     // A built-in driver runs no agent: a stray acpAgentId stored on it does not lock it.
     let codex = |agent: Option<&str>, enabled: bool| ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: "codex-2".into(),

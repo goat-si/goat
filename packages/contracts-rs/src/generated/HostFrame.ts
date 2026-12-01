@@ -23,6 +23,7 @@ import type { ItemId } from "./ItemId.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { MeshHello } from "./MeshHello.ts";
+import type { ModelPreferences } from "./ModelPreferences.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
@@ -82,6 +83,10 @@ screenRelay?: boolean,
  * calls then answer browser_unavailable with a next step.
  */
 screenRelayReady?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+/**
+ * Absent on older hosts; null is invalid. Compact encoding is bounded to 1 MiB.
+ */
+modelPreferences?: ModelPreferences,
 /**
  * True when this host can move a started thread to another provider instance (G16,
  * `provider.switched`). A UI offers the switch only when this is true AND both

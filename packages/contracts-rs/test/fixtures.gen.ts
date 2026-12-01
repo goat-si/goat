@@ -1313,6 +1313,50 @@ export const client_frame__set_machine_interest = {
   "type": "set_machine_interest"
 } satisfies ClientFrame;
 
+export const client_frame__set_model_preferences = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "setModelFavorites": [
+    {
+      "favorite": true,
+      "model": "custom",
+      "provider": "codex"
+    }
+  ],
+  "setModelsHidden": [
+    {
+      "hidden": true,
+      "model": "other",
+      "provider": "codex"
+    }
+  ],
+  "setProviderModelOrder": {
+    "modelOrder": [
+      "custom"
+    ],
+    "provider": "codex"
+  },
+  "type": "set_model_preferences"
+} satisfies ClientFrame;
+
+export const client_frame__set_provider_custom_models = {
+  "clientRequestId": "c",
+  "customModels": [
+    {
+      "capabilities": {
+        "optionDescriptors": []
+      },
+      "name": "Custom",
+      "slug": "custom"
+    }
+  ],
+  "driver": "codex",
+  "enabled": true,
+  "instanceId": "codex",
+  "reqId": "r",
+  "type": "set_provider_instance"
+} satisfies ClientFrame;
+
 export const client_frame__set_provider_instance = {
   "clientRequestId": "c",
   "driver": "codex",
@@ -4194,6 +4238,217 @@ export const host_frame__providers_handoff = {
           "terminalStatusQuality": "strong"
         }
       },
+      "driver": "codex",
+      "enabled": true,
+      "instanceId": "codex",
+      "probe": {
+        "auth": {
+          "canLogout": true,
+          "email": "user@example.com",
+          "label": "Claude Max",
+          "status": "authenticated",
+          "type": "subscription"
+        },
+        "binaryPath": "/opt/homebrew/bin/claude",
+        "checkedAt": "2026-11-28T13:00:00Z",
+        "cli": "present",
+        "installed": true,
+        "models": [
+          {
+            "capabilities": {
+              "optionDescriptors": [
+                {
+                  "currentValue": "high",
+                  "id": "effort",
+                  "label": "Effort",
+                  "options": [
+                    {
+                      "id": "high",
+                      "isDefault": true,
+                      "label": "High"
+                    },
+                    {
+                      "id": "max",
+                      "label": "Max"
+                    }
+                  ],
+                  "role": "reasoning",
+                  "type": "select"
+                },
+                {
+                  "currentValue": false,
+                  "id": "fastMode",
+                  "label": "Fast mode",
+                  "type": "boolean"
+                }
+              ]
+            },
+            "isCustom": false,
+            "isDefault": true,
+            "name": "Claude Opus 5.5",
+            "shortName": "Opus 5.5",
+            "slug": "claude-opus-5-5"
+          },
+          {
+            "badge": "new",
+            "capabilities": null,
+            "isCustom": false,
+            "name": "Claude Sonnet 5",
+            "slug": "claude-sonnet-5"
+          }
+        ],
+        "status": "ready",
+        "version": "2.1.4"
+      }
+    }
+  ],
+  "subId": "s",
+  "type": "providers"
+} satisfies HostFrame;
+
+export const host_frame__providers_model_preferences = {
+  "modelPreferences": {
+    "favorites": [
+      {
+        "model": "custom",
+        "provider": "codex"
+      }
+    ],
+    "providerModelPreferences": {
+      "codex": {
+        "hiddenModels": [
+          "other"
+        ],
+        "modelOrder": [
+          "custom"
+        ]
+      }
+    }
+  },
+  "providers": [
+    {
+      "capabilities": {
+        "approvals": {
+          "approvalCallbacksAreLiveOnly": true,
+          "approvalsCanOriginateFromSubagents": true,
+          "approvalsHaveNativeRequestIds": true,
+          "supportsApplyPatchApproval": true,
+          "supportsCommandApproval": true,
+          "supportsFileChangeApproval": true,
+          "supportsFileReadApproval": false
+        },
+        "checkpointing": {
+          "appCanCheckpointFilesystem": true,
+          "providerCanReadConversationSnapshot": true,
+          "providerCanRollbackConversation": true,
+          "providerRollbackReturnsSnapshot": false,
+          "supportsNestedCheckpointScopes": false
+        },
+        "context": {
+          "acceptsDeveloperContext": true,
+          "acceptsSyntheticUserContext": true,
+          "acceptsSystemContext": false,
+          "canConsumeHandoffSummaries": true,
+          "canGenerateSummaries": true,
+          "maxRecommendedHandoffChars": null,
+          "supportsDeltaHandoff": true,
+          "supportsFullThreadHandoff": true
+        },
+        "identity": {
+          "nativeItemIds": "strong",
+          "nativeRequestIds": "strong",
+          "nativeThreadIds": "strong",
+          "nativeTurnIds": "strong"
+        },
+        "memory": {
+          "generateMemorySummary": true,
+          "mcp": true,
+          "resolveMemoryConflict": true,
+          "snapshot": true
+        },
+        "planning": {
+          "emitsPlanUpdated": true,
+          "emitsProposedPlan": true,
+          "emitsTodoList": true,
+          "planDeltasHaveItemIds": true,
+          "supportsStructuredQuestions": true
+        },
+        "runtimePolicy": {
+          "enforcement": "client-boundary"
+        },
+        "sessions": {
+          "executionLocation": "local",
+          "followUp": {
+            "reason": "available",
+            "supported": true
+          },
+          "ownsProcess": true,
+          "pendingRequestsSurviveRestart": false,
+          "sourceRestriction": "published-ref",
+          "supportsModelSwitchInSession": true,
+          "supportsMultipleProviderThreadsPerSession": false,
+          "supportsProviderSwitchingViaHandoff": false,
+          "supportsRuntimeModeSwitchInSession": true
+        },
+        "streaming": {
+          "emitsMessageCompleted": true,
+          "streamsAssistantText": true,
+          "streamsPlanText": true,
+          "streamsReasoning": true,
+          "streamsToolOutput": true
+        },
+        "subagents": {
+          "canCloseSubagents": true,
+          "canForkSubagentThread": false,
+          "canWaitForSubagents": true,
+          "emitsSubagentLifecycle": true,
+          "exposesSubagentThreadIds": true,
+          "supportsSubagents": true
+        },
+        "threads": {
+          "canCreateEmptyThread": true,
+          "canForkFromSubagentThread": false,
+          "canForkFromTurn": false,
+          "canForkThread": true,
+          "canForkWhileSourceRunning": true,
+          "canReadThreadSnapshot": true,
+          "canRollbackThread": true,
+          "exposesNativeThreadId": true,
+          "forkHonorsTargetCwd": true
+        },
+        "tools": {
+          "emitsToolCompleted": true,
+          "emitsToolOutput": true,
+          "emitsToolStarted": true,
+          "exposesToolItemIds": true,
+          "supportsDynamicToolCallbacks": true,
+          "supportsMcpTools": true
+        },
+        "turns": {
+          "activeSteeringAcceptsAttachments": true,
+          "activeSteeringDuringCompaction": true,
+          "activeSteeringInterruptsTools": true,
+          "emitsTurnCompleted": true,
+          "emitsTurnStarted": true,
+          "exposesNativeTurnId": true,
+          "supportsActiveSteering": true,
+          "supportsInterrupt": true,
+          "supportsNativeGoals": true,
+          "supportsNativeResume": true,
+          "supportsQueuedMessages": true,
+          "supportsSteeringByInterruptRestart": true,
+          "terminalStatusQuality": "strong"
+        }
+      },
+      "customModels": [
+        {
+          "capabilities": {
+            "optionDescriptors": []
+          },
+          "name": "Custom",
+          "slug": "custom"
+        }
+      ],
       "driver": "codex",
       "enabled": true,
       "instanceId": "codex",
@@ -9780,6 +10035,193 @@ export const server_provider_entry__codex_signing_in = {
       "terminalStatusQuality": "strong"
     }
   },
+  "driver": "codex",
+  "enabled": true,
+  "instanceId": "codex",
+  "probe": {
+    "auth": {
+      "canLogout": true,
+      "email": "user@example.com",
+      "label": "Claude Max",
+      "status": "authenticated",
+      "type": "subscription"
+    },
+    "binaryPath": "/opt/homebrew/bin/claude",
+    "checkedAt": "2026-11-28T13:00:00Z",
+    "cli": "present",
+    "installed": true,
+    "models": [
+      {
+        "capabilities": {
+          "optionDescriptors": [
+            {
+              "currentValue": "high",
+              "id": "effort",
+              "label": "Effort",
+              "options": [
+                {
+                  "id": "high",
+                  "isDefault": true,
+                  "label": "High"
+                },
+                {
+                  "id": "max",
+                  "label": "Max"
+                }
+              ],
+              "role": "reasoning",
+              "type": "select"
+            },
+            {
+              "currentValue": false,
+              "id": "fastMode",
+              "label": "Fast mode",
+              "type": "boolean"
+            }
+          ]
+        },
+        "isCustom": false,
+        "isDefault": true,
+        "name": "Claude Opus 5.5",
+        "shortName": "Opus 5.5",
+        "slug": "claude-opus-5-5"
+      },
+      {
+        "badge": "new",
+        "capabilities": null,
+        "isCustom": false,
+        "name": "Claude Sonnet 5",
+        "slug": "claude-sonnet-5"
+      }
+    ],
+    "status": "ready",
+    "version": "2.1.4"
+  }
+} satisfies ServerProviderEntry;
+
+export const server_provider_entry__custom_models = {
+  "capabilities": {
+    "approvals": {
+      "approvalCallbacksAreLiveOnly": true,
+      "approvalsCanOriginateFromSubagents": true,
+      "approvalsHaveNativeRequestIds": true,
+      "supportsApplyPatchApproval": true,
+      "supportsCommandApproval": true,
+      "supportsFileChangeApproval": true,
+      "supportsFileReadApproval": false
+    },
+    "checkpointing": {
+      "appCanCheckpointFilesystem": true,
+      "providerCanReadConversationSnapshot": true,
+      "providerCanRollbackConversation": true,
+      "providerRollbackReturnsSnapshot": false,
+      "supportsNestedCheckpointScopes": false
+    },
+    "context": {
+      "acceptsDeveloperContext": true,
+      "acceptsSyntheticUserContext": true,
+      "acceptsSystemContext": false,
+      "canConsumeHandoffSummaries": true,
+      "canGenerateSummaries": true,
+      "maxRecommendedHandoffChars": null,
+      "supportsDeltaHandoff": true,
+      "supportsFullThreadHandoff": true
+    },
+    "identity": {
+      "nativeItemIds": "strong",
+      "nativeRequestIds": "strong",
+      "nativeThreadIds": "strong",
+      "nativeTurnIds": "strong"
+    },
+    "memory": {
+      "generateMemorySummary": true,
+      "mcp": true,
+      "resolveMemoryConflict": true,
+      "snapshot": true
+    },
+    "planning": {
+      "emitsPlanUpdated": true,
+      "emitsProposedPlan": true,
+      "emitsTodoList": true,
+      "planDeltasHaveItemIds": true,
+      "supportsStructuredQuestions": true
+    },
+    "runtimePolicy": {
+      "enforcement": "client-boundary"
+    },
+    "sessions": {
+      "executionLocation": "local",
+      "followUp": {
+        "reason": "available",
+        "supported": true
+      },
+      "ownsProcess": true,
+      "pendingRequestsSurviveRestart": false,
+      "sourceRestriction": "published-ref",
+      "supportsModelSwitchInSession": true,
+      "supportsMultipleProviderThreadsPerSession": false,
+      "supportsProviderSwitchingViaHandoff": false,
+      "supportsRuntimeModeSwitchInSession": true
+    },
+    "streaming": {
+      "emitsMessageCompleted": true,
+      "streamsAssistantText": true,
+      "streamsPlanText": true,
+      "streamsReasoning": true,
+      "streamsToolOutput": true
+    },
+    "subagents": {
+      "canCloseSubagents": true,
+      "canForkSubagentThread": false,
+      "canWaitForSubagents": true,
+      "emitsSubagentLifecycle": true,
+      "exposesSubagentThreadIds": true,
+      "supportsSubagents": true
+    },
+    "threads": {
+      "canCreateEmptyThread": true,
+      "canForkFromSubagentThread": false,
+      "canForkFromTurn": false,
+      "canForkThread": true,
+      "canForkWhileSourceRunning": true,
+      "canReadThreadSnapshot": true,
+      "canRollbackThread": true,
+      "exposesNativeThreadId": true,
+      "forkHonorsTargetCwd": true
+    },
+    "tools": {
+      "emitsToolCompleted": true,
+      "emitsToolOutput": true,
+      "emitsToolStarted": true,
+      "exposesToolItemIds": true,
+      "supportsDynamicToolCallbacks": true,
+      "supportsMcpTools": true
+    },
+    "turns": {
+      "activeSteeringAcceptsAttachments": true,
+      "activeSteeringDuringCompaction": true,
+      "activeSteeringInterruptsTools": true,
+      "emitsTurnCompleted": true,
+      "emitsTurnStarted": true,
+      "exposesNativeTurnId": true,
+      "supportsActiveSteering": true,
+      "supportsInterrupt": true,
+      "supportsNativeGoals": true,
+      "supportsNativeResume": true,
+      "supportsQueuedMessages": true,
+      "supportsSteeringByInterruptRestart": true,
+      "terminalStatusQuality": "strong"
+    }
+  },
+  "customModels": [
+    {
+      "capabilities": {
+        "optionDescriptors": []
+      },
+      "name": "Custom",
+      "slug": "custom"
+    }
+  ],
   "driver": "codex",
   "enabled": true,
   "instanceId": "codex",

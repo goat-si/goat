@@ -33,6 +33,7 @@ async fn setup(script: FakeScript) -> (Host, FakeEngine, tempfile::TempDir) {
 
 async fn add_instance(host: &Host, id: &str, enabled: bool) {
     host.command(ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: format!("instance-{id}-{enabled}"),
         instance_id: id.into(),

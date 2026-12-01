@@ -125,6 +125,7 @@ async fn a_model_or_effort_change_on_the_same_provider_still_applies() {
 async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
     let (host, fake, _dir) = setup_with_fake().await;
     host.command(ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: "codex-2".into(),
         instance_id: "codex-2".into(),
@@ -202,6 +203,7 @@ async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
 async fn an_empty_thread_does_not_move_to_a_turned_off_instance() {
     let (host, _dir) = setup().await;
     host.command(ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: "codex-off".into(),
         instance_id: "codex-off".into(),
@@ -301,6 +303,7 @@ async fn two_drivers(
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     host.command(ClientFrame::SetProviderInstance {
+        custom_models: None,
         req_id: "r".into(),
         client_request_id: "codex-2".into(),
         instance_id: "codex-2".into(),

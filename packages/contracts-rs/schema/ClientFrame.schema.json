@@ -434,6 +434,45 @@
       ],
       "type": "object"
     },
+    "CustomModelEntry": {
+      "anyOf": [
+        {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "properties": {
+            "capabilities": {
+              "$ref": "#/$defs/ModelCapabilities"
+            },
+            "name": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "slug": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "slug"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CustomModelList": {
+      "items": {
+        "$ref": "#/$defs/CustomModelEntry"
+      },
+      "maxItems": 200,
+      "type": "array",
+      "uniqueItems": true
+    },
     "DiffScope": {
       "anyOf": [
         {
@@ -782,6 +821,21 @@
         }
       ]
     },
+    "ModelCapabilities": {
+      "description": "v1 `ModelCapabilities`.",
+      "properties": {
+        "optionDescriptors": {
+          "items": {
+            "$ref": "#/$defs/ProviderOptionDescriptor"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -1004,6 +1058,136 @@
     },
     "ProviderInstanceId": {
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    },
+    "ProviderOptionChoice": {
+      "description": "v1 `ProviderOptionChoice`.",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "isDefault": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "ProviderOptionDescriptor": {
+      "description": "v1 `ProviderOptionDescriptor` (`select` or `boolean`), e.g. reasoning effort.",
+      "oneOf": [
+        {
+          "properties": {
+            "currentValue": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "options": {
+              "items": {
+                "$ref": "#/$defs/ProviderOptionChoice"
+              },
+              "type": "array"
+            },
+            "promptInjectedValues": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProviderOptionRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "select",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "options"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "currentValue": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "description": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "type": {
+              "const": "boolean",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProviderOptionRole": {
+      "description": "v1 select option `role`.",
+      "enum": [
+        "reasoning"
+      ],
       "type": "string"
     },
     "ProviderOptionSelection": {
@@ -1536,6 +1720,78 @@
           "type": "object"
         }
       ]
+    },
+    "SetModelFavorite": {
+      "description": "One favorite toggle in `setModelFavorites`.",
+      "properties": {
+        "favorite": {
+          "type": "boolean"
+        },
+        "model": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "favorite"
+      ],
+      "type": "object"
+    },
+    "SetModelHidden": {
+      "description": "One visibility toggle in `setModelsHidden`.",
+      "properties": {
+        "hidden": {
+          "type": "boolean"
+        },
+        "model": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "hidden"
+      ],
+      "type": "object"
+    },
+    "SetProviderModelOrder": {
+      "description": "Replacement order for one provider.",
+      "properties": {
+        "modelOrder": {
+          "items": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "provider": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "modelOrder"
+      ],
+      "type": "object"
     },
     "SnoozePresetDayKnown": {
       "enum": [
@@ -3318,6 +3574,66 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "setModelFavorites"
+          ]
+        },
+        {
+          "required": [
+            "setModelsHidden"
+          ]
+        },
+        {
+          "required": [
+            "setProviderModelOrder"
+          ]
+        }
+      ],
+      "description": "Apply preference operations and publish providers before answering with command_result {}.\nRemoved provider IDs remain in preferences. Until the host store lands this is not_available.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "setModelFavorites": {
+          "items": {
+            "$ref": "#/$defs/SetModelFavorite"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "setModelsHidden": {
+          "items": {
+            "$ref": "#/$defs/SetModelHidden"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "setProviderModelOrder": {
+          "$ref": "#/$defs/SetProviderModelOrder"
+        },
+        "type": {
+          "const": "set_model_preferences",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -3671,6 +3987,10 @@
         "config": {
           "$ref": "#/$defs/ProviderConfigPatch",
           "description": "v1 `ProviderUpdateInput.config`: driver settings merged key by key, `null` removes one."
+        },
+        "customModels": {
+          "$ref": "#/$defs/CustomModelList",
+          "description": "Omitted leaves the list alone; an empty list clears it and a nonempty list replaces it."
         },
         "displayName": {
           "type": [

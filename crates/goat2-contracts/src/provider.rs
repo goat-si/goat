@@ -528,6 +528,15 @@ pub struct ServerProviderEntry {
     #[ts(optional, as = "Option<Vec<String>>")]
     #[schemars(schema_with = "set_names_schema")]
     pub environment: Vec<String>,
+    /// Custom model settings, omitted when empty; these are not secret.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "crate::custom_models::custom_model_list"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::CustomModelEntry>>")]
+    #[schemars(schema_with = "crate::custom_models::custom_model_list_schema")]
+    pub custom_models: Vec<crate::CustomModelEntry>,
 }
 
 fn deserialize_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

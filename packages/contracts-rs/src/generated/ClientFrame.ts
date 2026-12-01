@@ -9,6 +9,7 @@ import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
+import type { CustomModelEntry } from "./CustomModelEntry.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForkWorktreeOptions } from "./ForkWorktreeOptions.ts";
@@ -45,6 +46,9 @@ import type { ScreenTabOutcome } from "./ScreenTabOutcome.ts";
 import type { ScreenTabRef } from "./ScreenTabRef.ts";
 import type { ScreenTabReset } from "./ScreenTabReset.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
+import type { SetModelFavorite } from "./SetModelFavorite.ts";
+import type { SetModelHidden } from "./SetModelHidden.ts";
+import type { SetProviderModelOrder } from "./SetProviderModelOrder.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
@@ -183,7 +187,7 @@ runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId:
  * upload minted for a different thread. An unbound upload's token covers only the
  * attachment's own id, type, name, MIME type and size. Absent-only; null is invalid.
  */
-threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, refreshModels?: boolean, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
+threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, } | { "type": "set_model_preferences", reqId: string, clientRequestId: string, setModelFavorites?: Array<SetModelFavorite>, setModelsHidden?: Array<SetModelHidden>, setProviderModelOrder?: SetProviderModelOrder, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, refreshModels?: boolean, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
 /**
  * v1 `ProviderUpdateInput.config`: driver settings merged key by key, `null` removes one.
  */
@@ -192,7 +196,11 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
+environment?: Array<ProviderEnvironmentPatch>,
+/**
+ * Omitted leaves the list alone; an empty list clears it and a nonempty list replaces it.
+ */
+customModels?: Array<CustomModelEntry>, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
 /**
  * `true`: also send remote machines' cards (R-D; absent-only, null is invalid). Absent or `false`: local
  * cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and

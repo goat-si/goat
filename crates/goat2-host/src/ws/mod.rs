@@ -1523,6 +1523,7 @@ async fn providers(
                     sub_id: sub_id.clone(),
                     providers,
                     provider_handoff: false,
+                    model_preferences: None,
                 },
             );
         }

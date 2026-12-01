@@ -101,6 +101,10 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
             vec!["subId"],
         ),
         (
+            json!({"type":"set_model_preferences","reqId":"r","clientRequestId":"c","setModelFavorites":[]}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
             json!({"type":"subscribe_storage_cleanup","subId":"s"}),
             vec!["subId"],
         ),

@@ -1,0 +1,2525 @@
+{
+  "type": "set_model_preferences",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "setModelFavorites": [
+    {
+      "provider": "codex",
+      "model": "model0",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model1",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model2",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model3",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model4",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model5",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model6",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model7",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model8",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model9",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model10",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model11",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model12",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model13",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model14",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model15",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model16",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model17",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model18",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model19",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model20",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model21",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model22",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model23",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model24",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model25",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model26",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model27",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model28",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model29",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model30",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model31",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model32",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model33",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model34",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model35",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model36",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model37",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model38",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model39",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model40",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model41",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model42",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model43",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model44",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model45",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model46",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model47",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model48",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model49",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model50",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model51",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model52",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model53",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model54",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model55",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model56",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model57",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model58",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model59",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model60",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model61",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model62",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model63",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model64",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model65",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model66",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model67",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model68",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model69",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model70",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model71",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model72",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model73",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model74",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model75",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model76",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model77",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model78",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model79",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model80",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model81",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model82",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model83",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model84",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model85",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model86",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model87",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model88",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model89",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model90",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model91",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model92",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model93",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model94",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model95",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model96",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model97",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model98",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model99",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model100",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model101",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model102",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model103",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model104",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model105",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model106",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model107",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model108",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model109",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model110",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model111",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model112",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model113",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model114",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model115",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model116",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model117",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model118",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model119",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model120",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model121",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model122",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model123",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model124",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model125",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model126",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model127",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model128",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model129",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model130",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model131",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model132",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model133",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model134",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model135",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model136",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model137",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model138",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model139",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model140",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model141",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model142",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model143",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model144",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model145",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model146",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model147",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model148",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model149",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model150",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model151",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model152",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model153",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model154",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model155",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model156",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model157",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model158",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model159",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model160",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model161",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model162",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model163",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model164",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model165",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model166",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model167",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model168",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model169",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model170",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model171",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model172",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model173",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model174",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model175",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model176",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model177",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model178",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model179",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model180",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model181",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model182",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model183",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model184",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model185",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model186",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model187",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model188",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model189",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model190",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model191",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model192",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model193",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model194",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model195",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model196",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model197",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model198",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model199",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model200",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model201",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model202",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model203",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model204",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model205",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model206",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model207",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model208",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model209",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model210",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model211",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model212",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model213",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model214",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model215",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model216",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model217",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model218",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model219",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model220",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model221",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model222",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model223",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model224",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model225",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model226",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model227",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model228",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model229",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model230",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model231",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model232",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model233",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model234",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model235",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model236",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model237",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model238",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model239",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model240",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model241",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model242",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model243",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model244",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model245",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model246",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model247",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model248",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model249",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model250",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model251",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model252",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model253",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model254",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model255",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model256",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model257",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model258",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model259",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model260",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model261",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model262",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model263",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model264",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model265",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model266",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model267",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model268",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model269",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model270",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model271",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model272",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model273",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model274",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model275",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model276",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model277",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model278",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model279",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model280",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model281",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model282",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model283",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model284",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model285",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model286",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model287",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model288",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model289",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model290",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model291",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model292",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model293",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model294",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model295",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model296",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model297",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model298",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model299",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model300",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model301",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model302",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model303",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model304",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model305",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model306",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model307",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model308",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model309",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model310",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model311",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model312",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model313",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model314",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model315",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model316",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model317",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model318",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model319",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model320",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model321",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model322",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model323",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model324",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model325",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model326",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model327",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model328",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model329",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model330",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model331",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model332",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model333",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model334",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model335",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model336",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model337",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model338",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model339",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model340",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model341",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model342",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model343",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model344",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model345",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model346",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model347",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model348",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model349",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model350",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model351",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model352",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model353",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model354",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model355",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model356",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model357",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model358",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model359",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model360",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model361",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model362",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model363",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model364",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model365",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model366",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model367",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model368",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model369",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model370",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model371",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model372",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model373",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model374",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model375",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model376",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model377",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model378",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model379",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model380",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model381",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model382",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model383",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model384",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model385",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model386",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model387",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model388",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model389",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model390",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model391",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model392",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model393",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model394",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model395",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model396",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model397",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model398",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model399",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model400",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model401",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model402",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model403",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model404",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model405",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model406",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model407",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model408",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model409",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model410",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model411",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model412",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model413",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model414",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model415",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model416",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model417",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model418",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model419",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model420",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model421",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model422",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model423",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model424",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model425",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model426",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model427",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model428",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model429",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model430",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model431",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model432",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model433",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model434",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model435",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model436",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model437",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model438",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model439",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model440",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model441",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model442",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model443",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model444",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model445",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model446",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model447",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model448",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model449",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model450",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model451",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model452",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model453",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model454",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model455",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model456",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model457",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model458",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model459",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model460",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model461",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model462",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model463",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model464",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model465",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model466",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model467",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model468",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model469",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model470",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model471",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model472",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model473",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model474",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model475",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model476",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model477",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model478",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model479",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model480",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model481",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model482",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model483",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model484",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model485",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model486",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model487",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model488",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model489",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model490",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model491",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model492",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model493",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model494",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model495",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model496",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model497",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model498",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model499",
+      "favorite": true
+    },
+    {
+      "provider": "codex",
+      "model": "model500",
+      "favorite": true
+    }
+  ],
+  "setModelsHidden": [
+    {
+      "provider": "codex",
+      "model": "other",
+      "hidden": true
+    }
+  ],
+  "setProviderModelOrder": {
+    "provider": "codex",
+    "modelOrder": [
+      "custom"
+    ]
+  }
+}

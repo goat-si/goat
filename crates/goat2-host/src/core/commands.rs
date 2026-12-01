@@ -1860,6 +1860,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::DeleteProviderInstance { .. }
         | Command::ListBotNotes { .. }
         | Command::RefreshProviders { .. }
+        | Command::SetModelPreferences { .. }
         | Command::SetProviderInstance { .. }
         | Command::UpdateBot { .. }
         | Command::WriteBotNotes { .. } => 6,
@@ -2931,6 +2932,10 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 .map_err(provider_refusal_passing)?;
             Ok(CommandValue::default())
         }
+        Command::SetModelPreferences { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "model preferences are not available on this host yet",
+        )),
         Command::SetProviderInstance {
             instance_id,
             driver,
@@ -2939,8 +2944,15 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             display_name,
             config,
             environment,
+            custom_models,
             ..
         } => {
+            if custom_models.is_some() {
+                return Err(Refused::passing(
+                    Reason::NotAvailable,
+                    "custom models are not available on this host yet",
+                ));
+            }
             let id = instance_id.to_string();
             host.inner
                 .providers
@@ -5286,6 +5298,7 @@ mod dedupe_tests {
     #[test]
     fn environment_values_are_kept_only_as_a_keyed_digest() {
         let frame = |value: Option<&str>| Command::SetProviderInstance {
+            custom_models: None,
             req_id: "r".into(),
             client_request_id: "k".into(),
             instance_id: "codex-2".into(),
@@ -5311,6 +5324,7 @@ mod dedupe_tests {
     #[test]
     fn antigravity_config_api_key_is_kept_only_as_a_keyed_digest() {
         let frame = |api_key: Option<&str>| Command::SetProviderInstance {
+            custom_models: None,
             req_id: "r".into(),
             client_request_id: "k".into(),
             instance_id: "antigravity".into(),
@@ -5338,6 +5352,7 @@ mod dedupe_tests {
     #[test]
     fn opencode_config_server_password_is_kept_only_as_a_keyed_digest() {
         let frame = |password: Option<&str>| Command::SetProviderInstance {
+            custom_models: None,
             req_id: "r".into(),
             client_request_id: "k".into(),
             instance_id: "opencode".into(),
