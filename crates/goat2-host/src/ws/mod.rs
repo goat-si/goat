@@ -713,6 +713,11 @@ async fn connection(socket: WebSocket, app: App) {
                             Ok(taken) => { let (tx, host, slots) = (tx.clone(), app.host.clone(), search_slots.clone()); tokio::spawn(async move { let Ok(_slot) = slots.acquire_owned().await else { return }; send(&tx, crate::search::ws::serve(&*host, taken).await) }); continue; }
                             Err(frame) => frame,
                         };
+                        // Forge & Git status reads (P3-G): answered outside the command lock.
+                        let frame = match crate::forge::ws::take_read_frame(frame) {
+                            Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, crate::forge::ws::serve_read(&*host, taken).await) }); continue; }
+                            Err(frame) => frame,
+                        };
                         if is_command(&frame) {
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
@@ -875,6 +880,38 @@ async fn connection(socket: WebSocket, app: App) {
                                         let handle=tokio::spawn(async move { phones_feed(phones,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
+                            // P3-G pull request surface lease + check/detail polling subscription.
+                            ClientFrame::SubscribePullRequest {
+                                sub_id,
+                                cwd,
+                                pull_request,
+                                thread_id,
+                            } => {
+                                subs.remove(&sub_id);
+                                match app.host.forge() {
+                                    Some(forge) => {
+                                        let host = app.host.clone();
+                                        let tx = tx.tagged();
+                                        let live = tx.live.clone();
+                                        let id = sub_id.clone();
+                                        let cwd_path = std::path::PathBuf::from(cwd.as_str());
+                                        let handle = tokio::spawn(async move {
+                                            crate::forge::ws::serve_pull_request_subscription(
+                                                host,
+                                                forge,
+                                                id,
+                                                cwd_path,
+                                                pull_request,
+                                                thread_id,
+                                                move |frame| send(&tx, frame),
+                                            )
+                                            .await
+                                        });
+                                        subs.insert(sub_id, Sub::new(handle, None, live));
+                                    }
+                                    None => error(&tx, Some(sub_id), None, "not_available", "forge is not available on this host"),
                                 }
                             }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
@@ -1673,6 +1710,8 @@ async fn host_status(
                     // P3-S: the desktop attaches only when this host serves the relay (the switch).
                     screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
                     screen_relay_ready: value.screen_relay_ready,
+                    // P3-G: forge/PR capability switch (true when this host has a forge service).
+                    forge: host.serves_forge(),
                 },
             );
             last = Some(value);

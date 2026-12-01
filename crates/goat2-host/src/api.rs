@@ -435,6 +435,15 @@ pub trait WsHost: Send + Sync + 'static {
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         None
     }
+    /// Forge, PR, and local Git actions coordinator (lane P3-G); `None` = this host serves no
+    /// forge or Git action frames.
+    fn forge(&self) -> Option<Arc<crate::forge::host::ForgeHost>> {
+        None
+    }
+    /// True when this host has a forge service configured and wired (`host_status.forge`).
+    fn serves_forge(&self) -> bool {
+        false
+    }
     /// Thread files for frames and the URLs that serve them (P3-R asset service); none in hosts
     /// built without it (test doubles).
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

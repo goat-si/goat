@@ -561,6 +561,9 @@ export class FakeHost implements Transport {
         this.emit({ type: "phones", subId: frame.subId, phones: [...this.phoneList] });
         for (const [pairingId, pairing] of this.phonePairings) this.emit({ type: "phone_pairing", subId: frame.subId, pairingId, ...pairing });
         return;
+      case "subscribe_pull_request":
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Pull request subscriptions are not available in this demo." });
+        return;
       case "resync_item":
       case "pong":
         return;
@@ -779,6 +782,12 @@ export class FakeHost implements Transport {
       case "forget_machine":
       case "trust_machine":
         return this.fail("not_available", "Remote machines are not available in this demo.");
+      case "git_status":
+      case "git_run_action":
+      case "forge_providers":
+      case "pull_request_get":
+      case "thread_pull_request":
+        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "respond_worktree_cleanup_preview": {
         if (!this.cleanupServed) return this.fail("not_available", "storage cleanup is not available on this host yet");
         // v1 respondWorktreeCleanupPreview: seen starts the one-day wait (none when confirmation is required), confirm runs it.

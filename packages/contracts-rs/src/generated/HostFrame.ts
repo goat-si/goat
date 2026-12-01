@@ -30,6 +30,7 @@ import type { PhoneCapacity } from "./PhoneCapacity.ts";
 import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
 import type { Project } from "./Project.ts";
+import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { RemoteCardsTruncated } from "./RemoteCardsTruncated.ts";
 import type { ResetReason } from "./ResetReason.ts";
 import type { ScreenRelayRequestId } from "./ScreenRelayRequestId.ts";
@@ -87,7 +88,12 @@ screenRelay?: boolean,
  * false (no desktop attached, or the relay off), as a host before this field sends; tab
  * calls then answer browser_unavailable with a next step.
  */
-screenRelayReady?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
+screenRelayReady?: boolean,
+/**
+ * True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md
+ * split-feature switch). Omitted when false.
+ */
+forge?: boolean, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>,
 /**
  * True when this host can move a started thread to another provider instance (G16,
  * `provider.switched`). A UI offers the switch only when this is true AND both
@@ -185,4 +191,4 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, diff: DiffList, } | { "
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, };
+machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest, } | { "type": "show_permission_guide", id: ScreenRelayRequestId, budgetMs: number, deadlineAtMs: number, permission: PermissionGuidePermission, target: PermissionGuideTarget, } | { "type": "close_permission_guide", id: ScreenRelayRequestId, } | { "type": "pull_request_changed", subId: string, detail: PullRequestDetail, };

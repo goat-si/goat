@@ -22,8 +22,11 @@ use goat2_contracts::{PullRequestState, PullRequestSummary};
 use tokio::sync::watch;
 
 pub mod credentials;
+pub mod git_actions;
 pub mod helper;
+pub mod host;
 pub mod protocol;
+pub mod ws;
 
 use protocol::{ForgeProviderStatus, PullRequestDetail};
 
@@ -278,6 +281,11 @@ impl ForgeService {
     /// Real adapters must use this constructor and `open_scoped_surface`.
     pub fn with_credentials(backend: Arc<dyn ScopedForgeBackend>) -> Self {
         Self::construct(Backend::Scoped(backend))
+    }
+    /// True when backed by a credential-scoped production backend (`open_scoped_surface` /
+    /// `read_fresh_scoped`). False for credential-free fake test backends.
+    pub fn is_scoped(&self) -> bool {
+        matches!(self.backend, Backend::Scoped(_))
     }
     fn construct(backend: Backend) -> Self {
         Self {

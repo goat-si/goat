@@ -1,0 +1,1175 @@
+//! Host-level forge coordinator: wires `ForgeService`, `HelperBackend`, `CredentialStore`,
+//! thread-to-PR links, per-repo Git action serialization, and PR surface polling leases.
+//!
+//! Behaviour references (GOAT v1 @ 916b5ccc1b2):
+//! - `apps/server/src/pullRequest/PullRequestService.ts:159-173` (cache & poll cadence: detail
+//!   60s, merged 10m, checks 15s; zero requests when no PR surface is open)
+//! - `apps/server/src/git/linkCreatedPullRequest.ts` & `refreshPushedPullRequests.ts` (link
+//!   created PR to thread, invalidate & refresh linked PR immediately after push)
+//! - `apps/server/src/git/GitManager.ts:2213-2347,2955-3150` (stacked commit/push/create-PR).
+
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use goat2_contracts::{
+    ForgeProviderStatus, GitActionResult, GitPushStepStatus, GitStatusResult, PullRequestDetail,
+    PullRequestState, PullRequestSummary, ThreadId, ThreadPullRequestStatus,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+use tokio::sync::broadcast;
+
+use super::credentials::{CredentialSource, CredentialStore};
+use super::git_actions::{
+    CreatePrInput, ForgePrDriver, GitActionError, StackedActionInput, read_git_status,
+    resolve_common_dir, run_stacked_action,
+};
+use super::helper::{HelperBackend, HelperConfig};
+use super::{
+    ExecutionContext, ForgeError, ForgeOperation, ForgeRead, ForgeService, PullRequestRef,
+    SurfaceId,
+};
+use crate::secrets::ReferenceReader;
+use crate::worktree::git::{Git, GroupGuard};
+
+/// Default polling intervals for open `subscribe_pull_request` surfaces (v1
+/// `PullRequestService.ts:159-173`).
+pub const DEFAULT_OPEN_POLL: Duration = Duration::from_secs(60);
+pub const DEFAULT_CHECKS_PENDING_POLL: Duration = Duration::from_secs(15);
+pub const DEFAULT_MERGED_POLL: Duration = Duration::from_secs(10 * 60);
+
+const GH_CLI_TIMEOUT: Duration = Duration::from_secs(30);
+const GH_OUTPUT_CAP: usize = 1024 * 1024;
+const INVALIDATE_CHANNEL_CAP: usize = 64;
+const THREAD_PRS_FILE: &str = "thread-prs.json";
+const LOCAL_EXECUTION_CONTEXT: &str = "local";
+
+/// Explicit allowlist of non-secret environment variables forwarded to the `gh` CLI fallback.
+/// Never forwards `GOAT2_HOST_TOKEN`, `GOAT2_*`, `OPENAI_*`, `ANTHROPIC_*`, `GH_TOKEN`, or
+/// other ambient secrets.
+const GH_ENV_ALLOWLIST: [&str; 13] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "GH_CONFIG_DIR",
+    "GH_HOST",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForgePollCadence {
+    pub open_interval: Duration,
+    pub checks_pending_interval: Duration,
+    pub merged_interval: Duration,
+}
+
+impl Default for ForgePollCadence {
+    fn default() -> Self {
+        Self {
+            open_interval: DEFAULT_OPEN_POLL,
+            checks_pending_interval: DEFAULT_CHECKS_PENDING_POLL,
+            merged_interval: DEFAULT_MERGED_POLL,
+        }
+    }
+}
+
+/// Optional host configuration for [`ForgeHost`]. Tests inject fake or scoped backends/drivers
+/// and fast polling cadences without spawning Node or touching the network.
+#[derive(Clone, Default)]
+pub struct ForgeHostConfig {
+    pub service: Option<ForgeService>,
+    pub helper: Option<Arc<HelperBackend>>,
+    pub pr_driver: Option<Arc<dyn ForgePrDriver>>,
+    pub credential_source: Option<Arc<dyn CredentialSource>>,
+    pub poll: ForgePollCadence,
+    pub git: Git,
+}
+
+impl std::fmt::Debug for ForgeHostConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForgeHostConfig")
+            .field("service", &self.service.is_some())
+            .field("helper", &self.helper.is_some())
+            .field("pr_driver", &self.pr_driver.is_some())
+            .field("credential_source", &self.credential_source.is_some())
+            .field("poll", &self.poll)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ForgeHostError {
+    #[error("{0}")]
+    InvalidRequest(String),
+    #[error("{0}")]
+    Precondition(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Busy(String),
+    #[error("{0}")]
+    Timeout(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Structured error returned by [`ForgeHost::git_run_action`] carrying whether any repository
+/// mutation occurred (`mutated == false` -> passing pre-mutation refusal) and any completed
+/// steps (`details` on partial failure).
+#[derive(Debug, Clone)]
+pub struct GitRunActionError {
+    pub error: ForgeHostError,
+    pub mutated: bool,
+    pub completed: Option<Value>,
+}
+
+impl From<GitActionError> for ForgeHostError {
+    fn from(value: GitActionError) -> Self {
+        match value {
+            GitActionError::InvalidRequest(msg) => Self::InvalidRequest(msg),
+            GitActionError::Precondition(msg) => Self::Precondition(msg),
+            GitActionError::Unavailable(msg) => Self::Unavailable(msg),
+            GitActionError::GitFailed(msg) | GitActionError::ForgeFailed(msg) => Self::Failed(msg),
+        }
+    }
+}
+
+impl From<ForgeError> for ForgeHostError {
+    fn from(value: ForgeError) -> Self {
+        match value {
+            ForgeError::NotFound => Self::NotFound(value.to_string()),
+            ForgeError::Unavailable => Self::Unavailable(value.to_string()),
+            ForgeError::Busy | ForgeError::RateLimited { .. } => Self::Busy(value.to_string()),
+            ForgeError::Timeout => Self::Timeout(value.to_string()),
+            ForgeError::PayloadTooLarge => Self::InvalidRequest(value.to_string()),
+            ForgeError::SurfaceClosed
+            | ForgeError::Invalidated
+            | ForgeError::Cancelled
+            | ForgeError::OriginViewerUnavailable
+            | ForgeError::Transport
+            | ForgeError::BackendFailed => Self::Failed(value.to_string()),
+        }
+    }
+}
+
+/// Non-secret persisted link between a thread and its pull request (v1 `ThreadLinkedPullRequest`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedPullRequest {
+    pub cwd: PathBuf,
+    pub summary: PullRequestSummary,
+}
+
+impl LinkedPullRequest {
+    pub fn pr_ref(&self) -> PullRequestRef {
+        PullRequestRef {
+            cwd: self.cwd.clone(),
+            host: self.summary.host.clone(),
+            repository: self.summary.repository.clone(),
+            number: self.summary.number,
+        }
+    }
+}
+
+/// RAII visibility lease held by an open `subscribe_pull_request` subscription.
+/// Dropping the lease closes the underlying `ForgeService` surface immediately.
+pub struct PrSurfaceLease {
+    service: Option<ForgeService>,
+    surface_id: Option<SurfaceId>,
+    active_surfaces: Arc<AtomicUsize>,
+    request: PullRequestRef,
+}
+
+impl PrSurfaceLease {
+    pub fn request(&self) -> &PullRequestRef {
+        &self.request
+    }
+
+    pub async fn read_detail(&self) -> Result<PullRequestDetail, ForgeHostError> {
+        let Some(service) = &self.service else {
+            return Err(ForgeHostError::Unavailable(
+                "forge service is not configured on this host".to_owned(),
+            ));
+        };
+        let Some(id) = self.surface_id else {
+            return Err(ForgeHostError::Unavailable(
+                "forge surface is not open".to_owned(),
+            ));
+        };
+        match service.read_detail(id).await {
+            Ok(detail) => Ok(detail.into()),
+            Err(ForgeError::Unavailable) if !service.is_scoped() => {
+                // Compatibility fallback for fake test backends that implement summary-only reads.
+                let summary = service.read(id).await?;
+                Ok(PullRequestDetail {
+                    summary,
+                    body: None,
+                    head_sha: None,
+                    reviewers: None,
+                    checks: None,
+                    merge_capabilities: None,
+                })
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+}
+
+impl Drop for PrSurfaceLease {
+    fn drop(&mut self) {
+        if let (Some(service), Some(id)) = (&self.service, self.surface_id.take()) {
+            service.close_surface(id);
+        }
+        self.active_surfaces.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Host-wide forge coordinator owned by `core::Inner`.
+pub struct ForgeHost {
+    data_dir: PathBuf,
+    service: Option<ForgeService>,
+    helper: Option<Arc<HelperBackend>>,
+    credentials: Option<Arc<CredentialStore>>,
+    credential_source: Option<Arc<dyn CredentialSource>>,
+    secret_reader: Option<Arc<dyn ReferenceReader>>,
+    pr_driver: Arc<dyn ForgePrDriver>,
+    git: Git,
+    poll: ForgePollCadence,
+    repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    thread_prs: Mutex<HashMap<ThreadId, LinkedPullRequest>>,
+    pr_invalidated: broadcast::Sender<PullRequestRef>,
+    active_surfaces: Arc<AtomicUsize>,
+}
+
+impl ForgeHost {
+    /// Open the host forge coordinator. Performs zero network I/O and spawns no helper process.
+    pub fn open(
+        data_dir: PathBuf,
+        config: Option<ForgeHostConfig>,
+        secret_reader: Option<Arc<dyn ReferenceReader>>,
+    ) -> Arc<Self> {
+        let cfg = config.unwrap_or_default();
+        let credentials = CredentialStore::open(data_dir.join("forge-credentials")).ok();
+        let (service, helper) = match (cfg.service, cfg.helper) {
+            (Some(svc), helper) => (Some(svc), helper),
+            (None, Some(helper)) => (
+                Some(ForgeService::with_credentials(helper.clone())),
+                Some(helper),
+            ),
+            (None, None) => match default_helper_config() {
+                Some(helper_cfg) => {
+                    let helper = Arc::new(HelperBackend::new(helper_cfg));
+                    let service = ForgeService::with_credentials(helper.clone());
+                    (Some(service), Some(helper))
+                }
+                None => (None, None),
+            },
+        };
+        let pr_driver = cfg
+            .pr_driver
+            .unwrap_or_else(|| Arc::new(GhCliPrDriver::default()));
+        let thread_prs = load_thread_prs(&data_dir);
+        let (pr_invalidated, _) = broadcast::channel(INVALIDATE_CHANNEL_CAP);
+        Arc::new(Self {
+            data_dir,
+            service,
+            helper,
+            credentials,
+            credential_source: cfg.credential_source,
+            secret_reader,
+            pr_driver,
+            git: cfg.git,
+            poll: cfg.poll,
+            repo_locks: Mutex::new(HashMap::new()),
+            thread_prs: Mutex::new(thread_prs),
+            pr_invalidated,
+            active_surfaces: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+
+    /// True when this host has a forge service configured and wired (`host_status.forge`,
+    /// PART1.md split-feature capability switch).
+    pub fn serves_forge(&self) -> bool {
+        self.service.is_some()
+    }
+
+    pub fn poll_cadence(&self) -> ForgePollCadence {
+        self.poll
+    }
+
+    pub fn active_surface_count(&self) -> usize {
+        self.active_surfaces.load(Ordering::SeqCst)
+    }
+
+    pub fn credentials(&self) -> Option<Arc<CredentialStore>> {
+        self.credentials.clone()
+    }
+
+    pub fn subscribe_invalidations(&self) -> broadcast::Receiver<PullRequestRef> {
+        self.pr_invalidated.subscribe()
+    }
+
+    /// Cleanly drain and retire the lazy forge-helper child process (if ever started).
+    pub async fn shutdown(&self) {
+        if let Some(helper) = &self.helper {
+            let _ = helper.shutdown().await;
+        }
+    }
+
+    fn repo_lock(&self, common_dir: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.repo_locks.lock().expect("forge repo locks");
+        locks
+            .entry(common_dir)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    /// Resolve a credential source for a scoped `ForgeService` request.
+    fn resolve_credential_source(
+        &self,
+        host: Option<&str>,
+    ) -> Result<(Arc<dyn CredentialSource>, Option<String>), ForgeHostError> {
+        if let Some(src) = &self.credential_source {
+            return Ok((src.clone(), host.map(str::to_owned)));
+        }
+        let Some(store) = &self.credentials else {
+            return Err(ForgeHostError::Unavailable(
+                "forge credential store is unavailable".to_owned(),
+            ));
+        };
+        if let Some(host) = host {
+            let origin = format!("https://{}", host.to_ascii_lowercase());
+            let id = store
+                .find_for_origin(&origin)
+                .map_err(|_| {
+                    ForgeHostError::Unavailable("forge credential unavailable".to_owned())
+                })?
+                .ok_or_else(|| {
+                    ForgeHostError::Unavailable(
+                        "No forge credential is configured for this host.".to_owned(),
+                    )
+                })?;
+            return Ok((
+                Arc::new(store.source(id, self.secret_reader.clone())),
+                Some(host.to_owned()),
+            ));
+        }
+        let (id, origin) = store
+            .find_any()
+            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".to_owned()))?
+            .ok_or_else(|| {
+                ForgeHostError::Unavailable("No forge credential is configured.".to_owned())
+            })?;
+        let authority = url::Url::parse(&origin).ok().and_then(|u| {
+            let h = u.host_str()?.to_owned();
+            Some(match u.port() {
+                Some(p) => format!("{h}:{p}"),
+                None => h,
+            })
+        });
+        Ok((
+            Arc::new(store.source(id, self.secret_reader.clone())),
+            authority,
+        ))
+    }
+
+    /// Link a PR to a thread and persist the non-secret mapping atomically.
+    pub fn link_thread_pr(&self, thread_id: ThreadId, cwd: PathBuf, summary: PullRequestSummary) {
+        let pr_ref = PullRequestRef {
+            cwd: cwd.clone(),
+            host: summary.host.clone(),
+            repository: summary.repository.clone(),
+            number: summary.number,
+        };
+        let snapshot = {
+            let mut map = self.thread_prs.lock().expect("thread prs");
+            map.insert(thread_id, LinkedPullRequest { cwd, summary });
+            map.clone()
+        };
+        save_thread_prs(&self.data_dir, &snapshot);
+        self.invalidate_pr(&pr_ref);
+    }
+
+    pub fn linked_thread_pr(&self, thread_id: &ThreadId) -> Option<LinkedPullRequest> {
+        self.thread_prs
+            .lock()
+            .expect("thread prs")
+            .get(thread_id)
+            .cloned()
+    }
+
+    /// Invalidate cached forge entries for `pr` and wake open `subscribe_pull_request` surfaces.
+    pub fn invalidate_pr(&self, pr: &PullRequestRef) {
+        if let Some(service) = &self.service {
+            service.invalidate(pr);
+        }
+        let _ = self.pr_invalidated.send(pr.clone());
+    }
+
+    /// Invalidate every linked PR whose repository shares `cwd` (after a push).
+    fn invalidate_linked_for_cwd(&self, cwd: &Path, thread_id: Option<&ThreadId>) {
+        let mut refs = Vec::new();
+        let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        {
+            let map = self.thread_prs.lock().expect("thread prs");
+            if let Some(tid) = thread_id
+                && let Some(link) = map.get(tid)
+            {
+                refs.push(link.pr_ref());
+            }
+            for link in map.values() {
+                let link_canon =
+                    std::fs::canonicalize(&link.cwd).unwrap_or_else(|_| link.cwd.clone());
+                if link_canon == canonical {
+                    let r = link.pr_ref();
+                    if !refs.contains(&r) {
+                        refs.push(r);
+                    }
+                }
+            }
+        }
+        for r in refs {
+            self.invalidate_pr(&r);
+        }
+    }
+
+    /// Read local Git status (and optionally attach linked/open PR summary).
+    pub async fn git_status(
+        &self,
+        cwd: &Path,
+        thread_id: Option<&ThreadId>,
+        include_pr: bool,
+    ) -> Result<GitStatusResult, ForgeHostError> {
+        let mut status = read_git_status(&self.git, cwd).await?;
+        if include_pr && status.is_repo {
+            if let Some(tid) = thread_id
+                && let Some(linked) = self.linked_thread_pr(tid)
+                && status.ref_name.as_deref() == Some(linked.summary.head_branch.as_str())
+            {
+                status.pr = Some(linked.summary);
+                return Ok(status);
+            }
+            if let Some(branch) = status.ref_name.as_deref()
+                && status.has_upstream
+                && let Ok(Some(found)) = self.pr_driver.find_open_pr(cwd, branch).await
+            {
+                if let Some(tid) = thread_id {
+                    self.link_thread_pr(tid.clone(), cwd.to_path_buf(), found.clone());
+                }
+                status.pr = Some(found);
+            }
+        }
+        Ok(status)
+    }
+
+    /// Run a local stacked Git action (`commit`, `push`, `create_pr`, `commit_push`,
+    /// `commit_push_pr`), serialized per repository. Links created/opened PRs to `thread_id` and
+    /// invalidates PR caches on push (including on partial failure after push succeeded).
+    pub async fn git_run_action(
+        &self,
+        input: StackedActionInput,
+        thread_id: Option<ThreadId>,
+    ) -> Result<GitActionResult, GitRunActionError> {
+        let cwd = input.cwd.clone();
+        let lock = resolve_common_dir(&self.git, &cwd)
+            .await
+            .map_err(|e| GitRunActionError {
+                error: e.into(),
+                mutated: false,
+                completed: None,
+            })?
+            .map(|common| self.repo_lock(common));
+        let _guard = match &lock {
+            Some(l) => Some(l.lock().await),
+            None => None,
+        };
+        match run_stacked_action(&self.git, self.pr_driver.as_ref(), input).await {
+            Ok(result) => {
+                if let Some(summary) = result.pr.summary.clone() {
+                    if let Some(tid) = thread_id.clone() {
+                        self.link_thread_pr(tid, cwd.clone(), summary);
+                    } else {
+                        let pr_ref = PullRequestRef {
+                            cwd: cwd.clone(),
+                            host: summary.host,
+                            repository: summary.repository,
+                            number: summary.number,
+                        };
+                        self.invalidate_pr(&pr_ref);
+                    }
+                } else if result.push.status == GitPushStepStatus::Pushed {
+                    self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
+                }
+                Ok(result)
+            }
+            Err(failure) => {
+                // Even if PR creation failed after push succeeded, invalidate linked PR surfaces!
+                if failure.push.status == GitPushStepStatus::Pushed {
+                    self.invalidate_linked_for_cwd(&cwd, thread_id.as_ref());
+                }
+                let completed = failure.mutated.then(|| {
+                    json!({
+                        "completed": {
+                            "branch": failure.branch,
+                            "commit": failure.commit,
+                            "push": failure.push,
+                            "pr": failure.pr,
+                        }
+                    })
+                });
+                Err(GitRunActionError {
+                    error: failure.error.into(),
+                    mutated: failure.mutated,
+                    completed,
+                })
+            }
+        }
+    }
+
+    /// Probe forge providers through `ForgeService` (scoped or fake).
+    pub async fn forge_providers(
+        &self,
+        cwd: Option<PathBuf>,
+    ) -> Result<Vec<ForgeProviderStatus>, ForgeHostError> {
+        let Some(service) = &self.service else {
+            return Err(ForgeHostError::Unavailable(
+                "forge service is not configured on this host".to_owned(),
+            ));
+        };
+        let target_cwd = cwd.unwrap_or_else(|| self.data_dir.clone());
+        let read = if service.is_scoped() {
+            let (source, authority) = self.resolve_credential_source(None)?;
+            let host = match authority {
+                Some(h) => h,
+                None => {
+                    // Derive host from the credential snapshot's origin so request_matches_origin succeeds.
+                    let snap = source.snapshot().await.map_err(|_| {
+                        ForgeHostError::Unavailable("forge credential unavailable".to_owned())
+                    })?;
+                    url::Url::parse(snap.identity().origin())
+                        .ok()
+                        .and_then(|u| {
+                            let h = u.host_str()?.to_owned();
+                            Some(match u.port() {
+                                Some(p) => format!("{h}:{p}"),
+                                None => h,
+                            })
+                        })
+                        .ok_or_else(|| {
+                            ForgeHostError::Unavailable("forge credential unavailable".to_owned())
+                        })?
+                }
+            };
+            let request = PullRequestRef {
+                cwd: target_cwd,
+                host,
+                repository: "status/status".to_owned(),
+                number: NonZeroU32::MIN,
+            };
+            service
+                .read_fresh_scoped(
+                    request,
+                    ExecutionContext {
+                        execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
+                        operation: ForgeOperation::ProviderStatus,
+                    },
+                    source,
+                )
+                .await
+        } else {
+            let request = PullRequestRef {
+                cwd: target_cwd,
+                host: "status.local".to_owned(),
+                repository: "status/status".to_owned(),
+                number: NonZeroU32::MIN,
+            };
+            service
+                .read_fresh(request, ForgeOperation::ProviderStatus)
+                .await
+        };
+        match read {
+            Ok(ForgeRead::Providers(list)) => Ok(list.into_iter().map(Into::into).collect()),
+            Ok(_) => Err(ForgeHostError::Failed(
+                "unexpected forge provider response".to_owned(),
+            )),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Read one PR summary or full detail + checks through `ForgeService` (scoped or fake).
+    pub async fn pull_request_get(
+        &self,
+        cwd: PathBuf,
+        pr: goat2_contracts::PullRequestRef,
+        include_detail: bool,
+        refresh: bool,
+    ) -> Result<(PullRequestSummary, Option<PullRequestDetail>), ForgeHostError> {
+        if !cwd.is_absolute() {
+            return Err(ForgeHostError::InvalidRequest(
+                "cwd must be an absolute path.".to_owned(),
+            ));
+        }
+        let Some(service) = &self.service else {
+            return Err(ForgeHostError::Unavailable(
+                "forge service is not configured on this host".to_owned(),
+            ));
+        };
+        let request = PullRequestRef {
+            cwd,
+            host: pr.host,
+            repository: pr.repository,
+            number: pr.number,
+        };
+        if service.is_scoped() {
+            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            let operation = if include_detail {
+                ForgeOperation::PullRequestDetail
+            } else {
+                ForgeOperation::PullRequestSummary
+            };
+            let ctx = ExecutionContext {
+                execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
+                operation,
+            };
+            if refresh {
+                service.invalidate(&request);
+                match service.read_fresh_scoped(request, ctx, source).await {
+                    Ok(ForgeRead::Detail(d)) => {
+                        let detail: PullRequestDetail = d.into();
+                        let summary = detail.summary.clone();
+                        Ok((summary, Some(detail)))
+                    }
+                    Ok(ForgeRead::Summary(s)) => Ok((s, None)),
+                    Ok(_) => Err(ForgeHostError::Failed(
+                        "unexpected forge response".to_owned(),
+                    )),
+                    Err(err) => Err(err.into()),
+                }
+            } else {
+                let id = service.open_scoped_surface(request, ctx, source)?;
+                let res = if include_detail {
+                    service.read_detail(id).await.map(|d| {
+                        let detail: PullRequestDetail = d.into();
+                        let summary = detail.summary.clone();
+                        (summary, Some(detail))
+                    })
+                } else {
+                    service.read(id).await.map(|s| (s, None))
+                };
+                service.close_surface(id);
+                res.map_err(Into::into)
+            }
+        } else if include_detail {
+            let detail: PullRequestDetail = if refresh {
+                service.invalidate(&request);
+                match service
+                    .read_fresh(request.clone(), ForgeOperation::PullRequestDetail)
+                    .await
+                {
+                    Ok(ForgeRead::Detail(d)) => d.into(),
+                    Ok(_) => {
+                        return Err(ForgeHostError::Failed(
+                            "unexpected forge detail response".to_owned(),
+                        ));
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            } else {
+                let lease = self.open_pr_surface(request)?;
+                lease.read_detail().await?
+            };
+            let summary = detail.summary.clone();
+            Ok((summary, Some(detail)))
+        } else {
+            let summary = if refresh {
+                service.invalidate(&request);
+                match service
+                    .read_fresh(request, ForgeOperation::PullRequestSummary)
+                    .await
+                {
+                    Ok(ForgeRead::Summary(s)) => s,
+                    Ok(_) => {
+                        return Err(ForgeHostError::Failed(
+                            "unexpected forge summary response".to_owned(),
+                        ));
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            } else {
+                let id = service.open_surface(request);
+                let res = service.read(id).await;
+                service.close_surface(id);
+                res?
+            };
+            Ok((summary, None))
+        }
+    }
+
+    /// Read a thread's linked PR (for the PR chip), optionally discovering or refreshing it.
+    pub async fn thread_pull_request(
+        &self,
+        thread_id: &ThreadId,
+        thread_cwd: Option<PathBuf>,
+        refresh: bool,
+    ) -> Result<ThreadPullRequestStatus, ForgeHostError> {
+        let mut linked = self.linked_thread_pr(thread_id);
+        if linked.is_none()
+            && refresh
+            && let Some(cwd) = thread_cwd.as_deref()
+            && let Ok(status) = read_git_status(&self.git, cwd).await
+            && status.is_repo
+            && status.has_upstream
+            && let Some(branch) = status.ref_name.as_deref()
+            && let Ok(Some(found)) = self.pr_driver.find_open_pr(cwd, branch).await
+        {
+            self.link_thread_pr(thread_id.clone(), cwd.to_path_buf(), found.clone());
+            linked = Some(LinkedPullRequest {
+                cwd: cwd.to_path_buf(),
+                summary: found,
+            });
+        }
+        let Some(linked) = linked else {
+            return Ok(ThreadPullRequestStatus {
+                pull_request: None,
+                detail: None,
+            });
+        };
+        if self.service.is_some() {
+            let pr_ref = goat2_contracts::PullRequestRef {
+                host: linked.summary.host.clone(),
+                repository: linked.summary.repository.clone(),
+                number: linked.summary.number,
+            };
+            match self
+                .pull_request_get(linked.cwd.clone(), pr_ref, true, refresh)
+                .await
+            {
+                Ok((summary, detail)) => {
+                    if summary != linked.summary {
+                        let snapshot = {
+                            let mut map = self.thread_prs.lock().expect("thread prs");
+                            map.insert(
+                                thread_id.clone(),
+                                LinkedPullRequest {
+                                    cwd: linked.cwd,
+                                    summary: summary.clone(),
+                                },
+                            );
+                            map.clone()
+                        };
+                        save_thread_prs(&self.data_dir, &snapshot);
+                    }
+                    return Ok(ThreadPullRequestStatus {
+                        pull_request: Some(summary),
+                        detail,
+                    });
+                }
+                Err(ForgeHostError::Unavailable(_)) => {
+                    // Fall back to the cached linked summary if forge helper/credential is unavailable.
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(ThreadPullRequestStatus {
+            pull_request: Some(linked.summary),
+            detail: None,
+        })
+    }
+
+    /// Open a visibility lease on `request` for `subscribe_pull_request` (handles both scoped
+    /// production `ForgeService` and fake test `ForgeService` without panicking).
+    pub fn open_pr_surface(
+        &self,
+        request: PullRequestRef,
+    ) -> Result<PrSurfaceLease, ForgeHostError> {
+        let Some(service) = &self.service else {
+            return Err(ForgeHostError::Unavailable(
+                "forge service is not configured on this host".to_owned(),
+            ));
+        };
+        let surface_id = if service.is_scoped() {
+            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            service.open_scoped_surface(
+                request.clone(),
+                ExecutionContext {
+                    execution: LOCAL_EXECUTION_CONTEXT.to_owned(),
+                    operation: ForgeOperation::PullRequestDetail,
+                },
+                source,
+            )?
+        } else {
+            service.open_surface(request.clone())
+        };
+        self.active_surfaces.fetch_add(1, Ordering::SeqCst);
+        Ok(PrSurfaceLease {
+            service: Some(service.clone()),
+            surface_id: Some(surface_id),
+            active_surfaces: self.active_surfaces.clone(),
+            request,
+        })
+    }
+}
+
+/// Optional production `HelperConfig` from `GOAT2_FORGE_HELPER_NODE` + `GOAT2_FORGE_HELPER_ENTRY`.
+/// Returns `None` unless explicitly configured (zero ambient guessing at startup).
+fn default_helper_config() -> Option<HelperConfig> {
+    let program = std::env::var_os("GOAT2_FORGE_HELPER_NODE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)?;
+    let entry = std::env::var_os("GOAT2_FORGE_HELPER_ENTRY").filter(|v| !v.is_empty())?;
+    if !program.is_absolute() {
+        return None;
+    }
+    Some(HelperConfig {
+        program,
+        args: vec![entry],
+        initialize: json!({ "protocol": 1, "driver": "v1" }),
+        timeout: Duration::from_secs(30),
+        initialization_timeout: Some(Duration::from_secs(30)),
+    })
+}
+
+fn load_thread_prs(data_dir: &Path) -> HashMap<ThreadId, LinkedPullRequest> {
+    let path = data_dir.join(THREAD_PRS_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_thread_prs(data_dir: &Path, map: &HashMap<ThreadId, LinkedPullRequest>) {
+    let Ok(bytes) = serde_json::to_vec_pretty(map) else {
+        return;
+    };
+    let path = data_dir.join(THREAD_PRS_FILE);
+    let tmp = data_dir.join(format!("{THREAD_PRS_FILE}.tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// Classify `gh` CLI stderr into fixed, secret-free errors (never leaks raw stderr to wire).
+fn classify_gh_stderr(raw_stderr: &str) -> GitActionError {
+    // Redact before inspection so even diagnostics never hold raw secrets.
+    let redacted = crate::worktree::redact::redact_log_text(raw_stderr).to_ascii_lowercase();
+    if redacted.contains("not logged")
+        || redacted.contains("gh auth login")
+        || redacted.contains("authentication")
+        || redacted.contains("unauthorized")
+        || redacted.contains("401")
+    {
+        return GitActionError::Precondition(
+            "Forge provider is not authenticated. Sign in with `gh auth login` first.".to_owned(),
+        );
+    }
+    if redacted.contains("rate limit") || redacted.contains("429") {
+        return GitActionError::ForgeFailed("Forge rate limit reached.".to_owned());
+    }
+    if redacted.contains("already exists") {
+        return GitActionError::ForgeFailed(
+            "A pull request for this branch already exists.".to_owned(),
+        );
+    }
+    if redacted.contains("not found") || redacted.contains("could not resolve") {
+        return GitActionError::ForgeFailed("Pull request or repository not found.".to_owned());
+    }
+    GitActionError::ForgeFailed("Forge CLI request failed.".to_owned())
+}
+
+/// Production GitHub CLI PR driver (`gh pr list` / `gh pr create`), running with an allowlisted
+/// environment (never inheriting host tokens/secrets), bounded output, and fixed sanitized errors.
+#[derive(Debug, Clone)]
+pub struct GhCliPrDriver {
+    program: PathBuf,
+}
+
+impl Default for GhCliPrDriver {
+    fn default() -> Self {
+        Self {
+            program: PathBuf::from("gh"),
+        }
+    }
+}
+
+impl GhCliPrDriver {
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+        }
+    }
+
+    async fn run_gh(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        stdin_body: Option<&str>,
+    ) -> Result<String, GitActionError> {
+        let mut cmd = Command::new(&self.program);
+        // Clear ambient host environment completely; forward only the non-secret allowlist.
+        cmd.env_clear();
+        for key in GH_ENV_ALLOWLIST {
+            if let Some(val) = std::env::var_os(key) {
+                cmd.env(key, val);
+            }
+        }
+        cmd.args(args)
+            .current_dir(cwd)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("NO_COLOR", "1")
+            .stdin(if stdin_body.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitActionError::Unavailable("GitHub CLI (gh) is not installed.".to_owned())
+            } else {
+                GitActionError::Unavailable("Forge CLI could not be started.".to_owned())
+            }
+        })?;
+        let mut guard = GroupGuard::new(child.id());
+        if let (Some(body), Some(mut stdin)) = (stdin_body, child.stdin.take()) {
+            let owned = body.to_owned();
+            tokio::spawn(async move {
+                let _ = stdin.write_all(owned.as_bytes()).await;
+            });
+        }
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let read_out = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = (&mut stdout)
+                .take(GH_OUTPUT_CAP as u64)
+                .read_to_end(&mut buf)
+                .await;
+            buf
+        });
+        let read_err = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut buf).await;
+            buf
+        });
+        let status = match tokio::time::timeout(GH_CLI_TIMEOUT, child.wait()).await {
+            Ok(Ok(status)) => {
+                guard.disarm();
+                status
+            }
+            Ok(Err(_)) => {
+                guard.kill();
+                return Err(GitActionError::ForgeFailed(
+                    "Forge CLI command failed.".to_owned(),
+                ));
+            }
+            Err(_) => {
+                guard.kill();
+                let _ = child.kill().await;
+                return Err(GitActionError::ForgeFailed(
+                    "Forge CLI command timed out.".to_owned(),
+                ));
+            }
+        };
+        let out_bytes = read_out.await.unwrap_or_default();
+        let err_bytes = read_err.await.unwrap_or_default();
+        if !status.success() {
+            return Err(classify_gh_stderr(&String::from_utf8_lossy(&err_bytes)));
+        }
+        Ok(String::from_utf8_lossy(&out_bytes).into_owned())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhPrJson {
+    number: u32,
+    title: String,
+    url: String,
+    state: String,
+    is_draft: bool,
+    head_ref_name: String,
+    base_ref_name: String,
+    updated_at: Option<String>,
+}
+
+fn parse_pr_url_identity(raw_url: &str) -> Option<(String, String, NonZeroU32)> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let host_with_port = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
+    let parts: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 4 && (parts[2] == "pull" || parts[2] == "pulls") {
+        let number = parts[3].parse::<u32>().ok().and_then(NonZeroU32::new)?;
+        let repository = format!("{}/{}", parts[0], parts[1]);
+        return Some((host_with_port, repository, number));
+    }
+    None
+}
+
+fn gh_state(state: &str) -> PullRequestState {
+    match state.to_ascii_uppercase().as_str() {
+        "OPEN" => PullRequestState::Open,
+        "MERGED" => PullRequestState::Merged,
+        "CLOSED" => PullRequestState::Closed,
+        other => PullRequestState::Unknown(other.to_ascii_lowercase()),
+    }
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+#[async_trait]
+impl ForgePrDriver for GhCliPrDriver {
+    async fn check_ready(&self, cwd: &Path) -> Result<(), GitActionError> {
+        self.run_gh(cwd, &["auth", "status"], None)
+            .await
+            .map(|_| ())
+    }
+
+    async fn find_open_pr(
+        &self,
+        cwd: &Path,
+        head_branch: &str,
+    ) -> Result<Option<PullRequestSummary>, GitActionError> {
+        if head_branch.is_empty() || head_branch.starts_with('-') {
+            return Err(GitActionError::InvalidRequest(
+                "Invalid head branch name.".to_owned(),
+            ));
+        }
+        let stdout = self
+            .run_gh(
+                cwd,
+                &[
+                    "pr",
+                    "list",
+                    "--head",
+                    head_branch,
+                    "--state",
+                    "open",
+                    "--limit",
+                    "1",
+                    "--json",
+                    "number,title,url,state,isDraft,headRefName,baseRefName,updatedAt",
+                ],
+                None,
+            )
+            .await?;
+        let list: Vec<GhPrJson> = serde_json::from_str(&stdout).map_err(|_| {
+            GitActionError::ForgeFailed("Failed to parse forge pull request response.".to_owned())
+        })?;
+        let Some(first) = list.into_iter().next() else {
+            return Ok(None);
+        };
+        let (host, repository, number) = parse_pr_url_identity(&first.url).ok_or_else(|| {
+            GitActionError::ForgeFailed("Forge returned an invalid pull request URL.".to_owned())
+        })?;
+        let number = NonZeroU32::new(first.number).unwrap_or(number);
+        Ok(Some(PullRequestSummary {
+            host,
+            repository,
+            number,
+            url: first.url,
+            state: gh_state(&first.state),
+            title: first.title,
+            head_branch: first.head_ref_name,
+            base_branch: first.base_ref_name,
+            is_draft: first.is_draft,
+            updated_at: first.updated_at,
+            synced_at: now_rfc3339(),
+            author: None,
+            additions: None,
+            deletions: None,
+            changed_files: None,
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            rebase_required: None,
+        }))
+    }
+
+    async fn create_pr(
+        &self,
+        cwd: &Path,
+        input: CreatePrInput,
+    ) -> Result<PullRequestSummary, GitActionError> {
+        let mut args = vec![
+            "pr",
+            "create",
+            "--base",
+            input.base_branch.as_str(),
+            "--head",
+            input.head_branch.as_str(),
+            "--title",
+            input.title.as_str(),
+            "--body-file",
+            "-",
+        ];
+        if input.draft {
+            args.push("--draft");
+        }
+        let stdout = self.run_gh(cwd, &args, Some(input.body.as_str())).await?;
+        if let Ok(Some(found)) = self.find_open_pr(cwd, &input.head_branch).await {
+            return Ok(found);
+        }
+        let url_line = stdout
+            .lines()
+            .rev()
+            .find(|line| line.trim().starts_with("http://") || line.trim().starts_with("https://"))
+            .map(str::trim)
+            .ok_or_else(|| {
+                GitActionError::ForgeFailed(
+                    "Pull request was created, but its URL could not be read.".to_owned(),
+                )
+            })?;
+        let (host, repository, number) = parse_pr_url_identity(url_line).ok_or_else(|| {
+            GitActionError::ForgeFailed(
+                "Pull request was created, but its URL could not be parsed.".to_owned(),
+            )
+        })?;
+        Ok(PullRequestSummary {
+            host,
+            repository,
+            number,
+            url: url_line.to_owned(),
+            state: PullRequestState::Open,
+            title: input.title,
+            head_branch: input.head_branch,
+            base_branch: input.base_branch,
+            is_draft: input.draft,
+            updated_at: None,
+            synced_at: now_rfc3339(),
+            author: None,
+            additions: None,
+            deletions: None,
+            changed_files: None,
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            rebase_required: None,
+        })
+    }
+}

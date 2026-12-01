@@ -469,6 +469,55 @@ impl CredentialStore {
             reader,
         }
     }
+    /// Find the first active (non-tombstone) credential id whose normalized origin matches
+    /// `origin`. Returns metadata only — never secret material.
+    pub fn find_for_origin(&self, origin: &str) -> Result<Option<CredentialId>, CredentialError> {
+        let normalized = url::Url::parse(origin)
+            .map_err(|_| CredentialError::Invalid)?
+            .origin()
+            .ascii_serialization();
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut names = self.store.names().map_err(|_| CredentialError::Storage)?;
+        names.sort();
+        for name in names {
+            let Some(uuid) = name.strip_prefix("credential-") else {
+                continue;
+            };
+            let Ok(id) = CredentialId::parse(uuid) else {
+                continue;
+            };
+            if let Ok(Some(record)) = self.load(&id)
+                && record.material.is_some()
+                && record.origin == normalized
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+    /// Find the first active (non-tombstone) credential id and its origin for host-wide
+    /// `forge.providers` probes. Returns metadata only — never secret material.
+    pub fn find_any(&self) -> Result<Option<(CredentialId, String)>, CredentialError> {
+        let lock = self.store.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut names = self.store.names().map_err(|_| CredentialError::Storage)?;
+        names.sort();
+        for name in names {
+            let Some(uuid) = name.strip_prefix("credential-") else {
+                continue;
+            };
+            let Ok(id) = CredentialId::parse(uuid) else {
+                continue;
+            };
+            if let Ok(Some(record)) = self.load(&id)
+                && record.material.is_some()
+            {
+                return Ok(Some((id, record.origin)));
+            }
+        }
+        Ok(None)
+    }
 }
 
 pub struct ConfiguredCredentialSource {

@@ -1284,6 +1284,21 @@
           "$ref": "#/$defs/DirectoryBrowse",
           "description": "`browse_directory`: the folder listed and its matching child folders (C5-23)."
         },
+        "forgeProviders": {
+          "description": "Result of `forge_providers` (P3-G). Absent-only; null is invalid.",
+          "items": {
+            "$ref": "#/$defs/ForgeProviderStatus"
+          },
+          "type": "array"
+        },
+        "gitAction": {
+          "$ref": "#/$defs/GitActionResult",
+          "description": "Result of `git_run_action` (P3-G). Absent-only; null is invalid."
+        },
+        "gitStatus": {
+          "$ref": "#/$defs/GitStatusResult",
+          "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
+        },
         "globalSkills": {
           "anyOf": [
             {
@@ -1396,6 +1411,14 @@
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestSummary",
+          "description": "Result of `pull_request_get` (P3-G). Absent-only; null is invalid."
+        },
+        "pullRequestDetail": {
+          "$ref": "#/$defs/PullRequestDetail",
+          "description": "Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid."
+        },
         "registryPrepare": {
           "anyOf": [
             {
@@ -1492,6 +1515,10 @@
               "type": "null"
             }
           ]
+        },
+        "threadPullRequest": {
+          "$ref": "#/$defs/ThreadPullRequestStatus",
+          "description": "Result of `thread_pull_request` (P3-G). Absent-only; null is invalid."
         },
         "threadWorkspaceRestore": {
           "$ref": "#/$defs/ThreadWorkspaceRestoreResult"
@@ -3142,6 +3169,79 @@
       ],
       "type": "object"
     },
+    "ForgeAuthStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "authenticated",
+            "unauthenticated",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ForgeDiscoveryStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "available",
+            "missing"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ForgeProviderStatus": {
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/ProviderAuth"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "executable": {
+          "type": "string"
+        },
+        "installHint": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ForgeDiscoveryStatus"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "status",
+        "version",
+        "installHint",
+        "detail",
+        "auth"
+      ],
+      "type": "object"
+    },
     "ForkedFrom": {
       "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
       "properties": {
@@ -3176,10 +3276,327 @@
       ],
       "type": "object"
     },
+    "GitActionResult": {
+      "description": "Answer to `git_run_action` (v1 `GitRunStackedActionResult`, `git.ts:314-341` @ 916b5ccc1b2).",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitStackedAction"
+        },
+        "branch": {
+          "$ref": "#/$defs/GitBranchStep"
+        },
+        "commit": {
+          "$ref": "#/$defs/GitCommitStep"
+        },
+        "pr": {
+          "$ref": "#/$defs/GitPrStep"
+        },
+        "push": {
+          "$ref": "#/$defs/GitPushStep"
+        }
+      },
+      "required": [
+        "action",
+        "branch",
+        "commit",
+        "push",
+        "pr"
+      ],
+      "type": "object"
+    },
+    "GitBranchStep": {
+      "description": "Branch step outcome of `git_run_action` (v1 `git.ts:316-319`).",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GitBranchStepStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "GitBranchStepStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "created",
+            "skipped_not_requested"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "GitCommitStep": {
+      "description": "Commit step outcome of `git_run_action` (v1 `git.ts:320-324`).",
+      "properties": {
+        "commitSha": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GitCommitStepStatus"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "GitCommitStepStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "created",
+            "skipped_no_changes",
+            "skipped_not_requested"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "GitPrStep": {
+      "description": "Pull request step outcome of `git_run_action` (v1 `git.ts:331-338`).",
+      "properties": {
+        "baseBranch": {
+          "type": "string"
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/GitPrStepStatus"
+        },
+        "summary": {
+          "$ref": "#/$defs/PullRequestSummary"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "GitPrStepStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "created",
+            "opened_existing",
+            "skipped_not_requested"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "GitPushStep": {
+      "description": "Push step outcome of `git_run_action` (v1 `git.ts:325-330`).",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "setUpstream": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/GitPushStepStatus"
+        },
+        "upstreamBranch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "GitPushStepStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pushed",
+            "skipped_not_requested",
+            "skipped_up_to_date"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "GitRefName": {
       "minLength": 1,
       "pattern": "[^\\u0009-\\u000d\\u0020]",
       "type": "string"
+    },
+    "GitStackedAction": {
+      "description": "v1 `GitStackedAction` (`packages/contracts/src/git.ts:18-25` @ 916b5ccc1b2). Closed input enum.",
+      "enum": [
+        "commit",
+        "push",
+        "create_pr",
+        "commit_push",
+        "commit_push_pr"
+      ],
+      "type": "string"
+    },
+    "GitStatusFile": {
+      "description": "One changed file entry in `GitWorkingTreeStatus` (v1 `git.ts:227-233` @ 916b5ccc1b2).",
+      "properties": {
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "insertions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "insertions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "GitStatusResult": {
+      "description": "Answer to `git_status` (v1 `VcsStatusResult`, `packages/contracts/src/git.ts:216-265` @ 916b5ccc1b2).",
+      "properties": {
+        "aheadCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "aheadOfDefaultCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "behindCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hasPrimaryRemote": {
+          "type": "boolean"
+        },
+        "hasUpstream": {
+          "type": "boolean"
+        },
+        "hasWorkingTreeChanges": {
+          "type": "boolean"
+        },
+        "isDefaultRef": {
+          "type": "boolean"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "pr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upstreamRef": {
+          "type": "string"
+        },
+        "workingTree": {
+          "$ref": "#/$defs/GitWorkingTreeStatus"
+        }
+      },
+      "required": [
+        "isRepo",
+        "hasPrimaryRemote",
+        "isDefaultRef",
+        "refName",
+        "hasUpstream",
+        "aheadCount",
+        "behindCount",
+        "aheadOfDefaultCount",
+        "hasWorkingTreeChanges",
+        "workingTree",
+        "pr"
+      ],
+      "type": "object"
+    },
+    "GitWorkingTreeStatus": {
+      "description": "Working-tree diff summary in `GitStatusResult` (v1 `git.ts:223-236` @ 916b5ccc1b2).",
+      "properties": {
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/GitStatusFile"
+          },
+          "type": "array"
+        },
+        "insertions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rootPath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "files",
+        "insertions",
+        "deletions"
+      ],
+      "type": "object"
     },
     "GlobalSkillEntry": {
       "description": "One discovered global skill in `<dataDir>/skills/<folder>/SKILL.md` (v1 `ServerProviderSkill`\nshape for global skills).",
@@ -4948,6 +5365,28 @@
       ],
       "type": "object"
     },
+    "MergeCapabilities": {
+      "properties": {
+        "fast-forward": {
+          "type": "boolean"
+        },
+        "merge": {
+          "type": "boolean"
+        },
+        "rebase": {
+          "type": "boolean"
+        },
+        "squash": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "merge",
+        "squash",
+        "rebase"
+      ],
+      "type": "object"
+    },
     "MeshHello": {
       "properties": {
         "capabilities": {
@@ -6119,6 +6558,73 @@
       ],
       "type": "object"
     },
+    "ProviderAccount": {
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "authenticated": {
+          "type": "boolean"
+        },
+        "environmentVariable": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "account",
+        "active",
+        "authenticated"
+      ],
+      "type": "object"
+    },
+    "ProviderAuth": {
+      "properties": {
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/ProviderAccount"
+          },
+          "type": "array"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ForgeAuthStatus"
+        }
+      },
+      "required": [
+        "status",
+        "account",
+        "host",
+        "detail"
+      ],
+      "type": "object"
+    },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",
       "oneOf": [
@@ -7069,6 +7575,314 @@
         "providerInstanceId",
         "checkedAt",
         "windows"
+      ],
+      "type": "object"
+    },
+    "PullRequestActor": {
+      "description": "v1 `PullRequestActor`.",
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isBot": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
+    "PullRequestCheck": {
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/PullRequestCheckStatus"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "description",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PullRequestCheckStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "pending",
+            "action-required",
+            "success",
+            "failure",
+            "skipped",
+            "neutral",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestChecksState": {
+      "anyOf": [
+        {
+          "enum": [
+            "passing",
+            "failing",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestDetail": {
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/PullRequestCheck"
+          },
+          "type": "array"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "mergeCapabilities": {
+          "$ref": "#/$defs/MergeCapabilities"
+        },
+        "reviewers": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActor"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "$ref": "#/$defs/PullRequestSummary"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "type": "object"
+    },
+    "PullRequestMergeability": {
+      "anyOf": [
+        {
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestReviewDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestState": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestSummary": {
+      "description": "One pull request as the chip, tab header and list show it: v1 `ThreadPullRequestKey` + url +\n`ThreadPullRequestSnapshot`.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestActor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseBranch": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "checksState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestChecksState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "host": {
+          "description": "The forge host, e.g. `github.com`.",
+          "type": "string"
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "mergeability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestMergeability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rebaseRequired": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repository": {
+          "description": "`owner/name`.",
+          "type": "string"
+        },
+        "reviewDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "syncedAt": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft",
+        "syncedAt"
       ],
       "type": "object"
     },
@@ -9866,6 +10680,28 @@
           "type": "string"
         }
       ]
+    },
+    "ThreadPullRequestStatus": {
+      "description": "Answer to `thread_pull_request`: the linked pull request for a thread, if any.",
+      "properties": {
+        "detail": {
+          "$ref": "#/$defs/PullRequestDetail"
+        },
+        "pullRequest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "pullRequest"
+      ],
+      "type": "object"
     },
     "ThreadSearchHit": {
       "description": "One matching thread: its best hit (newest matching message, else its title).",
@@ -13057,6 +13893,10 @@
         "disk": {
           "$ref": "#/$defs/HostDiskPressure"
         },
+        "forge": {
+          "description": "True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md\nsplit-feature switch). Omitted when false.",
+          "type": "boolean"
+        },
         "keepAwakeWhileAgentsWork": {
           "description": "True when this host can keep the machine awake while agents work (C5-35; v1 environment\ncapability `keepAwakeWhileAgentsWork`, environment.ts:255, true on macOS, Linux and\nWindows, KeepAwake.ts:27 @916b5ccc1b2). The UI shows the setting only then. Omitted when\nfalse, which is also what a host before this field sends.",
           "type": "boolean"
@@ -14227,6 +15067,27 @@
       "required": [
         "type",
         "id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Pull request snapshot emitted to `subscribe_pull_request` subscribers (P3-G): initial read,\nimmediate refresh after push/PR creation, and periodic check/detail polling while open.",
+      "properties": {
+        "detail": {
+          "$ref": "#/$defs/PullRequestDetail"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pull_request_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "detail"
       ],
       "type": "object"
     }

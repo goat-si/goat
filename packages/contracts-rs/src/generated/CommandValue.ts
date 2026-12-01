@@ -8,6 +8,9 @@ import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
+import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
+import type { GitActionResult } from "./GitActionResult.ts";
+import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
@@ -22,6 +25,8 @@ import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.
 import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
+import type { PullRequestDetail } from "./PullRequestDetail.ts";
+import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
@@ -29,6 +34,7 @@ import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
+import type { ThreadPullRequestStatus } from "./ThreadPullRequestStatus.ts";
 import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
 import type { ThreadWorkspaceRestoreResult } from "./ThreadWorkspaceRestoreResult.ts";
 import type { ThreadWorkspaceStatus } from "./ThreadWorkspaceStatus.ts";
@@ -83,6 +89,30 @@ terminals?: Array<TerminalSummary>,
  * Result of list_refs.
  */
 listRefs?: VcsListRefsResult,
+/**
+ * Result of `git_status` (P3-G). Absent-only; null is invalid.
+ */
+gitStatus?: GitStatusResult,
+/**
+ * Result of `git_run_action` (P3-G). Absent-only; null is invalid.
+ */
+gitAction?: GitActionResult,
+/**
+ * Result of `forge_providers` (P3-G). Absent-only; null is invalid.
+ */
+forgeProviders?: Array<ForgeProviderStatus>,
+/**
+ * Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
+ */
+pullRequest?: PullRequestSummary,
+/**
+ * Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid.
+ */
+pullRequestDetail?: PullRequestDetail,
+/**
+ * Result of `thread_pull_request` (P3-G). Absent-only; null is invalid.
+ */
+threadPullRequest?: ThreadPullRequestStatus,
 /**
  * Result of search_threads (P5-S).
  */

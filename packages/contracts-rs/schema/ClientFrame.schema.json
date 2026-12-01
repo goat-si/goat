@@ -523,6 +523,17 @@
       "pattern": "[^\\u0009-\\u000d\\u0020]",
       "type": "string"
     },
+    "GitStackedAction": {
+      "description": "v1 `GitStackedAction` (`packages/contracts/src/git.ts:18-25` @ 916b5ccc1b2). Closed input enum.",
+      "enum": [
+        "commit",
+        "push",
+        "create_pr",
+        "commit_push",
+        "commit_push_pr"
+      ],
+      "type": "string"
+    },
     "GoatBotAlertsKnown": {
       "enum": [
         "needs_you",
@@ -1215,6 +1226,30 @@
         }
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "PullRequestRef": {
+      "additionalProperties": false,
+      "description": "Public identity; the host resolves the working directory from an authorized project.",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number"
+      ],
+      "type": "object"
     },
     "RemoteCardCursor": {
       "additionalProperties": false,
@@ -4471,6 +4506,261 @@
         "reqId",
         "clientRequestId",
         "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read a folder's local Git status and optional linked PR summary (P3-G; v1 `vcs.status`,\n`packages/contracts/src/git.ts:109-112,216-265` @ 916b5ccc1b2). Answer: `command_result`\nwith `gitStatus`. A read outside the command lock: key reserved with its arguments, every\nidentical repeat reads afresh.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includePr": {
+          "description": "When true, also consult the linked/open PR for the current branch (default false: zero\nforge I/O on passive status reads).",
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Run a local Git commit / push / create-PR stacked action (P3-G; v1 `git.runStackedAction`,\n`packages/contracts/src/git.ts:126-136,314-341` @ 916b5ccc1b2). Answer: `command_result`\nwith `gitAction`. Deduped by `clientRequestId`, serialized per repository outside the\nglobal command lock.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitStackedAction"
+        },
+        "branchName": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "commitMessage": {
+          "maxLength": 10000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "featureBranch": {
+          "type": "boolean"
+        },
+        "filePaths": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4096,
+          "minItems": 1,
+          "type": "array"
+        },
+        "prBaseBranch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "prBody": {
+          "maxLength": 65536,
+          "type": "string"
+        },
+        "prDraft": {
+          "type": "boolean"
+        },
+        "prTitle": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_run_action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Probe forge providers and authentication status on this host (P3-G; `forge.providers`).\nAnswer: `command_result` with `forgeProviders`. Read outside the command lock.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "forge_providers",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read one pull request summary or full detail + checks through the host forge service\n(P3-G). Answer: `command_result` with `pullRequest` (and `pullRequestDetail` when\n`includeDetail: true`). Read outside the command lock.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeDetail": {
+          "type": "boolean"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "pull_request_get",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read a thread's linked pull request summary (and optional detail), refreshing when asked\n(P3-G; PR chip in thread header). Answer: `command_result` with `threadPullRequest`.\nRead outside the command lock.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "thread_pull_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Open a visibility lease on a pull request surface (P3-G): emits `pull_request_changed` on\ninitial read, on push/PR-create invalidation, and on the v1 check/detail polling cadence\nwhile subscribed. Zero forge requests run once unsubscribed.",
+      "properties": {
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "subscribe_pull_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "pullRequest"
       ],
       "type": "object"
     },

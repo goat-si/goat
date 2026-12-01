@@ -132,7 +132,8 @@ crate::open_enum! {
 
 /// Public identity; the host resolves the working directory from an authorized project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("additionalProperties" = false))]
 pub struct PullRequestRef {
     pub host: String,
     pub repository: String,
@@ -296,4 +297,257 @@ pub struct ProviderAccount {
     #[schemars(with = "String")]
     #[ts(optional)]
     pub environment_variable: Option<String>,
+}
+
+/// v1 `GitStackedAction` (`packages/contracts/src/git.ts:18-25` @ 916b5ccc1b2). Closed input enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitStackedAction {
+    Commit,
+    Push,
+    CreatePr,
+    CommitPush,
+    CommitPushPr,
+}
+
+crate::open_enum! {
+    /// v1 `GitBranchStepStatus` (`packages/contracts/src/git.ts:50` @ 916b5ccc1b2).
+    pub enum GitBranchStepStatus {
+        Created => "created",
+        SkippedNotRequested => "skipped_not_requested",
+    }
+}
+
+crate::open_enum! {
+    /// v1 `GitCommitStepStatus` (`packages/contracts/src/git.ts:40-44` @ 916b5ccc1b2).
+    pub enum GitCommitStepStatus {
+        Created => "created",
+        SkippedNoChanges => "skipped_no_changes",
+        SkippedNotRequested => "skipped_not_requested",
+    }
+}
+
+crate::open_enum! {
+    /// v1 `GitPushStepStatus` (`packages/contracts/src/git.ts:45-49` @ 916b5ccc1b2).
+    pub enum GitPushStepStatus {
+        Pushed => "pushed",
+        SkippedNotRequested => "skipped_not_requested",
+        SkippedUpToDate => "skipped_up_to_date",
+    }
+}
+
+crate::open_enum! {
+    /// v1 `GitPrStepStatus` (`packages/contracts/src/git.ts:51` @ 916b5ccc1b2).
+    pub enum GitPrStepStatus {
+        Created => "created",
+        OpenedExisting => "opened_existing",
+        SkippedNotRequested => "skipped_not_requested",
+    }
+}
+
+/// One changed file entry in `GitWorkingTreeStatus` (v1 `git.ts:227-233` @ 916b5ccc1b2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatusFile {
+    pub path: String,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+/// Working-tree diff summary in `GitStatusResult` (v1 `git.ts:223-236` @ 916b5ccc1b2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorkingTreeStatus {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub root_path: Option<String>,
+    pub files: Vec<GitStatusFile>,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+/// Answer to `git_status` (v1 `VcsStatusResult`, `packages/contracts/src/git.ts:216-265` @ 916b5ccc1b2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatusResult {
+    pub is_repo: bool,
+    pub has_primary_remote: bool,
+    pub is_default_ref: bool,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub ref_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub upstream_ref: Option<String>,
+    pub has_upstream: bool,
+    pub ahead_count: u32,
+    pub behind_count: u32,
+    pub ahead_of_default_count: u32,
+    pub has_working_tree_changes: bool,
+    pub working_tree: GitWorkingTreeStatus,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<PullRequestSummary>")]
+    pub pr: Option<PullRequestSummary>,
+}
+
+/// Branch step outcome of `git_run_action` (v1 `git.ts:316-319`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchStep {
+    pub status: GitBranchStepStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub name: Option<String>,
+}
+
+/// Commit step outcome of `git_run_action` (v1 `git.ts:320-324`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitStep {
+    pub status: GitCommitStepStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub commit_sha: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub subject: Option<String>,
+}
+
+/// Push step outcome of `git_run_action` (v1 `git.ts:325-330`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPushStep {
+    pub status: GitPushStepStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub upstream_branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub set_upstream: Option<bool>,
+}
+
+/// Pull request step outcome of `git_run_action` (v1 `git.ts:331-338`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPrStep {
+    pub status: GitPrStepStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "NonZeroU32")]
+    #[ts(optional)]
+    pub number: Option<NonZeroU32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub base_branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub head_branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestSummary")]
+    #[ts(optional)]
+    pub summary: Option<PullRequestSummary>,
+}
+
+/// Answer to `git_run_action` (v1 `GitRunStackedActionResult`, `git.ts:314-341` @ 916b5ccc1b2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitActionResult {
+    pub action: GitStackedAction,
+    pub branch: GitBranchStep,
+    pub commit: GitCommitStep,
+    pub push: GitPushStep,
+    pub pr: GitPrStep,
+}
+
+/// Answer to `thread_pull_request`: the linked pull request for a thread, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPullRequestStatus {
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<PullRequestSummary>")]
+    pub pull_request: Option<PullRequestSummary>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestDetail")]
+    #[ts(optional)]
+    pub detail: Option<PullRequestDetail>,
 }

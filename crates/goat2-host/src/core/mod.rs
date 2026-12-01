@@ -130,6 +130,9 @@ pub struct HostOptions {
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
+    /// Optional forge coordinator overrides (tests inject fake backends/drivers and fast poll
+    /// cadences; None uses the host's lazy production defaults).
+    pub forge: Option<crate::forge::host::ForgeHostConfig>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -222,6 +225,7 @@ impl HostOptions {
             secret_clock: None,
             app_engine: None,
             upload_clock: None,
+            forge: None,
         }
     }
 }
@@ -550,6 +554,8 @@ pub(crate) struct Inner {
     pub cursor_phases: crate::cursor::ScreenCursorPhases,
     /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
     pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
+    /// Forge, PR, and local Git actions coordinator (lane P3-G).
+    pub forge: Arc<crate::forge::host::ForgeHost>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
@@ -796,6 +802,11 @@ impl Host {
         let cursor = crate::cursor::CursorHub::new();
         let cursor_phases = cursor.phases();
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
+        let forge = crate::forge::host::ForgeHost::open(
+            opts.data_dir.clone(),
+            opts.forge.clone(),
+            Some(secret_reader.clone()),
+        );
         let assets = Arc::new(crate::assets::AssetService::new(
             opts.data_dir.join("threads"),
             store.clone(),
@@ -896,6 +907,7 @@ impl Host {
                 cursor,
                 cursor_phases,
                 checkpoints,
+                forge,
                 assets,
                 uploads,
                 html_renders: Default::default(),
@@ -957,6 +969,10 @@ impl Host {
 
     pub fn set_mcp_url(&self, url: String) {
         let _ = self.inner.mcp_url.set(url);
+    }
+
+    pub fn forge(&self) -> Arc<crate::forge::host::ForgeHost> {
+        self.inner.forge.clone()
     }
 
     /// Serve ACP registry agents from `registry`: the registry commands, `acpRegistry`
@@ -1253,6 +1269,7 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        self.inner.forge.shutdown().await;
         if let Some(links) = self.inner.remote_links.get() {
             links.stop_all();
         }

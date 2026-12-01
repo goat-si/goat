@@ -13,6 +13,7 @@ import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForkWorktreeOptions } from "./ForkWorktreeOptions.ts";
 import type { GitRefName } from "./GitRefName.ts";
+import type { GitStackedAction } from "./GitStackedAction.ts";
 import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
@@ -32,6 +33,7 @@ import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
+import type { PullRequestRef } from "./PullRequestRef.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
 import type { RunId } from "./RunId.ts";
@@ -224,7 +226,12 @@ includeMatchingRemoteRefs?: boolean, refKind?: VcsRefKind, refresh?: boolean,
 /**
  * 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
  */
-limit?: number, } | { "type": "search_threads", reqId: string, clientRequestId: string, query: string,
+limit?: number, } | { "type": "git_status", reqId: string, clientRequestId: string, cwd: string, threadId?: ThreadId,
+/**
+ * When true, also consult the linked/open PR for the current branch (default false: zero
+ * forge I/O on passive status reads).
+ */
+includePr?: boolean, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, } | { "type": "search_threads", reqId: string, clientRequestId: string, query: string,
 /**
  * Only threads in these projects (v1 `projectIds`); absent searches every project.
  */

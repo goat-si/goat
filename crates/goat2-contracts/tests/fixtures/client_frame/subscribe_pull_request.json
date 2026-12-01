@@ -1,0 +1,1 @@
+{"type":"subscribe_pull_request","subId":"s1","cwd":"/work/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":42},"threadId":"t1"}

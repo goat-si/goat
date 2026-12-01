@@ -1508,6 +1508,156 @@ pub enum ClientFrame {
         #[schemars(with = "u32", range(min = 1, max = 200))]
         limit: Option<u32>,
     },
+    /// Read a folder's local Git status and optional linked PR summary (P3-G; v1 `vcs.status`,
+    /// `packages/contracts/src/git.ts:109-112,216-265` @ 916b5ccc1b2). Answer: `command_result`
+    /// with `gitStatus`. A read outside the command lock: key reserved with its arguments, every
+    /// identical repeat reads afresh.
+    #[serde(deserialize_with = "closed_git_status")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitStatus {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        /// When true, also consult the linked/open PR for the current branch (default false: zero
+        /// forge I/O on passive status reads).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_pr: Option<bool>,
+    },
+    /// Run a local Git commit / push / create-PR stacked action (P3-G; v1 `git.runStackedAction`,
+    /// `packages/contracts/src/git.ts:126-136,314-341` @ 916b5ccc1b2). Answer: `command_result`
+    /// with `gitAction`. Deduped by `clientRequestId`, serialized per repository outside the
+    /// global command lock.
+    #[serde(deserialize_with = "closed_git_run_action")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitRunAction {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        action: crate::GitStackedAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 10000))]
+        commit_message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        feature_branch: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        branch_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(min = 1, max = 4096))]
+        file_paths: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 512))]
+        pr_title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(max = 65536))]
+        pr_body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        pr_base_branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        pr_draft: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+    },
+    /// Probe forge providers and authentication status on this host (P3-G; `forge.providers`).
+    /// Answer: `command_result` with `forgeProviders`. Read outside the command lock.
+    #[serde(deserialize_with = "closed_forge_providers")]
+    #[schemars(extend("additionalProperties" = false))]
+    ForgeProviders {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        cwd: Option<crate::ProjectText>,
+    },
+    /// Read one pull request summary or full detail + checks through the host forge service
+    /// (P3-G). Answer: `command_result` with `pullRequest` (and `pullRequestDetail` when
+    /// `includeDetail: true`). Read outside the command lock.
+    #[serde(deserialize_with = "closed_pull_request_get")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestGet {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_detail: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh: Option<bool>,
+    },
+    /// Read a thread's linked pull request summary (and optional detail), refreshing when asked
+    /// (P3-G; PR chip in thread header). Answer: `command_result` with `threadPullRequest`.
+    /// Read outside the command lock.
+    #[serde(deserialize_with = "closed_thread_pull_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    ThreadPullRequest {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh: Option<bool>,
+    },
+    /// Open a visibility lease on a pull request surface (P3-G): emits `pull_request_changed` on
+    /// initial read, on push/PR-create invalidation, and on the v1 check/detail polling cadence
+    /// while subscribed. Zero forge requests run once unsubscribed.
+    #[serde(deserialize_with = "closed_subscribe_pull_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribePullRequest {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+    },
     /// Search thread titles and finished messages (P5-S; v1 `orchestration.searchThreads`,
     /// threadSearch.ts:15-53 @ 916b5ccc1b2). Answer: `command_result` with `searchThreads`,
     /// a read outside the command lock: its `clientRequestId` is reserved with its arguments
@@ -3006,6 +3156,21 @@ impl ClientFrame {
             | Self::ListRefs {
                 client_request_id, ..
             }
+            | Self::GitStatus {
+                client_request_id, ..
+            }
+            | Self::GitRunAction {
+                client_request_id, ..
+            }
+            | Self::ForgeProviders {
+                client_request_id, ..
+            }
+            | Self::PullRequestGet {
+                client_request_id, ..
+            }
+            | Self::ThreadPullRequest {
+                client_request_id, ..
+            }
             | Self::SearchThreads {
                 client_request_id, ..
             }
@@ -3223,6 +3388,60 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub list_refs: Option<crate::VcsListRefsResult>,
+    /// Result of `git_status` (P3-G). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitStatusResult")]
+    pub git_status: Option<crate::GitStatusResult>,
+    /// Result of `git_run_action` (P3-G). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitActionResult")]
+    pub git_action: Option<crate::GitActionResult>,
+    /// Result of `forge_providers` (P3-G). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<crate::ForgeProviderStatus>")]
+    pub forge_providers: Option<Vec<crate::ForgeProviderStatus>>,
+    /// Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestSummary")]
+    pub pull_request: Option<crate::PullRequestSummary>,
+    /// Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestDetail")]
+    pub pull_request_detail: Option<crate::PullRequestDetail>,
+    /// Result of `thread_pull_request` (P3-G). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ThreadPullRequestStatus")]
+    pub thread_pull_request: Option<crate::ThreadPullRequestStatus>,
     /// Result of search_threads (P5-S).
     #[serde(
         default,
@@ -3508,6 +3727,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         screen_relay_ready: bool,
+        /// True when this host serves forge / PR and Git commit/push actions (P3-G; PART1.md
+        /// split-feature switch). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        forge: bool,
     },
     /// This machine's paired phones, whole, on subscribe_phones and on every change (R-D); at most 8, sorted by id.
     /// Local UI socket only. Closed: an unknown member is refused.
@@ -4227,6 +4451,12 @@ pub enum HostFrame {
     ClosePermissionGuide {
         id: crate::screen_relay::ScreenRelayRequestId,
     },
+    /// Pull request snapshot emitted to `subscribe_pull_request` subscribers (P3-G): initial read,
+    /// immediate refresh after push/PR creation, and periodic check/detail polling while open.
+    PullRequestChanged {
+        sub_id: String,
+        detail: Box<crate::PullRequestDetail>,
+    },
 }
 
 fn cleanup_patch_present<'de, D: serde::Deserializer<'de>>(
@@ -4837,6 +5067,299 @@ fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFi
         r.refresh,
         r.limit,
     ))
+}
+
+fn trimmed_bounded(raw: String, min: usize, max: usize, allow_newlines: bool) -> Option<String> {
+    let trimmed = raw.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+    let units = trimmed.encode_utf16().count();
+    if units < min || units > max {
+        return None;
+    }
+    if trimmed.contains('\0') {
+        return None;
+    }
+    if !allow_newlines && trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn valid_pr_ref(pr: &crate::PullRequestRef) -> bool {
+    let valid_host = !pr.host.is_empty()
+        && pr.host.trim() == pr.host
+        && pr.host.len() <= 512
+        && !pr.host.chars().any(char::is_control)
+        && !pr.host.contains(['/', '@', '?', '#', '\\']);
+    let valid_repo = pr.repository.len() <= 2048
+        && !pr.repository.chars().any(char::is_control)
+        && pr.repository.split('/').count() >= 2
+        && pr
+            .repository
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != ".." && part == part.trim());
+    valid_host && valid_repo
+}
+
+type GitStatusFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<ThreadId>,
+    Option<bool>,
+);
+fn closed_git_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<GitStatusFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_pr: Option<bool>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.thread_id,
+        r.include_pr,
+    ))
+}
+
+#[allow(clippy::type_complexity)]
+type GitRunActionFields = (
+    String,
+    String,
+    crate::ProjectText,
+    crate::GitStackedAction,
+    Option<String>,
+    Option<bool>,
+    Option<String>,
+    Option<Vec<String>>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+    Option<ThreadId>,
+);
+fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<GitRunActionFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        action: crate::GitStackedAction,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        commit_message: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        feature_branch: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        branch_name: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        file_paths: Option<Vec<String>>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        pr_title: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        pr_body: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        pr_base_branch: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        pr_draft: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let commit_message = match r.commit_message {
+        Some(v) => Some(trimmed_bounded(v, 1, 10_000, true).ok_or_else(invalid)?),
+        None => None,
+    };
+    let branch_name = match r.branch_name {
+        Some(v) => Some(trimmed_bounded(v, 1, 256, false).ok_or_else(invalid)?),
+        None => None,
+    };
+    let file_paths = match r.file_paths {
+        Some(paths) => {
+            if paths.is_empty()
+                || paths.len() > 4096
+                || paths.iter().any(|p| !valid_workspace_file_path(p))
+            {
+                return Err(invalid());
+            }
+            Some(paths)
+        }
+        None => None,
+    };
+    let pr_title = match r.pr_title {
+        Some(v) => Some(trimmed_bounded(v, 1, 512, false).ok_or_else(invalid)?),
+        None => None,
+    };
+    let pr_body = match r.pr_body {
+        Some(v) => {
+            if v.contains('\0') || v.encode_utf16().count() > 65_536 {
+                return Err(invalid());
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    let pr_base_branch = match r.pr_base_branch {
+        Some(v) => Some(trimmed_bounded(v, 1, 256, false).ok_or_else(invalid)?),
+        None => None,
+    };
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.action,
+        commit_message,
+        r.feature_branch,
+        branch_name,
+        file_paths,
+        pr_title,
+        pr_body,
+        pr_base_branch,
+        r.pr_draft,
+        r.thread_id,
+    ))
+}
+
+type ForgeProvidersFields = (String, String, Option<crate::ProjectText>);
+fn closed_forge_providers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<ForgeProvidersFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cwd: Option<crate::ProjectText>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.client_request_id, r.cwd))
+}
+
+type PullRequestGetFields = (
+    String,
+    String,
+    crate::ProjectText,
+    crate::PullRequestRef,
+    Option<bool>,
+    Option<bool>,
+);
+fn closed_pull_request_get<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<PullRequestGetFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RawPrRef {
+        host: String,
+        repository: String,
+        number: std::num::NonZeroU32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: RawPrRef,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_detail: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        refresh: Option<bool>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let pr = crate::PullRequestRef {
+        host: r.pull_request.host,
+        repository: r.pull_request.repository,
+        number: r.pull_request.number,
+    };
+    if !valid_pr_ref(&pr) {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        pr,
+        r.include_detail,
+        r.refresh,
+    ))
+}
+
+type ThreadPullRequestFields = (String, String, ThreadId, Option<bool>);
+fn closed_thread_pull_request<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<ThreadPullRequestFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        refresh: Option<bool>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.client_request_id, r.thread_id, r.refresh))
+}
+
+type SubscribePullRequestFields = (
+    String,
+    crate::ProjectText,
+    crate::PullRequestRef,
+    Option<ThreadId>,
+);
+fn closed_subscribe_pull_request<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<SubscribePullRequestFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RawPrRef {
+        host: String,
+        repository: String,
+        number: std::num::NonZeroU32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        sub_id: String,
+        cwd: crate::ProjectText,
+        pull_request: RawPrRef,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let pr = crate::PullRequestRef {
+        host: r.pull_request.host,
+        repository: r.pull_request.repository,
+        number: r.pull_request.number,
+    };
+    if !valid_pr_ref(&pr) {
+        return Err(invalid());
+    }
+    Ok((r.sub_id, r.cwd, pr, r.thread_id))
 }
 
 /// A workspace file path as v1 checks it: non-empty and at most

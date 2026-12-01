@@ -245,6 +245,16 @@ impl Refused {
         }
     }
 
+    /// A passing refusal preserving an already-constructed wire error (e.g., pre-mutation
+    /// validation/availability checks before any repository or remote change).
+    pub(super) fn passing_error(error: CommandError) -> Self {
+        Self {
+            error,
+            passing: true,
+            reconcile_fork: false,
+        }
+    }
+
     /// The same refusal, replayed by the dedupe.
     fn cached(self) -> Self {
         Self {
@@ -931,6 +941,14 @@ async fn handle_merge_back_inner(
             "storage cleanup is not available on this host yet",
         ));
     }
+    // P3-G forge & Git status reads: key reserved with arguments, every identical repeat reads afresh.
+    let frame = match crate::forge::ws::take_read_frame(frame) {
+        Ok(taken) => {
+            crate::api::WsHost::reserve_read(host, &key, taken.args()).await?;
+            return crate::forge::ws::execute_read(host, &host.inner.forge, taken.request).await;
+        }
+        Err(frame) => frame,
+    };
     // C5-38: a read (the key is reserved with its arguments as above, and each identical use asks
     // the driver again, so a grant turned on since is never hidden behind a cached answer).
     if matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves() {
@@ -1225,6 +1243,8 @@ async fn handle_merge_back_inner(
             | Command::StopAgents { .. }
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
+            // Local Git commit/push/create-PR (P3-G): serialized per-repo, never under the command lock.
+            | Command::GitRunAction { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
     );
@@ -1251,7 +1271,7 @@ async fn handle_merge_back_inner(
         host,
         key: &key,
         answered,
-        unknown_on_drop: false,
+        unknown_on_drop: matches!(frame, Command::GitRunAction { .. }),
     };
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
     // (lane C review on be147f7).
@@ -2085,6 +2105,12 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TerminalClear { .. }
         | Command::TerminalRestart { .. }
         | Command::ListRefs { .. }
+        | Command::GitStatus { .. }
+        | Command::GitRunAction { .. }
+        | Command::ForgeProviders { .. }
+        | Command::PullRequestGet { .. }
+        | Command::ThreadPullRequest { .. }
+        | Command::SubscribePullRequest { .. }
         | Command::SearchThreads { .. }
         | Command::SubscribeTerminal { .. }
         | Command::TerminalInput { .. }
@@ -3589,6 +3615,58 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 ..Default::default()
             })
         }
+        Command::GitRunAction {
+            cwd,
+            action,
+            commit_message,
+            feature_branch,
+            branch_name,
+            file_paths,
+            pr_title,
+            pr_body,
+            pr_base_branch,
+            pr_draft,
+            thread_id,
+            ..
+        } => {
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            let input = crate::forge::git_actions::StackedActionInput {
+                cwd: cwd_path,
+                action,
+                commit_message,
+                feature_branch: feature_branch == Some(true),
+                branch_name,
+                file_paths,
+                pr_title,
+                pr_body,
+                pr_base_branch,
+                pr_draft: pr_draft == Some(true),
+            };
+            match host.inner.forge.git_run_action(input, thread_id).await {
+                Ok(result) => Ok(CommandValue {
+                    git_action: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => {
+                    let mutated = err.mutated;
+                    let wire = crate::forge::ws::map_git_action_error(err);
+                    if mutated {
+                        Err(wire.into())
+                    } else {
+                        Err(Refused::passing_error(wire))
+                    }
+                }
+            }
+        }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
 }
@@ -4459,6 +4537,12 @@ impl WsHost for Host {
     }
     fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
         Host::search_index(self).cloned()
+    }
+    fn forge(&self) -> Option<Arc<crate::forge::host::ForgeHost>> {
+        Some(self.inner.forge.clone())
+    }
+    fn serves_forge(&self) -> bool {
+        self.inner.forge.serves_forge()
     }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())

@@ -817,6 +817,13 @@ export const client_frame__edit_queued = {
   "type": "edit_queued"
 } satisfies ClientFrame;
 
+export const client_frame__forge_providers = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "type": "forge_providers"
+} satisfies ClientFrame;
+
 export const client_frame__forget_machine = {
   "clientRequestId": "example",
   "nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -854,6 +861,29 @@ export const client_frame__get_turn_item_run = {
   "runId": "run-2",
   "threadId": "t",
   "type": "get_turn_item"
+} satisfies ClientFrame;
+
+export const client_frame__git_run_action = {
+  "action": "commit_push_pr",
+  "clientRequestId": "c",
+  "commitMessage": "feat: add forge wiring",
+  "cwd": "/work/repo",
+  "featureBranch": false,
+  "prBaseBranch": "main",
+  "prDraft": false,
+  "prTitle": "Add forge wiring",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_run_action"
+} satisfies ClientFrame;
+
+export const client_frame__git_status = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "includePr": true,
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_status"
 } satisfies ClientFrame;
 
 export const client_frame__handoff_take_over = {
@@ -1158,6 +1188,20 @@ export const client_frame__provider_install_start = {
   "instanceId": "codex",
   "reqId": "r",
   "type": "provider_install_start"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_get = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "includeDetail": true,
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "refresh": false,
+  "reqId": "r",
+  "type": "pull_request_get"
 } satisfies ClientFrame;
 
 export const client_frame__read_page = {
@@ -1558,6 +1602,18 @@ export const client_frame__subscribe_providers = {
   "type": "subscribe_providers"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_pull_request = {
+  "cwd": "/work/repo",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "subId": "s1",
+  "threadId": "t1",
+  "type": "subscribe_pull_request"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_settings = {
   "subId": "s",
   "type": "subscribe_settings"
@@ -1657,6 +1713,14 @@ export const client_frame__terminal_restart = {
   "rows": 30,
   "terminalId": "t7",
   "type": "terminal_restart"
+} satisfies ClientFrame;
+
+export const client_frame__thread_pull_request = {
+  "clientRequestId": "c",
+  "refresh": true,
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "thread_pull_request"
 } satisfies ClientFrame;
 
 export const client_frame__trust_machine = {
@@ -4463,6 +4527,36 @@ export const host_frame__providers_handoff = {
   ],
   "subId": "s",
   "type": "providers"
+} satisfies HostFrame;
+
+export const host_frame__pull_request_changed = {
+  "detail": {
+    "checks": [
+      {
+        "description": "passed",
+        "name": "ci",
+        "status": "success",
+        "url": "https://github.com/owner/repo/runs/1"
+      }
+    ],
+    "headSha": "abc1234",
+    "summary": {
+      "baseBranch": "main",
+      "checksState": "passing",
+      "headBranch": "feat/forge",
+      "host": "github.com",
+      "isDraft": false,
+      "number": 42,
+      "repository": "owner/repo",
+      "state": "open",
+      "syncedAt": "2026-12-01T08:01:00Z",
+      "title": "Add forge wiring",
+      "updatedAt": "2026-12-01T08:00:00Z",
+      "url": "https://github.com/owner/repo/pull/42"
+    }
+  },
+  "subId": "s1",
+  "type": "pull_request_changed"
 } satisfies HostFrame;
 
 export const host_frame__screen_tab_request = {
