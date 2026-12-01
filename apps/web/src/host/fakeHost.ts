@@ -252,6 +252,11 @@ export class FakeHost implements Transport {
     this.phonePairings.set(pairingId, pairing);
     for (const subId of this.phoneSubs) this.emit({ type: "phone_pairing", subId, pairingId, ...pairing });
   }
+  /** e2e: replace the served projects and push them to open subscribe_projects feeds, as goat2-host does on a change. */
+  replaceProjects(projects: NonNullable<FakeWorld["projects"]>) {
+    this.world.projects = projects;
+    for (const subId of this.projectSubs) this.emit({ type: "projects", subId, projects: this.liveProjects() });
+  }
   private emitPhones() { for (const subId of this.phoneSubs) this.emit({ type: "phones", subId, phones: [...this.phoneList].sort((a, b) => a.id.localeCompare(b.id)) }); }
   private endPairing(pairingId: string, outcome: "accepted" | "declined" | "expired") {
     this.phonePairings.delete(pairingId);

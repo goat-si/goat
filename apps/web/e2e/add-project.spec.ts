@@ -20,7 +20,7 @@ async function addProjectFromHero(page: Page) {
   const palette = page.getByTestId("command-palette");
   await palette.getByRole("option", { name: /Local folder/ }).click();
   const folder = await page.evaluate(() => (window as unknown as { __nextPick?: string | null }).__nextPick ?? "");
-  if (folder) { await palette.locator("input").fill(folder); await palette.getByRole("button", { name: /^(Create & )?Add/ }).click(); }
+  if (folder) { await palette.getByRole("combobox").fill(folder); await palette.getByRole("button", { name: /^(Create & )?Add/ }).click(); }
   else await page.keyboard.press("Escape");
 }
 
@@ -69,7 +69,7 @@ test("closing the palette sends nothing; the sidebar's Add project asks the same
   await page.getByRole("option", { name: "Add project" }).click();
   const sidebarPalette = page.getByTestId("command-palette");
   await sidebarPalette.getByRole("option", { name: /Local folder/ }).click();
-  await sidebarPalette.locator("input").fill("/Users/demo/Developer/other-app");
+  await sidebarPalette.getByRole("combobox").fill("/Users/demo/Developer/other-app");
   await sidebarPalette.getByRole("button", { name: /^(Create & )?Add/ }).click();
   await expect.poll(() => received(page, "open_project_folder")).toEqual([
     expect.objectContaining({ workspaceRoot: "/Users/demo/Developer/new-app" }),

@@ -6,8 +6,9 @@ const received = (page: Page, type: string) => page.evaluate((t) => (window as u
 async function open(page: Page) {
   await page.goto('/?fake=settings-general');
   await page.evaluate(() => {
-    const fake = (window as unknown as { __goat2Fake: { world: { projects: unknown[] } } }).__goat2Fake;
-    fake.world.projects = ['web-dashboard', 'api-server'].map((id) => ({ id, title: id, workspaceRoot: `/Users/demo/${id}`, defaultModelSelection: null, scripts: [], createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z', deletedAt: null }));
+    // The projects feed is already open by now (the shell subscribes at load), so the demo host pushes the change.
+    const fake = (window as unknown as { __goat2Fake: { replaceProjects: (projects: unknown[]) => void } }).__goat2Fake;
+    fake.replaceProjects(['web-dashboard', 'api-server'].map((id) => ({ id, title: id, workspaceRoot: `/Users/demo/${id}`, defaultModelSelection: null, scripts: [], createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z', deletedAt: null })));
   });
   await page.getByRole('button', { name: 'Projects', exact: true }).click();
   await expect(page.locator('[data-settings-page=projects]')).toBeVisible();
@@ -58,7 +59,7 @@ test('project model is saved and reset through the host', async ({ page }) => {
   await open(page);
   await page.getByLabel('Project', { exact: true }).selectOption('web-dashboard');
   await page.getByRole('button', { name: /Project model:/ }).click();
-  await page.getByRole('dialog', { name: 'Choose a model' }).getByRole('button', { name: 'GPT-6.1 Terra', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Choose a model' }).getByRole('group', { name: 'Codex · Personal' }).getByRole('button', { name: 'GPT-6.1 Terra', exact: true }).click();
   await expect(page.getByRole('button', { name: /Project model: gpt-6.1-terra/ })).toBeVisible();
   expect(await received(page, 'update_project')).toEqual(expect.arrayContaining([expect.objectContaining({ projectId: 'web-dashboard', defaultModelSelection: expect.objectContaining({ model: 'gpt-6.1-terra' }) })]));
   await page.getByRole('button', { name: 'Reset' }).click();
