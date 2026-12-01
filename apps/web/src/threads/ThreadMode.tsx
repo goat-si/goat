@@ -25,6 +25,13 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
 import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
+import {
+  clearThreadManualUnread,
+  getManualUnreadThreadIds,
+  isThreadManuallyUnread,
+  markThreadUnread,
+  useManualUnreadThreads,
+} from "./useReadBaselines.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, defaultSelection, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
@@ -123,15 +130,16 @@ function withUnread(card: ThreadCard, unread: boolean): ThreadCard {
 // Each card's unread flag with what it was decided from (that thread's read position and first-seen answer, the host
 // read-state flag, whether it is the open thread): only cards that changed, or whose read state did, are decided again
 // (10,000 threads made the full pass a large share of each sidebar update, mesh-30).
-const unreadDecided = new WeakMap<ThreadCard, { readonly position: unknown; readonly firstSeen: unknown; readonly host: boolean; readonly open: boolean; readonly unread: boolean }>();
-function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parameters<typeof isThreadUnread>[2]): boolean {
+const unreadDecided = new WeakMap<ThreadCard, { readonly position: unknown; readonly firstSeen: unknown; readonly host: boolean; readonly open: boolean; readonly manual: boolean; readonly unread: boolean }>();
+function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parameters<typeof isThreadUnread>[2], manualUnread: ReadonlySet<string>): boolean {
   const position = marks.positions[card.id];
   const firstSeen = marks.firstSeen[card.id];
   const open = card.id === activeThreadId;
+  const manual = manualUnread.has(card.id);
   const hit = unreadDecided.get(card);
-  if (hit && hit.position === position && hit.firstSeen === firstSeen && hit.host === marks.hostReadState && hit.open === open) return hit.unread;
-  const unread = isThreadUnread(card, activeThreadId, marks);
-  unreadDecided.set(card, { position, firstSeen, host: marks.hostReadState, open, unread });
+  if (hit && hit.position === position && hit.firstSeen === firstSeen && hit.host === marks.hostReadState && hit.open === open && hit.manual === manual) return hit.unread;
+  const unread = manual ? true : isThreadUnread(card, activeThreadId, marks);
+  unreadDecided.set(card, { position, firstSeen, host: marks.hostReadState, open, manual, unread });
   return unread;
 }
 
@@ -139,16 +147,16 @@ function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parame
 type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
 const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
 /** One card as the list shows it, or null when the list leaves it out. */
-function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>): ThreadCard | null {
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>, manualUnread: ReadonlySet<string>): ThreadCard | null {
   if (c.kind === "bot" || c.archivedAt) return null;
-  const unread = unreadOf(c, ui.threadId, marks);
+  const unread = unreadOf(c, ui.threadId, marks, manualUnread);
   return unread === (c.unread ?? false) ? c : withUnread(c, unread);
 }
-function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState): Record<string, ThreadCard> {
+function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState, manualUnread: ReadonlySet<string>): Record<string, ThreadCard> {
   const out: Record<string, ThreadCard> = {};
   const marks = marksOf(ui);
   for (const c of Object.values(cards)) {
-    const shown = listCardOf(c, ui, marks);
+    const shown = listCardOf(c, ui, marks, manualUnread);
     if (shown !== null) out[c.id] = shown;
   }
   return out;
@@ -200,8 +208,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // machine is missing for a moment and must show as opening, never as a new-thread draft.
   const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: cardsSettled(s.state), fromCache: s.fromCache, connection: s.connection }));
   const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
+  const manualUnread = useManualUnreadThreads();
+  const markUnreadRef = useRef<(id: string) => void>(() => {});
   useEffect(() => {
     const onFind = (event: Event) => setUi({ threadId: (event as CustomEvent<string>).detail });
+    const onMarkUnread = (event: Event) => markUnreadRef.current((event as CustomEvent<string>).detail);
     const onKey = (event: KeyboardEvent) => {
       if (isImeComposingEvent(event)) return;
       if (selected && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
@@ -210,8 +221,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       }
     };
     window.addEventListener("goat2-open-find-thread", onFind);
+    window.addEventListener("goat2-mark-thread-unread", onMarkUnread);
     window.addEventListener("keydown", onKey);
-    return () => { window.removeEventListener("goat2-open-find-thread", onFind); window.removeEventListener("keydown", onKey); };
+    return () => {
+      window.removeEventListener("goat2-open-find-thread", onFind);
+      window.removeEventListener("goat2-mark-thread-unread", onMarkUnread);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [selected, setUi]);
   const bellCount = bellCountProp ?? needsYouCount(Object.values(snap.cards));
   const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH, bellCount });
@@ -229,7 +245,15 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       if (position === undefined) delete readPositions[id]; else readPositions[id] = position;
       return { readPositions };
     });
+  const markUnread = (id: string) => {
+    if (!id) return;
+    markThreadUnread(id);
+    setPosition(id, undefined);
+  };
+  markUnreadRef.current = markUnread;
   const markRead = async (id: string): Promise<boolean> => {
+    const wasManuallyUnread = isThreadManuallyUnread(id);
+    clearThreadManualUnread(id);
     const card = snap.cards[id];
     if (!card) return true;
     const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
@@ -242,6 +266,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     const confirmed = r.ok || (r.error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(r.error.reason));
     const next = visits.settle(id, gen, confirmed, position);
     if (next.restore) setPosition(id, next.position);
+    if (!confirmed && wasManuallyUnread) markThreadUnread(id);
     // A confirmed read keeps a position for this thread from now on (ReadVisits), so its first-seen answer is not needed.
     if (confirmed && uiRef.current.firstSeenAnswers?.[id] !== undefined)
       setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
@@ -249,6 +274,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   };
   // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
   // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
+  // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
   const selectedLoaded = selected !== null;
@@ -265,7 +291,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     const id = ui.threadId;
     if (!id) return;
     void markReadRef.current(id);
-    return () => { void markReadRef.current(id); };
+    return () => {
+      if (!isThreadManuallyUnread(id)) void markReadRef.current(id);
+    };
   }, [ui.threadId, selectedLoaded]);
   const parentColumn = useRef<HTMLDivElement>(null);
   const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);
@@ -360,8 +388,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
   const panelInline = rightPanel.open && !rightPanel.sheet;
-  // The list's cards (docs/structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
-  const listCards = useMemo(() => listCardsOf(snap.cards, ui), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
+  // The list's cards (docs/structure/72): thread cards, not bots or archived ones, with unread from readState.ts + manual unread.
+  const listCards = useMemo(() => listCardsOf(snap.cards, ui, manualUnread), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, manualUnread]);
   // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
   // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
   // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
@@ -378,10 +406,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         const cards = client.getSnapshot().state.cards;
         const ui = uiRef.current;
         const marks = marksOf(ui);
+        const manual = getManualUnreadThreadIds();
         const shown: Record<string, ThreadCard> = {};
         for (const id of changes.all ? Object.keys(cards) : changes.ids) {
           const card = cards[id];
-          const listed = card === undefined ? null : listCardOf(card, ui, marks);
+          const listed = card === undefined ? null : listCardOf(card, ui, marks, manual);
           if (listed !== null) shown[id] = listed;
         }
         prepareThreadShells(shown, cards);
@@ -520,8 +549,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             });
           }}
           onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
-          onSettle={(threadId) => command({ type: "settle_thread", threadId }, "Could not settle")}
-          onUnsettle={(threadId) => command({ type: "unsettle_thread", threadId }, "Could not un-settle")}
+          onSettle={(threadId) => command({ type: "settle_thread", threadId }, "Could not mark done")}
+          onUnsettle={(threadId) => command({ type: "unsettle_thread", threadId }, "Could not reopen")}
           onSnooze={(threadId, snoozedUntil) => command({ type: "snooze_thread", threadId, snoozedUntil }, "Could not snooze")}
           onUnsnooze={(threadId) => command({ type: "unsnooze_thread", threadId }, "Could not wake")}
           onSetAutoSettle={(threadId, enabled) => command({ type: "set_auto_settle", threadId, enabled }, "Could not update auto-settle")}

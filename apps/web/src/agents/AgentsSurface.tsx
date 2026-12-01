@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
-import { AgentsVirtualList } from './AgentsVirtualList'
+import { AgentsVirtualList, orderAgentsForList } from './AgentsVirtualList'
 import type { AgentEntry, AgentProjection } from './model'
 import { StopAgentsController, stopTarget, type StopAgentsPort, type StopResult } from './stopAgents'
 import { observeResize } from '../v1/lib/observeResize'
@@ -41,7 +41,11 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const controller = useMemo(() => stopAgents ? new StopAgentsController(stopAgents) : null, [stopAgents])
   const entries = projection.entries
-  const active = projection.entries.find(entry => entry.key === activeKey) ?? null
+  const orderedEntries = orderAgentsForList(entries)
+  const activeIndex = activeKey ? orderedEntries.findIndex(entry => entry.key === activeKey) : -1
+  const active = activeIndex >= 0 ? (orderedEntries[activeIndex] ?? null) : null
+  const previousAgent = activeIndex > 0 ? (orderedEntries[activeIndex - 1] ?? null) : null
+  const nextAgent = activeIndex >= 0 && activeIndex < orderedEntries.length - 1 ? (orderedEntries[activeIndex + 1] ?? null) : null
   const results = useMemo(() => new Map(projection.entries.flatMap(entry => {
     const outcome = outcomes.get(entry.key)
     return outcome && outcome.runId === entry.runId ? [[entry.key, outcome.result] as const] : []
@@ -132,7 +136,7 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
       <div className={`min-h-0 min-w-0 w-full overflow-hidden ${active ? 'invisible pointer-events-none absolute inset-0' : ''}`}>
         <AgentsVirtualList entries={entries} providers={providers} bot={bot} activeKey={activeKey} results={results} pending={pending} stopEnabled={!!controller} onDetail={agent => setActiveKey(agent.key)} onOpenThread={onOpenThread} onStop={agent => void submit([agent])} />
       </div>
-      {active && <AgentDetail key={JSON.stringify([active.key, active.runId])} agent={active} agentCount={entries.length} visible={visible} loadDetail={loadDetail} {...(sendMessage ? { sendMessage } : {})} {...(onOpenAgent ? { onFullView: () => onOpenAgent(active) } : {})} onBack={() => setActiveKey(null)} onOpenThread={onOpenThread} />}
+      {active && <AgentDetail key={JSON.stringify([active.key, active.runId])} agent={active} agentCount={orderedEntries.length} agentIndex={activeIndex} {...(previousAgent ? { onPreviousAgent: () => setActiveKey(previousAgent.key) } : {})} {...(nextAgent ? { onNextAgent: () => setActiveKey(nextAgent.key) } : {})} visible={visible} loadDetail={loadDetail} {...(sendMessage ? { sendMessage } : {})} {...(onOpenAgent ? { onFullView: () => onOpenAgent(active) } : {})} onBack={() => setActiveKey(null)} onOpenThread={onOpenThread} />}
       {active && wide && <aside className="flex w-56 shrink-0 flex-col border-l border-border"><button type="button" className="p-3 text-left text-sm" onClick={() => setSiblingsOpen(value => !value)} aria-expanded={siblingsOpen}>Agents ({entries.length})</button>{siblingsOpen && <div className="min-h-0 flex-1"><AgentsVirtualList entries={entries} providers={providers} bot={bot} activeKey={activeKey} results={results} pending={pending} stopEnabled={!!controller} onDetail={agent => setActiveKey(agent.key)} onOpenThread={onOpenThread} onStop={agent => void submit([agent])} /></div>}</aside>}
     </div>
   </section>

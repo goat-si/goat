@@ -10,7 +10,7 @@ import type { SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
 import type { SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
-import { ChevronDownIcon } from "../../../components/solar/index.tsx";
+import { ChevronDownIcon, ChevronRightIcon } from "../../../components/solar/index.tsx";
 
 /** Minimum expanded sidebar item count before switching from plain DOM list to LegendList virtualization. */
 export const SIDEBAR_VIRTUALIZE_THRESHOLD = 200;
@@ -84,6 +84,42 @@ export function providerEntriesOf(
   );
   providerMaps.set(providers, map);
   return map;
+}
+
+/** Single collapsed bottom row inside Threads ("Snoozed · N"), expandable on click to reveal snoozed thread rows. */
+export function SidebarSnoozedRow({
+  count,
+  expanded,
+  onToggle,
+}: {
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <li
+      data-thread-selection-safe
+      data-testid="sidebar-snoozed-header"
+      className="relative mx-0.5 h-8 list-none"
+    >
+      <button
+        type="button"
+        data-sidebar-row="shelf:snoozed"
+        data-sidebar-parent="shelf:settled"
+        data-testid="sidebar-snoozed-shelf-toggle"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="flex h-full w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground/75 transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {expanded ? (
+          <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-75" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 opacity-75" />
+        )}
+        <span className="truncate tabular-nums">{`Snoozed · ${count}`}</span>
+      </button>
+    </li>
+  );
 }
 
 /** v1's settled shelf "Show N more" row (Sidebar.tsx settled tail), also paging Priority and Pinned in GOAT 2. */
@@ -173,6 +209,13 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     items.push({ kind: "pinned-header", key: "pinned-header" });
     for (const thread of input.pinnedRows) pushThread(thread, "pinned");
   }
+  items.push({
+    kind: "settled-header",
+    key: "settled-shelf-header",
+    count: input.settledCount,
+    expanded: input.foldOpen,
+  });
+  for (const thread of input.settledRows) pushThread(thread, "settled");
   if (input.snoozedRows.length > 0) {
     items.push({
       kind: "snoozed-header",
@@ -182,13 +225,6 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     });
     for (const thread of input.visibleSnoozed) pushThread(thread, "snoozed");
   }
-  items.push({
-    kind: "settled-header",
-    key: "settled-shelf-header",
-    count: input.settledCount,
-    expanded: input.foldOpen,
-  });
-  for (const thread of input.settledRows) pushThread(thread, "settled");
 
   return { items, orderedThreadIds };
 }
@@ -403,11 +439,10 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
           if (item.kind === "snoozed-header") {
             return (
               <ul role="presentation" className="m-0 list-none p-0 pb-px">
-                <SidebarSectionHeader
-                  marker="snoozed-header"
-                  label="Snoozed"
+                <SidebarSnoozedRow
                   count={item.count}
-                  toggle={{ expanded: item.expanded, onToggle: props.onToggleSnoozed }}
+                  expanded={item.expanded}
+                  onToggle={props.onToggleSnoozed}
                 />
               </ul>
             );

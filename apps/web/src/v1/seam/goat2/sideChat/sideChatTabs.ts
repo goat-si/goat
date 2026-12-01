@@ -50,11 +50,147 @@ export function nextSideChatTitle(live: ReadonlyArray<{ readonly title: string }
 }
 
 /**
- * What closing a side chat tab does to the side chat. Jun's open point (PRD section 10): archive (built; it can be
- * reopened, and GOAT 2 has no thread delete yet) or delete it (an ephemeral side chat).
+ * What closing a side chat tab does to the side chat: archives it immediately (reversible via Undo toast or archive drawer).
  */
 export function retireSideChatCommand(threadId: string) {
   return { type: "archive_thread", threadId, archived: true } as const;
+}
+
+/** Reopens an archived side chat (Undo toast or archived side-chats drawer). */
+export function restoreSideChatCommand(threadId: string) {
+  return { type: "archive_thread", threadId, archived: false } as const;
+}
+
+export const SIDE_CHAT_SUMMARY_MAX_CHARS = 40;
+
+const LEGACY_SIDE_CHAT_TITLE_RE = /^Side chat:/i;
+
+/** Truncates raw text cleanly to at most `maxChars` code points, appending `…` when trimmed. */
+export function truncateSideChatSummary(raw: string, maxChars = SIDE_CHAT_SUMMARY_MAX_CHARS): string {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length === 0) return "";
+  const chars = [...normalized];
+  if (chars.length <= maxChars) return normalized;
+  return chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd() + "…";
+}
+
+/**
+ * Computes a clean 40-char auto-summary for a side chat from its custom title (when distinct from "Side N"),
+ * its first user prompt in `lines`, or its latest answer excerpt. Returns null when the side chat has no summary yet.
+ */
+export function sideChatAutoSummary(
+  card: Pick<ThreadCard, "title" | "latestAnswerExcerpt"> | undefined,
+  lines?: ReadonlyArray<{ readonly type: string; readonly text?: string | undefined; readonly from?: { readonly kind?: string | undefined } | undefined }>,
+  maxChars = SIDE_CHAT_SUMMARY_MAX_CHARS,
+): string | null {
+  const rawTitle = card?.title?.trim() ?? "";
+  if (rawTitle.length > 0 && sideChatNumber(rawTitle) === null && !LEGACY_SIDE_CHAT_TITLE_RE.test(rawTitle)) {
+    const truncated = truncateSideChatSummary(rawTitle, maxChars);
+    if (truncated.length > 0) return truncated;
+  }
+  if (lines) {
+    for (const line of lines) {
+      if (line.type !== "input.accepted") continue;
+      if (line.from?.kind !== undefined && line.from.kind !== "user") continue;
+      if (typeof line.text === "string" && line.text.trim().length > 0) {
+        const truncated = truncateSideChatSummary(line.text, maxChars);
+        if (truncated.length > 0) return truncated;
+      }
+    }
+  }
+  const excerpt = card?.latestAnswerExcerpt?.trim() ?? "";
+  if (excerpt.length > 0) {
+    const truncated = truncateSideChatSummary(excerpt, maxChars);
+    if (truncated.length > 0) return truncated;
+  }
+  return null;
+}
+
+/**
+ * Assigns permanent numbered tab labels ("Side 1", "Side 2", …) for all side chats belonging to `parentId`,
+ * preserving any remembered or explicit "Side N" label so host auto-titles or archive/restore timestamps
+ * never renumber or swap tabs.
+ */
+export function permanentSideChatLabels(
+  cards: Readonly<
+    Record<
+      string,
+      Pick<ThreadCard, "id" | "title" | "sideChatOf" | "updatedAt"> & {
+        readonly createdAt?: string | null | undefined;
+      }
+    >
+  >,
+  parentId: string,
+  remembered?: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const preferredNumber = (card: Pick<ThreadCard, "id" | "title">): number | null => {
+    const prev = remembered?.get(card.id);
+    if (prev !== undefined) {
+      const n = sideChatNumber(prev);
+      if (n !== null) return n;
+    }
+    return sideChatNumber(card.title);
+  };
+  const siblings = Object.values(cards)
+    .filter((card) => card.sideChatOf === parentId)
+    .toSorted((a, b) => {
+      const aNum = preferredNumber(a);
+      const bNum = preferredNumber(b);
+      if (aNum !== null && bNum !== null && aNum !== bNum) return aNum - bNum;
+      if (aNum !== null && bNum === null) return -1;
+      if (aNum === null && bNum !== null) return 1;
+      const aCreated = a.createdAt ?? "";
+      const bCreated = b.createdAt ?? "";
+      if (aCreated !== bCreated) return aCreated.localeCompare(bCreated);
+      return a.id.localeCompare(b.id);
+    });
+  const labels = new Map<string, string>();
+  const used = new Set<number>();
+
+  // Pass 1: honor already-remembered numbers first so restored threads never lose their original number.
+  for (const card of siblings) {
+    const prev = remembered?.get(card.id);
+    const fromRemembered = prev !== undefined ? sideChatNumber(prev) : null;
+    if (fromRemembered !== null && !used.has(fromRemembered)) {
+      used.add(fromRemembered);
+      labels.set(card.id, sideChatTitle(fromRemembered));
+    }
+  }
+
+  // Pass 2: honor explicit "Side N" titles on cards that weren't in the remembered map.
+  for (const card of siblings) {
+    if (labels.has(card.id)) continue;
+    const fromTitle = sideChatNumber(card.title);
+    if (fromTitle !== null && !used.has(fromTitle)) {
+      used.add(fromTitle);
+      labels.set(card.id, sideChatTitle(fromTitle));
+    }
+  }
+
+  // Pass 3: deterministically assign the lowest unused number to any remaining side chat (never using updatedAt).
+  let next = 1;
+  for (const card of siblings) {
+    if (labels.has(card.id)) continue;
+    while (used.has(next)) next += 1;
+    used.add(next);
+    labels.set(card.id, sideChatTitle(next));
+    next += 1;
+  }
+  return labels;
+}
+
+/** Archived side chats belonging to `parentId`, newest archived first. */
+export function listArchivedSideChatThreads<
+  T extends Pick<ThreadCard, "id" | "title" | "sideChatOf" | "archivedAt" | "updatedAt">,
+>(cards: Readonly<Record<string, T>>, parentId: string): T[] {
+  return Object.values(cards)
+    .filter((card) => card.sideChatOf === parentId && card.archivedAt !== null)
+    .toSorted(
+      (a, b) =>
+        (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") ||
+        (sideChatNumber(b.title) ?? 0) - (sideChatNumber(a.title) ?? 0) ||
+        a.id.localeCompare(b.id),
+    );
 }
 
 /**

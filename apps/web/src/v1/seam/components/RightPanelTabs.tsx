@@ -141,6 +141,8 @@ export interface RightPanelTabsProps {
   onOpenSideChatThread?: ((threadId: string) => void) | undefined;
   /** GOAT 2: the parent thread's title and status ("<title> · <status>"), for a side chat tab's tooltip "Side N · <parent>". */
   sideChatParentTitle?: string | null | undefined;
+  /** Optional 40-char auto-summary per side chat thread id, shown in each Side N tab's tooltip. */
+  sideChatSummariesByThreadId?: Readonly<Record<string, string>> | undefined;
   /** Tabs with an unseen reply: renders an unread indicator dot on the tab icon. */
   unreadSurfaceIds?: ReadonlySet<string> | undefined;
   /** Optional non-tab-bar overlay anchored inside the right-panel surface area (e.g. bottom-left Spaces chip). */
@@ -853,8 +855,17 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       unread={props.unreadSurfaceIds?.has(surface.id) === true}
                       title={title}
                       tooltip={
-                        surface.kind === "side-chat" && props.sideChatParentTitle
-                          ? title + " · " + props.sideChatParentTitle
+                        surface.kind === "side-chat"
+                          ? (() => {
+                              const summary =
+                                "threadId" in surface
+                                  ? props.sideChatSummariesByThreadId?.[surface.threadId]
+                                  : undefined;
+                              const parts = [title, summary, props.sideChatParentTitle].filter(
+                                (part): part is string => Boolean(part),
+                              );
+                              return parts.length > 1 ? parts.join(" · ") : undefined;
+                            })()
                           : undefined
                       }
                       audio={tabAudioState(

@@ -55,7 +55,9 @@ it('opens the Agents tab from thread details in the real thread frame', async ()
     host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"][aria-label="Thread details"]')).not.toBeNull())
     const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Thread details"]')!
-    await vi.waitFor(() => expect(dialog.textContent).toContain('Previous agents 2'))
+    await vi.waitFor(() => expect(dialog.textContent).toContain('Lineage · 2 running'))
+    expect(dialog.textContent).toContain('Details agent 0')
+    expect(dialog.textContent).toContain('Details agent 1')
     expect(dialog.textContent).not.toMatch(/usage/i)
     const previous = [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('Previous agents'))!
     previous.click()

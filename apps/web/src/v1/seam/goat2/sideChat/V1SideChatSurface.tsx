@@ -13,20 +13,8 @@
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { useEffect, useId, useState, type ReactNode } from "react";
-import { useStore } from "zustand";
-import { useClient } from "../../../../host/HostProvider.tsx";
+import { useEffect, type ReactNode } from "react";
 import { MessagesSquareIcon } from "../../../components/solar";
-import { Button } from "../../../components/ui/button";
-import { Checkbox } from "../../../components/ui/checkbox";
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPopup,
-  DialogTitle,
-} from "../../../components/ui/dialog";
 import { Toggle } from "../../../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { sideChatParentStatus, type SideChatParentTone } from "../../../components/sideChat/sideChat.logic";
@@ -34,7 +22,6 @@ import { useSideChatStore } from "../../../components/sideChat/sideChatStore";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
-import { answerCloseSideChats, useSideChatClose } from "./sideChatPort";
 
 const PARENT_TONE_CLASSES: Record<SideChatParentTone, { text: string; dot: string }> = {
   active: { text: "text-info-foreground", dot: "bg-info" },
@@ -97,52 +84,9 @@ export function V1SideChatSurface({
   );
 }
 
-/** The PRD's close confirm for side chats with a conversation (part3/side-chat.md section 1, with "Don't ask again"), in v1's dialog. */
+/** Kept as a no-op export for @v1/surfaces compatibility; closing a side chat now archives immediately with a 5s Undo toast. */
 export function V1SideChatCloseConfirm() {
-  const client = useClient();
-  const pending = useStore(useSideChatClose, (state) => state.confirm);
-  const [dontAsk, setDontAsk] = useState(false);
-  const checkboxId = useId();
-  const count = pending?.threadIds.length ?? 0;
-  return (
-    <V1Boundary style={{ display: "contents" }}>
-      <Dialog
-        open={pending !== null}
-        onOpenChange={(open) => {
-          if (!open) answerCloseSideChats(client, false, false);
-        }}
-      >
-        <DialogPopup className="max-w-sm" showCloseButton={false} data-side-chat-close-confirm="">
-          <DialogHeader>
-            <DialogTitle>{count > 1 ? "Close " + count + " side chats?" : "Close side chat?"}</DialogTitle>
-            <DialogDescription>
-              {count > 1 ? "They are archived with their conversations." : "It is archived with its conversation."}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="items-center sm:justify-between">
-            <label htmlFor={checkboxId} className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Checkbox id={checkboxId} checked={dontAsk} onCheckedChange={(checked) => setDontAsk(checked === true)} />
-              Don't ask again
-            </label>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => answerCloseSideChats(client, false, false)}>
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  answerCloseSideChats(client, true, dontAsk);
-                  setDontAsk(false);
-                }}
-              >
-                Close
-              </Button>
-            </div>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
-    </V1Boundary>
-  );
+  return null;
 }
 
 /** v1 ChatHeader.tsx:506-522: the header's side chat toggle. */

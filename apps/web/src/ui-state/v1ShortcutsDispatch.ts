@@ -321,7 +321,7 @@ export function dispatchDailyShortcut(
       void deps.client.command(cmd).then((result) => {
         if (!result.ok) {
           notifyError(
-            settled ? "Failed to un-settle thread" : "Failed to settle thread",
+            settled ? "Failed to reopen thread" : "Failed to mark thread done",
             result.error?.message,
           );
         }

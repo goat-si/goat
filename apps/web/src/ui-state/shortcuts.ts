@@ -764,5 +764,5 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     ? settled
     : settled.filter((card) => card.id === activeRootId);
 
-  return [...priority, ...sortedPins, ...visibleSnoozed, ...visibleSettled].map((card) => card.id);
+  return [...priority, ...sortedPins, ...visibleSettled, ...visibleSnoozed].map((card) => card.id);
 }

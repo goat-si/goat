@@ -25,6 +25,7 @@ import {
   startDesktopFileDrag,
 } from "../../../../desktop/useDesktopBridges.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
+import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { observeResize } from "../../../lib/observeResize";
 import { useRightPanelStore } from "../../../rightPanelStore";
@@ -32,7 +33,7 @@ import { ThreadComposerHandleProvider } from "../../composerHandleContext";
 import { useDesktopAvailableEditors } from "../../state/shell";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
-import { registerFilesThread, setGoat2FilesClient } from "./hostFiles";
+import { registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
 
 registerOpenFileInThreadHandler(({ threadId, relativePath }) => {
   const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
@@ -126,10 +127,29 @@ function readChoice(surfaceId: string): "open" | "closed" | null {
   }
 }
 
+function isFilesSurfaceVisible(element: HTMLElement | null): boolean {
+  if (!element || !element.isConnected) return false;
+  if (element.closest("[hidden], [inert], [aria-hidden='true']") !== null) return false;
+  const style = typeof window !== "undefined" ? window.getComputedStyle(element) : null;
+  if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+  return true;
+}
+
+function hasExternalBlockingDialog(root: HTMLElement): boolean {
+  const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]');
+  for (const dialog of dialogs) {
+    if (dialog.hasAttribute("hidden")) continue;
+    if (dialog.contains(root)) continue;
+    return true;
+  }
+  return false;
+}
+
 export function V1FilesSurface({
   cwd,
   surfaceId,
   threadRef,
+  visible = true,
   initialPath,
   initialLine,
   initialRevealId,
@@ -137,6 +157,7 @@ export function V1FilesSurface({
   readonly cwd: string;
   readonly surfaceId: string;
   readonly threadRef: ScopedThreadRef;
+  readonly visible?: boolean | undefined;
   /** A file to open at a line (Wave 2C: a MarkdownFileLink opens the Files tab on it). */
   readonly initialPath?: string | null | undefined;
   readonly initialLine?: number | null | undefined;
@@ -190,6 +211,14 @@ export function V1FilesSurface({
   const treeOpen = choice === null ? !narrow : choice === "open";
   const toggleTree = () => {
     const next = treeOpen ? "closed" : "open";
+    // When collapsing the tree while focus is inside it, move focus to the Files root so inert doesn't drop focus to body.
+    if (
+      next === "closed" &&
+      document.activeElement instanceof Element &&
+      treeAsideRef.current?.contains(document.activeElement)
+    ) {
+      rootRef.current?.focus({ preventScroll: true });
+    }
     setChoice(next);
     try {
       localStorage.setItem(treeChoiceKey(surfaceId), next);
@@ -197,6 +226,39 @@ export function V1FilesSurface({
       // Storage full or blocked: the choice lasts for this view only.
     }
   };
+  const toggleTreeRef = useRef(toggleTree);
+  toggleTreeRef.current = toggleTree;
+  // oxlint-disable-next-line goat/react-effect-budget -- registers Mod+\ shortcut scoped to the Files surface so global Cmd+\ still toggles the right panel when focus is elsewhere
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || isImeComposingEvent(event)) return;
+      const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+      if (!mod || (event.key !== "\\" && event.code !== "Backslash")) return;
+      const root = rootRef.current;
+      if (!root || !isFilesSurfaceVisible(root)) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
+      // Only intercept Mod+\ when focus/target is inside the Files surface; otherwise let the global right-panel toggle win.
+      const inFilesSurface =
+        (target !== null && root.contains(target)) ||
+        (activeElement !== null && root.contains(activeElement));
+      if (!inFilesSurface) return;
+      if (
+        target?.closest(
+          "[data-keybinding-capture], [data-terminal-surface], .xterm, [data-ghostty-terminal], [data-terminal-focus]",
+        )
+      ) {
+        return;
+      }
+      if (hasExternalBlockingDialog(root)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleTreeRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [visible]);
   const projectName = cwd.split(/[\\/]/).findLast(Boolean) ?? cwd;
   const openFile = (path: string) =>
     setSelected((previous) => ({
@@ -238,7 +300,12 @@ export function V1FilesSurface({
       watch.close();
     };
   }, [client, cwd, selectedPath]);
+  const workspaceMutationRevision = useWorkspaceMutationRevision(null, cwd);
   const viewerMutationId = diskRevision === 0 ? null : "disk-" + diskRevision;
+  const treeMutationId =
+    workspaceMutationRevision > 0 || diskRevision > 0
+      ? `m${workspaceMutationRevision}:d${diskRevision}`
+      : null;
   const markPending = (path: string, isPending: boolean) =>
     setPending((previous) => {
       if (previous.has(path) === isPending) return previous;
@@ -284,7 +351,8 @@ export function V1FilesSurface({
     <div
       ref={rootRef}
       data-files-surface
-      className="flex min-h-0 min-w-0 flex-1 flex-row"
+      tabIndex={-1}
+      className="flex min-h-0 min-w-0 flex-1 flex-row outline-none"
     >
       <section
         data-files-viewer
@@ -310,6 +378,7 @@ export function V1FilesSurface({
             size="icon-xs"
             aria-label={treeOpen ? "Hide file tree" : "Show file tree"}
             aria-pressed={treeOpen}
+            aria-keyshortcuts="Meta+Backslash Control+Backslash"
             data-files-tree-toggle
             onClick={toggleTree}
           >
@@ -349,24 +418,29 @@ export function V1FilesSurface({
           </div>
         )}
       </section>
-      {treeOpen ? (
-        <aside
-          ref={treeAsideRef}
-          data-files-tree
-          style={{ width: FILES_TREE_WIDTH }}
-          className="flex min-h-0 shrink-0 flex-col border-l-[0.5px] border-border"
-        >
-          <FileBrowserPanel
-            environmentId={GOAT2_ENVIRONMENT_ID}
-            cwd={cwd}
-            projectName={projectName}
-            selectedPath={selected?.path ?? null}
-            selectedPathRevealId={selected?.revealId ?? 0}
-            onOpenFile={openFile}
-            workspaceMutationId={null}
-          />
-        </aside>
-      ) : null}
+      <aside
+        ref={treeAsideRef}
+        data-files-tree
+        data-files-tree-open={treeOpen ? "true" : "false"}
+        aria-hidden={!treeOpen}
+        inert={!treeOpen ? true : undefined}
+        style={{ width: treeOpen ? FILES_TREE_WIDTH : 0 }}
+        className={
+          treeOpen
+            ? "flex min-h-0 shrink-0 flex-col border-l-[0.5px] border-border"
+            : "pointer-events-none invisible flex min-h-0 shrink-0 flex-col overflow-hidden border-l-0"
+        }
+      >
+        <FileBrowserPanel
+          environmentId={GOAT2_ENVIRONMENT_ID}
+          cwd={cwd}
+          projectName={projectName}
+          selectedPath={selected?.path ?? null}
+          selectedPathRevealId={selected?.revealId ?? 0}
+          onOpenFile={openFile}
+          workspaceMutationId={treeMutationId}
+        />
+      </aside>
     </div>
     </ThreadComposerHandleProvider>
     </AppAtomRegistryProvider>

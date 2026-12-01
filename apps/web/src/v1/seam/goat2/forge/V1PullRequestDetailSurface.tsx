@@ -13,12 +13,14 @@ import {
   FileDiffIcon,
   RefreshCwIcon,
 } from "../../../components/solar";
+import ChatMarkdown from "../../../components/ChatMarkdown";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { ScrollArea } from "../../../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
   deriveChecksState,
@@ -353,9 +355,17 @@ export function V1PullRequestDetailSurface({
               <section className="space-y-1.5">
                 <h4 className="font-medium text-xs text-muted-foreground">Description</h4>
                 {activeDetail.body && activeDetail.body.trim().length > 0 ? (
-                  <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground">
-                    {activeDetail.body}
-                  </pre>
+                  <div data-pr-detail-body="">
+                    <ChatMarkdown
+                      text={activeDetail.body}
+                      cwd={undefined}
+                      environmentId={GOAT2_ENVIRONMENT_ID}
+                      fileActions={false}
+                      lineBreaks
+                      headingLevelOffset={3}
+                      className="text-xs leading-relaxed"
+                    />
+                  </div>
                 ) : (
                   <p className="text-muted-foreground text-xs">No description provided.</p>
                 )}

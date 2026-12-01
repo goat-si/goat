@@ -79,7 +79,8 @@ it('filters, selects across filters, opens child threads and displays mixed stop
   try {
     flushSync(() => root.render(<HostProvider value={hostContext}><V1Boundary style={{ width: 900, height: 600 }}><AgentsSurface projection={fixture(30)} providers={[]} visible onOpenThread={open} onOpenAgent={agent => { if (agent.childThreadId) open(agent.childThreadId) }} loadDetail={load} stopAgents={stop} /></V1Boundary></HostProvider>))
     await frame()
-    expect(host.querySelector('input, select')).toBeNull()
+    expect(host.querySelector('input[aria-label="Filter agents"]')).not.toBeNull()
+    expect(host.querySelector('select')).toBeNull()
     await userEvent.click(page.getByRole('button', { name: 'Stop all' }))
     expect(stop).toHaveBeenCalledOnce()
     expect(stop.mock.calls[0]![0]).toHaveLength(30)
@@ -240,7 +241,8 @@ it('keeps status visible at 320px without counters or selection controls', async
     expect(host.querySelector('input, select')).toBeNull()
     expect(host.textContent).not.toMatch(/shown of|represented|history partial|Select all/)
     expect(host.textContent).toContain('Working')
-    expect(host.textContent).toContain('Completed')
+    expect(host.textContent).toContain('Stopped')
+    expect(host.textContent).not.toContain('Completed')
     for (const row of host.querySelectorAll<HTMLElement>('[data-agent-row]')) {
       const status = row.querySelector<HTMLElement>('.tabular-nums')!
       expect(status.getBoundingClientRect().right).toBeLessThanOrEqual(row.getBoundingClientRect().right)

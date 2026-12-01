@@ -14,6 +14,7 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import { V1Boundary } from "../../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { notifyWorkspaceMutation } from "./hostFiles";
 import { FILES_TREE_WIDTH, V1FilesSurface } from "./V1FilesSurface";
 // v1's PDF fixture (apps/web/src/components/files/pdf/fixtures/mixed.pdf @916b5ccc1b2): three pages of text.
 import mixedPdfUrl from "./fixtures/mixed.pdf?url";
@@ -49,35 +50,55 @@ function mount(width: number, surfaceId = "files-1") {
 }
 
 const tree = (box: HTMLElement) => box.querySelector<HTMLElement>("[data-files-tree]");
+const treeOpen = (box: HTMLElement) => tree(box)?.getAttribute("data-files-tree-open") === "true";
 const toggle = (box: HTMLElement) => box.querySelector<HTMLButtonElement>("[data-files-tree-toggle]");
 /** The toggle's pressed state, once the surface has drawn and measured itself. */
 const pressed = (box: HTMLElement) => toggle(box)?.getAttribute("aria-pressed") ?? null;
 
 it("draws v1's tree at the right edge, 216px wide, and lists the workspace", async () => {
   const { box } = mount(900);
-  await expect.poll(() => tree(box)).not.toBeNull();
+  await expect.poll(() => treeOpen(box)).toBe(true);
   const rect = tree(box)!.getBoundingClientRect();
   expect(Math.round(rect.width)).toBe(FILES_TREE_WIDTH);
   expect(Math.round(rect.right)).toBe(Math.round(box.getBoundingClientRect().right));
+  expect(tree(box)!.hasAttribute("inert")).toBe(false);
+  expect(tree(box)!.getAttribute("aria-hidden")).toBe("false");
   await expect.poll(() => box.querySelector("[data-file-browser-panel]")).not.toBeNull();
   // The tree finished its first listing (v1 hides "Loading files…" once the root is listed).
   await expect.poll(() => box.textContent?.includes("Loading files")).toBe(false);
 });
 
-it("folds the tree below 480px and keeps a manual choice per tab", async () => {
+it("folds the tree below 480px while keeping it mounted+inert and keeps a manual choice per tab", async () => {
   const narrow = mount(460, "files-narrow");
   await expect.poll(() => pressed(narrow.box)).toBe("false");
-  expect(tree(narrow.box)).toBeNull();
+  // Tree stays mounted in the DOM but visually collapsed, inert, and aria-hidden.
+  expect(tree(narrow.box)).not.toBeNull();
+  expect(treeOpen(narrow.box)).toBe(false);
+  expect(tree(narrow.box)!.hasAttribute("inert")).toBe(true);
+  expect(tree(narrow.box)!.getAttribute("aria-hidden")).toBe("true");
+  expect(Math.round(tree(narrow.box)!.getBoundingClientRect().width)).toBe(0);
+
+  const panelBefore = narrow.box.querySelector("[data-file-browser-panel]");
+  expect(panelBefore).not.toBeNull();
+
   toggle(narrow.box)!.click();
-  await expect.poll(() => tree(narrow.box)).not.toBeNull();
+  await expect.poll(() => treeOpen(narrow.box)).toBe(true);
+  expect(tree(narrow.box)!.hasAttribute("inert")).toBe(false);
+  expect(tree(narrow.box)!.getAttribute("aria-hidden")).toBe("false");
+  expect(Math.round(tree(narrow.box)!.getBoundingClientRect().width)).toBe(FILES_TREE_WIDTH);
+  // Same FileBrowserPanel instance stays mounted across collapse -> expand.
+  expect(narrow.box.querySelector("[data-file-browser-panel]")).toBe(panelBefore);
+
   // Another tab of the same width still follows the width rule; the first keeps its choice.
   narrow.render("files-other");
   await expect.poll(() => pressed(narrow.box)).toBe("false");
-  expect(tree(narrow.box)).toBeNull();
+  expect(treeOpen(narrow.box)).toBe(false);
+  expect(tree(narrow.box)!.hasAttribute("inert")).toBe(true);
   narrow.render("files-narrow");
-  await expect.poll(() => tree(narrow.box)).not.toBeNull();
+  await expect.poll(() => treeOpen(narrow.box)).toBe(true);
   toggle(narrow.box)!.click();
-  await expect.poll(() => tree(narrow.box)).toBeNull();
+  await expect.poll(() => treeOpen(narrow.box)).toBe(false);
+  expect(tree(narrow.box)!.hasAttribute("inert")).toBe(true);
 });
 
 it("keeps each thread's Files tab apart: a fold choice in one thread does not reach another", async () => {
@@ -109,12 +130,13 @@ it("keeps each thread's Files tab apart: a fold choice in one thread does not re
     for (const ref of [a, b]) useRightPanelStore.getState().removeThread(ref);
   });
   show("p3f-a", "/demo/a");
-  await expect.poll(() => tree(box)).not.toBeNull();
+  await expect.poll(() => treeOpen(box)).toBe(true);
   toggle(box)!.click();
-  await expect.poll(() => tree(box)).toBeNull();
+  await expect.poll(() => treeOpen(box)).toBe(false);
+  expect(tree(box)!.hasAttribute("inert")).toBe(true);
   show("p3f-b", "/demo/b");
   await expect.poll(() => box.querySelector("[data-file-browser-panel]")?.getAttribute("data-file-browser-panel")).toContain("/demo/b");
-  expect(tree(box)).not.toBeNull();
+  expect(treeOpen(box)).toBe(true);
   show("p3f-a", "/demo/a");
   await expect.poll(() => pressed(box)).toBe("false");
 });
@@ -209,7 +231,7 @@ class ScriptedHost implements Transport {
   close() {}
 }
 
-type OpenAt = { initialPath?: string; initialLine?: number; initialRevealId?: number };
+type OpenAt = { initialPath?: string; initialLine?: number; initialRevealId?: number; visible?: boolean };
 
 function mountScripted(host: ScriptedHost, openAt: OpenAt = {}) {
   const box = document.createElement("div");
@@ -475,4 +497,104 @@ it("keeps typing in the viewer: an edit stays focused through autosave and every
   await userEvent.keyboard("yz");
   expect(deepActiveElement()).toBe(findEditor(viewer()));
   await expect.poll(() => host.writes.at(-1)?.contents ?? "", { timeout: 10_000 }).toContain("xyz");
+});
+
+it("refreshes FileBrowserPanel when workspaceMutationId bumps via notifyWorkspaceMutation", async () => {
+  const host = new ScriptedHost();
+  host.entries = [{ path: "initial.txt", kind: "file" }];
+  const box = mountScripted(host);
+  await expect.poll(() => rowAttribute(box, "initial.txt", "data-item-path"), { timeout: 10_000 }).toBe("initial.txt");
+  expect(rowAttribute(box, "created.txt", "data-item-path")).toBeNull();
+
+  host.entries = [
+    { path: "initial.txt", kind: "file" },
+    { path: "created.txt", kind: "file" },
+  ];
+  notifyWorkspaceMutation("/w");
+  await expect.poll(() => rowAttribute(box, "created.txt", "data-item-path"), { timeout: 10_000 }).toBe("created.txt");
+});
+
+it("toggles the file tree on Mod+\\ only when focus is inside the visible Files surface and lets global Mod+\\ pass through otherwise", async () => {
+  const host = new ScriptedHost();
+  host.entries = [{ path: "a.txt", kind: "file" }];
+  const box = mountScripted(host, { visible: true });
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  const panel = box.querySelector("[data-file-browser-panel]");
+  expect(panel).not.toBeNull();
+
+  // Focus OUTSIDE the Files surface (e.g., an external composer): Mod+\ must NOT hijack global right-panel toggle
+  const externalInput = document.createElement("input");
+  document.body.append(externalInput);
+  try {
+    externalInput.focus();
+    const outsideEvent = new KeyboardEvent("keydown", {
+      key: "\\",
+      code: "Backslash",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    externalInput.dispatchEvent(outsideEvent);
+    expect(outsideEvent.defaultPrevented).toBe(false);
+    expect(treeOpen(box)).toBe(true);
+  } finally {
+    externalInput.remove();
+  }
+
+  // Focus INSIDE the Files surface: IME composition must NOT toggle the tree
+  const surfaceRoot = box.querySelector<HTMLElement>("[data-files-surface]")!;
+  surfaceRoot.focus();
+  const imeEvent = new KeyboardEvent("keydown", {
+    key: "\\",
+    code: "Backslash",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+    isComposing: true,
+  });
+  surfaceRoot.dispatchEvent(imeEvent);
+  expect(imeEvent.defaultPrevented).toBe(false);
+  expect(treeOpen(box)).toBe(true);
+
+  // Cmd+\ inside the Files surface collapses the tree (keeping it mounted + inert)
+  const cmdClose = new KeyboardEvent("keydown", {
+    key: "\\",
+    code: "Backslash",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  surfaceRoot.dispatchEvent(cmdClose);
+  expect(cmdClose.defaultPrevented).toBe(true);
+  await expect.poll(() => treeOpen(box)).toBe(false);
+  expect(tree(box)!.hasAttribute("inert")).toBe(true);
+  expect(box.querySelector("[data-file-browser-panel]")).toBe(panel);
+
+  // Ctrl+\ inside the Files surface reopens the tree
+  surfaceRoot.focus();
+  const ctrlOpen = new KeyboardEvent("keydown", {
+    key: "\\",
+    code: "Backslash",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  surfaceRoot.dispatchEvent(ctrlOpen);
+  expect(ctrlOpen.defaultPrevented).toBe(true);
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  expect(tree(box)!.hasAttribute("inert")).toBe(false);
+
+  // When surface is not visible, Mod+\ is ignored even when dispatched on the root
+  box.rerender({ visible: false });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const hiddenEvent = new KeyboardEvent("keydown", {
+    key: "\\",
+    code: "Backslash",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  surfaceRoot.dispatchEvent(hiddenEvent);
+  expect(hiddenEvent.defaultPrevented).toBe(false);
+  expect(treeOpen(box)).toBe(true);
 });

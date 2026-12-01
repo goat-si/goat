@@ -1,15 +1,24 @@
-// sideChatPort.ts closing: a side chat this client archived stays out of the live list only until its card says archived,
-// whichever of the archive reply and the archived card comes first.
+// sideChatPort.ts closing: immediate archive (no confirm modal) + 5s Undo toast + safe unarchive reconciliation.
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import type { CommandResult } from "../../../../host/wire.ts";
-import { closeSideChats, liveSideChats } from "./sideChatPort";
+import { toastManager } from "../../../components/ui/toast.tsx";
+import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore.ts";
+import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
+import { V1SideChatCloseConfirm } from "./V1SideChatSurface.tsx";
+import { closeSideChats, liveSideChats, SIDE_CHAT_ARCHIVE_UNDO_TIMEOUT_MS, useSideChatClose } from "./sideChatPort";
 
 const base = demoWorld().threads["t-copy"]!.card;
 function card(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
   return { ...base, id, title: id, archivedAt: null, sideChatOf: null, parent: null, ...patch };
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  useSideChatClose.setState({ confirm: null, error: null });
+  useRightPanelStore.setState({ byThreadKey: {} });
+});
 
 it("shows a side chat again when another client unarchives it, even if its archived card came before the archive reply", async () => {
   const cards: Record<string, ThreadCard> = {
@@ -34,4 +43,150 @@ it("shows a side chat again when another client unarchives it, even if its archi
 
   cards["t-side"] = card("t-side", { title: "Side 1", sideChatOf: "t-main" });
   expect(live()).toEqual(["t-side"]);
+});
+
+it("archives a talked-to side chat immediately without confirmation modal and restores it on 5s Undo toast click", async () => {
+  const cards: Record<string, ThreadCard> = {
+    "t-main": card("t-main"),
+    "t-side-1": card("t-side-1", {
+      title: "Side 1",
+      sideChatOf: "t-main",
+      latestAnswerExcerpt: "Already has a conversation",
+    }),
+  };
+  const commands: unknown[] = [];
+  const client = {
+    getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
+    command: async (body: { type: string; threadId?: string; archived?: boolean }) => {
+      commands.push(body);
+      if (body.type === "archive_thread" && body.threadId) {
+        cards[body.threadId] = card(body.threadId, {
+          ...cards[body.threadId],
+          archivedAt: body.archived ? "2026-12-01T10:00:00.000Z" : null,
+        });
+      }
+      return { type: "command_result", reqId: "r", ok: true, value: { threadId: body.threadId } } as unknown as CommandResult;
+    },
+  } as unknown as Parameters<typeof closeSideChats>[0];
+
+  const toastAddSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-undo-1");
+  const toastCloseSpy = vi.spyOn(toastManager, "close").mockImplementation(() => {});
+
+  useRightPanelStore.getState().openSideChat(rightPanelThreadRef("t-main"), { threadId: "t-side-1", title: "Side 1" });
+  closeSideChats(client, "t-main", ["t-side-1"]);
+
+  // Never opens the confirmation modal; V1SideChatCloseConfirm is a no-op.
+  expect(useSideChatClose.getState().confirm).toBeNull();
+  expect(V1SideChatCloseConfirm()).toBeNull();
+  expect(commands).toEqual([{ type: "archive_thread", threadId: "t-side-1", archived: true }]);
+
+  // Shows 5-second toast with "Side 1 archived" and an "Undo" action button.
+  expect(toastAddSpy).toHaveBeenCalledTimes(1);
+  const toastOptions = toastAddSpy.mock.calls[0]?.[0] as {
+    title?: string;
+    timeout?: number;
+    actionProps?: { children?: string; onClick?: () => void };
+  };
+  expect(toastOptions.title).toBe("Side 1 archived");
+  expect(toastOptions.timeout).toBe(SIDE_CHAT_ARCHIVE_UNDO_TIMEOUT_MS);
+  expect(toastOptions.timeout).toBe(5000);
+  expect(toastOptions.actionProps?.children).toBe("Undo");
+
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-main")).surfaces).toEqual([]);
+
+  // Clicking Undo closes the toast, unarchives the side chat, and reopens its Side 1 tab.
+  toastOptions.actionProps?.onClick?.();
+  await vi.waitFor(() => {
+    expect(commands).toContainEqual({ type: "archive_thread", threadId: "t-side-1", archived: false });
+  });
+  expect(toastCloseSpy).toHaveBeenCalledWith("toast-undo-1");
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-main")).surfaces,
+  ).toEqual([{ id: "side-chat:t-side-1", kind: "side-chat", threadId: "t-side-1", title: "Side 1" }]);
+});
+
+it("shows a plural archived toast when closing multiple side chats and restores all on Undo", async () => {
+  const cards: Record<string, ThreadCard> = {
+    "t-main": card("t-main"),
+    "t-s1": card("t-s1", { title: "Side 1", sideChatOf: "t-main" }),
+    "t-s2": card("t-s2", { title: "Side 2", sideChatOf: "t-main" }),
+  };
+  const commands: unknown[] = [];
+  const client = {
+    getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
+    command: async (body: unknown) => {
+      commands.push(body);
+      return { type: "command_result", reqId: "r", ok: true, value: {} } as unknown as CommandResult;
+    },
+  } as unknown as Parameters<typeof closeSideChats>[0];
+
+  const toastAddSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-undo-multi");
+  vi.spyOn(toastManager, "close").mockImplementation(() => {});
+
+  closeSideChats(client, "t-main", ["t-s1", "t-s2"]);
+  const toastOptions = toastAddSpy.mock.calls[0]?.[0] as {
+    title?: string;
+    timeout?: number;
+    actionProps?: { children?: string; onClick?: () => void };
+  };
+  expect(toastOptions.title).toBe("2 side chats archived");
+  expect(toastOptions.timeout).toBe(5000);
+
+  toastOptions.actionProps?.onClick?.();
+  await vi.waitFor(() => {
+    expect(commands).toContainEqual({ type: "archive_thread", threadId: "t-s1", archived: false });
+    expect(commands).toContainEqual({ type: "archive_thread", threadId: "t-s2", archived: false });
+  });
+});
+
+it("counts archived siblings when numbering new side chats and keeps labels permanent across restore", async () => {
+  const { newSideChat, resolvePermanentSideChatLabels } = await import("./sideChatPort");
+  const cards: Record<string, ThreadCard> = {
+    "t-parent-perm": card("t-parent-perm"),
+    "t-perm-1": card("t-perm-1", {
+      title: "Side 1",
+      sideChatOf: "t-parent-perm",
+      archivedAt: "2026-11-30T10:05:00Z",
+      updatedAt: "2026-11-30T10:05:00Z",
+    }),
+  };
+  const commands: unknown[] = [];
+  const client = {
+    getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
+    command: async (body: { type: string; title?: string }) => {
+      commands.push(body);
+      if (body.type === "start_thread") {
+        cards["t-perm-2"] = card("t-perm-2", {
+          title: body.title ?? "Side ?",
+          sideChatOf: "t-parent-perm",
+          updatedAt: "2026-11-30T10:06:00Z",
+        });
+        return { type: "command_result", reqId: "r", ok: true, value: { threadId: "t-perm-2" } } as unknown as CommandResult;
+      }
+      return { type: "command_result", reqId: "r", ok: true, value: {} } as unknown as CommandResult;
+    },
+  } as unknown as Parameters<typeof newSideChat>[0];
+
+  expect(newSideChat(client, "t-parent-perm")).toBe(true);
+  await vi.waitFor(() => {
+    expect(commands).toContainEqual({
+      type: "start_thread",
+      kind: "user",
+      title: "Side 2",
+      sideChatOf: "t-parent-perm",
+    });
+  });
+
+  // Simulating restore bumping updatedAt on t-perm-1 must NEVER swap Side 1 and Side 2.
+  cards["t-perm-1"] = {
+    ...cards["t-perm-1"]!,
+    archivedAt: null,
+    title: "Investigated auth timeout bug",
+    updatedAt: "2026-11-30T10:10:00Z",
+  };
+  const labels = resolvePermanentSideChatLabels(cards, "t-parent-perm");
+  expect(labels.get("t-perm-1")).toBe("Side 1");
+  expect(labels.get("t-perm-2")).toBe("Side 2");
 });

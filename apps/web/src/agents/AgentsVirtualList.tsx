@@ -1,5 +1,5 @@
 import { LegendList } from '@legendapp/list/react'
-import { useMemo } from 'react'
+import { useState } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { AgentAvatar } from './AgentAvatar'
 import { agentName, agentTask } from './agentTitle'
@@ -7,33 +7,205 @@ import { AgentRowStatus } from './AgentListRow'
 import type { AgentEntry } from './model'
 import { stopTarget, type StopResult } from './stopAgents'
 
+export const AGENT_SEARCH_THRESHOLD = 6
+
+export type AgentListGroup = 'attention' | 'working' | 'failed' | 'stopped' | 'completed' | 'other'
+
+export const AGENT_GROUP_ORDER: readonly AgentListGroup[] = [
+  'attention',
+  'working',
+  'failed',
+  'stopped',
+  'completed',
+  'other',
+]
+
+export const AGENT_GROUP_LABELS: Readonly<Record<AgentListGroup, string>> = {
+  attention: 'Needs attention',
+  working: 'Working',
+  failed: 'Failed',
+  stopped: 'Stopped',
+  completed: 'Completed',
+  other: 'Status unavailable',
+}
+
+export function agentListGroup(agent: AgentEntry): AgentListGroup {
+  if (agent.needsYou) return 'attention'
+  switch (agent.lifecycle) {
+    case 'running':
+    case 'queued':
+      return 'working'
+    case 'failed':
+      return 'failed'
+    case 'interrupted':
+      return 'stopped'
+    case 'done':
+      return 'completed'
+    default:
+      return 'other'
+  }
+}
+
+export function orderAgentsForList(entries: readonly AgentEntry[]): AgentEntry[] {
+  const buckets: Record<AgentListGroup, AgentEntry[]> = {
+    attention: [],
+    working: [],
+    failed: [],
+    stopped: [],
+    completed: [],
+    other: [],
+  }
+  for (const agent of entries) {
+    buckets[agentListGroup(agent)].push(agent)
+  }
+  const ordered: AgentEntry[] = []
+  for (const group of AGENT_GROUP_ORDER) {
+    ordered.push(...buckets[group])
+  }
+  return ordered
+}
+
+export function matchesAgentQuery(agent: AgentEntry, entryIndex: number, normalizedQuery: string): boolean {
+  if (!normalizedQuery) return true
+  const group = agentListGroup(agent)
+  const fields: Array<string | null | undefined> = [
+    agentName(agent, entryIndex),
+    agent.title,
+    agent.task,
+    agent.model,
+    agent.effort,
+    agent.lifecycle,
+    AGENT_GROUP_LABELS[group],
+  ]
+  if (agent.needsYou) fields.push('waiting', 'needs you')
+  if (agent.lifecycle === 'interrupted') fields.push('stopped')
+  if (agent.lifecycle === 'done') fields.push('finished', 'completed')
+  if (agent.lifecycle === 'unknown') fields.push('idle', 'unavailable')
+  return fields.some(value => value?.toLowerCase().includes(normalizedQuery))
+}
+
 export function AgentsVirtualList({ entries, providers, bot, activeKey, results, pending, stopEnabled, onDetail, onOpenThread, onStop }: {
   entries: readonly AgentEntry[]; providers: readonly ServerProviderEntry[]; bot: BotProfile | null; activeKey: string | null
   results: ReadonlyMap<string, StopResult>; pending: ReadonlySet<string>; stopEnabled: boolean
   onDetail: (agent: AgentEntry) => void; onOpenThread: (threadId: string) => void; onStop: (agent: AgentEntry) => void
 }) {
-  const extraData = useMemo(() => ({ providers, bot, activeKey, results, pending, stopEnabled, onDetail, onOpenThread, onStop }), [providers, bot, activeKey, results, pending, stopEnabled, onDetail, onOpenThread, onStop])
-  // Adapted from GOAT 1 mobile ThreadAgentsSheet.tsx and SubagentRow.tsx @916b5ccc1b2.
-  const ordered = useMemo(() => [...entries.filter(agent => agent.lifecycle === 'running' || agent.lifecycle === 'queued'), ...entries.filter(agent => agent.lifecycle !== 'running' && agent.lifecycle !== 'queued')], [entries])
-  return <LegendList data={ordered} keyExtractor={item => item.key} estimatedItemSize={66} drawDistance={130}
-    extraData={extraData}
-    style={{ height: '100%', minHeight: 180, overflowY: 'auto' }}
-    renderItem={({ item: agent }) => {
-      const label = agentName(agent, entries.indexOf(agent))
-      const task = agentTask(agent.task)
-      const result = results.get(agent.key)
-      const working = agent.lifecycle === 'running' || agent.lifecycle === 'queued'
-      const index = ordered.indexOf(agent)
-      const previous = ordered[index - 1]
-      const heading = index === 0 || (previous && (previous.lifecycle === 'running' || previous.lifecycle === 'queued') !== working)
-      return <>{heading && <div className="px-3 pt-3 text-xs font-medium text-muted-foreground">{working ? 'Working' : 'Completed'}</div>}<div data-agent-row={agent.key} title={[agent.model, agent.effort].filter(Boolean).join(' · ') || undefined} className={`group relative flex min-w-0 overflow-hidden items-center gap-2 px-3 py-2 text-sm ${activeKey === agent.key ? 'bg-muted' : ''}`}>
-        <AgentAvatar agent={agent} provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} bot={bot} />
-        <button type="button" className="min-w-0 flex-1 text-left" aria-label={`Details for ${label}`} onClick={() => onDetail(agent)}>
-          <span className="block truncate font-medium text-foreground">{label}</span>
-          <span className="block truncate text-xs text-muted-foreground">{task}</span>{result && <span className="text-xs text-muted-foreground">{result.status}{result.message ? `: ${result.message}` : ''}</span>}
-        </button>
-        <AgentRowStatus agent={agent} {...(stopEnabled && agent.canStop && stopTarget(agent) ? { action: <button type="button" disabled={pending.has(agent.key) || result?.status === 'stopped'} title={`Stop ${label}`} onClick={() => onStop(agent)} aria-label={`Stop ${label}`}>{pending.has(agent.key) ? '…' : '■'}</button> } : {})} />
+  const [query, setQuery] = useState('')
+  const showSearch = entries.length > AGENT_SEARCH_THRESHOLD
+  const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
 
-      </div></>
-    }} />
+  const entryIndexByKey = new Map<string, number>()
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
+    if (entry) entryIndexByKey.set(entry.key, i)
+  }
+
+  // Adapted from GOAT 1 mobile ThreadAgentsSheet.tsx and SubagentRow.tsx @916b5ccc1b2.
+  const ordered = orderAgentsForList(entries)
+  const visible = normalizedQuery
+    ? ordered.filter(agent => matchesAgentQuery(agent, entryIndexByKey.get(agent.key) ?? 0, normalizedQuery))
+    : ordered
+
+  const extraData = { providers, bot, activeKey, results, pending, stopEnabled, entryIndexByKey, visible, onDetail, onOpenThread, onStop }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {showSearch && (
+        <div className="shrink-0 border-b border-border px-3 py-2">
+          <div className="flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs focus-within:border-foreground/40">
+            <input
+              type="search"
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+              placeholder="Filter agents…"
+              aria-label="Filter agents"
+              className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none"
+            />
+            {normalizedQuery && (
+              <span className="shrink-0 tabular-nums text-muted-foreground" data-agent-filter-count="">
+                {visible.length} / {ordered.length}
+              </span>
+            )}
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear filter"
+                className="shrink-0 rounded px-1 text-xs text-muted-foreground hover:text-foreground"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {normalizedQuery && visible.length === 0 ? (
+        <div className="flex flex-col items-start gap-2 p-3 text-xs text-muted-foreground" role="status">
+          <p>No agents match &ldquo;{query.trim()}&rdquo;.</p>
+          <button
+            type="button"
+            onClick={() => setQuery('')}
+            className="rounded border border-border px-2 py-1 text-foreground hover:bg-muted"
+          >
+            Clear filter
+          </button>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1">
+          <LegendList
+            data={visible}
+            keyExtractor={item => item.key}
+            estimatedItemSize={66}
+            drawDistance={130}
+            extraData={extraData}
+            style={{ height: '100%', minHeight: 180, overflowY: 'auto' }}
+            renderItem={({ item: agent, index }) => {
+              const label = agentName(agent, entryIndexByKey.get(agent.key) ?? 0)
+              const task = agentTask(agent.task)
+              const result = results.get(agent.key)
+              const group = agentListGroup(agent)
+              const previous = index > 0 ? visible[index - 1] : undefined
+              const heading = index === 0 || (previous !== undefined && agentListGroup(previous) !== group)
+              return (
+                <>
+                  {heading && (
+                    <div data-agent-group-heading={group} className="px-3 pt-3 text-xs font-medium text-muted-foreground">
+                      {AGENT_GROUP_LABELS[group]}
+                    </div>
+                  )}
+                  <div
+                    data-agent-row={agent.key}
+                    className={`group relative flex min-w-0 overflow-hidden items-center gap-2 px-3 py-2 text-sm ${activeKey === agent.key ? 'bg-muted' : ''}`}
+                  >
+                    <AgentAvatar agent={agent} provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} bot={bot} />
+                    <button type="button" className="min-w-0 flex-1 text-left" aria-label={`Details for ${label}`} onClick={() => onDetail(agent)}>
+                      <span className="block truncate font-medium text-foreground">{label}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{task}</span>
+                      {result && <span className="text-xs text-muted-foreground">{result.status}{result.message ? `: ${result.message}` : ''}</span>}
+                    </button>
+                    <AgentRowStatus
+                      agent={agent}
+                      {...(stopEnabled && agent.canStop && stopTarget(agent)
+                        ? {
+                            action: (
+                              <button
+                                type="button"
+                                disabled={pending.has(agent.key) || result?.status === 'stopped'}
+                                onClick={() => onStop(agent)}
+                                aria-label={`Stop ${label}`}
+                              >
+                                {pending.has(agent.key) ? '…' : '■'}
+                              </button>
+                            ),
+                          }
+                        : {})}
+                    />
+                  </div>
+                </>
+              )
+            }}
+          />
+        </div>
+      )}
+    </div>
+  )
 }

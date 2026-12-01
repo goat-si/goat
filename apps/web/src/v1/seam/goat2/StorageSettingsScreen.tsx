@@ -24,6 +24,7 @@ import { useHostStorageSettings } from "./storageSettingsHost";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { Goat2WorktreeCleanupPreviewPanel } from "./worktreeCleanup";
 import { V1WorktreeSettingsSection } from "./WorktreeSettingsSection";
+import { V1WorktreeTableSection } from "./WorktreeTableSection";
 
 function CleanupResults({
   report,
@@ -262,11 +263,14 @@ export function StorageSettingsScreen({
           </SettingsSection>
         )}
 
-        {/* GOAT 1 StorageSettings.tsx:565-750 — Worktrees (Worktree location as Row 1 inside P5-U2's WorktreeSettingsSection). */}
+        {/* GOAT 1 StorageSettings.tsx:565-750 — Worktrees (Worktree location as Row 1 inside P5-U2's WorktreeSettingsSection, followed by the live worktree inventory table when the host serves it). */}
         {renderWorktreeSection !== undefined ? (
           renderWorktreeSection(worktreeLocationRow)
         ) : (
-          <V1WorktreeSettingsSection leadingRow={worktreeLocationRow} />
+          <>
+            <V1WorktreeSettingsSection leadingRow={worktreeLocationRow} />
+            <V1WorktreeTableSection />
+          </>
         )}
 
         {/* GOAT 1 StorageSettings.tsx:764-798 — Artifacts and logs */}

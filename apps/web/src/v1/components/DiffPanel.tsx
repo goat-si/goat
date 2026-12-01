@@ -45,6 +45,7 @@ import { diffRepositoryRoot, openDiffFilePrimaryAction } from "../diffFileAction
 import { revisionedQuery } from "~/state/revisionedQuery";
 import { cn } from "~/lib/utils";
 import {
+  type DiffPanelSelection,
   selectThreadDiffPanelSelection,
   useDiffPanelSessionStore,
   useDiffPanelStore,
@@ -128,6 +129,18 @@ interface DiffPanelProps {
   activeRunId: RunId | null;
   /** GOAT 2: external file reveal request (e.g. ChangesFilterToolbar chip click) for any diff scope. */
   revealFileRequest?: { readonly filePath: string; readonly requestId: number } | null;
+  /** GOAT 2: default selection when the thread has no stored selection yet (human -> branch, bot/worker -> latest turn). */
+  defaultSelection?: DiffPanelSelection;
+  /** GOAT 2: optional external file filter predicate (ChangesFilterToolbar) applied to rendered files and file tree. */
+  fileFilter?:
+    | ((file: {
+        readonly path: string;
+        readonly previousPath?: string | null;
+        readonly changeType?: string | null;
+      }) => boolean)
+    | null;
+  /** GOAT 2: clears the active external file filter from DiffPanel's empty-filter state. */
+  onResetFileFilter?: (() => void) | null;
 }
 
 /** GOAT 2: with nothing chosen the tab shows This turn and follows the newest turn (PRD diff.md decision 1). */
@@ -143,6 +156,9 @@ export default function DiffPanel({
   cwd,
   activeRunId,
   revealFileRequest = null,
+  defaultSelection = LATEST_TURN_SELECTION,
+  fileFilter = null,
+  onResetFileFilter = null,
 }: DiffPanelProps) {
   const resolvedTheme = useRenderedAppearance();
   const settings = useClientSettings((settings) => ({
@@ -193,7 +209,7 @@ export default function DiffPanel({
     threadKey ? state.threadScope[threadKey] === true : false,
   );
   const diffSelection =
-    hasStoredSelection && storedSelection ? storedSelection : LATEST_TURN_SELECTION;
+    hasStoredSelection && storedSelection ? storedSelection : defaultSelection;
   // GOAT 2: which host scope this selection reads (PRD diff.md section 3).
   const hostScope =
     threadScope && diffSelection.kind !== "tool-call"
@@ -433,7 +449,19 @@ export default function DiffPanel({
     activeCwd,
     hideTestFiles,
   );
-  const visibleFileSet = new Set(visibleFiles);
+  // GOAT 2: apply ChangesFilterToolbar predicate to rendered diffs and file tree.
+  const filteredVisibleFiles = fileFilter
+    ? visibleFiles.filter((file) => {
+        const path = resolveFileDiffPath(file);
+        const stat = fileStats.get(path);
+        return fileFilter({
+          path,
+          previousPath: stat?.previousPath ?? file.prevName ?? null,
+          changeType: stat?.changeType ?? file.type,
+        });
+      })
+    : visibleFiles;
+  const visibleFileSet = new Set(filteredVisibleFiles);
   const isFileShown = (file: FileDiffMetadata) => visibleFileSet.has(file);
   const shownFileEntries = renderableFileEntries.filter(({ fileDiff }) => isFileShown(fileDiff));
   const shownFileKeys = shownFileEntries.map((file) => file.fileKey);
@@ -452,13 +480,6 @@ export default function DiffPanel({
       .getState()
       .updateCollapsedFileKeys(collapseScopeKey, defaultCollapsedDiffFileKeys, update);
   };
-  const renderLoadingBoundary = () =>
-    settledFileCount < renderableFiles.length ? (
-      <DiffFileLoadingBoundary
-        load={loadNextFiles}
-        count={renderableFiles.length - settledFileCount}
-      />
-    ) : null;
   const codeViewFiles = shownFileEntries
     .filter(
       ({ fileDiff }) =>
@@ -475,10 +496,17 @@ export default function DiffPanel({
   const pendingFiles = renderableFiles.filter(
     (file) => file.cacheKey?.endsWith(":pending") && isFileShown(file),
   );
+  const renderLoadingBoundary = () =>
+    settledFileCount < renderableFiles.length && (!fileFilter || pendingFiles.length > 0) ? (
+      <DiffFileLoadingBoundary
+        load={loadNextFiles}
+        count={renderableFiles.length - settledFileCount}
+      />
+    ) : null;
   const allDiffFilesCollapsed = areAllDiffFilesCollapsed(shownFileKeys, collapsedDiffFileKeys);
   const diffLineStat = sourceLineStat ?? getDiffLineStat(renderableFiles);
   const fileTreeOpen = storedFileTreeOpen ?? renderableFiles.length >= 2;
-  const fileTreeEntries = diffFileTreeEntries(visibleFiles).map((entry) =>
+  const fileTreeEntries = diffFileTreeEntries(filteredVisibleFiles).map((entry) =>
     fileStates.get(entry.path)?.unknownChangeType ? { path: entry.path } : entry,
   );
   const treeRevealScope = JSON.stringify([collapseScopeKey, diffSelection]);
@@ -645,7 +673,8 @@ export default function DiffPanel({
       setThreadScope(true);
     } else if (value === "latest") {
       setThreadScope(false);
-      if (routeThreadRef) useDiffPanelStore.getState().removeThread(routeThreadRef);
+      // GOAT 2: persist explicit "This turn" selection so it stays sticky even on human threads whose default is Branch vs base.
+      selectTurn(LATEST_TURN);
     } else {
       const turn = orderedTurnDiffSummaries.find((summary) => `turn:${summary.runId}` === value);
       setThreadScope(false);
@@ -1066,7 +1095,7 @@ export default function DiffPanel({
                   </p>
                 </div>
               )
-            ) : shownFileEntries.length === 0 && testFileCount > 0 ? (
+            ) : visibleFiles.length === 0 && testFileCount > 0 ? (
               <div className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70">
                 <p>
                   {testFileCount === 1
@@ -1074,6 +1103,16 @@ export default function DiffPanel({
                     : `${testFileCount} test files hidden`}
                 </p>
                 <InlineButton onClick={() => setHideTestFiles(false)}>Show test files</InlineButton>
+              </div>
+            ) : shownFileEntries.length === 0 && fileFilter && visibleFiles.length > 0 ? (
+              <div
+                data-diff-panel-filter-empty=""
+                className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70"
+              >
+                <p>No files match the current filter.</p>
+                {onResetFileFilter ? (
+                  <InlineButton onClick={onResetFileFilter}>Reset filter</InlineButton>
+                ) : null}
               </div>
             ) : lazySource || renderablePatch?.kind === "files" ? (
               <div className="flex min-h-0 flex-1 overflow-hidden">

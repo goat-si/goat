@@ -6,7 +6,7 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings.ts";
 import { __resetSnoozeSettingsCacheForTests,
   __liveSnoozeHostForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
-import { LATER_UPDATE, runThreadMenuPick, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { runThreadMenuPick, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
 
 const NOW = new Date("2026-11-30T09:00:00Z");
 const card = (over: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard => ({
@@ -68,18 +68,19 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       "archive",
       "delete",
     ]);
-    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "auto-settle", "copy", "project-settings", "archive", "delete"]) live(items, id);
+    for (const id of ["find", "pin", "settle", "snooze", "rename", "regenerate-title", "mark-unread", "auto-settle", "copy", "project-settings", "archive", "delete"]) live(items, id);
+    expect(byId(items, "settle")?.label).toBe("Mark done");
     expect(flat(byId(items, "copy")?.children ?? []).map((item) => item.id)).toEqual(["copy-path", "copy-thread", "copy-thread-id"]);
   });
 
-  it("shows actions without a host command disabled with the later-update note, never hidden", () => {
+  it("enables Mark unread on idle threads, hides it while running, and keeps snooze presets + Custom… live", () => {
     const { items } = threadMenuItems(card(), NOW);
-    for (const id of ["mark-unread"]) {
-      const item = byId(items, id);
-      expect(item, id).toBeDefined();
-      expect(item?.disabled, id).toBe(true);
-      expect(item?.detail, id).toBe(LATER_UPDATE);
-    }
+    const markUnread = byId(items, "mark-unread");
+    expect(markUnread).toBeDefined();
+    expect(markUnread?.label).toBe("Mark unread");
+    expect(markUnread?.disabled ?? false).toBe(false);
+    expect(markUnread?.detail).toBeUndefined();
+    expect(byId(threadMenuItems(card({ status: "running" }), NOW).items, "mark-unread")).toBeUndefined();
     // The snooze presets are v1's, in v1's order, and live; Custom… (v1's dialog, P5-U) comes last and is live too.
     const children = byId(items, "snooze")?.children ?? [];
     expect(children.map((item) => item.id)).toEqual([...resolveSnoozePresets(NOW).map((p) => "snooze:" + p.id), "snooze:custom"]);
@@ -100,11 +101,14 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     live(threadMenuItems(card({ status: "running" }), NOW).items, "snooze");
   });
 
-  it("an automatically settled card (the host writes settledOverride settled) offers Un-settle", () => {
+  it("an automatically settled card (the host writes settledOverride settled) offers Reopen", () => {
     const { items } = threadMenuItems(card({ settledOverride: "settled" }), NOW);
     live(items, "unsettle");
+    expect(byId(items, "unsettle")?.label).toBe("Reopen");
     expect(byId(items, "settle")).toBeUndefined();
-    live(threadMenuItems(card({ settledOverride: "active" }), NOW).items, "settle");
+    const activeItems = threadMenuItems(card({ settledOverride: "active" }), NOW).items;
+    live(activeItems, "settle");
+    expect(byId(activeItems, "settle")?.label).toBe("Mark done");
   });
 
   it("follows the card: pinned, settled, snoozed, auto-settle off, running", () => {
@@ -119,7 +123,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       NOW,
     );
     expect(byId(items, "unpin")?.label).toBe("Unpin thread");
-    expect(byId(items, "unsettle")?.label).toBe("Un-settle thread");
+    expect(byId(items, "unsettle")?.label).toBe("Reopen");
     expect(byId(items, "unsnooze")?.label).toBe("Wake thread");
     expect(byId(items, "auto-settle:disabled")?.checked).toBe(true);
     // v1 disables archive while a run is going.
@@ -137,7 +141,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const rec = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
     const actions: ThreadMenuActions = {
       pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"), customSnooze: rec("customSnooze"),
-      unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"),
+      unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"), markUnread: rec("markUnread"),
       archive: rec("archive"), delete: rec("delete"), copy: rec("copy"), openProjectSettings: rec("openProjectSettings"),
     };
     const presets = resolveSnoozePresets(NOW);
@@ -149,7 +153,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     runThreadMenuPick("snooze:custom", card(), presets, NOW, actions);
     expect(calls).toEqual([
       ["pin"], ["unpin"], ["settle"], ["unsettle"], ["unsnooze"], ["setAutoSettle", true], ["setAutoSettle", false], ["rename"], ["regenerateTitle"], ["archive"],
-      ["copy", "/w/app", "path"], ["copy", "[Fix the build](goat-thread://v1/thr_1)", "thread link"], ["copy", "thr_1", "thread ID"], ["openProjectSettings", null], ["delete"],
+      ["copy", "/w/app", "path"], ["copy", "[Fix the build](goat-thread://v1/thr_1)", "thread link"], ["copy", "thr_1", "thread ID"], ["openProjectSettings", null], ["delete"], ["markUnread"],
       ["openProjectSettings", "proj-42"],
       ["snooze", presets[0]!.snoozedUntil], ["customSnooze"],
     ]);
@@ -185,7 +189,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     const rec = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
     const actions: ThreadMenuActions = {
       pin: rec("pin"), unpin: rec("unpin"), settle: rec("settle"), unsettle: rec("unsettle"), snooze: rec("snooze"), customSnooze: rec("customSnooze"),
-      unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"),
+      unsnooze: rec("unsnooze"), setAutoSettle: rec("setAutoSettle"), rename: rec("rename"), regenerateTitle: rec("regenerateTitle"), markUnread: rec("markUnread"),
       archive: rec("archive"), delete: rec("delete"), copy: rec("copy"), openProjectSettings: rec("openProjectSettings"),
     };
 

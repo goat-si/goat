@@ -4,7 +4,19 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeThreadFixture } from "../../../test-fixtures";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
-import { listSideChatThreads, nextSideChatTitle, sideChatHasMessages, sideChatNumber } from "./sideChatTabs";
+import {
+  listArchivedSideChatThreads,
+  listSideChatThreads,
+  nextSideChatTitle,
+  permanentSideChatLabels,
+  restoreSideChatCommand,
+  retireSideChatCommand,
+  SIDE_CHAT_SUMMARY_MAX_CHARS,
+  sideChatAutoSummary,
+  sideChatHasMessages,
+  sideChatNumber,
+  truncateSideChatSummary,
+} from "./sideChatTabs";
 
 const parentId = ThreadId.make("main");
 const parentRef = scopeThreadRef(makeThreadFixture({ id: parentId }).environmentId, parentId);
@@ -30,6 +42,46 @@ describe("side chat numbering", () => {
       makeThreadFixture({ id: ThreadId.make("other"), title: "Side 1" }),
     ];
     expect(listSideChatThreads(shells, parentRef).map((shell) => shell.id)).toEqual(["old", "a", "c"]);
+  });
+
+  it("computes 40-char auto-summaries from custom titles, first user prompt, or latest answer", () => {
+    const longTitle = "Investigate why token refresh retries twice after background sleep mode";
+    const summary = sideChatAutoSummary({ title: longTitle, latestAnswerExcerpt: "ignored" });
+    expect(summary).not.toBeNull();
+    expect([...summary!].length).toBeLessThanOrEqual(SIDE_CHAT_SUMMARY_MAX_CHARS);
+    expect(summary!.endsWith("…")).toBe(true);
+    expect(summary).toBe("Investigate why token refresh retries t…");
+
+    // "Side N" is not treated as a custom title: falls back to first user prompt, then latest answer.
+    expect(
+      sideChatAutoSummary(
+        { title: "Side 1", latestAnswerExcerpt: "Answer fallback" },
+        [
+          { type: "thread.created" },
+          { type: "input.accepted", from: { kind: "user" }, text: "  Explain   how   the cache warms up  " },
+        ],
+      ),
+    ).toBe("Explain how the cache warms up");
+    expect(sideChatAutoSummary({ title: "Side 2", latestAnswerExcerpt: "Short answer excerpt" })).toBe(
+      "Short answer excerpt",
+    );
+    expect(sideChatAutoSummary({ title: "Side 3", latestAnswerExcerpt: "" })).toBeNull();
+    expect(truncateSideChatSummary("short", 40)).toBe("short");
+  });
+
+  it("keeps permanent Side N labels even when a side chat gets a verbose title and lists archived side chats newest first", () => {
+    const cards = {
+      s1: { id: "s1", title: "Verbose auto title for first side chat", sideChatOf: "main", archivedAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T09:00:00.000Z" },
+      s2: { id: "s2", title: "Side 2", sideChatOf: "main", archivedAt: "2026-12-01T11:00:00.000Z", updatedAt: "2026-12-01T09:05:00.000Z" },
+      s3: { id: "s3", title: "Side 3", sideChatOf: "main", archivedAt: null, updatedAt: "2026-12-01T09:10:00.000Z" },
+    };
+    const labels = permanentSideChatLabels(cards, "main", new Map([["s1", "Side 1"]]));
+    expect(labels.get("s1")).toBe("Side 1");
+    expect(labels.get("s2")).toBe("Side 2");
+    expect(labels.get("s3")).toBe("Side 3");
+    expect(listArchivedSideChatThreads(cards, "main").map((c) => c.id)).toEqual(["s2", "s1"]);
+    expect(retireSideChatCommand("s1")).toEqual({ type: "archive_thread", threadId: "s1", archived: true });
+    expect(restoreSideChatCommand("s1")).toEqual({ type: "archive_thread", threadId: "s1", archived: false });
   });
 });
 
@@ -117,5 +169,33 @@ describe("rightPanelStore side chat tabs", () => {
       new Set(),
     );
     expect(ids()).toEqual(["side-chat:s3", "diff", "side-chat:s1", "side-chat:s2", "files", "side-chat:s4", "side-chat:s5"]);
+  });
+
+  it("never swaps permanent Side N labels when a restored side chat receives a newer updatedAt", async () => {
+    const { permanentSideChatLabels } = await import("./sideChatTabs");
+    const remembered = new Map<string, string>([
+      ["s-old", "Side 1"],
+      ["s-new", "Side 2"],
+    ]);
+    const before = permanentSideChatLabels(
+      {
+        "s-old": { id: "s-old", title: "Side 1", sideChatOf: "parent", updatedAt: "2026-11-30T10:00:00Z" },
+        "s-new": { id: "s-new", title: "Side 2", sideChatOf: "parent", updatedAt: "2026-11-30T10:01:00Z" },
+      },
+      "parent",
+      remembered,
+    );
+    const afterRestore = permanentSideChatLabels(
+      {
+        "s-old": { id: "s-old", title: "Auto-titled question", sideChatOf: "parent", updatedAt: "2026-11-30T10:09:00Z" },
+        "s-new": { id: "s-new", title: "Side 2", sideChatOf: "parent", updatedAt: "2026-11-30T10:01:00Z" },
+      },
+      "parent",
+      remembered,
+    );
+    expect(before.get("s-old")).toBe("Side 1");
+    expect(before.get("s-new")).toBe("Side 2");
+    expect(afterRestore.get("s-old")).toBe("Side 1");
+    expect(afterRestore.get("s-new")).toBe("Side 2");
   });
 });

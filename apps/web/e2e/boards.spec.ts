@@ -1069,12 +1069,11 @@ test("a snoozed thread goes to v1's Snoozed shelf, collapsed by default, its two
   await page.getByRole("menuitem", { name: /^Snooze/ }).hover();
   await page.getByRole("menuitem", { name: /^In 1 hour/ }).click();
   await expect.poll(async () => (await received(page, "snooze_thread")).length).toBe(1);
-  // v1: the shelf sits above the Threads fold, with its count, collapsed by default.
+  // Snoozed threads fold into a single bottom "Snoozed · N" row inside Threads, collapsed by default.
   const header = page.getByTestId("sidebar-snoozed-header");
-  await expect(header).toContainText("Snoozed");
-  await expect(header).toContainText("1");
+  await expect(header).toContainText("Snoozed · 1");
   const order = await page.locator("[data-testid=sidebar-snoozed-header], [data-testid=sidebar-settled-header]").evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
-  expect(order).toEqual(["sidebar-snoozed-header", "sidebar-settled-header"]);
+  expect(order).toEqual(["sidebar-settled-header", "sidebar-snoozed-header"]);
   await expect(row).toHaveCount(0);
   // Opened, the row is the two-line card with the clock and v1's wake label in its status slot.
   await page.getByTestId("sidebar-snoozed-shelf-toggle").click();
@@ -1505,16 +1504,16 @@ test("the row menu is v1's thread menu: settle flips to un-settle, archive leave
   await expect.poll(async () => { const b = (await menu.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(page.viewportSize()!.height);
   await expect(page.getByRole("menuitem", { name: /Delete/ })).toBeInViewport();
   expect(await menu.evaluate((el) => el.closest("[data-v1-portal]") !== null)).toBe(true);
-  // Commands without a host yet are shown, disabled, with the later-update note.
-  await expect(page.getByRole("menuitem", { name: /Mark unread/ })).toHaveAttribute("aria-disabled", "true");
-  await page.getByRole("menuitem", { name: "Settle thread", exact: true }).click();
+  // Mark unread is live (enabled in the sidebar context menu).
+  await expect(page.getByRole("menuitem", { name: /Mark unread/ })).not.toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Mark done", exact: true }).click();
   await expect.poll(() => received(page, "settle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   await row.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Un-settle thread", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Reopen", exact: true }).click();
   await expect.poll(() => received(page, "unsettle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
-  // The card is active again: the menu offers Settle.
+  // The card is active again: the menu offers Mark done.
   await row.click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: "Settle thread", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Mark done", exact: true })).toBeVisible();
   await page.getByRole("menuitem", { name: /^Archive/ }).click();
   await expect.poll(() => received(page, "archive_thread")).toEqual([expect.objectContaining({ threadId: "t-copy", archived: true })]);
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);

@@ -279,3 +279,59 @@ it("keeps an answer that lands while the panel is closed as a dot when it reopen
   useRightPanelStore.getState().toggleVisibility(ref);
   await expect.poll(dots).toEqual([true, false, false]);
 });
+
+it("keeps permanent Side N tab labels with 40-char auto-summary in tooltip and archived side-chats drawer", async () => {
+  await page.viewport(1280, 800);
+  const store = useRightPanelStore.getState();
+  store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
+  store.setMaximized(ref, true);
+  const liveCard = {
+    ...PARENT,
+    id: "side-a",
+    title: "Side 1",
+    sideChatOf: PARENT.id,
+    archivedAt: null,
+    latestAnswerExcerpt: "Explain why token refresh runs twice after macOS wake from sleep",
+  } as ThreadCard;
+  const archivedCard = {
+    ...PARENT,
+    id: "side-b",
+    title: "Side 2",
+    sideChatOf: PARENT.id,
+    archivedAt: "2026-12-01T12:00:00.000Z",
+    latestAnswerExcerpt: "Check how virtual list overscan behaves with collapsed snoozed rows",
+  } as ThreadCard;
+  const restored: Array<{ threadId: string; label: string }> = [];
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;width:1100px;height:600px";
+  document.body.append(row);
+  const root = createRoot(row);
+  cleanups.push(() => { root.unmount(); row.remove(); });
+  root.render(
+    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <V1ThreadRightPanel
+        threadId={THREAD}
+        cwd="/tmp/p3w"
+        container={row}
+        sideChat={(id) => <div data-side-body={id} />}
+        sideChatParent={{ card: PARENT, cards: { [PARENT.id]: PARENT, "side-a": liveCard, "side-b": archivedCard } }}
+        onRestoreSideChat={(threadId, label) => restored.push({ threadId, label })}
+      />
+    </V1Boundary>,
+  );
+  await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Side 1"]);
+  await userEvent.hover(tabs(row)[0]!.querySelector("span.truncate")!);
+  await expect.poll(() =>
+    document.body.textContent?.includes("Side 1 · Explain why token refresh runs twice af… · " + PARENT.title + " · Idle"),
+  ).toBe(true);
+
+  const archiveBtn = row.querySelector<HTMLElement>("[data-side-chat-archive-trigger]")!;
+  expect(archiveBtn).not.toBeNull();
+  await userEvent.click(archiveBtn);
+  const drawerItem = () => document.querySelector<HTMLElement>('[data-archived-side-chat="side-b"]');
+  await expect.poll(drawerItem).not.toBeNull();
+  expect(drawerItem()!.textContent).toContain("Side 2");
+  expect(drawerItem()!.textContent).toContain("Check how virtual list overscan behaves…");
+  await userEvent.click(drawerItem()!);
+  await expect.poll(() => restored).toEqual([{ threadId: "side-b", label: "Side 2" }]);
+});

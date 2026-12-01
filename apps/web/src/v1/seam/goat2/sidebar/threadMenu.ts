@@ -33,9 +33,8 @@ import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
 
-/** v1 menu items with no GOAT 2 host command yet: mark unread (read state is the screens' own, no host frame).
- * Project settings opens Settings › Projects (W8-5b). Custom… snooze is live: v1's CustomSnoozeDialog (P5-U). */
-const LATER: ReadonlySet<ThreadActionMenuId> = new Set(["mark-unread"]);
+/** v1 menu items without a live GOAT 2 handler yet (all sidebar thread actions are now wired). */
+const LATER: ReadonlySet<ThreadActionMenuId> = new Set();
 
 function laterDisabled(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): ContextMenuItem<ThreadActionMenuId>[] {
   return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: LATER_UPDATE } : item));
@@ -165,7 +164,7 @@ export function threadMenuItems(
     isRegeneratingTitle: card.titleRegeneration != null,
     // v1 disables archive while a run is going (archive rejects attached providers).
     isRunning: running,
-    // Shown so it is not hidden; disabled below until GOAT 2 has a host mark-unread.
+    // Live client-side read state (useReadBaselines / ThreadMode); hidden while running by buildThreadActionMenuItems.
     hasCompletedRun: true,
     supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: true },
     snoozePresets,
@@ -191,6 +190,7 @@ export interface ThreadMenuActions {
   readonly setAutoSettle: (enabled: boolean) => void;
   readonly rename: () => void;
   readonly regenerateTitle: () => void;
+  readonly markUnread?: (() => void) | undefined;
   readonly archive: () => void;
   readonly delete: () => void;
   readonly copy: (text: string, what: string) => void;
@@ -251,6 +251,10 @@ export function runThreadMenuPick(
       return actions.setAutoSettle(picked === "auto-settle:enabled");
     case "rename": return actions.rename();
     case "regenerate-title": return actions.regenerateTitle();
+    case "mark-unread":
+      if (actions.markUnread) actions.markUnread();
+      else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: card.id }));
+      return;
     case "archive": return actions.archive();
     case "delete": return actions.delete();
     case "copy-path": return actions.copy(card.engine.cwd, "path");
@@ -393,6 +397,7 @@ export function openSidebarThreadMenu(input: {
   readonly onSetAutoSettle: (threadId: string, enabled: boolean) => void;
   readonly onRenameStart: () => void;
   readonly onRegenerateTitle: (threadId: string) => void;
+  readonly onMarkUnread?: ((threadId: string) => void) | undefined;
   readonly onDelete: (threadId: string) => void;
   readonly onArchive: (threadId: string) => void;
   readonly onError: (message: string) => void;
@@ -446,6 +451,10 @@ export function openSidebarThreadMenu(input: {
       setAutoSettle: (enabled) => input.onSetAutoSettle(id, enabled),
       rename: input.onRenameStart,
       regenerateTitle: () => input.onRegenerateTitle(id),
+      markUnread: () => {
+        if (input.onMarkUnread) input.onMarkUnread(id);
+        else window.dispatchEvent(new CustomEvent("goat2-mark-thread-unread", { detail: id }));
+      },
       delete: () => input.onDelete(id),
       archive: () => input.onArchive(id),
       copy: (text, what) => copySidebarText(text, what, input.onError),

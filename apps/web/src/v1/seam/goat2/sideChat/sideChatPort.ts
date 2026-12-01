@@ -33,17 +33,21 @@ import type { ComposerThreadDraftState } from "../../../composerDraftStore";
 import {
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
+  selectThreadRightPanelState,
   sideChatSurfaceId,
   useRightPanelStore,
 } from "../../../rightPanelStore";
+import { toastManager } from "../../../components/ui/toast";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { getResolvedKeybindings, hasBlockingShortcutOverlay, useResolvedKeybindings } from "../keybindingsStore";
 import { cardShell } from "../sidebar/cardShell";
 import {
   listSideChatThreads,
   nextSideChatTitle,
+  permanentSideChatLabels,
+  restoreSideChatCommand,
   retireSideChatCommand,
-  sideChatHasMessages,
+  sideChatNumber,
 } from "./sideChatTabs";
 import { clearSideChatStart, sideChatStartPending, startSideChat, useSideChatStarts } from "./sideChatStarts";
 import { clearSideChatDrafts } from "./sideChatDrafts";
@@ -61,6 +65,43 @@ const sideKey = (threadId: string) => scopedThreadKey(refOf(threadId));
 // id is added only while its card still looks live and dropped by the first pass that sees the card archived, so the
 // order of the archive reply and the archived card does not matter.
 const retired = new Set<string>();
+
+// Remembers each side chat's permanent "Side N" tab label so a later host auto-title never overwrites the tab label.
+const rememberedTabTitles = new Map<string, string>();
+
+/** Pure read-only variant of permanent "Side N" labels (safe to call during render without mutating module state). */
+export function readPermanentSideChatLabels(cards: Cards, parentId: string): Map<string, string> {
+  const merged = new Map<string, string>(rememberedTabTitles);
+  const existing = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refOf(parentId)).surfaces;
+  for (const surface of existing) {
+    if (surface.kind === "side-chat" && "threadId" in surface && sideChatNumber(surface.title) !== null) {
+      merged.set(surface.threadId, surface.title);
+    }
+  }
+  return permanentSideChatLabels(cards, parentId, merged);
+}
+
+/** Single shared permanent "Side N" label resolver for tabs, Undo toasts, and side-chat commands. */
+export function resolvePermanentSideChatLabels(cards: Cards, parentId: string): Map<string, string> {
+  const labels = readPermanentSideChatLabels(cards, parentId);
+  for (const [id, label] of labels) rememberedTabTitles.set(id, label);
+  return labels;
+}
+
+function resolvePermanentLabels(cards: Cards, parentId: string): Map<string, string> {
+  return resolvePermanentSideChatLabels(cards, parentId);
+}
+
+function permanentLabelFor(cards: Cards, parentId: string, threadId: string): string {
+  const labels = resolvePermanentLabels(cards, parentId);
+  const fromLabels = labels.get(threadId);
+  if (fromLabels) return fromLabels;
+  const remembered = rememberedTabTitles.get(threadId);
+  if (remembered) return remembered;
+  const cardTitle = cards[threadId]?.title;
+  if (cardTitle && sideChatNumber(cardTitle) !== null) return cardTitle;
+  return "Side chat";
+}
 
 function sideChatShells(cards: Cards, parentId: string): EnvironmentThreadShell[] {
   const out: EnvironmentThreadShell[] = [];
@@ -90,11 +131,15 @@ export function newSideChat(client: Client, parentId: string, options: { readonl
   const parent = cards[parentId];
   if (!parent || parent.sideChatOf) return false;
   if (sideChatStartPending(useSideChatStarts.getState().byParent[parentId], cards)) return false;
-  const title = nextSideChatTitle(liveSideChats(cards, parentId));
+  const labels = resolvePermanentLabels(cards, parentId);
+  // Count ALL sibling side chats (including archived ones) so closing Side 1 never creates a duplicate Side 1.
+  const allSiblings = Array.from(labels.values(), (title) => ({ title }));
+  const title = nextSideChatTitle(allSiblings);
   return startSideChat(parentId, async () => {
     const created = await client.command({ type: "start_thread", kind: "user", title, sideChatOf: parentId });
     const threadId = created.ok ? created.value?.threadId : undefined;
     if (!threadId) return { ok: false, message: created.error?.message ?? "Could not start the side chat." };
+    rememberedTabTitles.set(threadId, title);
     if (options.prompt) {
       asking.add(threadId);
       useSideChatStore.getState().setPendingPrompt(sideKey(threadId), options.prompt);
@@ -112,7 +157,8 @@ export function showSideChat(client: Client, parentId: string): void {
   const shells = liveSideChats(cards, parentId);
   const last = findSideChatThread(shells, ref, useSideChatStore.getState().selectedSideChats[sideKey(parentId)]);
   if (last) {
-    useRightPanelStore.getState().openSideChat(ref, { threadId: last.id, title: last.title });
+    const title = permanentLabelFor(cards, parentId, last.id);
+    useRightPanelStore.getState().openSideChat(ref, { threadId: last.id, title });
     return;
   }
   newSideChat(client, parentId);
@@ -125,60 +171,118 @@ export function toggleSideChat(client: Client, parentId: string): void {
   else showSideChat(client, parentId);
 }
 
-// Closing: side chats being archived (a second close of the same tab does nothing), the confirm waiting for an answer,
-// and an archive the host refused (shown until dismissed).
-const closing = new Set<string>();
-const CONFIRM_KEY = "goat2:side-chat:close-without-asking";
+// Closing: side chats currently being archived (a second close of the same tab does nothing; Undo awaits the
+// in-flight archive before sending archived:false), plus any host refusal error until dismissed.
+const closing = new Map<string, Promise<void>>();
+export const SIDE_CHAT_ARCHIVE_UNDO_TIMEOUT_MS = 5000;
 export const useSideChatClose = create<{
   readonly confirm: { readonly parentId: string; readonly threadIds: readonly string[] } | null;
   readonly error: { readonly parentId: string; readonly message: string } | null;
 }>(() => ({ confirm: null, error: null }));
 
-function closeWithoutAsking(): boolean {
-  try { return globalThis.localStorage?.getItem(CONFIRM_KEY) === "1"; } catch { return false; }
+interface SideChatArchiveEntry {
+  readonly threadId: string;
+  readonly title: string;
 }
 
-function retire(client: Client, parentId: string, threadIds: readonly string[]): void {
-  for (const threadId of threadIds) {
+/** Unarchives and reopens archived side chat(s) cleanly (used by the 5s Undo toast and the archived drawer). */
+export async function restoreSideChats(
+  client: Client,
+  parentId: string,
+  entries: readonly SideChatArchiveEntry[],
+): Promise<boolean> {
+  let allOk = true;
+  for (const { threadId, title } of entries) {
+    const inFlight = closing.get(threadId);
+    if (inFlight) await inFlight;
+    retired.delete(threadId);
+    const result = await client.command(restoreSideChatCommand(threadId));
+    if (!result.ok) {
+      allOk = false;
+      useSideChatClose.setState({
+        error: { parentId, message: result.error?.message ?? "Could not restore the side chat." },
+      });
+      continue;
+    }
+    if (sideChatNumber(title) !== null) rememberedTabTitles.set(threadId, title);
+    useRightPanelStore.getState().openSideChat(refOf(parentId), { threadId, title });
+  }
+  return allOk;
+}
+
+/** Unarchives and reopens a single archived side chat by id. */
+export function restoreSideChat(
+  client: Client,
+  parentId: string,
+  threadId: string,
+  label?: string,
+): Promise<boolean> {
+  const title = label ?? permanentLabelFor(client.getSnapshot().state.cards, parentId, threadId);
+  return restoreSideChats(client, parentId, [{ threadId, title }]);
+}
+
+function retire(client: Client, parentId: string, entries: readonly SideChatArchiveEntry[]): void {
+  const firstEntry = entries[0];
+  if (!firstEntry) return;
+  const toastTitle =
+    entries.length === 1
+      ? `${firstEntry.title} archived`
+      : `${entries.length} side chats archived`;
+  let undone = false;
+  const toastId = toastManager.add({
+    title: toastTitle,
+    timeout: SIDE_CHAT_ARCHIVE_UNDO_TIMEOUT_MS,
+    actionProps: {
+      children: "Undo",
+      onClick: () => {
+        if (undone) return;
+        undone = true;
+        toastManager.close(toastId);
+        void restoreSideChats(client, parentId, entries);
+      },
+    },
+  });
+
+  let settledCount = 0;
+  let failedCount = 0;
+  for (const { threadId } of entries) {
     if (closing.has(threadId)) continue;
-    closing.add(threadId);
-    void client.command(retireSideChatCommand(threadId)).then((result) => {
+    const task = client.command(retireSideChatCommand(threadId)).then((result) => {
       closing.delete(threadId);
+      settledCount += 1;
       if (!result.ok) {
+        failedCount += 1;
         useSideChatClose.setState({ error: { parentId, message: result.error?.message ?? "Could not close the side chat." } });
+        if (settledCount === entries.length && failedCount === entries.length) {
+          toastManager.close(toastId);
+        }
         return;
       }
+      if (undone) return;
       // An archived card that came before this reply already took the side chat out of the live list.
       if (client.getSnapshot().state.cards[threadId]?.archivedAt == null) retired.add(threadId);
       clearSideChatDrafts([threadId]);
       useRightPanelStore.getState().closeSurface(refOf(parentId), sideChatSurfaceId(threadId));
     });
+    closing.set(threadId, task);
   }
 }
 
-/** Closes side chat tabs: archives each side chat, asking first when one has a conversation (unless told not to). */
+/** Closes side chat tabs immediately (no confirmation modal), archiving each side chat with a 5s Undo toast. */
 export function closeSideChats(client: Client, parentId: string, threadIds: readonly string[]): void {
   const ids = threadIds.filter((id) => !closing.has(id));
   if (ids.length === 0) return;
-  const snapshot = client.getSnapshot();
-  const talked = ids.some((id) => sideChatHasMessages(
-    snapshot.state.cards[id], snapshot.state.threads[id]?.lines, snapshot.outbox.some((entry) => entry.target.threadId === id)));
-  if (talked && !closeWithoutAsking()) {
-    useSideChatClose.setState({ confirm: { parentId, threadIds: ids } });
-    return;
-  }
-  retire(client, parentId, ids);
+  const { cards } = client.getSnapshot().state;
+  const entries: SideChatArchiveEntry[] = ids.map((threadId) => ({
+    threadId,
+    title: permanentLabelFor(cards, parentId, threadId),
+  }));
+  retire(client, parentId, entries);
 }
 
-/** The confirm's answer: close (and maybe stop asking), or keep the tabs. */
-export function answerCloseSideChats(client: Client, close: boolean, dontAskAgain: boolean): void {
-  const pending = useSideChatClose.getState().confirm;
+/** Kept as a no-op compatibility helper; closing side chats no longer opens a confirmation modal. */
+export function answerCloseSideChats(_client: Client, _close: boolean, _dontAskAgain: boolean): void {
   useSideChatClose.setState({ confirm: null });
-  if (!pending || !close) return;
-  if (dontAskAgain) {
-    try { globalThis.localStorage?.setItem(CONFIRM_KEY, "1"); } catch { /* the choice lasts this session only */ }
-  }
-  retire(client, pending.parentId, pending.threadIds);
 }
 
 // The host client of the thread view, for v1 callers outside React (queueSideChatQuestion).
@@ -249,11 +353,12 @@ export function useSideChats(parentId: string | null, cards: Cards) {
     if (parentId === null) return;
     const { cards: now } = client.getSnapshot().state;
     const live = liveSideChats(now, parentId);
+    const labels = resolvePermanentLabels(now, parentId);
     const liveIds = new Set<string>(live.map((shell) => shell.id));
     const gone = new Set<string>();
     for (const card of Object.values(now)) if (card.sideChatOf === parentId && !liveIds.has(card.id)) gone.add(card.id);
     useRightPanelStore.getState().reconcileSideChatSurfaces(
-      refOf(parentId), live.map((shell) => ({ threadId: shell.id, title: shell.title })), gone);
+      refOf(parentId), live.map((shell) => ({ threadId: shell.id, title: labels.get(shell.id) ?? shell.title })), gone);
   }, [client, parentId, key]);
   const start = useStore(useSideChatStarts, (state) => (parentId === null ? undefined : state.byParent[parentId]));
   const closeError = useStore(useSideChatClose, (state) => (state.error?.parentId === parentId ? state.error.message : null));

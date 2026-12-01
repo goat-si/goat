@@ -373,13 +373,13 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
   settle: (
     <>
       <CircleCheckIcon aria-hidden className="size-3" />
-      Settle
+      Mark done
     </>
   ),
   unsettle: (
     <>
       <Undo2Icon aria-hidden className="size-3" />
-      Un-settle
+      Reopen
     </>
   ),
   wake: (
@@ -1137,7 +1137,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       render={
                         <button
                           type="button"
-                          aria-label="Un-settle thread"
+                          aria-label="Reopen"
                           onClick={handleUnsettleClick}
                           onPointerDown={handleActionPointerDown}
                           className={cn(
@@ -1149,12 +1149,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     >
                       <Undo2Icon className="mb-px size-3.5" />
                     </TooltipTrigger>
-                    <TooltipPopup side="right">Un-settle thread</TooltipPopup>
+                    <TooltipPopup side="right">Reopen</TooltipPopup>
                   </Tooltip>
                 ) : (
                   <button
                     type="button"
-                    aria-label="Settle thread"
+                    aria-label="Mark done"
                     onClick={handleSettleClick}
                     onPointerDown={handleActionPointerDown}
                     className={cn(
@@ -1397,8 +1397,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                                 type="button"
                                 aria-label={
                                   variantAction === "unsettle"
-                                    ? "Un-settle thread"
-                                    : "Settle thread"
+                                    ? "Reopen"
+                                    : "Mark done"
                                 }
                                 onClick={
                                   variantAction === "unsettle"
@@ -1417,7 +1417,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                             )}
                           </TooltipTrigger>
                           <TooltipPopup side="right">
-                            {variantAction === "unsettle" ? "Un-settle thread" : "Settle thread"}
+                            {variantAction === "unsettle" ? "Reopen" : "Mark done"}
                           </TooltipPopup>
                         </Tooltip>
                       ) : null}

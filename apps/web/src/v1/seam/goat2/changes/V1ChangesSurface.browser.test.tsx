@@ -8,8 +8,11 @@ import { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
-import type { ClientFrame, DiffList, HostFrame } from "../../../../host/wire.ts";
+import type { ClientFrame, DiffList, HostFrame, ThreadCard } from "../../../../host/wire.ts";
+import { useDiffPanelStore } from "../../../diffPanelStore";
+import { useChangesScopeStore } from "../../state/review";
 import { V1Boundary } from "../../V1Boundary";
+import { useChangesFilterStore } from "./changesFilterStore";
 import { V1ChangesSurface } from "./V1ChangesSurface";
 
 // Load-tolerant waits (a full parallel suite on a loaded Mac took over 5 s for the lazy panel chunk; lane C report):
@@ -35,11 +38,19 @@ class VcsHost implements Transport {
   readonly sent: ClientFrame[] = [];
   /** The commit range the next list names (a later run or new edits move it). */
   range = { from: FROM, to: TO };
+  cards: ThreadCard[] = [];
   private frames = new Set<(frame: HostFrame) => void>();
   send(frame: ClientFrame) {
     this.sent.push(frame);
     queueMicrotask(() => {
-      if (frame.type === "vcs_diff") {
+      if (frame.type === "subscribe_cards") {
+        this.emit({
+          type: "cards_snapshot",
+          subId: frame.subId,
+          cursor: this.cards.length,
+          cards: this.cards,
+        } as HostFrame);
+      } else if (frame.type === "vcs_diff") {
         const branch = frame.scope === "branch";
         const diff: DiffList = {
           scope: frame.scope, state: "ready", runId: "run-1", turn: 1, from: this.range.from, to: this.range.to, files: FILES,
@@ -71,16 +82,53 @@ class VcsHost implements Transport {
   close() {}
 }
 
+function makeCard(threadId: string, overrides: Partial<ThreadCard> = {}): ThreadCard {
+  return {
+    id: threadId,
+    kind: overrides.kind ?? "user",
+    title: "Test thread",
+    projectId: null,
+    botId: null,
+    parent: overrides.parent ?? null,
+    engine: { provider: "codex", model: "gpt-5" },
+    engineRef: null,
+    status: "idle",
+    needsYou: null,
+    latestAnswerExcerpt: "",
+    children: { total: 0, running: 0, needsYou: 0 },
+    followUpMode: "steer",
+    archivedAt: null,
+    updatedAt: "2026-12-01T00:00:00Z",
+    epoch: 1,
+    appliedSeq: 1,
+    cardSeq: 1,
+    ...overrides,
+  };
+}
+
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  useDiffPanelStore.setState({ byThreadKey: {}, branchBaseRefByThreadKey: {} });
+  useChangesScopeStore.setState({ threadScope: {} });
+  useChangesFilterStore.setState({ byThreadId: {} });
   localStorage.clear();
 });
 
-function mount(threadId = "t-changes", connection: ConnectionState = "open") {
+function mount(
+  threadId = "t-changes",
+  connection: ConnectionState = "open",
+  cardOverrides?: Partial<ThreadCard>,
+) {
   const host = new VcsHost();
   host.state = connection;
-  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
+  const card = makeCard(threadId, cardOverrides);
+  host.cards = [card];
+  const client = new HostClient(host, {
+    outbox: memoryStorage(),
+    cache: { load: () => ({ cards: { [threadId]: card }, bots: {}, lines: {} }), save: () => {} },
+    demo: null,
+  });
   const row = document.createElement("div");
   row.style.cssText = "display:flex;flex-direction:column;width:900px;height:700px";
   // Before the v1 portal root, as the app root is (an earlier test may have created the portal root).
@@ -100,17 +148,17 @@ function mount(threadId = "t-changes", connection: ConnectionState = "open") {
 const diffs = (host: VcsHost) => host.sent.filter((f): f is Extract<ClientFrame, { type: "vcs_diff" }> => f.type === "vcs_diff");
 const patches = (host: VcsHost) => host.sent.filter((f): f is Extract<ClientFrame, { type: "vcs_patch" }> => f.type === "vcs_patch");
 
-it("shows This turn's file list first and reads each file's patch on its own", async () => {
-  const { host, row } = mount();
+it("defaults human coding threads to Branch vs base and reads each file's patch on its own", async () => {
+  const { host, row } = mount("t-changes-human", "open", { kind: "user", parent: null });
   // The panel is a lazy import: its first read waits for the chunk (review r2 P2).
   await expect.poll(() => diffs(host).length).toBeGreaterThan(0);
-  expect(diffs(host)[0]).toMatchObject({ scope: "turn", threadId: "t-changes", ignoreWhitespace: true });
-  expect(diffs(host)[0]!.runId).toBeUndefined();
-  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
+  expect(diffs(host)[0]).toMatchObject({ scope: "branch", threadId: "t-changes-human", ignoreWhitespace: true });
+  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Branch vs base");
+  await expect.poll(() => row.querySelector('[aria-label="Comparing feature against origin/main"]') !== null).toBe(true);
   // Every patch read names one file of the listed range.
   await expect.poll(() => patches(host).length).toBe(3);
   for (const frame of patches(host)) {
-    expect(frame).toMatchObject({ threadId: "t-changes", from: FROM, to: TO });
+    expect(frame).toMatchObject({ threadId: "t-changes-human", from: FROM, to: TO });
     expect(frame.paths).toHaveLength(1);
   }
   expect(new Set(patches(host).map((f) => f.paths[0]))).toEqual(new Set(FILES.map((f) => f.path)));
@@ -127,6 +175,63 @@ it("shows This turn's file list first and reads each file's patch on its own", a
   await expect.poll(() => Math.round(tree!.getBoundingClientRect().width)).toBe(178);
   // Chromium draws a 0.5px border as one device pixel at a device pixel ratio of 1, so the class is what is checked.
   expect(tree!.className).toContain("border-l-[0.5px]");
+});
+
+it("defaults worker/bot threads to This turn, and keeps sticky user scope on human threads", async () => {
+  const worker = mount("t-changes-worker", "open", { kind: "worker", parent: null });
+  await expect.poll(() => diffs(worker.host).length).toBeGreaterThan(0);
+  expect(diffs(worker.host)[0]).toMatchObject({ scope: "turn", threadId: "t-changes-worker", ignoreWhitespace: true });
+  expect(diffs(worker.host)[0]!.runId).toBeUndefined();
+  await expect.poll(() => worker.row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
+
+  // Switching a human coding thread to "This turn" sticks in useDiffPanelStore instead of reverting to Branch vs base.
+  const human = mount("t-changes-sticky", "open", { kind: "user", parent: null });
+  const trigger = await expect.poll(() => human.row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
+    .then(() => human.row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  await expect.poll(() => trigger.textContent).toBe("Branch vs base");
+  await userEvent.click(trigger);
+  const thisTurn = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "This turn"))
+    .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "This turn")!);
+  await userEvent.click(thisTurn);
+  await expect.poll(() => diffs(human.host).some((f) => f.scope === "turn")).toBe(true);
+  await expect.poll(() => human.row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
+});
+
+it("ChangesFilterToolbar actually filters rendered DiffPanel files, shows cyan modified badge, and handles empty filter state", async () => {
+  const { host, row } = mount("t-changes-filter-live", "open", { kind: "user", parent: null });
+  await expect.poll(() => patches(host).length).toBe(3);
+  const shown = () => [...row.querySelectorAll("diffs-container")].map((c) => c.shadowRoot?.textContent ?? "").join(" ");
+  await expect.poll(shown).toContain("src/a.ts");
+  await expect.poll(shown).toContain("src/new.ts");
+  await expect.poll(shown).toContain("old.md");
+
+  // Filter to Added -> DiffPanel only renders src/new.ts (hides src/a.ts and old.md)
+  const addedBtn = await expect.poll(() => row.querySelector<HTMLButtonElement>('[data-status-filter="added"]'))
+    .not.toBeNull().then(() => row.querySelector<HTMLButtonElement>('[data-status-filter="added"]')!);
+  await userEvent.click(addedBtn);
+  await expect.poll(shown).toContain("src/new.ts");
+  await expect.poll(() => shown().includes("src/a.ts")).toBe(false);
+  expect(shown()).not.toContain("old.md");
+
+  // Filter to Modified -> modified badge M renders cyan #1ca1c7 (rgb(28, 161, 199))
+  const modifiedBtn = row.querySelector<HTMLButtonElement>('[data-status-filter="modified"]')!;
+  await userEvent.click(modifiedBtn);
+  await expect.poll(shown).toContain("src/a.ts");
+  await expect.poll(() => shown().includes("src/new.ts")).toBe(false);
+  const modBadge = row.querySelector<HTMLElement>('[data-changes-file-jump="src/a.ts"] span');
+  expect(modBadge?.textContent).toBe("M");
+  expect(getComputedStyle(modBadge!).color).toBe("rgb(28, 161, 199)");
+
+  // Unmatched search query shows DiffPanel empty-filter state and Reset filter restores all diffs
+  const searchInput = row.querySelector<HTMLInputElement>('input[aria-label="Find changed files"]')!;
+  await userEvent.fill(searchInput, "no-such-file.xyz");
+  await expect.poll(() => row.querySelector("[data-diff-panel-filter-empty]") !== null).toBe(true);
+  const resetBtn = row.querySelector<HTMLButtonElement>("[data-diff-panel-filter-empty] button")!;
+  await userEvent.click(resetBtn);
+  await expect.poll(() => row.querySelector("[data-diff-panel-filter-empty]")).toBeNull();
+  await expect.poll(shown).toContain("src/a.ts");
+  await expect.poll(shown).toContain("src/new.ts");
+  await expect.poll(shown).toContain("old.md");
 });
 
 it("offers This turn, Thread and Uncommitted, and Thread reads the thread scope", async () => {

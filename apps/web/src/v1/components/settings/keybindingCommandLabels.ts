@@ -12,7 +12,7 @@ const NAMED_COMMAND_LABELS: Record<NamedCommand, string> = {
   "thread.previous": msg("Thread: Previous"),
   "thread.next": msg("Thread: Next"),
   "thread.copyReference": msg("Pull Request: Copy Link or Thread"),
-  "thread.settle": msg("Thread: Settle"),
+  "thread.settle": msg("Thread: Mark done"),
   "thread.pin": msg("Thread: Pin"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
   "thread.undo": msg("Thread: Undo"),

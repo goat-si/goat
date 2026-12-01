@@ -186,7 +186,7 @@ test("/side q is asked once even when another thread is shown before its side ch
   expect(await asked()).toHaveLength(1);
 });
 
-test("closing Side 1 archives it (asking first, Don't ask again), Side 2 keeps its name and the next one is Side 3", async ({ page }) => {
+test("closing Side 1 archives it immediately with a 5s Undo toast, Side 2 keeps its name and the next one is Side 3", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await openThread(page);
@@ -195,20 +195,21 @@ test("closing Side 1 archives it (asking first, Don't ask again), Side 2 keeps i
   await newSideChat(page, "Side 2");
   const confirm = page.getByRole("dialog", { name: "Close side chat?" });
 
-  // Side 1 has a conversation: its x asks first; Cancel keeps it.
+  // Side 1 has a conversation: its x archives immediately with no confirmation modal and shows a 5s Undo toast.
   await tab(page, "Side 1").hover();
   await closeTab(page, "Side 1").click();
-  await expect(confirm).toBeVisible();
-  await confirm.getByRole("button", { name: "Cancel" }).click();
   await expect(confirm).toHaveCount(0);
+  await expect(tab(page, "Side 1")).toHaveCount(0);
+  await expect(page.getByText("Side 1 archived")).toBeVisible();
+  // Clicking Undo restores Side 1 cleanly with its permanent number.
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(tab(page, "Side 1")).toBeVisible();
   expect((await sideChats(page, "t-copy")).every((c) => !c.archived)).toBe(true);
 
-  // Close, and stop asking.
+  // Close Side 1 again and leave it archived; Side 2 keeps its name and the next one is Side 3.
   await tab(page, "Side 1").hover();
   await closeTab(page, "Side 1").click();
-  await confirm.getByRole("checkbox", { name: "Don't ask again" }).click();
-  await confirm.getByRole("button", { name: "Close" }).click();
+  await expect(confirm).toHaveCount(0);
   await expect(tab(page, "Side 1")).toHaveCount(0);
   expect(await tabNames(page)).toEqual(["Side 2"]);
   expect((await sideChats(page, "t-copy")).map((c) => [c.title, c.archived])).toEqual([["Side 1", true], ["Side 2", false]]);
@@ -216,20 +217,23 @@ test("closing Side 1 archives it (asking first, Don't ask again), Side 2 keeps i
   await newSideChat(page, "Side 3");
   expect(await tabNames(page)).toEqual(["Side 2", "Side 3"]);
 
-  // mod+W closes the viewed side tab; an empty side chat closes without asking.
+  // mod+W closes the viewed side tab immediately with no confirmation dialog.
   await page.keyboard.press("ControlOrMeta+KeyW");
   await expect(tab(page, "Side 3")).toHaveCount(0);
-  // Side 2 now has a conversation, and "Don't ask again" holds.
+  // Side 2 now has a conversation, and mod+W archives it immediately too.
   await tab(page, "Side 2").click();
   await ask(page, "and this one");
   await page.keyboard.press("ControlOrMeta+KeyW");
   await expect(page.locator(panel)).toHaveCount(0);
   await expect(confirm).toHaveCount(0);
   expect((await sideChats(page, "t-copy")).map((c) => [c.title, c.archived])).toEqual([["Side 1", true], ["Side 2", true], ["Side 3", true]]);
-  // One archive per closed side chat, and no start beyond the three asked for.
-  const archives = await page.evaluate(() => (window as SideChatTestWindow).__goat2Fake!.received
-    .filter((frame) => frame.type === "archive_thread").length);
-  expect(archives).toBe(3);
+  // Four archive frames (Side 1 closed, restored via Undo, closed again, plus Side 3 and Side 2) and one restore frame,
+  // and no start beyond the three asked for.
+  const archiveOps = await page.evaluate(() => (window as SideChatTestWindow).__goat2Fake!.received
+    .filter((frame) => frame.type === "archive_thread")
+    .map((frame) => (frame as { archived?: boolean }).archived));
+  expect(archiveOps.filter((archived) => archived === true)).toHaveLength(4);
+  expect(archiveOps.filter((archived) => archived === false)).toHaveLength(1);
   expect(await sideChatStarts(page)).toHaveLength(3);
   expect(errors).toEqual([]);
 });

@@ -64,7 +64,10 @@ import {
   rightPanelThreadRef,
   toggleThreadRightPanel,
   V1ThreadRightPanel,
+  type V1ThreadRightPanelProps,
 } from "./V1ThreadRightPanel";
+import { thread_card__example } from "../../../../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import type { ThreadCard } from "@goat2/contracts-rs";
 
 const THREAD = "stream4-right-panel-polish";
 const ref = rightPanelThreadRef(THREAD);
@@ -79,7 +82,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountRightPanel() {
+function mountRightPanel(extraProps: Partial<V1ThreadRightPanelProps> = {}) {
   const row = document.createElement("div");
   document.body.append(row);
   const root = createRoot(row);
@@ -91,7 +94,7 @@ function mountRightPanel() {
     root.render(
       <V1Boundary>
         <ToastProvider />
-        <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/stream4" container={row} />
+        <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/stream4" container={row} {...extraProps} />
       </V1Boundary>,
     );
   });
@@ -230,5 +233,57 @@ describe("V1ThreadRightPanel polish", () => {
     });
     const tooltip = document.querySelector<HTMLElement>('[data-slot="tooltip-popup"]');
     expect(tooltip?.textContent).toBe(`Toggle right panel (${expectedShortcut})`);
+  });
+
+  it("keeps permanent Side N tab labels while showing 40-char auto-summary in archived side-chats drawer and restoring on click", async () => {
+    const parent = thread_card__example as unknown as ThreadCard;
+    const liveSide = {
+      ...parent,
+      id: "side-live-1",
+      title: "Side 1",
+      sideChatOf: parent.id,
+      archivedAt: null,
+      latestAnswerExcerpt: "Check why retry backoff doubles twice on reconnect when offline",
+    } as ThreadCard;
+    const archivedSide = {
+      ...parent,
+      id: "side-arch-2",
+      title: "Side 2",
+      sideChatOf: parent.id,
+      archivedAt: "2026-12-01T10:00:00.000Z",
+      latestAnswerExcerpt: "Compare SQLite WAL checkpoint frequency across desktop build profiles",
+    } as ThreadCard;
+    useRightPanelStore.getState().openSideChat(ref, { threadId: "side-live-1", title: "Side 1" });
+    const restored: Array<{ threadId: string; label: string }> = [];
+    const row = mountRightPanel({
+      sideChat: (id) => <div data-side={id} />,
+      sideChatParent: {
+        card: parent,
+        cards: { [parent.id]: parent, [liveSide.id]: liveSide, [archivedSide.id]: archivedSide },
+      },
+      onRestoreSideChat: (threadId, label) => restored.push({ threadId, label }),
+    });
+
+    const tab = row.querySelector<HTMLElement>('[role="tab"]')!;
+    expect(tab.getAttribute("aria-label")).toBe("Side 1");
+
+    const archiveTrigger = row.querySelector<HTMLButtonElement>("[data-side-chat-archive-trigger]")!;
+    expect(archiveTrigger).not.toBeNull();
+    expect(archiveTrigger.getAttribute("aria-label")).toBe("Archived side chats (1)");
+    await act(async () => {
+      archiveTrigger.click();
+      await Promise.resolve();
+    });
+
+    const drawer = document.querySelector<HTMLElement>("[data-side-chat-archive-drawer]");
+    expect(drawer).not.toBeNull();
+    const item = drawer!.querySelector<HTMLButtonElement>('[data-archived-side-chat="side-arch-2"]')!;
+    expect(item.textContent).toContain("Side 2");
+    expect(item.textContent).toContain("Compare SQLite WAL checkpoint frequency…");
+
+    await act(async () => {
+      item.click();
+    });
+    expect(restored).toEqual([{ threadId: "side-arch-2", label: "Side 2" }]);
   });
 });

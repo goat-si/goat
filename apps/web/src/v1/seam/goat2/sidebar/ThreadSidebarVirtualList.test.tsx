@@ -300,18 +300,20 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     const priorityHeader = view.container.querySelector('[data-testid="sidebar-priority-header"]');
     expect(priorityHeader?.textContent).toContain("Priority (10)");
 
-    // Logical order exposed for Cmd+1..9 and prev/next shortcuts contains all 500 threads in exact section order.
+    // Logical order exposed for Cmd+1..9 and prev/next shortcuts contains all 500 threads in exact section order:
+    // Priority -> Pinned -> Threads (settled) -> Snoozed (folded at the bottom of Threads).
     const logicalIds = visibleSidebarThreadIds(document);
     expect(logicalIds).toHaveLength(500);
     expect(logicalIds.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => `p-${String(i).padStart(3, "0")}`));
     expect(logicalIds.slice(10, 15)).toEqual(Array.from({ length: 5 }, (_, i) => `pin-${String(i).padStart(3, "0")}`));
-    expect(logicalIds.slice(15, 20)).toEqual(Array.from({ length: 5 }, (_, i) => `snz-${String(i).padStart(3, "0")}`));
-    expect(logicalIds[20]).toBe("set-000");
-    expect(logicalIds[499]).toBe("set-479");
+    expect(logicalIds[15]).toBe("set-000");
+    expect(logicalIds[494]).toBe("set-479");
+    expect(logicalIds.slice(495, 500)).toEqual(Array.from({ length: 5 }, (_, i) => `snz-${String(i).padStart(3, "0")}`));
 
     // Adjacent thread shortcut resolution works across section boundaries and deep into the 500-thread list.
     expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "p-009", direction: "next" })).toBe("pin-000");
     expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "set-478", direction: "next" })).toBe("set-479");
+    expect(resolveAdjacentThreadId({ threadIds: logicalIds, currentThreadId: "set-479", direction: "next" })).toBe("snz-000");
 
     // Selection state and click-to-open work on mounted virtualized rows.
     const activeRow = view.container.querySelector<HTMLElement>('[data-sidebar-row*="p-001"]');
@@ -448,7 +450,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(view.container.querySelector('[data-thread-item*="pin-000"]')).not.toBeNull();
   });
 
-  it("renders Snoozed shelf header and wake badges when 250 snoozed threads are virtualized", () => {
+  it("renders folded Snoozed · N bottom row and wake badges when 250 snoozed threads are virtualized", () => {
     const cards: Record<string, Goat2SidebarCard> = {};
     const futureBaseMs = Date.now() + 2 * 3_600_000;
     for (let i = 0; i < 250; i++) {
@@ -461,14 +463,77 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     const view = renderList({ cards, foldOpen: false, snoozedOpen: true });
     expect(view.container.querySelector('[data-goat2-thread-list]')?.getAttribute("data-goat2-thread-list-virtualized")).toBe("true");
     const snoozedHeader = view.container.querySelector('[data-testid="sidebar-snoozed-header"]');
-    expect(snoozedHeader?.textContent).toContain("Snoozed");
-    expect(snoozedHeader?.textContent).toContain("250");
+    expect(snoozedHeader?.textContent?.trim()).toBe("Snoozed · 250");
     const mountedCards = view.container.querySelectorAll('[data-testid="sidebar-row-card"]');
     expect(mountedCards.length).toBeGreaterThan(0);
     expect(mountedCards.length).toBeLessThan(80);
     // First mounted snoozed row shows a relative wake badge (e.g. "2h").
     const firstSnoozed = view.container.querySelector('[data-sidebar-row*="snz-000"]');
     expect(firstSnoozed?.textContent).toMatch(/\d+[hm]/);
+  });
+
+  it("folds snoozed threads into a single bottom row 'Snoozed · N' inside Threads, uses Mark done / Reopen copy, and enables Mark unread", async () => {
+    const futureBaseMs = Date.now() + 3_600_000;
+    const cards: Record<string, Goat2SidebarCard> = {
+      "pri-1": makeCard("pri-1", "Active task", 0, { status: "running" }),
+      "set-1": makeCard("set-1", "Done thread", 1, { settledOverride: "settled" }),
+      "snz-1": makeCard("snz-1", "Snoozed one", 2, {
+        snoozedUntil: new Date(futureBaseMs).toISOString(),
+        snoozedAt: new Date(Date.now() - 60_000).toISOString(),
+      }),
+      "snz-2": makeCard("snz-2", "Snoozed two", 3, {
+        snoozedUntil: new Date(futureBaseMs + 60_000).toISOString(),
+        snoozedAt: new Date(Date.now() - 60_000).toISOString(),
+      }),
+    };
+    const snoozedToggles: boolean[] = [];
+    const markedUnread: string[] = [];
+    const view = renderList({
+      cards,
+      foldOpen: true,
+      snoozedOpen: false,
+      onSnoozedOpenChange: (open) => snoozedToggles.push(open),
+      onMarkUnread: (threadId) => markedUnread.push(threadId),
+    });
+
+    // Snoozed · 2 sits at the bottom after Threads and its settled row.
+    const settledHeader = view.container.querySelector('[data-testid="sidebar-settled-header"]')!;
+    const snoozedHeader = view.container.querySelector('[data-testid="sidebar-snoozed-header"]')!;
+    expect(snoozedHeader.textContent?.trim()).toBe("Snoozed · 2");
+    expect(Boolean(settledHeader.compareDocumentPosition(snoozedHeader) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(view.container.querySelector('[data-sidebar-row*="snz-1"]')).toBeNull();
+
+    // Clicking "Snoozed · 2" toggles snoozedOpen and reveals snoozed rows when expanded.
+    const toggleBtn = view.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-snoozed-shelf-toggle"]')!;
+    act(() => toggleBtn.click());
+    expect(snoozedToggles).toEqual([true]);
+    view.rerender({ snoozedOpen: true });
+    expect(view.container.querySelector('[data-sidebar-row*="snz-1"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-sidebar-row*="snz-2"]')).not.toBeNull();
+
+    // Row hover buttons use "Mark done" and "Reopen" copy.
+    expect(view.container.querySelector('button[aria-label="Mark done"]')).not.toBeNull();
+    expect(view.container.querySelector('button[aria-label="Reopen"]')).not.toBeNull();
+    expect(view.container.querySelector('button[aria-label="Settle thread"]')).toBeNull();
+    expect(view.container.querySelector('button[aria-label="Un-settle thread"]')).toBeNull();
+
+    // Context menu on an idle row offers live "Mark unread" and calls onMarkUnread.
+    const settledRow = view.container.querySelector<HTMLElement>('[data-sidebar-row*="set-1"]')!;
+    await act(async () => {
+      settledRow.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }),
+      );
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    const markUnreadBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      (btn) => btn.textContent?.includes("Mark unread"),
+    );
+    expect(markUnreadBtn).toBeDefined();
+    expect(markUnreadBtn?.disabled).toBe(false);
+    await act(async () => {
+      markUnreadBtn!.click();
+    });
+    expect(markedUnread).toEqual(["set-1"]);
   });
 
   it("ignores defaultPrevented ArrowDown events and retries active-thread scroll when a late-arriving card enters the list", () => {

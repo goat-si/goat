@@ -7,7 +7,7 @@
 import { ThreadId, type RunId } from "@goat/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { isTestChangedFile } from "@goat/shared/changedFileKind";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type ThreadCard } from "@goat2/contracts-rs";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useClient, useThread, useThreadView } from "../../../../host/HostProvider.tsx";
 import type { DiffFileStat, LogLine } from "../../../../host/wire.ts";
@@ -15,6 +15,7 @@ import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { useHideTestFiles } from "../../../components/diffs/useHideTestFiles";
 import { RotateCcwIcon } from "../../../components/solar";
 import {
+  type DiffPanelSelection,
   selectThreadDiffPanelSelection,
   useDiffPanelSessionStore,
   useDiffPanelStore,
@@ -43,6 +44,7 @@ import {
   countChangesByStatus,
   filterChangeFiles,
   hasActiveChangesFilter,
+  matchesChangesFilter,
   normalizeChangeStatus,
   selectChangesFilter,
   useChangesFilterStore,
@@ -53,13 +55,32 @@ import {
 // v1 RightPanelSurfaceContent.tsx:30: the panel (and its diff workers) loads only when the tab opens.
 const DiffPanel = lazy(() => import("../../../components/DiffPanel"));
 
-const LATEST_TURN = "goat2:latest-turn" as RunId;
-const LATEST_TURN_SELECTION = {
+export const LATEST_TURN = "goat2:latest-turn" as RunId;
+export const LATEST_TURN_SELECTION = {
   kind: "turn",
   turnId: LATEST_TURN,
   filePath: null,
   revealRequestId: 0,
-} as const;
+} as const satisfies DiffPanelSelection;
+
+export const BRANCH_DEFAULT_SELECTION = {
+  kind: "branch",
+  baseRef: null,
+} as const satisfies DiffPanelSelection;
+
+/**
+ * Default diff scope by thread kind (sticky per thread once the user picks a scope in useDiffPanelStore):
+ * - Bot/Worker threads (`kind === "bot" | "worker"` or delegated child with `parent !== null`) default to "This turn".
+ * - Human coding threads (`kind === "user"` with `parent === null`) default to "Branch vs <base>" (automatic baseRef).
+ */
+export function resolveDefaultDiffSelection(
+  card: Pick<ThreadCard, "kind" | "parent"> | null | undefined,
+): DiffPanelSelection {
+  if (card && (card.kind === "bot" || card.kind === "worker" || card.parent !== null)) {
+    return LATEST_TURN_SELECTION;
+  }
+  return BRANCH_DEFAULT_SELECTION;
+}
 
 const STATUS_OPTIONS: readonly { readonly value: ChangesStatusFilter; readonly label: string }[] = [
   { value: "all", label: "All" },
@@ -70,7 +91,7 @@ const STATUS_OPTIONS: readonly { readonly value: ChangesStatusFilter; readonly l
 
 const STATUS_BADGE: Record<NormalizedChangeStatus, { readonly code: string; readonly className: string }> = {
   added: { code: "A", className: "text-emerald-600 dark:text-emerald-400" },
-  modified: { code: "M", className: "text-amber-600 dark:text-amber-400" },
+  modified: { code: "M", className: "text-[color:var(--goat2-diff-modified,#1ca1c7)]" },
   deleted: { code: "D", className: "text-rose-600 dark:text-rose-400" },
 };
 
@@ -294,6 +315,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     client.subscribe,
     () => client.getSnapshot().state.cards[threadId] ?? null,
   );
+  const defaultSelection = resolveDefaultDiffSelection(card);
   const activeRunId = (thread.activeRunId ?? null) as RunId | null;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, cwd);
   const rollbackEpoch = useCheckpointRollbackStore((state) => state.diffEpochByThread[threadId] ?? 0);
@@ -327,7 +349,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? defaultIgnoreWhitespace;
   const [hideTestFiles] = useHideTestFiles();
 
-  const diffSelection = hasStoredSelection ? storedSelection : LATEST_TURN_SELECTION;
+  const diffSelection = hasStoredSelection ? storedSelection : defaultSelection;
   const hostScope =
     threadScope && diffSelection.kind !== "tool-call"
       ? "thread"
@@ -349,12 +371,13 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
       : undefined;
   const hostList = useGoat2DiffList(previewInput);
   const filter = useChangesFilterStore((state) => selectChangesFilter(state.byThreadId, threadId));
-  const filterActive = hasActiveChangesFilter({
+  const effectiveFilter = {
     query: filter.query,
     status: filter.status,
     hideTests: false,
     hideGenerated: filter.hideGenerated,
-  });
+  };
+  const filterActive = hasActiveChangesFilter(effectiveFilter);
 
   const revealScopeKey = `${hostScope ?? "tool-call"}:${selectedRunId ?? ""}:${selectedBaseRef ?? ""}`;
   const [revealRequest, setRevealRequest] = useState<{
@@ -501,6 +524,17 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
             cwd={cwd}
             activeRunId={activeRunId}
             revealFileRequest={activeRevealRequest}
+            defaultSelection={defaultSelection}
+            fileFilter={
+              filterActive
+                ? (file) => matchesChangesFilter(file, effectiveFilter)
+                : null
+            }
+            onResetFileFilter={
+              filterActive
+                ? () => useChangesFilterStore.getState().resetFilter(threadId)
+                : null
+            }
           />
         </Suspense>
       </div>

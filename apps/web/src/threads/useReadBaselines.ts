@@ -3,11 +3,107 @@
 // fallback's baseline per thread: threads present at this client's first full card sync keep the answer they had then
 // (history is not news); a thread that first appears later starts from no answer, so the answer it arrives with is
 // unread, even if it arrived while the person was in bot home or settings.
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, prunedReadState } from "./readState.ts";
 import { cardsSettled } from "../host/store.ts";
+
+const MANUAL_UNREAD_STORAGE_KEY = "goat2:manual-unread-threads";
+const manualUnreadListeners = new Set<() => void>();
+let manualUnreadSnapshot: ReadonlySet<string> | null = null;
+
+function readManualUnreadFromStorage(): ReadonlySet<string> {
+  try {
+    const raw = globalThis.localStorage?.getItem(MANUAL_UNREAD_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((entry): entry is string => typeof entry === "string" && entry.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeManualUnreadToStorage(next: ReadonlySet<string>): void {
+  try {
+    if (next.size === 0) globalThis.localStorage?.removeItem(MANUAL_UNREAD_STORAGE_KEY);
+    else globalThis.localStorage?.setItem(MANUAL_UNREAD_STORAGE_KEY, JSON.stringify([...next]));
+  } catch {
+    // Ignore storage write errors (e.g. private browsing or restricted storage).
+  }
+}
+
+function ensureManualUnreadSnapshot(): ReadonlySet<string> {
+  if (manualUnreadSnapshot === null) {
+    manualUnreadSnapshot = readManualUnreadFromStorage();
+  }
+  return manualUnreadSnapshot;
+}
+
+function commitManualUnread(next: ReadonlySet<string>): void {
+  manualUnreadSnapshot = next;
+  writeManualUnreadToStorage(next);
+  for (const listener of manualUnreadListeners) listener();
+}
+
+function subscribeManualUnread(listener: () => void): () => void {
+  manualUnreadListeners.add(listener);
+  return () => {
+    manualUnreadListeners.delete(listener);
+  };
+}
+
+/** Snapshot of threads explicitly marked unread on this client. */
+export function getManualUnreadThreadIds(): ReadonlySet<string> {
+  return ensureManualUnreadSnapshot();
+}
+
+/** Whether a thread is currently flagged manually unread on this client. */
+export function isThreadManuallyUnread(threadId: string): boolean {
+  return ensureManualUnreadSnapshot().has(threadId);
+}
+
+/** Marks a thread unread on this client and persists across reloads until opened or marked read. */
+export function markThreadUnread(threadId: string): void {
+  const current = ensureManualUnreadSnapshot();
+  if (current.has(threadId)) return;
+  const next = new Set(current);
+  next.add(threadId);
+  commitManualUnread(next);
+}
+
+/** Clears a manual unread mark (called when opening the thread or running Mark all read). */
+export function clearThreadManualUnread(threadId: string): void {
+  const current = ensureManualUnreadSnapshot();
+  if (!current.has(threadId)) return;
+  const next = new Set(current);
+  next.delete(threadId);
+  commitManualUnread(next);
+}
+
+/** Drops manual unread marks for threads the host no longer sends after a full card sync. */
+export function pruneManualUnreadThreads(known: (id: string) => boolean): void {
+  const current = ensureManualUnreadSnapshot();
+  if (current.size === 0) return;
+  let changed = false;
+  const next = new Set<string>();
+  for (const id of current) {
+    if (known(id)) next.add(id);
+    else changed = true;
+  }
+  if (changed) commitManualUnread(next);
+}
+
+/** Subscribes a React view to the client's manually marked unread thread IDs. */
+export function useManualUnreadThreads(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribeManualUnread, getManualUnreadThreadIds, getManualUnreadThreadIds);
+}
+
+/** Tests only: clears in-memory and persisted manual unread state. */
+export function resetManualUnreadForTests(): void {
+  commitManualUnread(new Set());
+}
 
 export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
   // Settled, not just caught up: while a machine's cards are sent again after its reset (R-D) they are briefly missing,
@@ -32,6 +128,7 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
   useEffect(() => {
     if (!snap.cardsCaughtUp || snap.fromCache) return;
     const known = (id: string) => snap.cards[id] !== undefined;
+    pruneManualUnreadThreads(known);
     if (prunedReadState(ui, known) === null) return;
     setUi((st) => prunedReadState(st, known) ?? {});
   }, [snap.cards, snap.cardsCaughtUp, snap.fromCache, ui.readPositions, ui.firstSeenAnswers, ui.readMarks, setUi]);

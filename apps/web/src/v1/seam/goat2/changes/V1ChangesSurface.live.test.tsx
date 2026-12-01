@@ -4,12 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
-import type { ClientFrame, DiffList, HostFrame } from "../../../../host/wire.ts";
+import type { ClientFrame, DiffList, HostFrame, ThreadCard } from "../../../../host/wire.ts";
 import { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
-import { useDiffPanelStore } from "../../../diffPanelStore.ts";
+import { type DiffPanelSelection, useDiffPanelStore } from "../../../diffPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   setGoat2FilesClient,
@@ -20,19 +20,31 @@ import { createHostForgePort } from "../forge/forgePort.ts";
 import { useChangesScopeStore } from "../../state/review.ts";
 import { useChangesFilterStore } from "./changesFilterStore.ts";
 
+type CapturedFileFilter = (file: {
+  readonly path: string;
+  readonly previousPath?: string | null;
+  readonly changeType?: string | null;
+}) => boolean;
+
 const capturedProps: Array<{
   readonly workspaceMutationId: string | null;
   readonly revealFileRequest?: { readonly filePath: string; readonly requestId: number } | null;
+  readonly defaultSelection?: DiffPanelSelection | undefined;
+  readonly fileFilter?: CapturedFileFilter | null | undefined;
 }> = [];
 
 vi.mock("../../../components/DiffPanel", () => ({
   default: (props: {
     readonly workspaceMutationId: string | null;
     readonly revealFileRequest?: { readonly filePath: string; readonly requestId: number } | null;
+    readonly defaultSelection?: DiffPanelSelection | undefined;
+    readonly fileFilter?: CapturedFileFilter | null | undefined;
   }) => {
     capturedProps.push({
       workspaceMutationId: props.workspaceMutationId,
       revealFileRequest: props.revealFileRequest ?? null,
+      defaultSelection: props.defaultSelection,
+      fileFilter: props.fileFilter ?? null,
     });
     return (
       <div
@@ -40,12 +52,14 @@ vi.mock("../../../components/DiffPanel", () => ({
         data-mutation-id={props.workspaceMutationId ?? ""}
         data-reveal-path={props.revealFileRequest?.filePath ?? ""}
         data-reveal-id={String(props.revealFileRequest?.requestId ?? 0)}
+        data-default-scope={props.defaultSelection?.kind ?? ""}
+        data-has-file-filter={props.fileFilter ? "true" : "false"}
       />
     );
   },
 }));
 
-import { V1ChangesSurface } from "./V1ChangesSurface.tsx";
+import { LATEST_TURN, V1ChangesSurface } from "./V1ChangesSurface.tsx";
 
 const FILES: DiffList["files"] = [
   { path: "src/a.ts", previousPath: null, changeType: "change", additions: 5, deletions: 2 },
@@ -73,7 +87,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function makeHarness() {
+function makeHarness(initialCards: Record<string, ThreadCard> = {}) {
   const sent: ClientFrame[] = [];
   let frameCb: ((frame: HostFrame) => void) | null = null;
   let stateCb: ((state: ConnectionState) => void) | null = null;
@@ -96,7 +110,11 @@ function makeHarness() {
     },
     close() {},
   };
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const cache =
+    Object.keys(initialCards).length > 0
+      ? { load: () => ({ cards: initialCards, bots: {}, lines: {} }), save: () => {} }
+      : null;
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache, demo: null });
   return {
     client,
     sent,
@@ -158,7 +176,7 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
         scope: "turn",
         activate: () => {
           useChangesScopeStore.getState().setThreadScope(threadKey, false);
-          useDiffPanelStore.getState().removeThread(threadRef);
+          useDiffPanelStore.getState().selectTurn(threadRef, LATEST_TURN);
         },
       },
     ];
@@ -315,5 +333,77 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
     await flush();
     const afterWorkspaceChanged = mutationOf();
     expect(afterWorkspaceChanged).not.toBe(afterCommit);
+  });
+
+  it("passes thread-kind defaultSelection and live fileFilter predicate to DiffPanel", async () => {
+    const baseCard = (overrides: Partial<ThreadCard> & { id: string }): ThreadCard => ({
+      id: overrides.id,
+      kind: overrides.kind ?? "user",
+      title: "Thread",
+      projectId: null,
+      botId: null,
+      parent: overrides.parent ?? null,
+      engine: { provider: "codex", model: "gpt-5" },
+      engineRef: null,
+      status: "idle",
+      needsYou: null,
+      latestAnswerExcerpt: "",
+      children: { total: 0, running: 0, needsYou: 0 },
+      followUpMode: "steer",
+      archivedAt: null,
+      updatedAt: "2026-12-01T00:00:00Z",
+      epoch: 1,
+      appliedSeq: 1,
+      cardSeq: 1,
+    });
+    const h = makeHarness({
+      "t-human": baseCard({ id: "t-human", kind: "user", parent: null }),
+      "t-worker": baseCard({ id: "t-worker", kind: "worker", parent: null }),
+      "t-bot": baseCard({ id: "t-bot", kind: "bot", parent: null }),
+      "t-child": baseCard({
+        id: "t-child",
+        kind: "user",
+        parent: { threadId: "t-human", itemId: "i-1", relation: "subagent" },
+      }),
+    });
+
+    const renderFor = async (threadId: string) => {
+      await act(async () => {
+        root.render(
+          <HostProvider value={{ client: h.client, now: () => new Date(), desktop: false, build: null }}>
+            <V1ChangesSurface threadId={threadId} cwd="/repo-default-kind" visible />
+          </HostProvider>,
+        );
+      });
+      await flush();
+    };
+
+    await renderFor("t-human");
+    expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("branch");
+    expect(capturedProps.at(-1)?.fileFilter).toBeNull();
+
+    // Enabling a filter passes a live predicate matching query, status, and hideGenerated
+    act(() => {
+      useChangesFilterStore.getState().setStatus("t-human", "added");
+    });
+    await flush();
+    const filterFn = capturedProps.at(-1)?.fileFilter;
+    expect(filterFn).toBeTypeOf("function");
+    expect(filterFn?.({ path: "src/new.ts", changeType: "new" })).toBe(true);
+    expect(filterFn?.({ path: "src/a.ts", changeType: "change" })).toBe(false);
+
+    act(() => {
+      useChangesFilterStore.getState().resetFilter("t-human");
+    });
+    await flush();
+    expect(capturedProps.at(-1)?.fileFilter).toBeNull();
+
+    // Bot, worker, and delegated child threads default to This turn
+    await renderFor("t-worker");
+    expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("turn");
+    await renderFor("t-bot");
+    expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("turn");
+    await renderFor("t-child");
+    expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("turn");
   });
 });

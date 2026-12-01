@@ -6,12 +6,16 @@ import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environmen
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
 import { RightPanelSheet } from "../../../components/RightPanelSheet";
+import { ArchiveIcon, UndoIcon } from "../../../components/solar";
+import { Button } from "../../../components/ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { stackedThreadToast, toastManager } from "../../../components/ui/toast";
 import { V1DialogPortalContainer, v1SheetPortalRoot } from "../../base-ui/portalRoot";
 import {
@@ -42,6 +46,11 @@ import { sideChatParentStatus } from "../../../components/sideChat/sideChat.logi
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useSideChatUnread } from "./sideChatUnread";
 import { retainViewedRightPanelThread } from "./viewedRightPanelThreads";
+import {
+  listArchivedSideChatThreads,
+  sideChatAutoSummary,
+} from "../sideChat/sideChatTabs";
+import { readPermanentSideChatLabels, restoreSideChat } from "../sideChat/sideChatPort";
 import {
   goat2PreviewSnapshot,
   openGoat2BrowserTab,
@@ -135,6 +144,8 @@ export interface V1ThreadRightPanelProps {
   readonly sideChat?: ((threadId: string) => ReactNode) | null;
   /** P3-T: closes side chat tabs (archives their side chats); without it they close as any tab. */
   readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
+  /** Restores an archived side chat from the archive drawer (defaults to host archive_thread { archived: false }). */
+  readonly onRestoreSideChat?: ((threadId: string, label: string) => void) | undefined;
   /** P3-T: opens a side chat as a full thread; the tab menu's "Open as a full thread" (P3-W's RightPanelTabs) calls it. */
   readonly onOpenSideChatThread?: (threadId: string) => void;
   /** P3-T's newSideChat (focus its composer): the "+" menu's "New side chat"; absent when the thread offers no side chat. */
@@ -163,6 +174,50 @@ const sideChatThreadId = (surface: RightPanelSurface): string | null =>
   surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
 
 const NO_CARDS: Readonly<Record<string, ThreadCard>> = {};
+const NOOP_SUBSCRIBE = () => () => {};
+const EMPTY_SUMMARIES: Readonly<Record<string, string>> = {};
+
+function shallowEqualSummaries(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+/** Subscribes only to this parent's side-chat 40-char summaries with shallow equality so streaming ticks never re-render the right panel. */
+function useOptionalSideChatSummaries(
+  client: ReturnType<typeof useOptionalHostClient>,
+  parentCardId: string | null,
+  parentCards: Readonly<Record<string, ThreadCard>>,
+): Readonly<Record<string, string>> {
+  const lastRef = useRef<Readonly<Record<string, string>>>(EMPTY_SUMMARIES);
+  const read = () => {
+    if (parentCardId === null) return EMPTY_SUMMARIES;
+    const threads = client?.getSnapshot().state.threads;
+    const next: Record<string, string> = {};
+    let hasAny = false;
+    for (const card of Object.values(parentCards)) {
+      if (card.sideChatOf !== parentCardId) continue;
+      const summary = sideChatAutoSummary(card, threads?.[card.id]?.lines);
+      if (summary !== null) {
+        next[card.id] = summary;
+        hasAny = true;
+      }
+    }
+    const candidate = hasAny ? next : EMPTY_SUMMARIES;
+    if (shallowEqualSummaries(lastRef.current, candidate)) return lastRef.current;
+    lastRef.current = candidate;
+    return candidate;
+  };
+  return useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, read);
+}
 
 export function useThreadRightPanel(threadId: string | null) {
   const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
@@ -370,8 +425,96 @@ function PresentRightPanel(
       isDesktop: isElectron,
     }),
   );
+  const parentCards = props.sideChatParent?.cards ?? NO_CARDS;
+  const parentCardId = props.sideChatParent?.card.id ?? null;
+  const sideChatSummariesByThreadId = useOptionalSideChatSummaries(client, parentCardId, parentCards);
+  const archivedSideChatCards =
+    parentCardId !== null ? listArchivedSideChatThreads(parentCards, parentCardId) : [];
+  const sideChatPermanentLabels =
+    parentCardId !== null && archivedSideChatCards.length > 0
+      ? readPermanentSideChatLabels(parentCards, parentCardId)
+      : null;
+  const archivedSideChats = archivedSideChatCards.map((card) => ({
+    threadId: card.id,
+    label: sideChatPermanentLabels?.get(card.id) ?? card.title,
+    summary: sideChatSummariesByThreadId[card.id] ?? null,
+  }));
+  const [archiveDrawerOpen, setArchiveDrawerOpen] = useState(false);
+  const handleRestoreArchivedSideChat = (threadId: string, label: string) => {
+    setArchiveDrawerOpen(false);
+    if (props.onRestoreSideChat) {
+      props.onRestoreSideChat(threadId, label);
+      return;
+    }
+    if (client && parentCardId !== null) {
+      void restoreSideChat(client, parentCardId, threadId, label);
+    }
+  };
+  const archivedSideChatsControl =
+    archivedSideChats.length > 0 ? (
+      <Popover open={archiveDrawerOpen} onOpenChange={setArchiveDrawerOpen}>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <PopoverTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={`Archived side chats (${archivedSideChats.length})`}
+                    data-side-chat-archive-trigger=""
+                    className="[-webkit-app-region:no-drag]"
+                  />
+                }
+              />
+            }
+          >
+            <ArchiveIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup side="bottom">
+            {`Archived side chats (${archivedSideChats.length})`}
+          </TooltipPopup>
+        </Tooltip>
+        <PopoverPopup
+          align="end"
+          side="bottom"
+          sideOffset={6}
+          padding="compact"
+          width="sm"
+          data-side-chat-archive-drawer=""
+        >
+          <div className="mb-1.5 flex items-center justify-between px-1">
+            <span className="text-xs font-medium text-muted-foreground">Archived side chats</span>
+            <span className="text-2xs tabular-nums text-muted-foreground">{archivedSideChats.length}</span>
+          </div>
+          <ul className="m-0 flex max-h-64 list-none flex-col gap-0.5 overflow-y-auto p-0">
+            {archivedSideChats.map((entry) => (
+              <li key={entry.threadId} className="list-none">
+                <button
+                  type="button"
+                  data-archived-side-chat={entry.threadId}
+                  onClick={() => handleRestoreArchivedSideChat(entry.threadId, entry.label)}
+                  className="group flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <span className="shrink-0 font-medium text-foreground">{entry.label}</span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    {entry.summary ?? "No messages"}
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-muted-foreground group-hover:text-foreground">
+                    <UndoIcon aria-hidden className="size-3" />
+                    Restore
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </PopoverPopup>
+      </Popover>
+    ) : null;
   const layoutControls = open ? (
-    <div className="mr-px flex items-center">
+    <div className="mr-px flex items-center gap-0.5">
+      {archivedSideChatsControl}
       <PanelLayoutControls
         showThreadPanelControl={false}
         showTerminalControl={false}
@@ -441,6 +584,7 @@ function PresentRightPanel(
       cwd={props.cwd ?? ""}
       surfaceId={`${scopedThreadKey(ref)}:${activeSurface.id}`}
       threadRef={ref}
+      visible={open}
       {...(activeSurface.kind === "file"
         ? {
             initialPath: activeSurface.relativePath,
@@ -633,6 +777,7 @@ function PresentRightPanel(
       addSideChatShortcut={props.newSideChatShortcut}
       onOpenSideChatThread={props.onOpenSideChatThread}
       sideChatParentTitle={sideChatParentLabel(props.sideChatParent)}
+      sideChatSummariesByThreadId={sideChatSummariesByThreadId}
       browserAvailable
       terminalAvailable={hasWorkspace && terminals !== null}
       diffAvailable={hasWorkspace}

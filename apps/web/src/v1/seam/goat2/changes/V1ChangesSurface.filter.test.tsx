@@ -4,7 +4,12 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DiffFileStat } from "../../../../host/wire.ts";
 import { useChangesFilterStore } from "./changesFilterStore.ts";
-import { ChangesFilterToolbar } from "./V1ChangesSurface.tsx";
+import {
+  BRANCH_DEFAULT_SELECTION,
+  ChangesFilterToolbar,
+  LATEST_TURN_SELECTION,
+  resolveDefaultDiffSelection,
+} from "./V1ChangesSurface.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -185,5 +190,46 @@ describe("ChangesFilterToolbar", () => {
       input?.dispatchEvent(normalEsc);
     });
     expect(useChangesFilterStore.getState().byThreadId["t-ime-filter"]).toBeUndefined();
+  });
+
+  it("styles modified file badges with cyan token instead of amber", () => {
+    const { container } = mountToolbar({ threadId: "t-modified-badge" });
+    act(() => {
+      useChangesFilterStore.getState().setStatus("t-modified-badge", "modified");
+    });
+
+    const modifiedChip = container.querySelector<HTMLButtonElement>(
+      '[data-changes-file-jump="src/a.ts"]',
+    );
+    expect(modifiedChip).not.toBeNull();
+    const badge = modifiedChip?.querySelector("span");
+    expect(badge?.textContent).toBe("M");
+    expect(badge?.className).toContain("--goat2-diff-modified,#1ca1c7");
+    expect(badge?.className).not.toContain("amber");
+  });
+});
+
+describe("resolveDefaultDiffSelection", () => {
+  it("defaults human coding threads to Branch vs base", () => {
+    expect(resolveDefaultDiffSelection({ kind: "user", parent: null })).toEqual(
+      BRANCH_DEFAULT_SELECTION,
+    );
+    expect(resolveDefaultDiffSelection(null)).toEqual(BRANCH_DEFAULT_SELECTION);
+    expect(resolveDefaultDiffSelection(undefined)).toEqual(BRANCH_DEFAULT_SELECTION);
+  });
+
+  it("defaults bot, worker, and delegated child threads to This turn", () => {
+    expect(resolveDefaultDiffSelection({ kind: "bot", parent: null })).toEqual(
+      LATEST_TURN_SELECTION,
+    );
+    expect(resolveDefaultDiffSelection({ kind: "worker", parent: null })).toEqual(
+      LATEST_TURN_SELECTION,
+    );
+    expect(
+      resolveDefaultDiffSelection({
+        kind: "user",
+        parent: { threadId: "t-parent", itemId: "item-1", relation: "subagent" },
+      }),
+    ).toEqual(LATEST_TURN_SELECTION);
   });
 });

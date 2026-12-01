@@ -52,7 +52,7 @@ import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
 import {
   buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow,
-  SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarVirtualList, ThreadSidebarVirtualSearchList,
+  SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, ThreadSidebarVirtualSearchList,
   topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider,
 } from "./ThreadSidebarVirtualList.tsx";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
@@ -120,6 +120,8 @@ export interface ThreadSidebarListProps {
   readonly onError: (message: string) => void;
   /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
+  /** Marks one thread unread (optional override; defaults to dispatching goat2-mark-thread-unread). */
+  readonly onMarkUnread?: ((threadId: string) => void) | undefined;
   /** GOAT 2's provider list (providers frame), for each row's provider mark; null before it arrives. */
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
   /** The host's projects (subscribe_projects), for the header's project scope; empty until the host serves them. */
@@ -576,7 +578,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       onPin: props.onPin, onUnpin: props.onUnpin, onSettle: props.onSettle, onUnsettle: props.onUnsettle,
       onSnooze: props.onSnooze, onUnsnooze: props.onUnsnooze, onSetAutoSettle: props.onSetAutoSettle,
       onRenameStart: () => setRenaming({ key, title: card.title }),
-      onRegenerateTitle: props.onRegenerateTitle, onDelete: props.onDelete, onArchive: props.onArchive,
+      onRegenerateTitle: props.onRegenerateTitle, onMarkUnread: props.onMarkUnread,
+      onDelete: props.onDelete, onArchive: props.onArchive,
       onError: props.onError,
       onOpenProjectSettings: (projectId) => {
         if (props.onOpenProjectSettings) props.onOpenProjectSettings(projectId);
@@ -724,7 +727,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     );
   };
 
-  const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...visibleSnoozed, ...shelf.rendered];
+  const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...shelf.rendered, ...visibleSnoozed];
   const itemsKey = renderedRoots.map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
@@ -964,29 +967,25 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
-          {/* v1's Snoozed shelf (Sidebar.tsx:1673-1676, 3225-3238; owner decision:04058a1b): above Threads, soonest
-            wake first, collapsed by default with the open thread always listed; rows keep the two-line look. */}
-          {snoozedRows.length > 0 ? (
-            <SidebarSectionHeader
-              key="snoozed-shelf-header"
-              marker="snoozed-header"
-              className="mt-auto"
-              label="Snoozed"
-              count={snoozedRows.length}
-              toggle={{ expanded: props.snoozedOpen, onToggle: () => props.onSnoozedOpenChange(!props.snoozedOpen) }}
-            />
-          ) : null}
-          {visibleSnoozed.map((thread) => renderRow(thread, "snoozed"))}
           <SidebarSectionHeader
             key="settled-shelf-header"
             marker="settled-header"
-            className={snoozedRows.length === 0 ? "mt-auto" : ""}
+            className="mt-auto"
             label="Threads"
             count={shelf.count}
             toggle={{ expanded: props.foldOpen, onToggle: () => props.onFoldOpenChange(!props.foldOpen) }}
           />
           {shelf.rendered.map((thread) => renderRow(thread, "settled"))}
           {hiddenCount > 0 ? <ShowMoreRow id="settled:more" parent="shelf:settled" count={Math.min(hiddenCount, SETTLED_TAIL_PAGE_COUNT)} onClick={() => setSettledTail((tail) => ({ scopeKey: tail.scopeKey, count: tail.count + SETTLED_TAIL_PAGE_COUNT }))} /> : null}
+          {snoozedRows.length > 0 ? (
+            <SidebarSnoozedRow
+              key="snoozed-shelf-header"
+              count={snoozedRows.length}
+              expanded={props.snoozedOpen}
+              onToggle={() => props.onSnoozedOpenChange(!props.snoozedOpen)}
+            />
+          ) : null}
+          {visibleSnoozed.map((thread) => renderRow(thread, "snoozed"))}
         </ul>
         )}
       </SortableContext>

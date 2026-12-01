@@ -157,6 +157,7 @@ describe("Stream 5 sidebar parity: grouping, sorting, thread menu & delegated ch
       setAutoSettle: vi.fn(),
       rename: vi.fn(),
       regenerateTitle: vi.fn(),
+      markUnread: vi.fn(),
       archive: vi.fn(),
       delete: vi.fn(),
       copy,

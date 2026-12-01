@@ -880,4 +880,84 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     });
     await flush();
   });
+
+  it("renders PR description as sanitized Markdown and shows empty state when body is empty", async () => {
+    const markdownBody = [
+      "# Summary Heading",
+      "",
+      "This fixes **critical** rendering with `inlineCode()` and a [reference link](https://example.com/docs).",
+      "",
+      "- First checklist item",
+      "- Second checklist item",
+      "",
+      "```ts",
+      "export const ok = true;",
+      "```",
+      "",
+      "<script>window.__xss = true;</script>",
+      "[bad](javascript:alert(1))",
+    ].join("\n");
+
+    installForgePort(
+      createTestForgePort({
+        enabled: true,
+        detail: {
+          ...PR_DETAIL,
+          body: markdownBody,
+        },
+      }),
+    );
+
+    const renderPr = (prNumber: number) => (
+      <V1Boundary>
+        <V1PullRequestDetailSurface
+          threadId="t1"
+          cwd="/repo"
+          reference={{ host: "github.com", repository: "goat-si/goat", number: prNumber }}
+          detailTab="summary"
+          visible
+          onChangeDetailTab={() => {}}
+          onBackToList={() => {}}
+        />
+      </V1Boundary>
+    );
+
+    await act(async () => {
+      root.render(renderPr(7712));
+    });
+    await flush();
+
+    const bodyEl = container.querySelector("[data-pr-detail-body]");
+    expect(bodyEl).not.toBeNull();
+    expect(bodyEl?.querySelector("h1")?.textContent).toContain("Summary Heading");
+    expect(bodyEl?.querySelector("strong")?.textContent).toBe("critical");
+    const listItems = [...(bodyEl?.querySelectorAll("li") ?? [])].map((li) => li.textContent?.trim());
+    expect(listItems).toEqual(["First checklist item", "Second checklist item"]);
+    expect(bodyEl?.querySelector("code")?.textContent).toContain("inlineCode()");
+    expect(bodyEl?.textContent).toContain("export const ok = true;");
+    const safeLink = bodyEl?.querySelector<HTMLAnchorElement>('a[href="https://example.com/docs"]');
+    expect(safeLink?.textContent).toContain("reference link");
+    // Dangerous HTML/links must be sanitized
+    expect(bodyEl?.querySelector("script")).toBeNull();
+    expect(bodyEl?.querySelector('a[href^="javascript:"]')).toBeNull();
+
+    // Empty/whitespace body still renders "No description provided."
+    await act(async () => {
+      installForgePort(
+        createTestForgePort({
+          enabled: true,
+          detail: {
+            ...PR_DETAIL,
+            summary: { ...PR_OPEN, number: 7713 },
+            body: "   \n  ",
+          },
+        }),
+      );
+      root.render(renderPr(7713));
+    });
+    await flush();
+
+    expect(container.querySelector("[data-pr-detail-body]")).toBeNull();
+    expect(container.textContent).toContain("No description provided.");
+  });
 });

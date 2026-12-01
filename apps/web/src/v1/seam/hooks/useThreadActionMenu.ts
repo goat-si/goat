@@ -219,7 +219,7 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 { type: "settle_thread", threadId: card.id },
-                "Failed to settle thread",
+                "Failed to mark thread done",
               ),
             );
           },
@@ -228,7 +228,7 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 { type: "unsettle_thread", threadId: card.id },
-                "Failed to un-settle thread",
+                "Failed to reopen thread",
               ),
             );
           },
