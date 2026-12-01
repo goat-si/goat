@@ -72,12 +72,111 @@ const PASSED_ENV: &[&str] = &[
     "XAUTHORITY",
 ];
 
+/// Environment variable naming a computer use helper app (`.app`), for a host outside an app
+/// bundle (cargo runs, the live tests). A packaged host uses only the helper in its own bundle.
+pub const HELPER_ENV: &str = "GOAT2_CUA_HELPER";
+
+/// Bundle ids of the GOAT 2 computer use helpers (G36; v1 GOAT Computer Use.app, ADR-0023):
+/// scripts/build-computer-use-helper.sh. Their grants are the ones computer use counts.
+pub const HELPER_BUNDLE_IDS: &[&str] = &[
+    "si.goat.goat2.dev.computer-use",
+    "si.goat.goat2.computer-use",
+];
+
+/// The helper app that holds computer use's TCC grants and runs the driver as its own child
+/// (v1's packaged path): the host starts its executable in --mcp mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperApp {
+    pub app: PathBuf,
+    pub executable: PathBuf,
+    pub bundle_id: String,
+}
+
+impl HelperApp {
+    /// The helper app at `app`, accepted only when its code signature verifies, its signing
+    /// identifier is its bundle id and that id is a GOAT 2 helper's ([HELPER_BUNDLE_IDS]).
+    #[cfg(target_os = "macos")]
+    pub fn at(app: &Path) -> Option<Self> {
+        let bundle_id = super::permissions::signed_bundle_id(app)?;
+        if !HELPER_BUNDLE_IDS.contains(&bundle_id.as_str()) {
+            return None;
+        }
+        let name = super::permissions::bundle_executable(app)?;
+        let executable = app.join("Contents").join("MacOS").join(&name);
+        (!name.contains('/') && executable.is_file()).then(|| Self {
+            app: app.to_path_buf(),
+            executable,
+            bundle_id,
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn at(_app: &Path) -> Option<Self> {
+        None
+    }
+
+    /// The person-facing name of the app the grants belong to.
+    pub fn display_name(&self) -> &'static str {
+        helper_display_name(&self.bundle_id)
+    }
+}
+
+/// The person-facing name of a GOAT 2 helper by its bundle id.
+pub fn helper_display_name(bundle_id: &str) -> &'static str {
+    if bundle_id.ends_with(".dev.computer-use") {
+        "GOAT 2 Computer Use (Dev)"
+    } else {
+        "GOAT 2 Computer Use"
+    }
+}
+
+/// The helper a host uses: in a packaged host, the GOAT 2 helper in its own app's
+/// Contents/Helpers (v1 runs ad-hoc and dev helpers in place); elsewhere the one [HELPER_ENV]
+/// names. None when there is none (the host then runs its bundled driver directly).
+fn find_helper(host_exe: Option<&Path>, env: Option<std::ffi::OsString>) -> Option<HelperApp> {
+    let host_exe = host_exe?;
+    match enclosing_bundle(host_exe) {
+        Some(app) => {
+            let helpers = app.join("Contents").join("Helpers");
+            let mut found: Vec<PathBuf> = std::fs::read_dir(&helpers)
+                .ok()?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e == "app"))
+                .collect();
+            found.sort();
+            found.iter().find_map(|p| HelperApp::at(p))
+        }
+        None => env
+            .filter(|v| !v.is_empty())
+            .and_then(|p| HelperApp::at(Path::new(&p))),
+    }
+}
+
+/// The `.app` a path lies in (`<X>.app/Contents/...`), outermost first.
+fn enclosing_bundle(path: &Path) -> Option<PathBuf> {
+    let mut built = PathBuf::new();
+    let parts: Vec<_> = path.components().collect();
+    for (i, part) in parts.iter().enumerate() {
+        built.push(part);
+        if let std::path::Component::Normal(name) = part
+            && Path::new(name).extension().is_some_and(|e| e == "app")
+            && matches!(parts.get(i + 1), Some(std::path::Component::Normal(n)) if *n == "Contents")
+        {
+            return Some(built);
+        }
+    }
+    None
+}
+
 /// Where the driver is and where its private state goes.
 #[derive(Debug, Clone)]
 pub struct DriverLaunch {
     pub executable: PathBuf,
     /// Private directory (0700): the capability manifest and the driver's home.
     pub state_dir: PathBuf,
+    /// Run through this helper (its executable is [DriverLaunch::executable]) instead of the
+    /// driver directly.
+    pub helper: Option<HelperApp>,
 }
 
 impl DriverLaunch {
@@ -86,11 +185,45 @@ impl DriverLaunch {
     /// [DRIVER_ENV] ([choose_executable]). None when computer use has no driver here.
     pub fn for_host(state_dir: impl Into<PathBuf>) -> Option<Self> {
         let host_exe = std::env::current_exe().ok();
-        let executable = choose_executable(host_exe.as_deref(), std::env::var_os(DRIVER_ENV))?;
+        Self::plan(
+            host_exe.as_deref(),
+            std::env::var_os(HELPER_ENV),
+            std::env::var_os(DRIVER_ENV),
+            state_dir.into(),
+        )
+    }
+
+    /// [DriverLaunch::for_host]'s rule for a host at `host_exe`: its helper; else, for a
+    /// packaged host, nothing (G36: the grants belong to the helper, never to the app; v1
+    /// DesktopCuaDriver.ts: "A packaged build runs computer use only through its helper"), so it
+    /// answers driver_unavailable and never runs a bare or inherited driver; else an unpackaged
+    /// host's driver ([choose_executable]).
+    fn plan(
+        host_exe: Option<&Path>,
+        helper_env: Option<std::ffi::OsString>,
+        driver_env: Option<std::ffi::OsString>,
+        state_dir: PathBuf,
+    ) -> Option<Self> {
+        if let Some(helper) = find_helper(host_exe, helper_env) {
+            return Some(Self::through(helper, state_dir));
+        }
+        if host_exe.and_then(enclosing_bundle).is_some() {
+            return None;
+        }
         Some(Self {
-            executable,
-            state_dir: state_dir.into(),
+            executable: choose_executable(host_exe, driver_env)?,
+            state_dir,
+            helper: None,
         })
+    }
+
+    /// Through `helper`, which runs the driver as its child.
+    pub fn through(helper: HelperApp, state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: helper.executable.clone(),
+            state_dir: state_dir.into(),
+            helper: Some(helper),
+        }
     }
 
     /// The driver named by [DRIVER_ENV]; None when computer use is not configured.
@@ -99,7 +232,14 @@ impl DriverLaunch {
         Some(Self {
             executable: executable.into(),
             state_dir: state_dir.into(),
+            helper: None,
         })
+    }
+
+    /// The helper named by [HELPER_ENV] (the live tests); None when unset or not a GOAT 2 helper.
+    pub fn from_helper_env(state_dir: impl Into<PathBuf>) -> Option<Self> {
+        let app = std::env::var_os(HELPER_ENV).filter(|v| !v.is_empty())?;
+        Some(Self::through(HelperApp::at(Path::new(&app))?, state_dir))
     }
 
     pub fn manifest_path(&self) -> PathBuf {
@@ -229,12 +369,38 @@ impl ToolReply {
     }
 }
 
+/// The helper service's hello (v1 runMcp: written to stderr before the driver starts, while
+/// stdout belongs to MCP): the pid of the process that holds the grants and its bundle id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperHello {
+    pub pid: u32,
+    pub bundle_id: String,
+}
+
+impl HelperHello {
+    fn parse(line: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        if value.get("type").and_then(Value::as_str) != Some("hello") {
+            return None;
+        }
+        Some(Self {
+            pid: u32::try_from(value.get("pid")?.as_u64()?).ok()?,
+            bundle_id: value.get("bundleId")?.as_str()?.to_owned(),
+        })
+    }
+}
+
+/// How long the host waits for a helper's hello after MCP is up (it is written before the
+/// driver starts, so it is normally already there).
+const HELLO_WAIT: Duration = Duration::from_secs(2);
+
 /// A running driver. Dropping it kills the child; [CuaDriver::shutdown] closes it cleanly.
 pub struct CuaDriver {
     client: RunningService<RoleClient, ()>,
     manifest: String,
     pid: Option<u32>,
     version: String,
+    helper: Option<HelperHello>,
 }
 
 impl CuaDriver {
@@ -243,8 +409,18 @@ impl CuaDriver {
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let mut command = tokio::process::Command::new(&launch.executable);
+        if launch.helper.is_some() {
+            // v1 helper --mcp mode: the helper runs the driver as its child with the manifest,
+            // approval and standard mode set (McpRelay.swift launchDriver); it passes on only its
+            // own allow list of inherited names.
+            command
+                .arg("--mcp")
+                .arg("--capability-manifest")
+                .arg(launch.manifest_path());
+        } else {
+            command.args(["mcp", "--direct", "--embedded"]);
+        }
         command
-            .args(["mcp", "--direct", "--embedded"])
             .env_clear()
             .envs(launch.environment(std::env::vars()))
             .current_dir(&launch.state_dir)
@@ -254,10 +430,20 @@ impl CuaDriver {
             .spawn()
             .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
         let pid = transport.id();
+        let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
         if let Some(stderr) = stderr {
+            let hello = hello.clone();
             tokio::spawn(async move {
                 let mut lines = tokio::io::BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    let mut seen = hello.lock().unwrap_or_else(|e| e.into_inner());
+                    if seen.is_none()
+                        && let Some(h) = HelperHello::parse(&line)
+                    {
+                        *seen = Some(h);
+                        continue;
+                    }
+                    drop(seen);
                     tracing::debug!(target: "goat2_host::cua::driver", "{line}");
                 }
             });
@@ -270,11 +456,35 @@ impl CuaDriver {
             .peer_info()
             .and_then(|info| info.server_info.as_ref().map(|i| i.version.clone()))
             .unwrap_or_default();
+        let helper = match &launch.helper {
+            None => None,
+            Some(app) => {
+                let waited = tokio::time::Instant::now() + HELLO_WAIT;
+                let seen = loop {
+                    let seen = hello.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if seen.is_some() || tokio::time::Instant::now() >= waited {
+                        break seen;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
+                match seen {
+                    Some(h) if h.bundle_id == app.bundle_id => Some(h),
+                    other => {
+                        let _ = client.cancel().await;
+                        return Err(CuaError::Start(format!(
+                            "the computer use helper did not identify itself as {} ({other:?})",
+                            app.bundle_id
+                        )));
+                    }
+                }
+            }
+        };
         let driver = Self {
             client,
             manifest: manifest_text.to_owned(),
             pid,
             version,
+            helper,
         };
         if driver.version != pin::DRIVER_VERSION {
             let got = driver.version.clone();
@@ -286,6 +496,11 @@ impl CuaDriver {
 
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// The helper service that holds the grants, when the driver runs through one.
+    pub fn helper(&self) -> Option<&HelperHello> {
+        self.helper.as_ref()
     }
 
     pub fn version(&self) -> &str {
@@ -694,10 +909,126 @@ mod tests {
         assert_eq!(image_size(b"GIF89a"), None);
     }
 
+    /// G36 (lane G check 3): a packaged host without its helper has no computer use: not the
+    /// driver beside it, not an inherited GOAT2_CUA_DRIVER or GOAT2_CUA_HELPER.
+    #[test]
+    fn a_packaged_host_without_its_helper_runs_no_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("G.app/Contents/Resources/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(BUNDLED_DRIVER), "").unwrap();
+        let host = bin.join("goat2-host");
+        assert!(
+            DriverLaunch::plan(
+                Some(&host),
+                Some("/elsewhere/H.app".into()),
+                Some("/elsewhere/cua-driver".into()),
+                dir.path().join("cua"),
+            )
+            .is_none()
+        );
+        // An unpackaged host still runs the driver beside it.
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join(BUNDLED_DRIVER), "").unwrap();
+        let launch = DriverLaunch::plan(
+            Some(&plain.join("goat2-host")),
+            None,
+            None,
+            dir.path().join("cua"),
+        )
+        .expect("the driver beside an unpackaged host");
+        assert_eq!(launch.executable, plain.join(BUNDLED_DRIVER));
+        assert!(launch.helper.is_none());
+    }
+
+    #[test]
+    fn a_helper_hello_names_its_pid_and_bundle() {
+        assert_eq!(
+            HelperHello::parse(
+                r#"{"type":"hello","protocol":1,"pid":4242,"bundleId":"si.goat.goat2.dev.computer-use"}"#
+            ),
+            Some(HelperHello {
+                pid: 4242,
+                bundle_id: "si.goat.goat2.dev.computer-use".into()
+            })
+        );
+        for line in [
+            r#"{"type":"refused","reason":"untrusted_parent"}"#,
+            r#"{"type":"hello","pid":-1,"bundleId":"x"}"#,
+            r#"{"type":"hello","bundleId":"x"}"#,
+            "GOAT 2 Computer Use: Start the helper through its launcher.",
+            "",
+        ] {
+            assert_eq!(HelperHello::parse(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_helper_is_looked_for_only_in_the_hosts_own_bundle() {
+        assert_eq!(
+            enclosing_bundle(Path::new(
+                "/Applications/GOAT 2 (Dev).app/Contents/Resources/bin/goat2-host"
+            )),
+            Some(PathBuf::from("/Applications/GOAT 2 (Dev).app"))
+        );
+        assert_eq!(enclosing_bundle(Path::new("/opt/goat2/goat2-host")), None);
+        assert_eq!(enclosing_bundle(Path::new("/x/Not.app/goat2-host")), None);
+        // A packaged host never takes a helper an inherited environment names.
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("G.app/Contents/Resources/bin/goat2-host");
+        std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+        assert_eq!(
+            find_helper(Some(&host), Some("/elsewhere/H.app".into())),
+            None
+        );
+        // An unpackaged host with a path that is no signed GOAT 2 helper gets none.
+        assert_eq!(
+            find_helper(Some(Path::new("/opt/goat2-host")), Some(dir.path().into())),
+            None
+        );
+    }
+
+    /// G36 live: the real helper (GOAT2_CUA_HELPER, scripts/build-computer-use-helper.sh) runs
+    /// the pinned driver as its child, says who it is, and the driver reports the helper service
+    /// as its responsible process, so its grants are the helper's.
+    #[tokio::test]
+    #[ignore = "real macOS: needs GOAT2_CUA_HELPER (a built GOAT 2 Computer Use .app)"]
+    async fn the_helper_runs_the_driver_under_its_own_responsibility() {
+        let state = tempfile::tempdir().unwrap();
+        let launch = DriverLaunch::from_helper_env(state.path().join("cua"))
+            .expect("GOAT2_CUA_HELPER names a signed GOAT 2 helper");
+        let text = manifest::capability_manifest(&[], Some(&["check_permissions"]));
+        let driver = CuaDriver::start(&launch, &text)
+            .await
+            .expect("helper starts");
+        assert_eq!(driver.version(), pin::DRIVER_VERSION);
+        let hello = driver.helper().cloned().expect("hello");
+        assert_eq!(hello.bundle_id, launch.helper.as_ref().unwrap().bundle_id);
+        let reply = driver
+            .call_raw("check_permissions", serde_json::json!({}))
+            .await
+            .expect("check_permissions");
+        let source = reply
+            .structured
+            .as_ref()
+            .and_then(|v| v.get("source"))
+            .cloned();
+        eprintln!("hello: {hello:?}; source: {source:?}");
+        let source = source.expect("source");
+        assert_eq!(
+            source["responsible_pid"].as_u64(),
+            Some(u64::from(hello.pid))
+        );
+        assert_ne!(source["pid"].as_u64(), Some(u64::from(hello.pid)));
+        driver.shutdown().await;
+    }
+
     fn launch() -> DriverLaunch {
         DriverLaunch {
             executable: "/opt/cua-driver".into(),
             state_dir: "/data/cua".into(),
+            helper: None,
         }
     }
 

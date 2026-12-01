@@ -96,6 +96,7 @@ async fn probe(launch: &DriverLaunch) -> Probe {
         }
         Err(_) => return late(),
     };
+    let helper = driver.helper().cloned();
     let reply =
         tokio::time::timeout_at(deadline, driver.call_raw("check_permissions", json!({}))).await;
     // Stopped here, inside the caller's one-at-a-time turn, also after a late answer, so the next
@@ -105,8 +106,11 @@ async fn probe(launch: &DriverLaunch) -> Probe {
         return late();
     };
     match reply.map(|r| r.structured) {
-        Ok(Some(value)) => match serde_json::from_value(value) {
-            Ok(status) => Probe::Answered(status),
+        Ok(Some(value)) => match serde_json::from_value::<PermissionStatus>(value) {
+            Ok(mut status) => {
+                status.helper = helper;
+                Probe::Answered(status)
+            }
             Err(error) => {
                 tracing::warn!(target: "goat2_host::cua::status", "permissions check: unreadable answer: {error}");
                 Probe::Failed
@@ -137,7 +141,14 @@ pub fn app_name(host: &HostTcc) -> &'static str {
 /// The answer for one probe (pure, so every state is tested without a driver).
 pub fn answer(probe: &Probe, host: &HostTcc, checked_at: u64) -> ComputerUsePermissions {
     use ComputerUseGrant::{Granted, Missing, Undetermined};
-    let app = app_name(host);
+    // Through the helper the grants, and so the name a person looks for, are the helper's.
+    let app = match probe {
+        Probe::Answered(PermissionStatus {
+            helper: Some(helper),
+            ..
+        }) => super::driver::helper_display_name(&helper.bundle_id),
+        _ => app_name(host),
+    };
     let grant = |on: bool| if on { Granted } else { Missing };
     let (state, accessibility, screen_recording, next_step) = match probe {
         Probe::NoDriver => (

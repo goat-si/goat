@@ -76,6 +76,23 @@ pub trait ApprovalDesk: Send + Sync {
     async fn run_active(&self, _thread: &ThreadId) -> bool {
         true
     }
+    /// G36: open the person-only "allow computer use" request (cua::desk::permission_request_id)
+    /// naming the app the grants belong to and the missing ones, once per thread and run.
+    async fn ask_permissions(
+        &self,
+        _thread: &ThreadId,
+        _run: &RunId,
+        _grantee: &str,
+        _missing: &[&'static str],
+    ) -> Result<(), ()> {
+        Err(())
+    }
+    /// Whether a person declined that request.
+    async fn permissions_declined(&self, _thread: &ThreadId, _run: &RunId) -> bool {
+        false
+    }
+    /// The grants arrived: close that request if it is still open.
+    async fn close_permissions(&self, _thread: &ThreadId, _run: &RunId) {}
 }
 
 /// How long a readiness answer is reused (the probe starts a driver).
@@ -113,6 +130,12 @@ pub struct CuaAppEngine {
     /// Events are judged until this wall ms: the lease idle window after the last admitted
     /// input, so a person using the Mac with no agent at work never pauses anything.
     active_until: Arc<std::sync::atomic::AtomicI64>,
+    /// G36: the last readiness found only the helper's grants missing; calls wait for them.
+    grants_missing: std::sync::atomic::AtomicBool,
+    /// The grants arrived: the running driver (started without them) is replaced.
+    restart_driver: std::sync::atomic::AtomicBool,
+    /// Runs whose helper already raised macOS's prompts (once per thread and run).
+    prompted: std::sync::Mutex<HashSet<(ThreadId, RunId)>>,
 }
 
 fn now_ms() -> i64 {
@@ -441,6 +464,9 @@ impl CuaAppEngine {
             ready: std::sync::Mutex::new(None),
             pause: Arc::default(),
             active_until: Arc::default(),
+            grants_missing: Default::default(),
+            restart_driver: Default::default(),
+            prompted: Default::default(),
         }
     }
 
@@ -1126,6 +1152,99 @@ impl CuaAppEngine {
     /// The pause and lease gate, then one input to the driver (v1 boundRequest for an input):
     /// the lease is recorded, the agent's own input is announced to the screen pause, and a
     /// driver error after dispatch keeps its possible effect.
+    /// The helper computer use runs through, when it does.
+    fn helper(&self) -> Option<&super::driver::HelperApp> {
+        self.launch.as_ref().and_then(|l| l.helper.as_ref())
+    }
+
+    /// G36 (v1 DesktopCuaDriver.ts:816-833: prompt as the grants' owner, then report what is
+    /// missing): the helper's grants are missing, so this call opens the person-only request,
+    /// has the helper raise macOS's prompts once per run, and rechecks until the grants arrive
+    /// (the driver is then restarted and the call goes on) or the cell's deadline (refused
+    /// computer_use_permission_pending, nothing sent). A decline refuses for the run.
+    async fn wait_for_grants(&self, ctx: &AppCallCtx) -> Result<(), AppError> {
+        use std::sync::atomic::Ordering;
+        let Some(helper) = self.helper().cloned() else {
+            return Ok(());
+        };
+        let pending = || {
+            not_sent(
+                "computer_use_permission_pending",
+                "Computer use is waiting for the person to allow it in System Settings.",
+                "GOAT asked the person to allow computer use; end your turn and call again after they do.",
+            )
+        };
+        let declined = || {
+            not_sent(
+                "computer_use_permission_declined",
+                "The person declined computer use for this run.",
+                "Do not use apps in this run; tell the person what you needed them for.",
+            )
+        };
+        let granted = || async {
+            self.grants_missing.store(false, Ordering::SeqCst);
+            self.restart_driver.store(true, Ordering::SeqCst);
+            *self.ready.lock().expect("ready cache") = None;
+            self.desk.close_permissions(&ctx.thread, &ctx.run_id).await;
+        };
+        let reserve = Duration::from_millis(1500);
+        let until = ctx.deadline.checked_sub(reserve).unwrap_or(ctx.deadline);
+        let read = |prompt: bool| {
+            let at = (tokio::time::Instant::now() + Duration::from_secs(8)).min(until);
+            super::helper::grants(&helper, prompt, at)
+        };
+        let first = read(false).await;
+        if first.is_some_and(|g| g.complete()) {
+            granted().await;
+            return Ok(());
+        }
+        if self
+            .desk
+            .permissions_declined(&ctx.thread, &ctx.run_id)
+            .await
+        {
+            return Err(declined());
+        }
+        let missing: Vec<&'static str> = match first {
+            Some(g) => [
+                (!g.accessibility).then_some("accessibility"),
+                (!g.screen_recording).then_some("screen_recording"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            None => vec!["accessibility", "screen_recording"],
+        };
+        let _ = self
+            .desk
+            .ask_permissions(&ctx.thread, &ctx.run_id, helper.display_name(), &missing)
+            .await;
+        let first_prompt = self
+            .prompted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((ctx.thread.clone(), ctx.run_id.clone()));
+        if first_prompt && read(true).await.is_some_and(|g| g.complete()) {
+            granted().await;
+            return Ok(());
+        }
+        while tokio::time::Instant::now() + Duration::from_secs(2) < until {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if self
+                .desk
+                .permissions_declined(&ctx.thread, &ctx.run_id)
+                .await
+            {
+                return Err(declined());
+            }
+            if read(false).await.is_some_and(|g| g.complete()) {
+                granted().await;
+                return Ok(());
+            }
+        }
+        Err(pending())
+    }
+
     /// The host-wide screen pause (poison-tolerant: a panicked holder leaves a usable state).
     fn pause(&self) -> std::sync::MutexGuard<'_, ScreenPause> {
         self.pause.lock().unwrap_or_else(|e| e.into_inner())
@@ -1463,8 +1582,18 @@ impl AppEngine for CuaAppEngine {
         }
         let answer = super::status::read(self.probe.clone()).await;
         use goat2_contracts::ComputerUseReadiness as R;
+        if answer.state == R::Ready {
+            self.grants_missing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         let ready = match answer.state {
             R::Ready => AppReadiness::Ready,
+            // G36: through the helper a call asks the person and waits for the grants.
+            R::PermissionMissing if self.helper().is_some() => {
+                self.grants_missing
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                AppReadiness::Ready
+            }
             R::PermissionMissing => AppReadiness::NotReady {
                 code: "computer_use_permission_missing",
                 next_step: "Open System Settings > Privacy & Security, turn on Accessibility and Screen Recording for GOAT 2, quit and reopen it, then make a new request.",
@@ -1488,6 +1617,12 @@ impl AppEngine for CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        if self
+            .grants_missing
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            self.wait_for_grants(&ctx).await?;
+        }
         // One app call at a time on this host: the driver serves one input at a time, and the
         // gates read and update shared state.
         let Ok(mut inner) = tokio::time::timeout_at(ctx.deadline, self.inner.lock()).await else {
@@ -1498,6 +1633,14 @@ impl AppEngine for CuaAppEngine {
             ));
         };
         let inner = &mut *inner;
+        if self
+            .restart_driver
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && let Some(old) = inner.driver.take()
+        {
+            // Started before the grants: macOS caches them per process (v1 main.swift).
+            let _ = tokio::time::timeout_at(ctx.deadline, old.shutdown()).await;
+        }
         match method {
             AppMethod::ListApps | AppMethod::ListWindows => {
                 self.list(inner, &ctx, method, &args).await
@@ -1627,6 +1770,10 @@ mod tests {
         stopped: std::sync::Mutex<HashSet<String>>,
         /// The one thread whose Resume request a person approved.
         resumed_on: std::sync::Mutex<Option<String>>,
+        /// G36: allow-computer-use requests opened (missing grants each time), declines, closes.
+        asked_permissions: std::sync::Mutex<Vec<Vec<&'static str>>>,
+        declined: std::sync::atomic::AtomicBool,
+        closed_permissions: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait]
@@ -1649,6 +1796,140 @@ mod tests {
         async fn run_active(&self, thread: &ThreadId) -> bool {
             !self.stopped.lock().unwrap().contains(thread.as_str())
         }
+        async fn ask_permissions(
+            &self,
+            _: &ThreadId,
+            _: &RunId,
+            grantee: &str,
+            missing: &[&'static str],
+        ) -> Result<(), ()> {
+            assert_eq!(grantee, "GOAT 2 Computer Use (Dev)");
+            self.asked_permissions
+                .lock()
+                .unwrap()
+                .push(missing.to_vec());
+            Ok(())
+        }
+        async fn permissions_declined(&self, _: &ThreadId, _: &RunId) -> bool {
+            self.declined.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        async fn close_permissions(&self, _: &ThreadId, _: &RunId) {
+            self.closed_permissions
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A fake helper speaking the helper's stdio protocol (hello, then one permissions answer):
+    /// its grants are on once `flag` exists. Each read is a fresh process, as with the real one.
+    fn fake_helper(
+        dir: &std::path::Path,
+        flag: &std::path::Path,
+    ) -> super::super::driver::HelperApp {
+        use std::os::unix::fs::PermissionsExt;
+        const SCRIPT: &str = r#"#!/bin/sh
+echo '{"type":"hello","protocol":1,"pid":4242,"bundleId":"si.goat.goat2.dev.computer-use"}'
+read line
+if [ -f "$FLAG" ]; then g=true; else g=false; fi
+echo '{"id":"grants","result":{"accessibility":'$g',"screenRecording":'$g'}}'
+read line
+"#;
+        let exe = dir.join("fake-helper");
+        let script = SCRIPT.replace("$FLAG", &flag.display().to_string());
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::super::driver::HelperApp {
+            app: dir.join("Fake.app"),
+            executable: exe,
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+        }
+    }
+
+    fn helper_engine(
+        desk: Arc<Desk>,
+        helper: super::super::driver::HelperApp,
+        dir: &std::path::Path,
+    ) -> CuaAppEngine {
+        let engine = CuaAppEngine::new(
+            Some(DriverLaunch::through(helper, dir.join("cua"))),
+            None,
+            desk,
+        );
+        engine
+            .grants_missing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        engine
+    }
+
+    /// G36: a call waits for the helper's grants: it opens the request once, and goes on as soon
+    /// as the grants are there (the request closed, the driver marked for restart).
+    #[tokio::test]
+    async fn a_call_waits_for_the_helpers_grants_and_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = dir.path().join("granted");
+        let desk = Arc::new(Desk::default());
+        let engine = helper_engine(desk.clone(), fake_helper(dir.path(), &flag), dir.path());
+        let mut c = ctx(None, None);
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let waiting = engine.wait_for_grants(&c);
+        let grant = async {
+            // Bounded: the request is opened (proof the wait started) before the grant appears.
+            let started = std::time::Instant::now();
+            while desk.asked_permissions.lock().unwrap().is_empty() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "no request opened"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            std::fs::write(&flag, "").unwrap();
+        };
+        let (waited, ()) = tokio::join!(waiting, grant);
+        waited.expect("goes on once granted");
+        assert_eq!(
+            *desk.asked_permissions.lock().unwrap(),
+            vec![vec!["accessibility", "screen_recording"]]
+        );
+        assert_eq!(
+            desk.closed_permissions
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert!(
+            !engine
+                .grants_missing
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert!(
+            engine
+                .restart_driver
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+    }
+
+    /// G36: without the grants by the cell's deadline the call is refused pending, nothing sent;
+    /// a decline refuses declined.
+    #[tokio::test]
+    async fn without_the_grants_a_call_is_refused_pending_or_declined() {
+        let dir = tempfile::tempdir().unwrap();
+        let flag = dir.path().join("never");
+        let desk = Arc::new(Desk::default());
+        let engine = helper_engine(desk.clone(), fake_helper(dir.path(), &flag), dir.path());
+        let mut c = ctx(None, None);
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let error = engine.wait_for_grants(&c).await.unwrap_err();
+        assert_eq!(error.code(), "computer_use_permission_pending");
+        assert!(error.nothing_sent());
+        assert_eq!(
+            desk.closed_permissions
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        desk.declined
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let error = engine.wait_for_grants(&c).await.unwrap_err();
+        assert_eq!(error.code(), "computer_use_permission_declined");
+        assert!(error.nothing_sent());
     }
 
     /// Stop: another thread's lease holds the app (app_busy, nothing sent) while its run is

@@ -108,7 +108,7 @@ impl HostDesk {
     ) -> Result<(), ()> {
         let base = base.clone();
         let id = match self.state(thread, &base).await? {
-            RequestState::Open | RequestState::Decided(_) => return Ok(()),
+            RequestState::Open(_) | RequestState::Decided(_) => return Ok(()),
             RequestState::None | RequestState::Closed => attempt_id(&base, 0),
             RequestState::ClosedAt(n) => attempt_id(&base, n + 1),
         };
@@ -180,7 +180,7 @@ impl HostDesk {
                         if let Some(n) = attempt_of(&o.request_id)
                             && latest.as_ref().is_none_or(|(m, _)| n >= *m)
                         {
-                            latest = Some((n, RequestState::Open));
+                            latest = Some((n, RequestState::Open(n)));
                         }
                     }
                     LogEvent::RequestResolved(r) => {
@@ -215,7 +215,8 @@ impl HostDesk {
 
 enum RequestState {
     None,
-    Open,
+    /// The latest attempt (n) is open.
+    Open(u32),
     Decided(AppAnswer),
     Closed,
     /// The latest attempt (n) closed without a decision.
@@ -250,6 +251,66 @@ impl ApprovalDesk for HostDesk {
             .and_then(|host| host.runtime_of(thread))
             .and_then(|rt| rt.active_run)
             .is_some()
+    }
+
+    async fn ask_permissions(
+        &self,
+        thread: &ThreadId,
+        run: &RunId,
+        grantee: &str,
+        missing: &[&'static str],
+    ) -> Result<(), ()> {
+        let names: Vec<&str> = missing
+            .iter()
+            .map(|m| match *m {
+                "accessibility" => "Accessibility",
+                _ => "Screen & System Audio Recording",
+            })
+            .collect();
+        self.open(
+            thread,
+            run,
+            &permission_request_id(thread, run),
+            format!("Allow {grantee} to control apps"),
+            format!(
+                "GOAT's computer use needs {} for {grantee}. macOS shows its own prompt; or open System Settings > Privacy & Security > {}, turn on {grantee} (drag it into the list with + if it is not there). If it is already on but GOAT still asks, remove it with - and add it again (a rebuilt Dev helper is a new app to macOS). GOAT goes on by itself once it is allowed. Decline: no computer use in this run.",
+                names.join(" and "),
+                names.join(" and "),
+            ),
+        )
+        .await
+    }
+
+    async fn permissions_declined(&self, thread: &ThreadId, run: &RunId) -> bool {
+        matches!(
+            self.state(thread, &permission_request_id(thread, run))
+                .await,
+            Ok(RequestState::Decided(AppAnswer::Deny))
+        )
+    }
+
+    async fn close_permissions(&self, thread: &ThreadId, run: &RunId) {
+        let base = permission_request_id(thread, run);
+        let Ok(state) = self.state(thread, &base).await else {
+            return;
+        };
+        let RequestState::Open(n) = state else {
+            return;
+        };
+        let Some(host) = self.host() else {
+            return;
+        };
+        let id = attempt_id(&base, n);
+        let resolved = goat2_contracts::RequestResolved {
+            request_id: id,
+            outcome: RequestOutcome::Withdrawn,
+            option_id: None,
+            text: Some("Computer use is allowed now.".into()),
+            answers: None,
+        };
+        if let Err(e) = host.append(thread, vec![LogEvent::RequestResolved(resolved)]) {
+            tracing::warn!(target: "goat2_host::cua::desk", "permission request not closed: {e}");
+        }
     }
 
     async fn ask_resume(&self, thread: &ThreadId, run: &RunId, paused_at: i64) -> Result<(), ()> {

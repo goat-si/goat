@@ -237,6 +237,12 @@ pub fn signed_bundle_id(app: &std::path::Path) -> Option<String> {
     (identifier.trim() == bundle_id).then_some(bundle_id)
 }
 
+/// CFBundleExecutable of an app bundle (its main executable's file name).
+#[cfg(target_os = "macos")]
+pub fn bundle_executable(app: &std::path::Path) -> Option<String> {
+    plist_value(app, "CFBundleExecutable")
+}
+
 /// CFBundleIdentifier of an app bundle, read by the system's plutil (XML or binary plist).
 #[cfg(target_os = "macos")]
 pub fn read_bundle_id(app: &std::path::Path) -> Option<String> {
@@ -290,6 +296,10 @@ pub struct PermissionStatus {
     /// Who the grants belong to (`attribution`, `embedded`, responsible process).
     #[serde(default)]
     pub source: Option<Value>,
+    /// The helper service the driver ran under (G36), from its hello; None for a driver the
+    /// host started directly. Set by the host, never read from the driver's answer.
+    #[serde(skip)]
+    pub helper: Option<super::driver::HelperHello>,
 }
 
 impl PermissionStatus {
@@ -312,9 +322,15 @@ impl PermissionStatus {
     /// whatever launched it; a launcher that disclaims responsibility makes it its own
     /// responsible process (real answer in the tests); a terminal or any other app as the
     /// responsible process says nothing about GOAT.
+    ///
+    /// Through the computer use helper (G36, v1 ADR-0023) the grants are the helper's: the host
+    /// must still run in a GOAT app, the helper must have said it is a GOAT 2 helper
+    /// ([super::driver::HELPER_BUNDLE_IDS], its signature checked when it was found), and the
+    /// driver's responsible process must be exactly that helper service (its launcher disclaims
+    /// responsibility, so the service is its own), naming the same bundle when it names one.
     pub fn host_attributed(&self, host: &HostTcc) -> bool {
         let HostTcc::Responsible {
-            pid: expected,
+            pid: host_pid,
             bundle_id: Some(host_bundle),
         } = host
         else {
@@ -323,6 +339,16 @@ impl PermissionStatus {
         if !host.is_goat_app() {
             return false;
         }
+        let (expected, expected_bundle) = match &self.helper {
+            None => (*host_pid, host_bundle.as_str()),
+            Some(helper)
+                if super::driver::HELPER_BUNDLE_IDS.contains(&helper.bundle_id.as_str()) =>
+            {
+                (helper.pid, helper.bundle_id.as_str())
+            }
+            Some(_) => return false,
+        };
+        let host_bundle = expected_bundle;
         let Some(source) = self.source.as_ref() else {
             return false;
         };
@@ -335,7 +361,7 @@ impl PermissionStatus {
         };
         source.get("embedded").and_then(Value::as_bool) == Some(true)
             && source.get("attribution").and_then(Value::as_str) == Some("host")
-            && matches!((pid, responsible), (Some(pid), Some(r)) if r == u64::from(*expected) && r != pid)
+            && matches!((pid, responsible), (Some(pid), Some(r)) if r == u64::from(expected) && r != pid)
             && driver_bundle_agrees
     }
 
@@ -456,6 +482,62 @@ mod tests {
                        "responsible_executable": "/Applications/Some.app/Contents/MacOS/Some"}
         }))
         .unwrap()
+    }
+
+    /// G36: through the helper, the grants are the helper service's: the driver must report the
+    /// helper's pid as its responsible process, the helper must be a GOAT 2 helper, and the
+    /// host must still run inside a GOAT app.
+    #[test]
+    fn through_the_helper_only_the_helper_service_counts() {
+        let helper = |pid: u32, id: &str| super::super::driver::HelperHello {
+            pid,
+            bundle_id: id.into(),
+        };
+        let mut status = answer(true, true, 900);
+        status.helper = Some(helper(900, "si.goat.goat2.dev.computer-use"));
+        assert!(status.host_attributed(&app()));
+        assert!(
+            status
+                .not_ready("GOAT 2 Computer Use (Dev)", &app())
+                .is_none()
+        );
+        // Not the helper's grants: the host app's, a terminal's, or the driver's own.
+        for responsible in [500, 777, 31688] {
+            let mut other = answer(true, true, responsible);
+            other.helper = Some(helper(900, "si.goat.goat2.dev.computer-use"));
+            assert!(!other.host_attributed(&app()), "{responsible}");
+        }
+        // A helper that is not a GOAT 2 helper (GOAT 1's included).
+        for id in [
+            "si.goat.desktop.dev.computer-use",
+            "com.example.helper",
+            "si.goat.goat2.dev",
+        ] {
+            let mut other = answer(true, true, 900);
+            other.helper = Some(helper(900, id));
+            assert!(!other.host_attributed(&app()), "{id}");
+        }
+        // The host itself must run in a GOAT app.
+        assert!(!status.host_attributed(&terminal()));
+        assert!(!status.host_attributed(&HostTcc::Unknown));
+        // A driver naming another responsible bundle.
+        let mut named: PermissionStatus = serde_json::from_value(json!({
+            "accessibility": true, "screen_recording": true,
+            "source": {"attribution": "host", "embedded": true, "pid": 31688,
+                       "responsible_pid": 900, "responsible_bundle_id": "si.goat.goat2.dev"}
+        }))
+        .unwrap();
+        named.helper = Some(helper(900, "si.goat.goat2.dev.computer-use"));
+        assert!(!named.host_attributed(&app()));
+        // The helper field never comes from the driver's answer.
+        let forged: PermissionStatus = serde_json::from_value(json!({
+            "accessibility": true, "screen_recording": true,
+            "helper": {"pid": 900, "bundle_id": "si.goat.goat2.dev.computer-use"},
+            "source": {"attribution": "host", "embedded": true, "pid": 31688, "responsible_pid": 900}
+        }))
+        .unwrap();
+        assert!(forged.helper.is_none());
+        assert!(!forged.host_attributed(&app()));
     }
 
     #[test]
