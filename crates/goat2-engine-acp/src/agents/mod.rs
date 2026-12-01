@@ -8,6 +8,7 @@ pub mod antigravity_prompt;
 pub mod antigravity_protocol;
 pub mod antigravity_sign_in;
 pub mod antigravity_subagent;
+pub mod antigravity_user_files;
 pub mod fx;
 pub mod fx_skills;
 pub mod grok;
