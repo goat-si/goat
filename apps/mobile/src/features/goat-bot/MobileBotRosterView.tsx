@@ -384,11 +384,11 @@ export function MobileBotRosterView(props: {
           </>
         ) : (
           <Button
-            label="New bot · Coming soon"
+            label="New bot · Unavailable"
             icon="plus"
             disabled
             fullWidth
-            accessibilityHint="Creating more bots is coming soon."
+            accessibilityHint="Update this computer to create more bots."
             onPress={ignorePress}
           />
         )}

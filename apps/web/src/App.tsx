@@ -15,6 +15,7 @@ import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiStore } from "./ui-state/uiState.ts";
 import { useResponsiveSidebar } from "./ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
+import { isImeComposingEvent } from "./ui-state/ime.ts";
 import { dispatchDailyShortcut, subscribeModelPickerToggle } from "./ui-state/v1ShortcutsDispatch.ts";
 import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
@@ -64,7 +65,7 @@ import { useDesktopBridges } from "./desktop/useDesktopBridges.ts";
 import { startTrayMenuFeed } from "./desktop/trayMenuFeed.ts";
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
-  role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
+  role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
 });
 
 function sortBots(rows: BotRowData[]) {
@@ -1138,6 +1139,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
               tabIndex: 0,
               role: "button",
               onKeyDown: (e) => {
+                if (isImeComposingEvent(e)) return;
                 const ids = queued.map((x) => x.inputId);
                 const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1;
                 if (j < 0 || j >= ids.length || !bot.threadId) return;
@@ -1181,6 +1183,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
           ...(sendLabels.title ? { title: sendLabels.title } : {}),
           onClick: (e) => void send({ alternateModifier: e.metaKey || e.ctrlKey }),
           onKeyDown: (e) => {
+            if (isImeComposingEvent(e)) return;
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               void send({ alternateModifier: e.metaKey || e.ctrlKey });

@@ -224,7 +224,8 @@ it("lists only bots: the main bot as a tile with its latest message, and no task
   expect(container.textContent).toContain("Latest reply");
   expect(container.textContent).toContain("Also in Slack");
   expect(container.textContent).not.toContain("Show more");
-  expect(container.querySelector("button:disabled")?.textContent).toContain("Coming soon");
+  expect(container.querySelector("button:disabled")?.textContent).toBe("New bot · Unavailable");
+  expect(container.textContent).not.toContain("Coming soon");
   const tile = [...container.querySelectorAll("button")].find((element) =>
     element.getAttribute("aria-label")?.startsWith("GOAT Bot"),
   );

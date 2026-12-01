@@ -53,6 +53,49 @@ export function insertTerminalContextIntoComposer(
   return true;
 }
 
+export const TERMINAL_ATTACH_SELECTION_LABEL = "Attach selection as context";
+
+export type TerminalAttachSelectionAction = {
+  readonly label: typeof TERMINAL_ATTACH_SELECTION_LABEL;
+  readonly ariaLabel: string;
+  readonly disabled: boolean;
+  readonly selection: TerminalContextSelection | null;
+  readonly attach: () => boolean;
+};
+
+/** Builds a disabled-aware "Attach selection as context" action bound to a composer and terminal selection. */
+export function createTerminalAttachSelectionAction(
+  composer: MainComposerSend | null,
+  selection: TerminalContextSelection | null,
+  existingDraft?: string,
+): TerminalAttachSelectionAction {
+  const hasUsableSelection =
+    selection !== null && normalizeTerminalContextText(selection.text).length > 0;
+  const disabled = composer === null || !hasUsableSelection;
+  const ariaLabel = hasUsableSelection
+    ? `${TERMINAL_ATTACH_SELECTION_LABEL} (${formatTerminalContextLabel(selection)})`
+    : TERMINAL_ATTACH_SELECTION_LABEL;
+  return {
+    label: TERMINAL_ATTACH_SELECTION_LABEL,
+    ariaLabel,
+    disabled,
+    selection,
+    attach: () =>
+      disabled || selection === null
+        ? false
+        : insertTerminalContextIntoComposer(composer, selection, existingDraft),
+  };
+}
+
+/** Returns an "Attach selection as context" action bound to the thread's published main composer. */
+export function useTerminalAttachSelection(
+  threadId: string | null,
+  selection: TerminalContextSelection | null,
+): TerminalAttachSelectionAction {
+  const mainComposer = useMainComposer(threadId);
+  return createTerminalAttachSelectionAction(mainComposer, selection);
+}
+
 /** Returns an `onAddTerminalContext` callback bound to the thread's published main composer. */
 export function useTerminalContextInserter(
   threadId: string | null,

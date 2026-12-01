@@ -657,9 +657,11 @@ async function showPhoneList(
   );
 }
 
-it("New bot says Coming soon only for a computer that says it has no member bots", async () => {
+it("New bot says Unavailable only for a computer that says it has no member bots", async () => {
   const older = await showPhoneList({ supportsMembers: false });
-  expect(older?.textContent).toBe("New bot · Coming soon");
+  expect(older?.textContent).toBe("New bot · Unavailable");
+  expect(older?.getAttribute("aria-description")).toBe("Update this computer to create more bots.");
+  expect(container.textContent).not.toContain("Coming soon");
   const offline = "Unavailable while Studio Mac is offline";
   for (const [state, why] of [
     [{ connected: false }, offline],

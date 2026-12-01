@@ -86,25 +86,31 @@ export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
 }
 
 const NO_PENDING: ReadonlySet<string> = new Set();
-/** Every v1 launcher surface except the pull request pair (shown dynamically once host forge capability is true). */
-const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
-const OFFERED_SURFACES_WITH_FORGE: ReadonlySet<RightPanelLauncherSurface> = new Set([
+/** Live v1 launcher surfaces (excludes the unimplemented device stub; pull requests appear when host forge capability is active). */
+export const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff"]);
+export const OFFERED_SURFACES_WITH_FORGE: ReadonlySet<RightPanelLauncherSurface> = new Set([
   "browser",
   "terminal",
   "files",
   "diff",
   "pullRequests",
-  "device",
 ]);
-const OFFERED_SURFACES_WITH_LINKED_PR: ReadonlySet<RightPanelLauncherSurface> = new Set([
+export const OFFERED_SURFACES_WITH_LINKED_PR: ReadonlySet<RightPanelLauncherSurface> = new Set([
   "browser",
   "terminal",
   "files",
   "diff",
   "pullRequest",
   "pullRequests",
-  "device",
 ]);
+
+export function offeredRightPanelSurfaces(options: {
+  readonly forgeEnabled: boolean;
+  readonly hasLinkedPr: boolean;
+}): ReadonlySet<RightPanelLauncherSurface> {
+  if (!options.forgeEnabled) return OFFERED_SURFACES;
+  return options.hasLinkedPr ? OFFERED_SURFACES_WITH_LINKED_PR : OFFERED_SURFACES_WITH_FORGE;
+}
 
 type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents" | "files" | "file" | "diff">;
 const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
@@ -578,14 +584,11 @@ function PresentRightPanel(
       filesAvailable={hasWorkspace}
       pullRequestAvailable={forgeEnabled && linkedPr !== null}
       pullRequestsAvailable={forgeEnabled}
-      deviceAvailable
-      offeredSurfaces={
-        !forgeEnabled
-          ? OFFERED_SURFACES
-          : linkedPr !== null
-            ? OFFERED_SURFACES_WITH_LINKED_PR
-            : OFFERED_SURFACES_WITH_FORGE
-      }
+      deviceAvailable={false}
+      offeredSurfaces={offeredRightPanelSurfaces({
+        forgeEnabled,
+        hasLinkedPr: linkedPr !== null,
+      })}
     >
       {content}
     </RightPanelTabs>

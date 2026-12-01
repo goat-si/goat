@@ -167,7 +167,7 @@ function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadSt
 const HIDDEN_PREPARE_MS = 1000;
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
-  role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
+  role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
 });
 
 /** The thread's provider mark (v1 SidebarThreadRow.tsx:1220 ProviderInstanceIcon; v1 :667 takes the running instance
@@ -562,6 +562,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           onToggleSidebar={toggleSidebar}
           onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
           onOpenInbox={onOpenInbox ?? (() => setUi({ mode: "inbox" }))}
+          inboxActive={ui.mode === "inbox"}
           width={inlineSidebarOpen ? RAIL_WIDTH + sidebarWidth.width - TITLEBAR_CONTROLS_LEFT - 12 : undefined}
           bellCount={inlineSidebarOpen ? bellCount : undefined}
           probe={sidebarWidthProp ? undefined : fallbackSidebarWidth.probe}
@@ -900,6 +901,7 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
       rows={queueOpen ? queued.map((q, i) => (
         <P.QueueRow key={q.inputId} text={lineComments.summary(q.text)} steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
           grip={{ "aria-label": "Reorder queued message (arrow keys)", tabIndex: 0, role: "button", onKeyDown: (e) => {
+            if (isImeComposingEvent(e)) return;
             const ids = queued.map((x) => x.inputId);
             const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1;
             if (j < 0 || j >= ids.length || !card) return;
@@ -1022,6 +1024,7 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
         ...(sendLabels.title ? { title: sendLabels.title } : {}),
         onClick: (e) => void submit({ alternateModifier: e.metaKey || e.ctrlKey }),
         onKeyDown: (e) => {
+          if (isImeComposingEvent(e)) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             void submit({ alternateModifier: e.metaKey || e.ctrlKey });

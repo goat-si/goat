@@ -5,9 +5,9 @@ Pod::Spec.new do |s|
   s.version = package['version']
   s.summary = 'Pen service transport for GOAT mobile'
   s.description = 'Native Pen and WebSocket bridge.'
-  s.homepage = 'https://t3tools.com'
+  s.homepage = 'https://goat.si'
   s.license = { :type => 'UNLICENSED' }
-  s.author = { 'T3 Tools' => 'hello@t3tools.com' }
+  s.author = { 'GOAT 2' => 'hello@goat.si' }
   s.platforms = { :ios => '16.1' }
   s.source = { :path => '.' }
   s.source_files = 'ios/*.swift'

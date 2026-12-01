@@ -25,7 +25,7 @@ export function webhookAddress(
   const publicUrlHint = isGoatConnectEnabled()
     ? (messages?.connect ?? "Link GOAT Connect for a public URL.")
     : (messages?.comingSoon(GOAT_CONNECT_COMING_SOON.title) ??
-      `Public URLs arrive with ${GOAT_CONNECT_COMING_SOON.title} (${GOAT_CONNECT_COMING_SOON.status.toLowerCase()}).`);
+      `Public URLs require ${GOAT_CONNECT_COMING_SOON.title} (${GOAT_CONNECT_COMING_SOON.status.toLowerCase()}).`);
   if (httpBaseUrl === null) {
     return {
       address: endpoint.path,

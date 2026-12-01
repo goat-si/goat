@@ -5,9 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { publishMainComposer } from "../../../../threads/mainComposer.ts";
 import type { TerminalContextSelection } from "../../../lib/terminalContext";
 import {
+  createTerminalAttachSelectionAction,
   formatTerminalContextInsert,
   insertTerminalContextIntoComposer,
+  TERMINAL_ATTACH_SELECTION_LABEL,
+  useTerminalAttachSelection,
   useTerminalContextInserter,
+  type TerminalAttachSelectionAction,
 } from "./terminalContextInsert.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -123,5 +127,118 @@ describe("terminalContextInsert", () => {
         text: "hello",
       }),
     ).toBe(false);
+  });
+
+  it("exposes TERMINAL_ATTACH_SELECTION_LABEL and createTerminalAttachSelectionAction disabled/enabled states", () => {
+    expect(TERMINAL_ATTACH_SELECTION_LABEL).toBe("Attach selection as context");
+
+    const inserted: string[] = [];
+    const composer = {
+      blocked: null,
+      send: vi.fn().mockResolvedValue(true),
+      insert: (text: string) => inserted.push(text),
+    };
+    const selection: TerminalContextSelection = {
+      terminalId: "term-1",
+      terminalLabel: "Terminal 1",
+      lineStart: 10,
+      lineEnd: 12,
+      text: "error: connection refused",
+    };
+
+    // Disabled when composer is null
+    const noComposer = createTerminalAttachSelectionAction(null, selection);
+    expect(noComposer.label).toBe("Attach selection as context");
+    expect(noComposer.ariaLabel).toBe("Attach selection as context (Terminal 1 lines 10-12)");
+    expect(noComposer.disabled).toBe(true);
+    expect(noComposer.attach()).toBe(false);
+
+    // Disabled when selection is null
+    const noSelection = createTerminalAttachSelectionAction(composer, null);
+    expect(noSelection.label).toBe("Attach selection as context");
+    expect(noSelection.ariaLabel).toBe("Attach selection as context");
+    expect(noSelection.disabled).toBe(true);
+    expect(noSelection.attach()).toBe(false);
+
+    // Disabled when normalized selection text is empty
+    const emptySelection = createTerminalAttachSelectionAction(composer, {
+      ...selection,
+      text: "\r\n\n",
+    });
+    expect(emptySelection.ariaLabel).toBe("Attach selection as context");
+    expect(emptySelection.disabled).toBe(true);
+    expect(emptySelection.attach()).toBe(false);
+
+    // Enabled when both composer and usable selection exist
+    const ready = createTerminalAttachSelectionAction(composer, selection, "Investigate:");
+    expect(ready.label).toBe("Attach selection as context");
+    expect(ready.ariaLabel).toBe("Attach selection as context (Terminal 1 lines 10-12)");
+    expect(ready.disabled).toBe(false);
+    expect(ready.selection).toBe(selection);
+    expect(ready.attach()).toBe(true);
+    expect(inserted).toEqual([
+      "\n\nTerminal context (Terminal 1 lines 10-12):\n```\nerror: connection refused\n```\n",
+    ]);
+  });
+
+  it("wires useTerminalAttachSelection to the thread's published main composer", () => {
+    const inserted: string[] = [];
+    const selection: TerminalContextSelection = {
+      terminalId: "term-3",
+      terminalLabel: "Build",
+      lineStart: 42,
+      lineEnd: 42,
+      text: "TS2322: Type mismatch",
+    };
+
+    let action!: TerminalAttachSelectionAction;
+    function Probe({
+      threadId,
+      sel,
+    }: {
+      readonly threadId: string | null;
+      readonly sel: TerminalContextSelection | null;
+    }) {
+      action = useTerminalAttachSelection(threadId, sel);
+      return null;
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    // Before composer is published, action is disabled
+    act(() => {
+      root.render(createElement(Probe, { threadId: "t-attach", sel: selection }));
+    });
+    expect(action.label).toBe("Attach selection as context");
+    expect(action.ariaLabel).toBe("Attach selection as context (Build line 42)");
+    expect(action.disabled).toBe(true);
+    expect(action.attach()).toBe(false);
+
+    // Once published, action becomes enabled and inserts into composer
+    let withdraw!: () => void;
+    act(() => {
+      withdraw = publishMainComposer("t-attach", {
+        blocked: null,
+        send: vi.fn().mockResolvedValue(true),
+        insert: (text) => inserted.push(text),
+      });
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+      withdraw();
+    };
+
+    expect(action.disabled).toBe(false);
+    let ok = false;
+    act(() => {
+      ok = action.attach();
+    });
+    expect(ok).toBe(true);
+    expect(inserted).toEqual([
+      "Terminal context (Build line 42):\n```\nTS2322: Type mismatch\n```\n",
+    ]);
   });
 });

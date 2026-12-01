@@ -1,19 +1,234 @@
-// GOAT 2 (lane P3-D): the right panel's Changes tab. v1 RightPanelSurfaceContent.tsx:105-116 renders the lifted
+// GOAT 2 (lane P3-D + U-24): the right panel's Changes tab. v1 RightPanelSurfaceContent.tsx:105-116 renders the lifted
 // DiffPanel (embedded, keyed by thread); GOAT 2 passes the thread, its folder and its running run, which v1 read from its
-// route and thread shell, and installs the host client the review seam reads (seam state/review.ts).
-import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+// route and thread shell, installs the host client the review seam reads (seam state/review.ts), and provides a changed
+// file finder strip (path search, status pills, hide generated, synced with DiffPanel's hide-test-files toggle, with
+// click-to-reveal file chips).
+import { ThreadId, type RunId } from "@goat/contracts";
+import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { isTestChangedFile } from "@goat/shared/changedFileKind";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useClient, useThread } from "../../../../host/HostProvider.tsx";
-import { installReviewHost, retryFailedReviewReads } from "../../state/review";
+import type { DiffFileStat } from "../../../../host/wire.ts";
+import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
+import { useHideTestFiles } from "../../../components/diffs/useHideTestFiles";
+import {
+  selectThreadDiffPanelSelection,
+  useDiffPanelSessionStore,
+  useDiffPanelStore,
+} from "../../../diffPanelStore";
+import { useClientSettings } from "../../hooks/useSettings";
+import {
+  goat2DiffPreviewInput,
+  installReviewHost,
+  retryFailedReviewReads,
+  useChangesScopeStore,
+  useGoat2DiffList,
+} from "../../state/review";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import type { RunId } from "@goat/contracts";
+import {
+  countChangesByStatus,
+  filterChangeFiles,
+  hasActiveChangesFilter,
+  normalizeChangeStatus,
+  selectChangesFilter,
+  useChangesFilterStore,
+  type ChangesStatusFilter,
+  type NormalizedChangeStatus,
+} from "./changesFilterStore";
 
 // v1 RightPanelSurfaceContent.tsx:30: the panel (and its diff workers) loads only when the tab opens.
 const DiffPanel = lazy(() => import("../../../components/DiffPanel"));
 
+const LATEST_TURN = "goat2:latest-turn" as RunId;
+const LATEST_TURN_SELECTION = {
+  kind: "turn",
+  turnId: LATEST_TURN,
+  filePath: null,
+  revealRequestId: 0,
+} as const;
+
+const STATUS_OPTIONS: readonly { readonly value: ChangesStatusFilter; readonly label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "added", label: "Added" },
+  { value: "modified", label: "Modified" },
+  { value: "deleted", label: "Deleted" },
+];
+
+const STATUS_BADGE: Record<NormalizedChangeStatus, { readonly code: string; readonly className: string }> = {
+  added: { code: "A", className: "text-emerald-600 dark:text-emerald-400" },
+  modified: { code: "M", className: "text-amber-600 dark:text-amber-400" },
+  deleted: { code: "D", className: "text-rose-600 dark:text-rose-400" },
+};
+
+function scrollDiffContainerIntoView(root: HTMLElement | null, filePath: string): boolean {
+  if (!root) return false;
+  for (const container of root.querySelectorAll("diffs-container")) {
+    const title = container.shadowRoot?.querySelector("[data-title]")?.textContent?.trim();
+    if (title === filePath) {
+      container.scrollIntoView({ block: "start" });
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface ChangesFilterToolbarProps {
+  readonly threadId: string;
+  readonly files: readonly DiffFileStat[];
+  readonly hideTestFiles?: boolean;
+  readonly onSelectFile: (filePath: string) => void;
+}
+
+export function ChangesFilterToolbar({
+  threadId,
+  files,
+  hideTestFiles = false,
+  onSelectFile,
+}: ChangesFilterToolbarProps) {
+  const filter = useChangesFilterStore((state) => selectChangesFilter(state.byThreadId, threadId));
+  const setQuery = useChangesFilterStore((state) => state.setQuery);
+  const setStatus = useChangesFilterStore((state) => state.setStatus);
+  const toggleHideGenerated = useChangesFilterStore((state) => state.toggleHideGenerated);
+  const resetFilter = useChangesFilterStore((state) => state.resetFilter);
+
+  const visibleFiles = hideTestFiles ? files.filter((file) => !isTestChangedFile(file.path)) : files;
+  if (visibleFiles.length === 0) return null;
+
+  const effectiveFilter = {
+    query: filter.query,
+    status: filter.status,
+    hideTests: false,
+    hideGenerated: filter.hideGenerated,
+  };
+  const filterActive = hasActiveChangesFilter(effectiveFilter);
+  const counts = countChangesByStatus(visibleFiles);
+  const matchingFiles = filterChangeFiles(visibleFiles, effectiveFilter);
+
+  return (
+    <div
+      data-changes-frontier-filters=""
+      role="region"
+      aria-label="Find changed files"
+      className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 bg-background px-2.5 py-1.5 text-xs"
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        <input
+          type="search"
+          aria-label="Find changed files"
+          placeholder="Find changed files..."
+          value={filter.query}
+          onChange={(event) => setQuery(threadId, event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (isImeComposingEvent(event)) return;
+            if (event.key === "Escape" && filter.query.length > 0) {
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery(threadId, "");
+            }
+          }}
+          className="h-6 min-w-32 flex-1 rounded-md border border-border bg-muted/40 px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+        />
+        <div role="group" aria-label="Find by change status" className="flex items-center gap-1">
+          {STATUS_OPTIONS.map((option) => {
+            const pressed = filter.status === option.value;
+            const count = counts[option.value];
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={pressed}
+                data-status-filter={option.value}
+                onClick={() => setStatus(threadId, option.value)}
+                className={
+                  pressed
+                    ? "inline-flex h-6 items-center gap-1 rounded-md border border-border bg-accent px-2 font-medium text-accent-foreground"
+                    : "inline-flex h-6 items-center gap-1 rounded-md border border-transparent px-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                }
+              >
+                <span>{option.label}</span>
+                <span className="tabular-nums opacity-75">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          aria-pressed={filter.hideGenerated}
+          data-filter-toggle="hide-generated"
+          onClick={() => toggleHideGenerated(threadId)}
+          className={
+            filter.hideGenerated
+              ? "inline-flex h-6 items-center rounded-md border border-border bg-accent px-2 font-medium text-accent-foreground"
+              : "inline-flex h-6 items-center rounded-md border border-border/60 px-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+          }
+        >
+          Hide generated
+        </button>
+        {filterActive ? (
+          <div className="ml-auto flex items-center gap-1.5">
+            <span data-changes-match-count="" className="tabular-nums text-muted-foreground">
+              {`${matchingFiles.length} / ${visibleFiles.length} files`}
+            </span>
+            <button
+              type="button"
+              onClick={() => resetFilter(threadId)}
+              className="inline-flex h-6 items-center rounded-md px-1.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+            >
+              Clear
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {filterActive ? (
+        matchingFiles.length === 0 ? (
+          <div
+            data-changes-filter-empty=""
+            className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-muted-foreground"
+          >
+            <span>No matching files in this diff</span>
+            <button
+              type="button"
+              onClick={() => resetFilter(threadId)}
+              className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-background px-2 font-medium text-foreground hover:bg-muted/60"
+            >
+              Reset
+            </button>
+          </div>
+        ) : (
+          <ul
+            data-changes-filtered-list=""
+            aria-label="Matching changed files"
+            className="flex max-h-24 flex-wrap gap-1 overflow-y-auto pt-0.5"
+          >
+            {matchingFiles.map((file) => {
+              const badge = STATUS_BADGE[normalizeChangeStatus(file.changeType)];
+              return (
+                <li key={file.path} className="max-w-full">
+                  <button
+                    type="button"
+                    data-changes-file-jump={file.path}
+                    onClick={() => onSelectFile(file.path)}
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded border border-border/60 bg-muted/30 px-1.5 py-0.5 font-mono text-[11px] text-foreground hover:border-border hover:bg-muted/70"
+                  >
+                    <span className={`font-semibold ${badge.className}`}>{badge.code}</span>
+                    <span className="truncate">{file.path}</span>
+                    <span className="shrink-0 tabular-nums text-muted-foreground">
+                      {`+${file.additions} -${file.deletions}`}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )
+      ) : null}
+    </div>
+  );
+}
+
 export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string; cwd: string | null; visible: boolean }) {
   const client = useClient();
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => installReviewHost(client), [client]);
   // Each time the connection opens again, reads that failed while it was down are read again (review r1 P2).
   const connection = useSyncExternalStore(client.subscribe, () => client.getSnapshot().connection);
@@ -24,22 +239,87 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     wasOpen.current = open;
   }, [connection]);
   const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
+  const threadKey = scopedThreadKey(threadRef);
   const thread = useThread(threadId);
   const activeRunId = (thread.activeRunId ?? null) as RunId | null;
   // A run starting or ending is a new workspace revision: the list reads again (v1 workspaceMutationId).
   const revision = activeRunId ?? thread.lastRun?.finishedAt ?? null;
+
+  const storedSelection = useDiffPanelStore((state) =>
+    selectThreadDiffPanelSelection(state.byThreadKey, threadRef),
+  );
+  const hasStoredSelection = useDiffPanelStore((state) => state.byThreadKey[threadKey] !== undefined);
+  const threadScope = useChangesScopeStore((state) => state.threadScope[threadKey] === true);
+  const defaultIgnoreWhitespace = useClientSettings((settings) => settings.diffIgnoreWhitespace);
+  const diffIgnoreWhitespace =
+    useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? defaultIgnoreWhitespace;
+  const [hideTestFiles] = useHideTestFiles();
+
+  const diffSelection = hasStoredSelection ? storedSelection : LATEST_TURN_SELECTION;
+  const hostScope =
+    threadScope && diffSelection.kind !== "tool-call"
+      ? "thread"
+      : diffSelection.kind === "tool-call"
+        ? null
+        : diffSelection.kind;
+  const selectedRunId = diffSelection.kind === "turn" && !threadScope ? diffSelection.turnId : null;
+  const selectedBaseRef = diffSelection.kind === "branch" ? diffSelection.baseRef : null;
+  const previewInput =
+    hostScope && cwd
+      ? goat2DiffPreviewInput({
+          cwd,
+          threadId,
+          scope: hostScope,
+          runId: selectedRunId && selectedRunId !== LATEST_TURN ? selectedRunId : undefined,
+          baseRef: selectedBaseRef,
+          ignoreWhitespace: diffIgnoreWhitespace,
+        })
+      : undefined;
+  const hostList = useGoat2DiffList(previewInput);
+  const filter = useChangesFilterStore((state) => selectChangesFilter(state.byThreadId, threadId));
+  const filterActive = hasActiveChangesFilter({
+    query: filter.query,
+    status: filter.status,
+    hideTests: false,
+    hideGenerated: filter.hideGenerated,
+  });
+
+  const handleSelectFile = (filePath: string) => {
+    if (diffSelection.kind === "turn" && !threadScope) {
+      useDiffPanelStore.getState().selectTurn(threadRef, diffSelection.turnId, filePath);
+      return;
+    }
+    scrollDiffContainerIntoView(surfaceRef.current, filePath);
+  };
+
   return (
-    <Suspense fallback={null}>
-    <DiffPanel
-      key={scopedThreadKey(threadRef)}
-      mode="embedded"
-      composerDraftTarget={threadRef}
-      workspaceMutationId={revision}
-      visible={visible}
-      threadRef={threadRef}
-      cwd={cwd}
-      activeRunId={activeRunId}
-    />
-    </Suspense>
+    <div
+      ref={surfaceRef}
+      className="flex min-h-0 flex-1 flex-col"
+      data-changes-filter-active={filterActive ? "true" : "false"}
+    >
+      {hostList !== null && hostList.files.length > 0 ? (
+        <ChangesFilterToolbar
+          threadId={threadId}
+          files={hostList.files}
+          hideTestFiles={hideTestFiles}
+          onSelectFile={handleSelectFile}
+        />
+      ) : null}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <Suspense fallback={null}>
+          <DiffPanel
+            key={threadKey}
+            mode="embedded"
+            composerDraftTarget={threadRef}
+            workspaceMutationId={revision}
+            visible={visible}
+            threadRef={threadRef}
+            cwd={cwd}
+            activeRunId={activeRunId}
+          />
+        </Suspense>
+      </div>
+    </div>
   );
 }

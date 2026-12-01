@@ -3,8 +3,8 @@ Pod::Spec.new do |s|
   s.version        = '1.0.0'
   s.summary        = 'URLSession-backed WebSocket for GOAT mobile.'
   s.description    = 'WebSocket client on URLSessionWebSocketTask, which negotiates permessage-deflate where SocketRocket cannot.'
-  s.author         = 'T3 Tools'
-  s.homepage       = 'https://t3tools.com'
+  s.author         = 'GOAT 2'
+  s.homepage       = 'https://goat.si'
   s.platforms      = {
     :ios => '18.0',
   }
