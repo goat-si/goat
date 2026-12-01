@@ -10,12 +10,18 @@ export interface PenSnapshotMember {
   readonly name: string;
   readonly online: boolean;
 }
+export type PenSnapshotRelayUplink = "connecting" | "up" | "replaced";
+export interface PenSnapshotRelay {
+  readonly url: string;
+  readonly uplink: PenSnapshotRelayUplink;
+}
 export interface PenSnapshot {
   readonly gen: number;
   readonly mesh: string;
   readonly self: string;
   readonly members: ReadonlyArray<PenSnapshotMember>;
   readonly revoked: ReadonlyArray<{ readonly nodeId: string; readonly name: string }>;
+  readonly relays?: ReadonlyArray<PenSnapshotRelay>;
 }
 export type PenWatchStale = "connect" | "refused" | "closed" | "gap" | "line";
 
@@ -26,6 +32,10 @@ const isId = (value: unknown): value is string =>
 const isName = (value: unknown): value is string => typeof value === "string" && value.length <= 64;
 const isKey = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 128;
+const isRelayUrl = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= 512;
+const isRelayUplink = (value: unknown): value is PenSnapshotRelayUplink =>
+  value === "connecting" || value === "up" || value === "replaced";
 
 export function parsePenSnapshot(line: string): PenSnapshot | undefined {
   let value: unknown;
@@ -70,7 +80,18 @@ export function parsePenSnapshot(line: string): PenSnapshot | undefined {
     if (!isObject(entry) || !isId(entry.nodeId) || !isName(entry.name)) return undefined;
     revoked.push({ nodeId: entry.nodeId, name: entry.name });
   }
-  return { gen: value.gen, mesh: value.mesh, self: value.self, members, revoked };
+  if (value.relays === undefined) {
+    return { gen: value.gen, mesh: value.mesh, self: value.self, members, revoked };
+  }
+  if (!Array.isArray(value.relays) || value.relays.length > 64) return undefined;
+  const relays: PenSnapshotRelay[] = [];
+  for (const entry of value.relays) {
+    if (!isObject(entry) || !isRelayUrl(entry.url) || !isRelayUplink(entry.uplink)) {
+      return undefined;
+    }
+    relays.push({ url: entry.url, uplink: entry.uplink });
+  }
+  return { gen: value.gen, mesh: value.mesh, self: value.self, members, revoked, relays };
 }
 
 export function penStateDir(
