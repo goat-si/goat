@@ -173,16 +173,56 @@ const MARKERS: [&str; 9] = [
     "CANARY-code-9911",
 ];
 
-/// The card's security code. Only four digits, so it is checked where no unrelated digits can
-/// appear by chance (thread records, Debug and model-facing text, files at rest); in logs, which
-/// carry timestamps, the check is that no "cvc" field is written at all.
+/// The card's security code. Only four digits, so it is matched as a token of its own: no letter
+/// or digit on either side. A plain substring check failed about once in a few hundred runs on a
+/// secret ref, whose 32 random hex characters contain any given 4-digit run with p ~ 0.0005 (lane G
+/// report 2026-12-01, "secret-ref:611102dc..."); refs, timestamps, uuids and temp names are always
+/// joined to other letters or digits, while a leaked code stands alone (cvc: "9862", 9862).
 const CVC: &str = "9862";
 
+fn cvc_token() -> regex::Regex {
+    regex::Regex::new(&format!("(^|[^0-9A-Za-z]){CVC}([^0-9A-Za-z]|$)")).unwrap()
+}
+
+/// Up to 40 characters on each side of the match, so a failure names its place without printing
+/// a whole channel.
+fn excerpt(text: &str, at: std::ops::Range<usize>) -> String {
+    let floor = |mut i: usize| {
+        while !text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
+    let start = floor(at.start.saturating_sub(40));
+    let end = floor((at.end + 40).min(text.len()));
+    format!("...{}...", &text[start..end])
+}
+
 fn assert_no_cvc(what: &str, text: &str) {
-    assert!(
-        !text.contains(CVC),
-        "{what} leaked the card security code: {text}"
-    );
+    if let Some(found) = cvc_token().find(text) {
+        panic!(
+            "{what} leaked the card security code near: {}",
+            excerpt(text, found.range())
+        );
+    }
+}
+
+// The check itself: a ref whose hex happens to contain the digits is not a leak; the code
+// standing alone, as a Debug field or in prose, is.
+#[test]
+fn the_security_code_check_ignores_random_ids_and_catches_the_code() {
+    let token = cvc_token();
+    for not_a_leak in [
+        "secret-ref:611102dc9862ab31f0e7d4c5b6a79812",
+        "id 29862 and 98621",
+        "2026-12-01T09:86:20.9862114Z",
+        "/tmp/.tmpA9862z/file",
+    ] {
+        assert!(!token.is_match(not_a_leak), "{not_a_leak}");
+    }
+    for leak in ["cvc: \"9862\"", "code 9862 used", "9862", "[9862]"] {
+        assert!(token.is_match(leak), "{leak}");
+    }
 }
 
 fn assert_clean(what: &str, text: &str) {
@@ -436,12 +476,8 @@ async fn canary_values_never_reach_the_thread_logs_errors_or_disk() {
         !logs.to_lowercase().contains("cvc"),
         "logs named the card security code: {logs}"
     );
-    // The value itself, as a number of its own (timestamps carry longer digit runs).
-    let standalone = regex::Regex::new(&format!("(^|[^0-9]){CVC}([^0-9]|$)")).unwrap();
-    assert!(
-        !standalone.is_match(&logs),
-        "logs carried the card security code: {logs}"
-    );
+    // The value itself, as a token of its own (timestamps carry longer digit runs).
+    assert_no_cvc("logs", &logs);
     for text in &seen {
         assert_clean("model-facing or Debug text", text);
     }
