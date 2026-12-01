@@ -2421,3 +2421,29 @@ async fn a_fake_slow_to_finish_after_shutdown_is_still_replayed() {
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }
+
+/// GOAT 1's computer-use MCP server is `cua-driver` (mcpSession.ts:86), so its tools are
+/// `mcp__cua-driver__*` (ClaudeAdapterV2.ts:747). With no driver attached the request is denied
+/// with v1's text (ClaudeAdapterV2.ts:8261-8272), never shown as an approval card.
+#[tokio::test]
+async fn a_cua_driver_tool_is_denied_without_an_approval_card() {
+    let run = Run::new("wire/cua_driver_denied.ndjson");
+    let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
+    turn(
+        &handle,
+        "Take a screenshot.",
+        MODEL,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let events = until_finished(&mut handle).await;
+    assert_eq!(finished(&events), TurnOutcome::Done);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+        "no approval card for a cua-driver tool"
+    );
+    handle.session.shutdown().await;
+    run.assert_replayed(1);
+}

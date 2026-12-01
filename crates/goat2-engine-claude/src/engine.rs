@@ -67,6 +67,9 @@ const BACKGROUND_WORK_BLOCKS_REOPEN: &str = "Claude is still running background 
 /// v1 `ProviderDriverKind` slug for Claude.
 pub const DRIVER: &str = "claudeAgent";
 
+/// Tool-name prefix of GOAT 1's computer-use MCP server `cua-driver` (ClaudeAdapterV2.ts:747).
+const CUA_MCP_TOOL_PREFIX: &str = "mcp__cua-driver__";
+
 /// The quiet system line for a turn Claude began on its own after background work finished.
 const WAKE_TEXT: &str = "Claude continued after background work finished.";
 
@@ -2954,7 +2957,10 @@ impl Inner {
             self.allow(request_id, &tool_use_id, input);
             return;
         }
-        if tool_name.starts_with("mcp__cua__") {
+        // GOAT 1's computer-use MCP server is `cua-driver` (provider-core mcpSession.ts:86), so its
+        // tools are `mcp__cua-driver__*` (ClaudeAdapterV2.ts:747); no driver is attached to a GOAT 2
+        // Claude session, so v1 denies (ClaudeAdapterV2.ts:8261-8272).
+        if tool_name.starts_with(CUA_MCP_TOOL_PREFIX) {
             drop(guard);
             self.deny(
                 request_id,
