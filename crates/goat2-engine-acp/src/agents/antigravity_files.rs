@@ -51,7 +51,7 @@ fn resolve_client_file_path(allowed_roots: &[PathBuf], request_path: &str) -> Op
 /// v1 `path.resolve` (AntigravityClientFiles.ts:45) is lexical: `.` and `..` go before any link
 /// is followed, so `/ws/new/../a.txt` is `/ws/a.txt` even when `new` is missing (round 7 part
 /// 5a.3; `std::path::absolute` keeps `..`).
-fn lexically_resolved(path: &Path) -> PathBuf {
+pub(crate) fn lexically_resolved(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for component in path.components() {
