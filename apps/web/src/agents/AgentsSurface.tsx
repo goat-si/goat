@@ -4,6 +4,7 @@ import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
 import { AgentsVirtualList } from './AgentsVirtualList'
 import type { AgentEntry, AgentProjection } from './model'
 import { StopAgentsController, stopTarget, type StopAgentsPort, type StopResult } from './stopAgents'
+import { observeResize } from '../v1/lib/observeResize'
 
 export interface AgentsSurfaceProps {
   projection: AgentProjection
@@ -29,9 +30,8 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   useEffect(() => {
     const panel = panelRef.current
     if (!panel) return
-    const observer = new ResizeObserver(entries => setWide((entries[0]?.contentRect.width ?? 0) >= 680))
-    observer.observe(panel)
-    return () => observer.disconnect()
+    // The shared observer (ratchet goat/no-raw-resize-observer): same 680px switch, unsubscribed on unmount.
+    return observeResize(panel, entries => setWide((entries[0]?.contentRect.width ?? 0) >= 680))
   }, [visible])
   useEffect(() => { setActiveKey(selectedAgentKey) }, [selectedAgentKey, selectionRevision])
   const [pending, setPending] = useState<Set<string>>(() => new Set())
