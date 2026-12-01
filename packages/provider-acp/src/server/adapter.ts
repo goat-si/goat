@@ -4897,8 +4897,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(
             function* (rawNotification: EffectAcpSchema.SessionNotification) {
+              const isLoadingSession =
+                rawNotification.sessionId === (yield* Ref.get(loadingSessionId));
+              const isLoadMetadata =
+                rawNotification.update.sessionUpdate === "available_commands_update" ||
+                rawNotification.update.sessionUpdate === "config_option_update" ||
+                rawNotification.update.sessionUpdate === "current_mode_update";
               // Replayed history feeds snapshots only; it must not drive live turn or wake state.
-              if (sessionUpdateIsReplay(rawNotification)) {
+              if (sessionUpdateIsReplay(rawNotification) || (isLoadingSession && !isLoadMetadata)) {
                 const normalized =
                   flavor.normalizeSessionUpdate?.(rawNotification, runtime) ?? rawNotification;
                 yield* contextUsageProjection.projectExtractedContextUsage(normalized, false);
@@ -5953,14 +5959,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           prepareTerminalEnvironment(mcpContext, sessionId);
           yield* Ref.set(loadingSessionId, sessionId);
           const activated = yield* Effect.gen(function* () {
-            return canLoadSession
-              ? yield* runtime.loadSession(sessionId, activationOptions)
-              : canResumeSession
-                ? yield* runtime.resumeSession(sessionId, activationOptions)
-                : yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver,
-                    detail: `ACP driver cannot load or resume session ${sessionId}`,
-                  });
+            return flavor.preferResumeSession === true && canResumeSession
+              ? yield* runtime.resumeSession(sessionId, activationOptions)
+              : canLoadSession
+                ? yield* runtime.loadSession(sessionId, activationOptions)
+                : canResumeSession
+                  ? yield* runtime.resumeSession(sessionId, activationOptions)
+                  : yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver,
+                      detail: `ACP driver cannot load or resume session ${sessionId}`,
+                    });
           }).pipe(Effect.onError(() => Ref.set(loadingSessionId, null)));
           yield* refreshRuntimeMcpBridge(mcpContext).pipe(
             Effect.onError(() => Ref.set(loadingSessionId, null)),
@@ -8010,9 +8018,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           turnInput.requestRuntimeRestart === true &&
                           flavor.escalateUnresponsiveStop === true
                         ) {
+                          const orphanCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
                           yield* stopEscalation.runOrphanEscalatingStop({
                             quarantineStoppedRun: quarantineStoppedRun(),
                             cancelPendingRuntimeRequests: cancelPendingRuntimeRequests(),
+                            terminalizeCarryoverSubagents:
+                              terminalizeCarryoverSubagents(orphanCarryover),
                             cancel: runtime.cancel,
                             onRootStopResolved: turnInput.onRootStopResolved ?? Effect.void,
                           });

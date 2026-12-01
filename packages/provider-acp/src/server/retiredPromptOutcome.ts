@@ -146,11 +146,13 @@ export function makeAcpStopEscalation(input: {
     runOrphanEscalatingStop: Effect.fn("AcpAdapterV2.runOrphanEscalatingStop")(function* (stop: {
       readonly quarantineStoppedRun: Effect.Effect<void>;
       readonly cancelPendingRuntimeRequests: Effect.Effect<void>;
+      readonly terminalizeCarryoverSubagents: Effect.Effect<void>;
       readonly cancel: Effect.Effect<void, EffectAcpErrors.AcpError>;
       readonly onRootStopResolved: Effect.Effect<void>;
     }) {
       yield* stop.quarantineStoppedRun;
       yield* stop.cancelPendingRuntimeRequests;
+      yield* stop.terminalizeCarryoverSubagents;
       yield* stop.cancel.pipe(Effect.ignore);
       yield* escalateTeardown(null);
       yield* stop.onRootStopResolved;

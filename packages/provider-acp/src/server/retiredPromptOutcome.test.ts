@@ -516,14 +516,16 @@ describe("makeAcpStopEscalation", () => {
   it.effect("contains orphan runtime on Stop when no active turn remains", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
-      let quarantinedRun = 0;
-      let cancelledRequests = 0;
+      const order: Array<string> = [];
       yield* h.escalation.runOrphanEscalatingStop({
         quarantineStoppedRun: Effect.sync(() => {
-          quarantinedRun += 1;
+          order.push("quarantine");
         }),
         cancelPendingRuntimeRequests: Effect.sync(() => {
-          cancelledRequests += 1;
+          order.push("cancelRequests");
+        }),
+        terminalizeCarryoverSubagents: Effect.sync(() => {
+          order.push("terminalizeCarryover");
         }),
         cancel: Effect.fail(
           new EffectAcpErrors.AcpTransportError({
@@ -533,8 +535,7 @@ describe("makeAcpStopEscalation", () => {
         ),
         onRootStopResolved: h.onRootStopResolved,
       });
-      assert.equal(quarantinedRun, 1);
-      assert.equal(cancelledRequests, 1);
+      assert.deepEqual(order, ["quarantine", "cancelRequests", "terminalizeCarryover"]);
       assert.deepEqual(h.state(), {
         quarantinedGen: 1,
         finalizedCount: 0,

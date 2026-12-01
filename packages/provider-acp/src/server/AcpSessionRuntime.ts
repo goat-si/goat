@@ -973,6 +973,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           }
           return;
         }
+        const lateLoad = yield* Ref.get(lateSessionLoadRef);
+        if (
+          Option.isSome(lateLoad) &&
+          notification.sessionId === lateLoad.value.payload.sessionId &&
+          Option.isNone(yield* Ref.get(activePromptRef)) &&
+          !isStartupMetadataUpdate(notification)
+        ) {
+          return;
+        }
         // One runtime projects one root ACP session. Child-session updates need
         // explicit lineage routing and must never be flattened into this stream.
         if (
@@ -1244,6 +1253,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         Cause.hasInterruptsOnly(cause)
           ? Effect.void
           : logRequest({ method: "session/load", payload, status: "failed", cause }),
+      ),
+      Effect.ensuring(
+        Ref.update(lateSessionLoadRef, (current) =>
+          Option.isSome(current) && current.value.response === lateFiber ? Option.none() : current,
+        ),
       ),
       Effect.ignore,
       Effect.forkIn(runtimeScope),
@@ -1827,7 +1841,30 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     handleTerminalWaitForExit: acp.handleTerminalWaitForExit,
     handleTerminalKill: acp.handleTerminalKill,
     handleTerminalRelease: acp.handleTerminalRelease,
-    handleSessionUpdate: acp.handleSessionUpdate,
+    handleSessionUpdate: (handler) =>
+      acp.handleSessionUpdate(
+        Effect.fnUntraced(function* (notification) {
+          const gate = yield* Ref.get(sessionLoadGateRef);
+          const late = yield* Ref.get(lateSessionLoadRef);
+          const loadingSession =
+            (Option.isSome(gate) &&
+              gate.value.active &&
+              notification.sessionId === gate.value.sessionId) ||
+            (Option.isSome(late) &&
+              notification.sessionId === late.value.payload.sessionId &&
+              Option.isNone(yield* Ref.get(activePromptRef)));
+          const forwarded =
+            loadingSession &&
+            !sessionUpdateIsReplay(notification) &&
+            !isStartupMetadataUpdate(notification)
+              ? {
+                  ...notification,
+                  _meta: { ...notification._meta, isReplay: true },
+                }
+              : notification;
+          return yield* handler(forwarded);
+        }),
+      ),
     handleElicitationComplete: acp.handleElicitationComplete,
     handleUnknownExtRequest: acp.handleUnknownExtRequest,
     handleUnknownExtNotification: acp.handleUnknownExtNotification,
