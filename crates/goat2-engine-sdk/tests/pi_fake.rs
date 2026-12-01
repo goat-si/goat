@@ -1703,3 +1703,37 @@ async fn subagent_gate_is_goat_owned_per_session_and_removed_at_the_end() {
         );
     }
 }
+
+// A discovery Pi (machine or folder) never gets a caller's GOAT_* or T3CODE_* names, as the
+// session start strips them (cc-02 P3 on 0cbf936c2a).
+#[tokio::test]
+async fn probe_catalog_discovery_never_passes_caller_goat_names() {
+    use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: "pi".into(),
+        launch: Some(LaunchSpec {
+            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
+            args: vec![],
+            env: [("GOAT_MCP_URL".to_owned(), "http://caller".to_owned())].into(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let folder =
+        std::env::temp_dir().join(format!("goat2-pi-discovery-env-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    for cwd in [None, Some(folder.as_path())] {
+        let (_, update) = factory(PiProfile::Pi)
+            .probe_instance_with_catalog(&target, cwd)
+            .await
+            .expect("probe");
+        let ProbeCatalogUpdate::Listed(catalog) = update else {
+            panic!("{cwd:?}: {update:?}")
+        };
+        let listed = serde_json::to_string(&catalog).expect("json");
+        assert!(!listed.contains("goat-env-leaked"), "{cwd:?}: {listed}");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}

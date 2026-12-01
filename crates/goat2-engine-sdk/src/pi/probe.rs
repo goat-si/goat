@@ -129,9 +129,13 @@ fn discovery_launch(
     env: &std::collections::BTreeMap<String, String>,
 ) -> crate::process::Launch {
     let mut launch = base_launch(binary.to_path_buf(), profile);
-    launch
-        .env_set
-        .extend(env.iter().map(|(k, v)| (k.into(), v.into())));
+    // As the session start (session.rs): a caller-provided GOAT_* or T3CODE_* name never reaches
+    // Pi, so no instance setting can stand in for GOAT's MCP credentials or gates.
+    launch.env_set.extend(
+        env.iter()
+            .filter(|(k, _)| !k.starts_with("GOAT_") && !k.starts_with("T3CODE_"))
+            .map(|(k, v)| (k.into(), v.into())),
+    );
     launch.args.extend([
         "--mode".into(),
         "rpc".into(),

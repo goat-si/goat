@@ -33,6 +33,9 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A probe's skills or slash commands that do not decode (never the engine's own text).
+const UNREADABLE_CATALOG: &str =
+    "The engine reported skills or slash commands GOAT could not read.";
 const LOG_TAIL_LINES: usize = 200;
 
 /// The engines the helper runs.
@@ -776,9 +779,11 @@ impl HelperFactory {
                         map.remove("usageClear")
                             .and_then(|clear| clear.as_bool())
                             .unwrap_or(false),
-                        ProbeCatalogUpdate::take_from(map).map_err(|error| {
-                            EngineError::Transport(format!("invalid probe catalog: {error}"))
-                        })?,
+                        // Lists GOAT cannot read never hide the models: the probe stands, and the
+                        // lists count as a failed read (keep what is shown), with a fixed text.
+                        ProbeCatalogUpdate::take_from(map).unwrap_or_else(|_| {
+                            ProbeCatalogUpdate::Failed(UNREADABLE_CATALOG.to_owned())
+                        }),
                     ),
                     None => (None, None, false, ProbeCatalogUpdate::Unchanged),
                 };

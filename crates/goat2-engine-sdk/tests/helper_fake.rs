@@ -1197,3 +1197,33 @@ async fn streamed_provider_usage_reaches_host_and_populates_empty_instance_id() 
 
     handle.session.shutdown().await;
 }
+
+/// Skills or slash commands GOAT cannot decode never fail the probe (the models stay): the lists
+/// count as a failed read with a fixed text (cc-02 P3 on 0cbf936c2a).
+#[tokio::test]
+async fn an_unreadable_probe_catalog_keeps_the_probe() {
+    let factory = HelperFactory::fake(
+        EngineDriver::Cursor,
+        launch().with_env("GOAT2_FAKE_PROBE_CATALOG", r#"{"skills":"not a list"}"#),
+    );
+    let probe = factory.probe().await.expect("probe stands");
+    assert_eq!(probe.models.len(), 1);
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: "cursor".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let (_, update) = factory
+        .probe_instance_with_catalog(&target, None)
+        .await
+        .expect("probe stands");
+    assert_eq!(
+        update,
+        goat2_engine_sdk::catalog::ProbeCatalogUpdate::Failed(
+            "The engine reported skills or slash commands GOAT could not read.".into()
+        )
+    );
+}

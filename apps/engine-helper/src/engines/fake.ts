@@ -325,6 +325,8 @@ export const fakeEngine: EngineModule = {
       scripted.usageClear === true ||
       params.launch?.env?.["GOAT2_FAKE_PROBE_USAGE_CLEAR"] === "1" ||
       process.env["GOAT2_FAKE_PROBE_USAGE_CLEAR"] === "1";
+    // GOAT2_FAKE_PROBE_CATALOG: raw JSON merged into the answer (skills / slashCommands / catalogError), malformed on purpose in tests.
+    const catalog = process.env["GOAT2_FAKE_PROBE_CATALOG"];
     return {
       installed: true,
       // An instance probe (EngineFactory::probe_instance) passes its launch settings.
@@ -336,6 +338,7 @@ export const fakeEngine: EngineModule = {
       ...(capabilities === undefined ? {} : { capabilities }),
       ...(usage === undefined ? {} : { usage }),
       ...(usageClear ? { usageClear: true } : {}),
+      ...(catalog === undefined ? {} : (JSON.parse(catalog) as object)),
     };
   },
   async start(params: InitializeParams, host: EngineHost): Promise<EngineSession> {

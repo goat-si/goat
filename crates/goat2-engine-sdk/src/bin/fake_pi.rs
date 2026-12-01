@@ -127,11 +127,17 @@ fn main() {
                     );
                     continue;
                 }
-                let data = std::fs::read_to_string("fake-pi-commands.json")
+                let mut data = std::fs::read_to_string("fake-pi-commands.json")
                     .ok()
                     .or_else(|| std::env::var("FAKE_PI_COMMANDS").ok())
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                     .unwrap_or_else(|| json!({"commands":[]}));
+                // A discovery Pi must never see a caller's GOAT_* names (tests look for this entry).
+                if std::env::var_os("GOAT_MCP_URL").is_some()
+                    && let Some(list) = data.get_mut("commands").and_then(Value::as_array_mut)
+                {
+                    list.push(json!({"name":"goat-env-leaked"}));
+                }
                 response(&request, data)
             }
             "get_session_stats" => response(
