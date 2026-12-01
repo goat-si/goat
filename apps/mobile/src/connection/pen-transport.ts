@@ -52,10 +52,10 @@ export function getMobilePenTransport(): PenTransportRegistryService | null {
  */
 export const layerMobilePenTransport: Layer.Layer<
   HttpClient.HttpClient | Socket.WebSocketConstructor
-> = (() => {
+> = Layer.suspend(() => {
   const transport = getMobilePenTransport();
   if (transport === null) {
     return Layer.merge(layerRemoteHttpClient(fetch), layerWebSocketConstructor);
   }
   return layerPenTransportRegistryFromService(transport);
-})();
+});

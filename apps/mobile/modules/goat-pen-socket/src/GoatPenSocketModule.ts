@@ -43,11 +43,27 @@ export interface GoatPenSocketNativeModule {
   ): { remove(): void };
 }
 
+function isValidNativeModule(value: unknown): value is GoatPenSocketNativeModule {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Partial<GoatPenSocketNativeModule>;
+  return (
+    typeof candidate.connect === "function" &&
+    typeof candidate.sendBinary === "function" &&
+    typeof candidate.sendText === "function" &&
+    typeof candidate.bufferedAmount === "function" &&
+    typeof candidate.close === "function" &&
+    typeof candidate.addListener === "function"
+  );
+}
+
 export function getGoatPenSocketNativeModule(): GoatPenSocketNativeModule | null {
   if (typeof requireOptionalNativeModule !== "function") {
     return null;
   }
-  return requireOptionalNativeModule<GoatPenSocketNativeModule>("GoatPenSocket");
+  const mod = requireOptionalNativeModule<GoatPenSocketNativeModule>("GoatPenSocket");
+  return isValidNativeModule(mod) ? mod : null;
 }
 
 export function isNativePenRelaySocketAvailable(): boolean {
