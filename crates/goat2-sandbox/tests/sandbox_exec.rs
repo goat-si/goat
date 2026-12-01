@@ -1,0 +1,569 @@
+//! Subprocess integration tests for `goat2-sandbox-exec` and real OS sandbox enforcement.
+
+#![cfg(unix)]
+
+use std::collections::BTreeMap;
+use std::io::{Seek, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use goat2_sandbox::{MAX_POLICY_BYTES, NetworkPolicy, SandboxPolicy};
+
+fn sandbox_exec_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_goat2-sandbox-exec")
+}
+
+/// Spawn `goat2-sandbox-exec` with `payload` delivered on inherited fd `policy_fd`
+/// using a rewound anonymous temp file (so arbitrarily large payloads never deadlock
+/// a pipe buffer).
+fn run_with_payload_fd(
+    policy_fd: i32,
+    payload: &[u8],
+    extra_args: &[&str],
+    extra_env: &[(&str, &str)],
+    keep_extra_fd: Option<i32>,
+) -> Output {
+    let mut policy_file = tempfile::tempfile().expect("create policy tempfile");
+    policy_file.write_all(payload).expect("write policy bytes");
+    policy_file.rewind().expect("rewind policy tempfile");
+    let src_fd = policy_file.as_raw_fd();
+
+    let extra_file = keep_extra_fd.map(|_| tempfile::tempfile().expect("create extra tempfile"));
+    let extra_src_fd = extra_file.as_ref().map(AsRawFd::as_raw_fd);
+
+    let mut cmd = Command::new(sandbox_exec_bin());
+    cmd.args(extra_args);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+
+    // SAFETY: `pre_exec` only calls async-signal-safe `dup2` / `fcntl` to place
+    // the policy descriptor at `policy_fd` with `FD_CLOEXEC` cleared.
+    unsafe {
+        cmd.pre_exec(move || {
+            if src_fd != policy_fd && libc::dup2(src_fd, policy_fd) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let flags = libc::fcntl(policy_fd, libc::F_GETFD);
+            if flags < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fcntl(policy_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+
+            if let (Some(target_extra), Some(extra_src)) = (keep_extra_fd, extra_src_fd) {
+                if extra_src != target_extra && libc::dup2(extra_src, target_extra) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let eflags = libc::fcntl(target_extra, libc::F_GETFD);
+                if eflags < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::fcntl(target_extra, libc::F_SETFD, eflags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+
+    let output = cmd.output().expect("spawn goat2-sandbox-exec");
+    drop(policy_file);
+    drop(extra_file);
+    output
+}
+
+fn base_shell_policy() -> SandboxPolicy {
+    #[allow(unused_mut)]
+    let mut read_paths = vec![PathBuf::from("/bin"), PathBuf::from("/usr/bin")];
+    #[cfg(target_os = "linux")]
+    {
+        for dir in [
+            "/lib",
+            "/lib64",
+            "/usr/lib",
+            "/usr/lib64",
+            "/usr/libexec",
+            "/dev/null",
+        ] {
+            let p = PathBuf::from(dir);
+            if p.exists() {
+                read_paths.push(p);
+            }
+        }
+    }
+    SandboxPolicy {
+        read_paths,
+        allow_exec: true,
+        allow_fork: false,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn exec_scrubs_environment_and_passes_allowlisted_vars() {
+    let mut policy = base_shell_policy();
+    policy.env.scrub_all = true;
+    policy.env.allow_keys = vec!["SAFE_VAR".to_string()];
+    policy.env.set = BTreeMap::from([("EXPLICIT_VAR".to_string(), "from_policy".to_string())]);
+
+    let payload = serde_json::to_vec(&policy).unwrap();
+    let out = run_with_payload_fd(
+        3,
+        &payload,
+        &[
+            "--policy-fd",
+            "3",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf "SAFE=%s EXPLICIT=%s SECRET=%s" "${SAFE_VAR:-}" "${EXPLICIT_VAR:-}" "${SECRET_VAR:-}""#,
+        ],
+        &[("SAFE_VAR", "allowed_val"), ("SECRET_VAR", "must_not_leak")],
+        None,
+    );
+
+    assert!(
+        out.status.success(),
+        "expected success, got status {:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "SAFE=allowed_val EXPLICIT=from_policy SECRET="
+    );
+}
+
+#[test]
+fn sandbox_allows_write_in_write_paths_and_blocks_outside() {
+    let allowed_dir = tempfile::tempdir().expect("allowed tempdir");
+    let denied_dir = tempfile::tempdir().expect("denied tempdir");
+
+    let secret_file = denied_dir.path().join("secret.txt");
+    std::fs::write(&secret_file, "classified").expect("write secret fixture");
+
+    let allowed_target = allowed_dir.path().join("written.txt");
+    let denied_target = denied_dir.path().join("blocked.txt");
+
+    // 1. Write inside `write_paths` must succeed.
+    let mut allow_policy = base_shell_policy();
+    allow_policy
+        .write_paths
+        .push(allowed_dir.path().to_path_buf());
+    allow_policy.env.set.insert(
+        "TARGET_PATH".to_string(),
+        allowed_target.to_string_lossy().into_owned(),
+    );
+    let payload = serde_json::to_vec(&allow_policy).unwrap();
+
+    let out = run_with_payload_fd(
+        3,
+        &payload,
+        &[
+            "--policy-fd",
+            "3",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf "ok" > "$TARGET_PATH""#,
+        ],
+        &[],
+        None,
+    );
+    assert!(
+        out.status.success(),
+        "write inside write_paths failed: status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&allowed_target).unwrap(), "ok");
+
+    // 2. Write outside `write_paths` must fail closed.
+    let mut deny_write_policy = base_shell_policy();
+    deny_write_policy
+        .write_paths
+        .push(allowed_dir.path().to_path_buf());
+    deny_write_policy.env.set.insert(
+        "TARGET_PATH".to_string(),
+        denied_target.to_string_lossy().into_owned(),
+    );
+    let payload = serde_json::to_vec(&deny_write_policy).unwrap();
+
+    let out = run_with_payload_fd(
+        3,
+        &payload,
+        &[
+            "--policy-fd",
+            "3",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf "nope" > "$TARGET_PATH""#,
+        ],
+        &[],
+        None,
+    );
+    assert!(
+        !out.status.success(),
+        "write outside write_paths unexpectedly succeeded"
+    );
+    assert!(
+        !denied_target.exists(),
+        "file outside write_paths must not be created"
+    );
+
+    // 3. Read outside `read_paths` must also fail closed.
+    let mut deny_read_policy = base_shell_policy();
+    deny_read_policy
+        .write_paths
+        .push(allowed_dir.path().to_path_buf());
+    deny_read_policy.env.set.insert(
+        "SECRET_PATH".to_string(),
+        secret_file.to_string_lossy().into_owned(),
+    );
+    let payload = serde_json::to_vec(&deny_read_policy).unwrap();
+
+    let out = run_with_payload_fd(
+        3,
+        &payload,
+        &[
+            "--policy-fd",
+            "3",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"read -r line < "$SECRET_PATH" && printf "%s" "$line""#,
+        ],
+        &[],
+        None,
+    );
+    assert!(
+        !out.status.success(),
+        "read outside read_paths unexpectedly succeeded (stdout={})",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn closes_extra_inherited_file_descriptors() {
+    let policy = base_shell_policy();
+    let payload = serde_json::to_vec(&policy).unwrap();
+
+    let out = run_with_payload_fd(
+        3,
+        &payload,
+        &[
+            "--policy-fd",
+            "3",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf leaked >&4",
+        ],
+        &[],
+        Some(4),
+    );
+
+    assert!(
+        !out.status.success(),
+        "writing to inherited fd 4 should fail because extra fds are closed"
+    );
+}
+
+#[test]
+fn applies_working_dir_and_check_only_mode() {
+    let work_dir = tempfile::tempdir().expect("work tempdir");
+    let canonical = std::fs::canonicalize(work_dir.path()).expect("canonicalize tempdir");
+
+    let mut policy = base_shell_policy();
+    policy.read_paths.push(work_dir.path().to_path_buf());
+    policy.working_dir = Some(work_dir.path().to_path_buf());
+    let payload = serde_json::to_vec(&policy).unwrap();
+
+    // --check-only exits 0 without executing a command.
+    let check_out = run_with_payload_fd(
+        3,
+        &payload,
+        &["--policy-fd", "3", "--check-only"],
+        &[],
+        None,
+    );
+    assert!(
+        check_out.status.success(),
+        "check-only failed: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    // Real execution enters working_dir.
+    let exec_out = run_with_payload_fd(
+        3,
+        &payload,
+        &["--policy-fd", "3", "--", "/bin/sh", "-c", "pwd -P"],
+        &[],
+        None,
+    );
+    assert!(
+        exec_out.status.success(),
+        "pwd failed: {}",
+        String::from_utf8_lossy(&exec_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&exec_out.stdout).trim(),
+        canonical.to_string_lossy()
+    );
+}
+
+#[test]
+fn network_policy_rejects_allowlist_and_enforces_loopback_boundary() {
+    // 1. Allowlist must fail closed on all OS enforcers (no silent widening to any host).
+    let mut allowlist_policy = base_shell_policy();
+    allowlist_policy.network = NetworkPolicy::Allowlist {
+        hosts: vec!["api.example.com".to_string()],
+        ports: vec![443],
+    };
+    let payload = serde_json::to_vec(&allowlist_policy).unwrap();
+    let out = run_with_payload_fd(
+        3,
+        &payload,
+        &["--policy-fd", "3", "--", "/bin/sh", "-c", "printf ok"],
+        &[],
+        None,
+    );
+    assert!(
+        !out.status.success(),
+        "allowlist mode must fail closed without an enforcing egress proxy"
+    );
+
+    // 2. On macOS, prove live Seatbelt enforcement of `loopback_only` vs `deny`.
+    #[cfg(target_os = "macos")]
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+        let port = listener.local_addr().unwrap().port();
+        let port_str = port.to_string();
+        let accept_thread = std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+
+        // 2a. `loopback_only` permits outbound connection to local loopback listener.
+        let mut lb_policy = base_shell_policy();
+        lb_policy.network = NetworkPolicy::LoopbackOnly;
+        let lb_payload = serde_json::to_vec(&lb_policy).unwrap();
+        let lb_ok = run_with_payload_fd(
+            3,
+            &lb_payload,
+            &[
+                "--policy-fd",
+                "3",
+                "--",
+                "/usr/bin/nc",
+                "-z",
+                "-G",
+                "2",
+                "127.0.0.1",
+                &port_str,
+            ],
+            &[],
+            None,
+        );
+        let _ = accept_thread.join();
+        assert!(
+            lb_ok.status.success(),
+            "loopback_only should allow loopback connect, stderr={}",
+            String::from_utf8_lossy(&lb_ok.stderr)
+        );
+
+        // 2b. `loopback_only` MUST block non-loopback/public IP egress (P1-1 regression test).
+        let lb_blocked = run_with_payload_fd(
+            3,
+            &lb_payload,
+            &[
+                "--policy-fd",
+                "3",
+                "--",
+                "/usr/bin/nc",
+                "-z",
+                "-G",
+                "2",
+                "1.1.1.1",
+                "443",
+            ],
+            &[],
+            None,
+        );
+        assert!(
+            !lb_blocked.status.success(),
+            "loopback_only MUST block public IP egress (stdout={}, stderr={})",
+            String::from_utf8_lossy(&lb_blocked.stdout),
+            String::from_utf8_lossy(&lb_blocked.stderr)
+        );
+
+        // 2c. `deny` blocks even loopback connections.
+        let listener2 =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback listener 2");
+        let port2 = listener2.local_addr().unwrap().port().to_string();
+        let deny_policy = base_shell_policy();
+        let deny_payload = serde_json::to_vec(&deny_policy).unwrap();
+        let deny_blocked = run_with_payload_fd(
+            3,
+            &deny_payload,
+            &[
+                "--policy-fd",
+                "3",
+                "--",
+                "/usr/bin/nc",
+                "-z",
+                "-G",
+                "2",
+                "127.0.0.1",
+                &port2,
+            ],
+            &[],
+            None,
+        );
+        drop(listener2);
+        assert!(
+            !deny_blocked.status.success(),
+            "deny mode must block loopback connections too"
+        );
+    }
+
+    // 3. On Linux, `loopback_only` fails closed without a loopback-only network namespace.
+    #[cfg(target_os = "linux")]
+    {
+        let mut lb_policy = base_shell_policy();
+        lb_policy.network = NetworkPolicy::LoopbackOnly;
+        let lb_payload = serde_json::to_vec(&lb_policy).unwrap();
+        let out = run_with_payload_fd(
+            3,
+            &lb_payload,
+            &["--policy-fd", "3", "--", "/bin/sh", "-c", "printf ok"],
+            &[],
+            None,
+        );
+        assert!(
+            !out.status.success(),
+            "loopback_only must fail closed on Linux without a dedicated network namespace"
+        );
+    }
+}
+
+#[test]
+fn fails_closed_on_bad_cli_and_bad_policy_payloads() {
+    // Missing --policy-fd
+    let missing = Command::new(sandbox_exec_bin())
+        .args(["--", "/bin/sh", "-c", "true"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+
+    // --policy-fd 0 and --policy-fd 2 rejected
+    for fd_str in ["0", "2"] {
+        let bad_fd = Command::new(sandbox_exec_bin())
+            .args(["--policy-fd", fd_str, "--", "/bin/sh", "-c", "true"])
+            .output()
+            .unwrap();
+        assert!(!bad_fd.status.success());
+    }
+
+    // Invalid JSON
+    let out = run_with_payload_fd(
+        3,
+        b"{not valid json",
+        &["--policy-fd", "3", "--", "/bin/sh", "-c", "true"],
+        &[],
+        None,
+    );
+    assert!(!out.status.success());
+
+    // Unknown field
+    let out = run_with_payload_fd(
+        3,
+        br#"{"version": 1, "allow_everything": true}"#,
+        &["--policy-fd", "3", "--", "/bin/sh", "-c", "true"],
+        &[],
+        None,
+    );
+    assert!(!out.status.success());
+
+    // Dangerous env key in policy
+    let out = run_with_payload_fd(
+        3,
+        br#"{"version": 1, "env": {"allow_keys": ["LD_PRELOAD"]}}"#,
+        &["--policy-fd", "3", "--", "/bin/sh", "-c", "true"],
+        &[],
+        None,
+    );
+    assert!(!out.status.success());
+
+    // Oversized payload
+    let oversized = vec![b' '; MAX_POLICY_BYTES + 64];
+    let out = run_with_payload_fd(
+        3,
+        &oversized,
+        &["--policy-fd", "3", "--", "/bin/sh", "-c", "true"],
+        &[],
+        None,
+    );
+    assert!(!out.status.success());
+}
+
+#[test]
+fn fork_policy_and_rlimits_are_enforced_by_kernel() {
+    // 1. With allow_fork = false, spawning a child binary from /bin/sh must fail.
+    let mut no_fork = base_shell_policy();
+    no_fork.allow_fork = false;
+    let payload = serde_json::to_vec(&no_fork).unwrap();
+    let out = run_with_payload_fd(
+        3,
+        &payload,
+        &[
+            "--policy-fd",
+            "3",
+            "--",
+            "/bin/sh",
+            "-c",
+            "/bin/echo spawned && printf after",
+        ],
+        &[],
+        None,
+    );
+    assert!(
+        !out.status.success(),
+        "forking a child process should fail when allow_fork is false"
+    );
+
+    // 2. With allow_fork = true, spawning a child binary succeeds, and rlimits apply.
+    let mut with_fork = base_shell_policy();
+    with_fork.allow_fork = true;
+    with_fork.limits.disable_core_dumps = true;
+    with_fork.limits.max_open_files = Some(64);
+    let payload = serde_json::to_vec(&with_fork).unwrap();
+    let out = run_with_payload_fd(
+        3,
+        &payload,
+        &[
+            "--policy-fd",
+            "3",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf "core=%s nofile=%s sub=%s" "$(ulimit -c)" "$(ulimit -n)" "$(/bin/echo ok)""#,
+        ],
+        &[],
+        None,
+    );
+    assert!(
+        out.status.success(),
+        "expected success with allow_fork=true, stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "core=0 nofile=64 sub=ok"
+    );
+}

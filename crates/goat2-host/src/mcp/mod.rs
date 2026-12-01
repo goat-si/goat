@@ -26,6 +26,7 @@ use std::{
 use tokio::sync::{Mutex, watch};
 
 mod catalog;
+pub mod circuit_breaker;
 mod describe;
 pub(crate) mod extra_dispatch;
 pub(crate) mod host_status;

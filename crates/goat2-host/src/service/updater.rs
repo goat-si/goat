@@ -1,0 +1,1615 @@
+//! Headless `goat2-host` binary updater verification, atomic staging, and rollback contract.
+//!
+//! Enforces a strict fail-closed pipeline:
+//! 1. Validate manifest metadata and verify the domain-separated Ed25519 signature against a
+//!    pinned [`TrustedKeyring`] before touching the filesystem.
+//! 2. Reject symlinks and non-regular files on both candidate and target paths.
+//! 3. Stage the candidate binary into a private `create_new` file in the target's parent directory
+//!    (same filesystem for atomic rename), sync to disk, and re-verify exact byte size and SHA-256
+//!    on the staged file to eliminate source-to-stage TOCTOU races.
+//! 4. Create a same-directory backup of the existing binary, arm [`UpdateRollbackGuard`], atomically
+//!    swap into place, run the caller's health check, and automatically roll back on failure or
+//!    uncommitted drop.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use ring::signature::{ED25519, UnparsedPublicKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Domain separation tag prepended to every signed update manifest payload.
+pub const UPDATE_SIGNING_DOMAIN: &str = "goat2-host-update-v1";
+
+/// Default upper bound on update payload size (512 MiB).
+pub const DEFAULT_MAX_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Exact byte length of an Ed25519 public key.
+pub const ED25519_PUBLIC_KEY_LEN: usize = 32;
+
+/// Exact byte length of an Ed25519 signature.
+pub const ED25519_SIGNATURE_LEN: usize = 64;
+
+/// Errors returned by manifest verification, payload checks, atomic staging, and rollback.
+#[derive(Debug, thiserror::Error)]
+pub enum UpdaterError {
+    #[error("invalid manifest field `{field}`: {reason}")]
+    InvalidManifest {
+        field: &'static str,
+        reason: &'static str,
+    },
+    #[error("invalid keyring: {0}")]
+    InvalidKeyring(&'static str),
+    #[error("untrusted signing key id `{0}`")]
+    UnknownKeyId(String),
+    #[error("malformed Ed25519 signature")]
+    MalformedSignature,
+    #[error("Ed25519 signature verification failed")]
+    InvalidSignature,
+    #[error("target triple mismatch: expected `{expected}`, manifest has `{actual}`")]
+    TargetTripleMismatch { expected: String, actual: String },
+    #[error("update version `{candidate}` is not strictly newer than current version `{current}`")]
+    DowngradeOrReplayRejected { current: String, candidate: String },
+    #[error("unsafe path `{path}`: {reason}")]
+    UnsafePath { path: PathBuf, reason: &'static str },
+    #[error("payload size mismatch: expected {expected} bytes, got {actual} bytes")]
+    SizeMismatch { expected: u64, actual: u64 },
+    #[error("payload SHA-256 mismatch: expected {expected}, got {actual}")]
+    Sha256Mismatch { expected: String, actual: String },
+    #[error("filesystem error during {action}: {source}")]
+    Io {
+        action: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("post-swap health check failed (rolled back cleanly): {reason}")]
+    HealthCheckFailedRolledBack { reason: String },
+    #[error(
+        "post-swap health check failed ({health_check_reason}) and rollback failed: {rollback_error}"
+    )]
+    RollbackFailed {
+        health_check_reason: String,
+        rollback_error: String,
+    },
+}
+
+/// Signed release manifest describing a headless `goat2-host` binary update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateManifest {
+    pub version: String,
+    pub target_triple: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub key_id: String,
+    pub signature_ed25519: String,
+}
+
+impl UpdateManifest {
+    /// Deterministic domain-separated byte sequence covered by `signature_ed25519`.
+    pub fn canonical_signing_bytes(&self) -> Vec<u8> {
+        format!(
+            "{UPDATE_SIGNING_DOMAIN}\n{}\n{}\n{}\n{}\n",
+            self.version, self.target_triple, self.size_bytes, self.sha256
+        )
+        .into_bytes()
+    }
+
+    /// Validate all manifest fields fail-closed and return the decoded 32-byte SHA-256 digest.
+    pub fn validate(&self, max_payload_bytes: u64) -> Result<[u8; 32], UpdaterError> {
+        validate_version(&self.version)?;
+        validate_target_triple(&self.target_triple)?;
+        if self.size_bytes == 0 || self.size_bytes > max_payload_bytes {
+            return Err(UpdaterError::InvalidManifest {
+                field: "size_bytes",
+                reason: "must be > 0 and <= max_payload_bytes",
+            });
+        }
+        let digest = parse_lowercase_sha256_hex(&self.sha256)?;
+        validate_key_id(&self.key_id)?;
+        let _ = decode_ed25519_signature(&self.signature_ed25519)?;
+        Ok(digest)
+    }
+}
+
+/// One pinned Ed25519 public signing key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedSigningKey {
+    pub key_id: String,
+    pub public_key: [u8; ED25519_PUBLIC_KEY_LEN],
+}
+
+/// Pinned keyring of trusted Ed25519 release signing keys.
+#[derive(Debug, Clone)]
+pub struct TrustedKeyring {
+    keys: HashMap<String, TrustedSigningKey>,
+}
+
+impl TrustedKeyring {
+    /// Construct a validated keyring. Rejects empty keyrings, invalid or duplicate `key_id`s, and
+    /// all-zero public keys.
+    pub fn new(keys: impl IntoIterator<Item = TrustedSigningKey>) -> Result<Self, UpdaterError> {
+        let mut map = HashMap::new();
+        for key in keys {
+            if validate_key_id(&key.key_id).is_err() {
+                return Err(UpdaterError::InvalidKeyring("invalid signing key_id"));
+            }
+            if key.public_key == [0u8; ED25519_PUBLIC_KEY_LEN] {
+                return Err(UpdaterError::InvalidKeyring(
+                    "all-zero Ed25519 public key rejected",
+                ));
+            }
+            if map.contains_key(&key.key_id) {
+                return Err(UpdaterError::InvalidKeyring("duplicate signing key_id"));
+            }
+            map.insert(key.key_id.clone(), key);
+        }
+        if map.is_empty() {
+            return Err(UpdaterError::InvalidKeyring(
+                "keyring must contain at least one trusted signing key",
+            ));
+        }
+        Ok(Self { keys: map })
+    }
+
+    /// Look up a trusted signing key by its `key_id`.
+    pub fn get(&self, key_id: &str) -> Option<&TrustedSigningKey> {
+        self.keys.get(key_id)
+    }
+
+    /// Number of trusted signing keys in this keyring.
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Whether the keyring has no keys (always `false` for validated keyrings).
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
+/// Verify an [`UpdateManifest`]'s fields and Ed25519 signature against `keyring` using the default
+/// maximum payload size limit.
+pub fn verify_manifest_signature(
+    manifest: &UpdateManifest,
+    keyring: &TrustedKeyring,
+) -> Result<(), UpdaterError> {
+    verify_manifest_signature_with_limit(manifest, keyring, DEFAULT_MAX_PAYLOAD_BYTES)
+}
+
+/// Verify an [`UpdateManifest`]'s fields and Ed25519 signature against `keyring` with an explicit
+/// maximum payload size bound.
+pub fn verify_manifest_signature_with_limit(
+    manifest: &UpdateManifest,
+    keyring: &TrustedKeyring,
+    max_payload_bytes: u64,
+) -> Result<(), UpdaterError> {
+    manifest.validate(max_payload_bytes)?;
+    let trusted = keyring
+        .get(&manifest.key_id)
+        .ok_or_else(|| UpdaterError::UnknownKeyId(manifest.key_id.clone()))?;
+    let sig_bytes = decode_ed25519_signature(&manifest.signature_ed25519)?;
+    let payload = manifest.canonical_signing_bytes();
+    let verifier = UnparsedPublicKey::new(&ED25519, &trusted.public_key);
+    verifier
+        .verify(&payload, &sig_bytes)
+        .map_err(|_| UpdaterError::InvalidSignature)
+}
+
+/// Verify that `path` is a regular file (never a symlink), matches `expected_size` exactly, and
+/// has a SHA-256 digest matching `expected_hex` in constant time.
+pub fn verify_file_sha256(
+    path: &Path,
+    expected_hex: &str,
+    expected_size: u64,
+) -> Result<[u8; 32], UpdaterError> {
+    let expected_digest = parse_lowercase_sha256_hex(expected_hex)?;
+    if expected_size == 0 {
+        return Err(UpdaterError::InvalidManifest {
+            field: "size_bytes",
+            reason: "expected_size must be > 0",
+        });
+    }
+
+    let meta = fs::symlink_metadata(path).map_err(|source| UpdaterError::Io {
+        action: "stat payload",
+        source,
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(UpdaterError::UnsafePath {
+            path: path.to_path_buf(),
+            reason: "symlink payload rejected",
+        });
+    }
+    if !meta.file_type().is_file() {
+        return Err(UpdaterError::UnsafePath {
+            path: path.to_path_buf(),
+            reason: "non-regular payload file rejected",
+        });
+    }
+
+    let mut file = open_regular_readonly_nofollow(path)?;
+    let opened_meta = file.metadata().map_err(|source| UpdaterError::Io {
+        action: "fstat payload",
+        source,
+    })?;
+    if !opened_meta.file_type().is_file() {
+        return Err(UpdaterError::UnsafePath {
+            path: path.to_path_buf(),
+            reason: "opened payload descriptor is not a regular file",
+        });
+    }
+
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total_bytes: u64 = 0;
+
+    loop {
+        let n = file.read(&mut buf).map_err(|source| UpdaterError::Io {
+            action: "read payload",
+            source,
+        })?;
+        if n == 0 {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(n as u64);
+        if total_bytes > expected_size {
+            return Err(UpdaterError::SizeMismatch {
+                expected: expected_size,
+                actual: total_bytes,
+            });
+        }
+        hasher.update(&buf[..n]);
+    }
+
+    if total_bytes != expected_size {
+        return Err(UpdaterError::SizeMismatch {
+            expected: expected_size,
+            actual: total_bytes,
+        });
+    }
+
+    let actual_digest: [u8; 32] = hasher.finalize().into();
+    if !crate::http_guard::constant_time_eq(&actual_digest, &expected_digest) {
+        return Err(UpdaterError::Sha256Mismatch {
+            expected: expected_hex.to_owned(),
+            actual: encode_lowercase_hex(&actual_digest),
+        });
+    }
+    Ok(actual_digest)
+}
+
+/// Receipt returned after a verified binary update has been atomically applied and passed its
+/// post-swap health check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateReceipt {
+    pub version: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub key_id: String,
+}
+
+/// RAII rollback guard protecting an atomic binary replacement.
+///
+/// Unless [`UpdateRollbackGuard::commit`] is called, dropping the guard automatically restores
+/// `backup_path` onto `target_path` (or removes `target_path` if no prior binary existed) and
+/// removes any leftover staged file.
+#[derive(Debug)]
+pub struct UpdateRollbackGuard {
+    target_path: PathBuf,
+    backup_path: Option<PathBuf>,
+    staged_path: Option<PathBuf>,
+    committed: bool,
+    remove_backup_on_commit: bool,
+}
+
+impl UpdateRollbackGuard {
+    /// Construct a new rollback guard for `target_path`.
+    pub fn new(
+        target_path: PathBuf,
+        backup_path: Option<PathBuf>,
+        staged_path: Option<PathBuf>,
+        remove_backup_on_commit: bool,
+    ) -> Self {
+        Self {
+            target_path,
+            backup_path,
+            staged_path,
+            committed: false,
+            remove_backup_on_commit,
+        }
+    }
+
+    /// Path of the backup binary, if a prior target existed.
+    pub fn backup_path(&self) -> Option<&Path> {
+        self.backup_path.as_deref()
+    }
+
+    /// Disarm the guard after the post-swap health check passes and clean up temporary files.
+    pub fn commit(mut self) -> Result<(), UpdaterError> {
+        self.committed = true;
+        if let Some(staged) = self.staged_path.take() {
+            remove_if_exists(&staged, "remove staged binary")?;
+        }
+        if self.remove_backup_on_commit
+            && let Some(backup) = self.backup_path.take()
+        {
+            remove_if_exists(&backup, "remove rollback backup")?;
+        }
+        Ok(())
+    }
+
+    /// Explicitly roll back the swap and surface any filesystem failure instead of swallowing it.
+    pub fn rollback(mut self) -> Result<(), UpdaterError> {
+        self.committed = true;
+        self.perform_rollback()
+    }
+
+    /// Clean up staging/backup files when the swap failed before modifying `target_path`.
+    ///
+    /// Never deletes the backup if `target_path` was expected to exist and is now missing.
+    fn abort_before_swap(mut self, target_existed: bool) {
+        self.committed = true;
+        if let Some(staged) = self.staged_path.take() {
+            let _ = fs::remove_file(staged);
+        }
+        if target_existed && !self.target_path.exists() {
+            // Preserve backup and attempt restoration rather than deleting the only copy.
+            if let Err(err) = self.perform_rollback() {
+                tracing::warn!(%err, target = %self.target_path.display(), "rollback after failed swap failed; backup preserved if present");
+            }
+            return;
+        }
+        if let Some(backup) = self.backup_path.take() {
+            let _ = fs::remove_file(backup);
+        }
+    }
+
+    fn clear_staged(&mut self) {
+        self.staged_path = None;
+    }
+
+    fn perform_rollback(&mut self) -> Result<(), UpdaterError> {
+        if let Some(staged) = self.staged_path.take() {
+            let _ = fs::remove_file(&staged);
+        }
+        if let Some(backup) = self.backup_path.take() {
+            replace_file_atomically(&backup, &self.target_path).map_err(|source| {
+                UpdaterError::Io {
+                    action: "restore rollback backup",
+                    source,
+                }
+            })?;
+            sync_parent_dir(&self.target_path);
+        } else {
+            remove_if_exists(&self.target_path, "remove unverified target")?;
+            sync_parent_dir(&self.target_path);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for UpdateRollbackGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        if let Err(err) = self.perform_rollback() {
+            tracing::warn!(%err, target = %self.target_path.display(), "automatic update rollback failed on drop");
+        }
+    }
+}
+
+/// Fail-closed atomic binary updater with signature verification, TOCTOU-safe staging, and
+/// automatic rollback.
+#[derive(Debug, Clone, Copy)]
+pub struct AtomicBinaryUpdater {
+    max_payload_bytes: u64,
+    remove_backup_on_commit: bool,
+}
+
+impl Default for AtomicBinaryUpdater {
+    fn default() -> Self {
+        Self {
+            max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+            remove_backup_on_commit: true,
+        }
+    }
+}
+
+impl AtomicBinaryUpdater {
+    /// Create an updater with default settings (`512 MiB` max payload, remove backup on commit).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Override the maximum accepted payload size in bytes.
+    pub fn with_max_payload_bytes(mut self, max_payload_bytes: u64) -> Self {
+        self.max_payload_bytes = max_payload_bytes;
+        self
+    }
+
+    /// Configure whether the temporary rollback backup is deleted after commit (default `true`).
+    pub fn with_remove_backup_on_commit(mut self, remove: bool) -> Self {
+        self.remove_backup_on_commit = remove;
+        self
+    }
+
+    /// Verify `manifest` against `keyring`, `current_version` (strict SemVer upgrade, blocking
+    /// downgrades and replays), and `expected_target_triple` (blocking cross-platform binaries),
+    /// stage `candidate_path` beside `target_path`, re-verify exact size and SHA-256 on the staged
+    /// file, atomically swap into place with an armed [`UpdateRollbackGuard`], and run
+    /// `health_check(target_path)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_and_apply<F>(
+        &self,
+        target_path: &Path,
+        candidate_path: &Path,
+        manifest: &UpdateManifest,
+        keyring: &TrustedKeyring,
+        current_version: &str,
+        expected_target_triple: &str,
+        health_check: F,
+    ) -> Result<UpdateReceipt, UpdaterError>
+    where
+        F: FnOnce(&Path) -> Result<(), String>,
+    {
+        // 1. Validate manifest, verify Ed25519 signature, check target_triple match, and enforce
+        // strict monotonic SemVer upgrade BEFORE touching disk.
+        verify_manifest_signature_with_limit(manifest, keyring, self.max_payload_bytes)?;
+        validate_target_triple(expected_target_triple)?;
+        if manifest.target_triple != expected_target_triple {
+            return Err(UpdaterError::TargetTripleMismatch {
+                expected: expected_target_triple.to_owned(),
+                actual: manifest.target_triple.clone(),
+            });
+        }
+        ensure_strict_upgrade(current_version, &manifest.version)?;
+
+        // 2. Validate target_path parent, target_path, and candidate_path (reject symlinks).
+        let parent = target_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| UpdaterError::UnsafePath {
+                path: target_path.to_path_buf(),
+                reason: "target_path must have a parent directory",
+            })?;
+        let target_name = target_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+            .ok_or_else(|| UpdaterError::UnsafePath {
+                path: target_path.to_path_buf(),
+                reason: "target_path must have a valid UTF-8 file name",
+            })?;
+
+        let parent_meta = fs::symlink_metadata(parent).map_err(|source| UpdaterError::Io {
+            action: "stat target parent directory",
+            source,
+        })?;
+        if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+            return Err(UpdaterError::UnsafePath {
+                path: parent.to_path_buf(),
+                reason: "target parent must be a real directory (not a symlink)",
+            });
+        }
+
+        let target_exists = match fs::symlink_metadata(target_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(UpdaterError::UnsafePath {
+                        path: target_path.to_path_buf(),
+                        reason: "symlink target rejected",
+                    });
+                }
+                if !meta.file_type().is_file() {
+                    return Err(UpdaterError::UnsafePath {
+                        path: target_path.to_path_buf(),
+                        reason: "non-regular target file rejected",
+                    });
+                }
+                true
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(source) => {
+                return Err(UpdaterError::Io {
+                    action: "stat target binary",
+                    source,
+                });
+            }
+        };
+
+        let cand_meta =
+            fs::symlink_metadata(candidate_path).map_err(|source| UpdaterError::Io {
+                action: "stat candidate binary",
+                source,
+            })?;
+        if cand_meta.file_type().is_symlink() {
+            return Err(UpdaterError::UnsafePath {
+                path: candidate_path.to_path_buf(),
+                reason: "symlink candidate rejected",
+            });
+        }
+        if !cand_meta.file_type().is_file() {
+            return Err(UpdaterError::UnsafePath {
+                path: candidate_path.to_path_buf(),
+                reason: "non-regular candidate file rejected",
+            });
+        }
+
+        // 3. Stage candidate into a unique private file in target_path.parent().
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let staged_path = parent.join(format!(".{target_name}.stage.{nonce}"));
+        let stage_res = stage_candidate_file(candidate_path, &staged_path, manifest.size_bytes);
+        if let Err(err) = stage_res {
+            let _ = fs::remove_file(&staged_path);
+            return Err(err);
+        }
+
+        // 4. Re-verify exact size + SHA-256 on the staged file on disk (eliminates TOCTOU).
+        if let Err(err) = verify_file_sha256(&staged_path, &manifest.sha256, manifest.size_bytes) {
+            let _ = fs::remove_file(&staged_path);
+            return Err(err);
+        }
+
+        // 5. Create same-directory backup of existing target binary (if any).
+        let backup_path = if target_exists {
+            let path = parent.join(format!(".{target_name}.rollback.{nonce}"));
+            if let Err(err) = create_backup_file(target_path, &path) {
+                let _ = fs::remove_file(&staged_path);
+                let _ = fs::remove_file(&path);
+                return Err(err);
+            }
+            Some(path)
+        } else {
+            None
+        };
+
+        // 6. Arm RAII rollback guard BEFORE atomic swap.
+        let mut guard = UpdateRollbackGuard::new(
+            target_path.to_path_buf(),
+            backup_path,
+            Some(staged_path.clone()),
+            self.remove_backup_on_commit,
+        );
+
+        // Atomic swap into place.
+        if let Err(source) = replace_file_atomically(&staged_path, target_path) {
+            guard.abort_before_swap(target_exists);
+            return Err(UpdaterError::Io {
+                action: "atomic swap staged binary into target",
+                source,
+            });
+        }
+        guard.clear_staged();
+        sync_parent_dir(target_path);
+
+        // 7. Run caller's post-swap health check.
+        match health_check(target_path) {
+            Ok(()) => {
+                // Swap and health check succeeded; backup cleanup failure must not report the live
+                // update as failed.
+                if let Err(err) = guard.commit() {
+                    tracing::warn!(%err, target = %target_path.display(), "failed to clean up rollback backup after committed update");
+                }
+                Ok(UpdateReceipt {
+                    version: manifest.version.clone(),
+                    sha256: manifest.sha256.clone(),
+                    size_bytes: manifest.size_bytes,
+                    key_id: manifest.key_id.clone(),
+                })
+            }
+            Err(reason) => match guard.rollback() {
+                Ok(()) => Err(UpdaterError::HealthCheckFailedRolledBack { reason }),
+                Err(rollback_err) => Err(UpdaterError::RollbackFailed {
+                    health_check_reason: reason,
+                    rollback_error: rollback_err.to_string(),
+                }),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrereleaseIdent {
+    Numeric(u64),
+    AlphaNumeric(String),
+}
+
+impl Ord for PrereleaseIdent {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNumeric(_)) => Ordering::Less,
+            (Self::AlphaNumeric(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PrereleaseIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Strict SemVer 2.0 release version (`MAJOR.MINOR.PATCH[-prerelease][+build]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<PrereleaseIdent>,
+}
+
+impl SemVer {
+    fn parse(raw: &str) -> Result<Self, UpdaterError> {
+        // Strip build metadata (+...) which does not affect precedence per SemVer 2.0.
+        let without_build = match raw.split_once('+') {
+            Some((head, build)) => {
+                if build.is_empty()
+                    || build.split('.').any(|seg| {
+                        seg.is_empty()
+                            || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    })
+                {
+                    return Err(UpdaterError::InvalidManifest {
+                        field: "version",
+                        reason: "invalid SemVer build metadata",
+                    });
+                }
+                head
+            }
+            None => raw,
+        };
+
+        let (core, pre_opt) = match without_build.split_once('-') {
+            Some((c, pre)) => (c, Some(pre)),
+            None => (without_build, None),
+        };
+
+        let mut parts = core.split('.');
+        let parse_num = |seg: Option<&str>| -> Result<u64, UpdaterError> {
+            let s = seg.ok_or(UpdaterError::InvalidManifest {
+                field: "version",
+                reason: "expected MAJOR.MINOR.PATCH SemVer format",
+            })?;
+            if s.is_empty()
+                || (s.len() > 1 && s.starts_with('0'))
+                || !s.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(UpdaterError::InvalidManifest {
+                    field: "version",
+                    reason: "invalid SemVer numeric component",
+                });
+            }
+            s.parse::<u64>().map_err(|_| UpdaterError::InvalidManifest {
+                field: "version",
+                reason: "SemVer numeric component overflow",
+            })
+        };
+
+        let major = parse_num(parts.next())?;
+        let minor = parse_num(parts.next())?;
+        let patch = parse_num(parts.next())?;
+        if parts.next().is_some() {
+            return Err(UpdaterError::InvalidManifest {
+                field: "version",
+                reason: "expected exactly three MAJOR.MINOR.PATCH components",
+            });
+        }
+
+        let mut prerelease = Vec::new();
+        if let Some(pre) = pre_opt {
+            if pre.is_empty() {
+                return Err(UpdaterError::InvalidManifest {
+                    field: "version",
+                    reason: "empty SemVer prerelease section",
+                });
+            }
+            for seg in pre.split('.') {
+                if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    return Err(UpdaterError::InvalidManifest {
+                        field: "version",
+                        reason: "invalid SemVer prerelease identifier",
+                    });
+                }
+                if seg.bytes().all(|b| b.is_ascii_digit()) {
+                    if seg.len() > 1 && seg.starts_with('0') {
+                        return Err(UpdaterError::InvalidManifest {
+                            field: "version",
+                            reason: "numeric SemVer prerelease identifier has leading zero",
+                        });
+                    }
+                    let num = seg
+                        .parse::<u64>()
+                        .map_err(|_| UpdaterError::InvalidManifest {
+                            field: "version",
+                            reason: "SemVer prerelease numeric overflow",
+                        })?;
+                    prerelease.push(PrereleaseIdent::Numeric(num));
+                } else {
+                    prerelease.push(PrereleaseIdent::AlphaNumeric(seg.to_owned()));
+                }
+            }
+        }
+
+        Ok(Self {
+            major,
+            minor,
+            patch,
+            prerelease,
+        })
+    }
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)) {
+            Ordering::Equal => match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.prerelease.cmp(&other.prerelease),
+            },
+            ord => ord,
+        }
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Verify that `candidate_version` is strictly newer than `current_version` per SemVer 2.0.
+pub fn ensure_strict_upgrade(
+    current_version: &str,
+    candidate_version: &str,
+) -> Result<(), UpdaterError> {
+    validate_version(current_version)?;
+    validate_version(candidate_version)?;
+    let current = SemVer::parse(current_version)?;
+    let candidate = SemVer::parse(candidate_version)?;
+    if candidate <= current {
+        return Err(UpdaterError::DowngradeOrReplayRejected {
+            current: current_version.to_owned(),
+            candidate: candidate_version.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_version(version: &str) -> Result<(), UpdaterError> {
+    if version.is_empty()
+        || version.len() > 128
+        || version.contains("..")
+        || version.contains('/')
+        || version.contains('\\')
+    {
+        return Err(UpdaterError::InvalidManifest {
+            field: "version",
+            reason: "must be non-empty safe ASCII without path separators or `..`",
+        });
+    }
+    let bytes = version.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'))
+    {
+        return Err(UpdaterError::InvalidManifest {
+            field: "version",
+            reason: "contains disallowed characters",
+        });
+    }
+    Ok(())
+}
+
+fn validate_target_triple(triple: &str) -> Result<(), UpdaterError> {
+    if triple.is_empty()
+        || triple.len() > 128
+        || triple.contains("..")
+        || triple.contains('/')
+        || triple.contains('\\')
+    {
+        return Err(UpdaterError::InvalidManifest {
+            field: "target_triple",
+            reason: "must be non-empty safe ASCII",
+        });
+    }
+    if !triple
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(UpdaterError::InvalidManifest {
+            field: "target_triple",
+            reason: "contains disallowed characters",
+        });
+    }
+    Ok(())
+}
+
+fn validate_key_id(key_id: &str) -> Result<(), UpdaterError> {
+    if key_id.is_empty() || key_id.len() > 128 {
+        return Err(UpdaterError::InvalidManifest {
+            field: "key_id",
+            reason: "must be 1..=128 safe ASCII characters",
+        });
+    }
+    if !key_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(UpdaterError::InvalidManifest {
+            field: "key_id",
+            reason: "contains disallowed characters",
+        });
+    }
+    Ok(())
+}
+
+fn parse_lowercase_sha256_hex(hex: &str) -> Result<[u8; 32], UpdaterError> {
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(UpdaterError::InvalidManifest {
+            field: "sha256",
+            reason: "must be 64 lowercase hexadecimal characters",
+        });
+    }
+    decode_hex_fixed::<32>(hex).ok_or(UpdaterError::InvalidManifest {
+        field: "sha256",
+        reason: "invalid hex encoding",
+    })
+}
+
+fn decode_ed25519_signature(encoded: &str) -> Result<[u8; ED25519_SIGNATURE_LEN], UpdaterError> {
+    if encoded.is_empty() || encoded.len() > 256 || !encoded.is_ascii() {
+        return Err(UpdaterError::MalformedSignature);
+    }
+    if encoded.len() == ED25519_SIGNATURE_LEN * 2
+        && encoded.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Some(bytes) = decode_hex_fixed::<ED25519_SIGNATURE_LEN>(encoded)
+    {
+        return Ok(bytes);
+    }
+    for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
+        if let Ok(decoded) = engine.decode(encoded)
+            && decoded.len() == ED25519_SIGNATURE_LEN
+        {
+            let mut out = [0u8; ED25519_SIGNATURE_LEN];
+            out.copy_from_slice(&decoded);
+            return Ok(out);
+        }
+    }
+    Err(UpdaterError::MalformedSignature)
+}
+
+fn decode_hex_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    if hex.len() != N * 2 {
+        return None;
+    }
+    let bytes = hex.as_bytes();
+    let mut out = [0u8; N];
+    for i in 0..N {
+        let hi = hex_nibble(bytes[i * 2])?;
+        let lo = hex_nibble(bytes[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn encode_lowercase_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn open_regular_readonly_nofollow(path: &Path) -> Result<File, UpdaterError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path).map_err(|source| UpdaterError::Io {
+        action: "open regular file",
+        source,
+    })
+}
+
+fn create_private_new_file(path: &Path) -> Result<File, UpdaterError> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o700).custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path).map_err(|source| UpdaterError::Io {
+        action: "create staged file",
+        source,
+    })
+}
+
+fn stage_candidate_file(
+    candidate_path: &Path,
+    staged_path: &Path,
+    expected_size: u64,
+) -> Result<(), UpdaterError> {
+    let mut src = open_regular_readonly_nofollow(candidate_path)?;
+    let src_meta = src.metadata().map_err(|source| UpdaterError::Io {
+        action: "fstat candidate binary",
+        source,
+    })?;
+    if !src_meta.file_type().is_file() {
+        return Err(UpdaterError::UnsafePath {
+            path: candidate_path.to_path_buf(),
+            reason: "candidate descriptor is not a regular file",
+        });
+    }
+
+    let mut dst = create_private_new_file(staged_path)?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut copied: u64 = 0;
+    loop {
+        let n = src.read(&mut buf).map_err(|source| UpdaterError::Io {
+            action: "read candidate binary",
+            source,
+        })?;
+        if n == 0 {
+            break;
+        }
+        copied = copied.saturating_add(n as u64);
+        if copied > expected_size {
+            return Err(UpdaterError::SizeMismatch {
+                expected: expected_size,
+                actual: copied,
+            });
+        }
+        dst.write_all(&buf[..n])
+            .map_err(|source| UpdaterError::Io {
+                action: "write staged binary",
+                source,
+            })?;
+    }
+
+    if copied != expected_size {
+        return Err(UpdaterError::SizeMismatch {
+            expected: expected_size,
+            actual: copied,
+        });
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        dst.set_permissions(fs::Permissions::from_mode(0o755))
+            .map_err(|source| UpdaterError::Io {
+                action: "chmod staged binary",
+                source,
+            })?;
+    }
+    dst.sync_all().map_err(|source| UpdaterError::Io {
+        action: "fsync staged binary",
+        source,
+    })?;
+    Ok(())
+}
+
+fn create_backup_file(target_path: &Path, backup_path: &Path) -> Result<(), UpdaterError> {
+    let meta = fs::symlink_metadata(target_path).map_err(|source| UpdaterError::Io {
+        action: "stat target before backup",
+        source,
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(UpdaterError::UnsafePath {
+            path: target_path.to_path_buf(),
+            reason: "target must be a regular file before backup",
+        });
+    }
+
+    if fs::hard_link(target_path, backup_path).is_ok() {
+        return Ok(());
+    }
+
+    let mut src = open_regular_readonly_nofollow(target_path)?;
+    let perms = src
+        .metadata()
+        .map_err(|source| UpdaterError::Io {
+            action: "read target permissions",
+            source,
+        })?
+        .permissions();
+    let mut dst = create_private_new_file(backup_path)?;
+    std::io::copy(&mut src, &mut dst).map_err(|source| UpdaterError::Io {
+        action: "copy target to rollback backup",
+        source,
+    })?;
+    dst.set_permissions(perms)
+        .map_err(|source| UpdaterError::Io {
+            action: "restore permissions on rollback backup",
+            source,
+        })?;
+    dst.sync_all().map_err(|source| UpdaterError::Io {
+        action: "fsync rollback backup",
+        source,
+    })?;
+    Ok(())
+}
+
+fn replace_file_atomically(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Both POSIX `rename(2)` and Windows `std::fs::rename` (`ReplaceIfExists = TRUE`) replace
+    // an existing regular destination without deleting `to` first, preserving `to` on failure.
+    fs::rename(from, to)
+}
+
+fn remove_if_exists(path: &Path, action: &'static str) -> Result<(), UpdaterError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(UpdaterError::Io { action, source }),
+    }
+}
+
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn generate_test_key(key_id: &str) -> (Ed25519KeyPair, TrustedSigningKey) {
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let mut pub_bytes = [0u8; ED25519_PUBLIC_KEY_LEN];
+        pub_bytes.copy_from_slice(pair.public_key().as_ref());
+        let trusted = TrustedSigningKey {
+            key_id: key_id.to_owned(),
+            public_key: pub_bytes,
+        };
+        (pair, trusted)
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        encode_lowercase_hex(&digest)
+    }
+
+    fn sign_manifest(
+        version: &str,
+        target_triple: &str,
+        payload: &[u8],
+        key_id: &str,
+        pair: &Ed25519KeyPair,
+    ) -> UpdateManifest {
+        let mut manifest = UpdateManifest {
+            version: version.to_owned(),
+            target_triple: target_triple.to_owned(),
+            size_bytes: payload.len() as u64,
+            sha256: sha256_hex(payload),
+            key_id: key_id.to_owned(),
+            signature_ed25519: String::new(),
+        };
+        let sig = pair.sign(&manifest.canonical_signing_bytes());
+        manifest.signature_ed25519 = STANDARD.encode(sig.as_ref());
+        manifest
+    }
+
+    #[test]
+    fn valid_signed_update_replaces_target_atomically_and_returns_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let candidate = dir.path().join("goat2-host.new");
+        let old_bytes = b"old-host-binary-v1";
+        let new_bytes = b"new-host-binary-v2-verified";
+        fs::write(&target, old_bytes).unwrap();
+        fs::write(&candidate, new_bytes).unwrap();
+
+        let (pair, trusted) = generate_test_key("release-key-2026");
+        let keyring = TrustedKeyring::new([trusted]).unwrap();
+        let manifest = sign_manifest(
+            "2.1.0",
+            "aarch64-apple-darwin",
+            new_bytes,
+            "release-key-2026",
+            &pair,
+        );
+
+        let receipt = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &target,
+                &candidate,
+                &manifest,
+                &keyring,
+                "2.0.0",
+                "aarch64-apple-darwin",
+                |installed| {
+                    assert_eq!(fs::read(installed).unwrap(), new_bytes);
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+        assert_eq!(receipt.version, "2.1.0");
+        assert_eq!(receipt.sha256, manifest.sha256);
+        assert_eq!(receipt.size_bytes, new_bytes.len() as u64);
+        assert_eq!(receipt.key_id, "release-key-2026");
+        assert_eq!(fs::read(&target).unwrap(), new_bytes);
+
+        // No temporary staged or rollback files left behind.
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.contains(".stage.") || name.contains(".rollback.")
+            })
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn sha256_mismatch_fails_closed_leaving_target_untouched_and_staging_cleaned() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let candidate = dir.path().join("goat2-host.new");
+        let old_bytes = b"original-binary-contents";
+        let signed_bytes = b"expected-signed-payload!";
+        let tampered_bytes = b"TAMPERED-signed-payload!"; // same length, different hash
+        assert_eq!(signed_bytes.len(), tampered_bytes.len());
+
+        fs::write(&target, old_bytes).unwrap();
+        fs::write(&candidate, tampered_bytes).unwrap();
+
+        let (pair, trusted) = generate_test_key("key-1");
+        let keyring = TrustedKeyring::new([trusted]).unwrap();
+        let manifest = sign_manifest(
+            "2.1.1",
+            "x86_64-unknown-linux-gnu",
+            signed_bytes,
+            "key-1",
+            &pair,
+        );
+
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &target,
+                &candidate,
+                &manifest,
+                &keyring,
+                "2.1.0",
+                "x86_64-unknown-linux-gnu",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(err, UpdaterError::Sha256Mismatch { .. }));
+        assert_eq!(fs::read(&target).unwrap(), old_bytes);
+
+        // Staged temp file cleaned up.
+        let staged_leftovers = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".stage."))
+            .count();
+        assert_eq!(staged_leftovers, 0);
+    }
+
+    #[test]
+    fn size_mismatch_fails_closed_leaving_target_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let candidate = dir.path().join("goat2-host.new");
+        let old_bytes = b"original-binary";
+        let signed_bytes = b"expected-payload";
+        let short_bytes = b"short";
+
+        fs::write(&target, old_bytes).unwrap();
+        fs::write(&candidate, short_bytes).unwrap();
+
+        let (pair, trusted) = generate_test_key("key-1");
+        let keyring = TrustedKeyring::new([trusted]).unwrap();
+        let manifest = sign_manifest(
+            "2.1.2",
+            "aarch64-apple-darwin",
+            signed_bytes,
+            "key-1",
+            &pair,
+        );
+
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &target,
+                &candidate,
+                &manifest,
+                &keyring,
+                "2.1.1",
+                "aarch64-apple-darwin",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(err, UpdaterError::SizeMismatch { .. }));
+        assert_eq!(fs::read(&target).unwrap(), old_bytes);
+    }
+
+    #[test]
+    fn invalid_signature_and_tampered_metadata_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let candidate = dir.path().join("goat2-host.new");
+        let old_bytes = b"old-binary";
+        let new_bytes = b"new-binary";
+        fs::write(&target, old_bytes).unwrap();
+        fs::write(&candidate, new_bytes).unwrap();
+
+        let (pair, trusted) = generate_test_key("key-1");
+        let (other_pair, _) = generate_test_key("key-1");
+        let keyring = TrustedKeyring::new([trusted]).unwrap();
+
+        // Wrong signing key produces invalid signature.
+        let bad_sig_manifest = sign_manifest(
+            "2.2.0",
+            "aarch64-apple-darwin",
+            new_bytes,
+            "key-1",
+            &other_pair,
+        );
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &target,
+                &candidate,
+                &bad_sig_manifest,
+                &keyring,
+                "2.1.0",
+                "aarch64-apple-darwin",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(err, UpdaterError::InvalidSignature));
+        assert_eq!(fs::read(&target).unwrap(), old_bytes);
+
+        // Tampered version after signing fails closed.
+        let mut tampered_version =
+            sign_manifest("2.2.0", "aarch64-apple-darwin", new_bytes, "key-1", &pair);
+        tampered_version.version = "2.2.1".to_owned();
+        assert!(matches!(
+            verify_manifest_signature(&tampered_version, &keyring).unwrap_err(),
+            UpdaterError::InvalidSignature
+        ));
+
+        // Tampered target_triple after signing fails closed.
+        let mut tampered_triple =
+            sign_manifest("2.2.0", "aarch64-apple-darwin", new_bytes, "key-1", &pair);
+        tampered_triple.target_triple = "x86_64-unknown-linux-gnu".to_owned();
+        assert!(matches!(
+            verify_manifest_signature(&tampered_triple, &keyring).unwrap_err(),
+            UpdaterError::InvalidSignature
+        ));
+    }
+
+    #[test]
+    fn unknown_key_id_empty_keyring_and_zero_pubkey_fail_closed() {
+        // Empty keyring rejected.
+        assert!(matches!(
+            TrustedKeyring::new(Vec::<TrustedSigningKey>::new()).unwrap_err(),
+            UpdaterError::InvalidKeyring(_)
+        ));
+
+        // All-zero public key rejected.
+        assert!(matches!(
+            TrustedKeyring::new([TrustedSigningKey {
+                key_id: "zero".to_owned(),
+                public_key: [0u8; ED25519_PUBLIC_KEY_LEN],
+            }])
+            .unwrap_err(),
+            UpdaterError::InvalidKeyring(_)
+        ));
+
+        // Duplicate key_id rejected.
+        let (pair, trusted1) = generate_test_key("dup");
+        let (_, trusted2) = generate_test_key("dup");
+        assert!(matches!(
+            TrustedKeyring::new([trusted1.clone(), trusted2]).unwrap_err(),
+            UpdaterError::InvalidKeyring(_)
+        ));
+
+        // Unknown key_id in manifest rejected fail-closed.
+        let keyring = TrustedKeyring::new([trusted1]).unwrap();
+        let manifest = sign_manifest(
+            "2.3.0",
+            "aarch64-apple-darwin",
+            b"payload",
+            "other-key",
+            &pair,
+        );
+        assert!(matches!(
+            verify_manifest_signature(&manifest, &keyring).unwrap_err(),
+            UpdaterError::UnknownKeyId(id) if id == "other-key"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_target_and_symlink_candidate_are_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let real_target = dir.path().join("real-target");
+        let symlink_target = dir.path().join("link-target");
+        let real_candidate = dir.path().join("real-candidate");
+        let symlink_candidate = dir.path().join("link-candidate");
+
+        let old_bytes = b"real-old-bytes";
+        let new_bytes = b"real-new-bytes";
+        fs::write(&real_target, old_bytes).unwrap();
+        fs::write(&real_candidate, new_bytes).unwrap();
+        symlink(&real_target, &symlink_target).unwrap();
+        symlink(&real_candidate, &symlink_candidate).unwrap();
+
+        let (pair, trusted) = generate_test_key("k1");
+        let keyring = TrustedKeyring::new([trusted]).unwrap();
+        let manifest = sign_manifest("2.4.0", "aarch64-apple-darwin", new_bytes, "k1", &pair);
+
+        // Symlink target refused.
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &symlink_target,
+                &real_candidate,
+                &manifest,
+                &keyring,
+                "2.3.0",
+                "aarch64-apple-darwin",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(err, UpdaterError::UnsafePath { .. }));
+        assert_eq!(fs::read(&real_target).unwrap(), old_bytes);
+
+        // Symlink candidate refused.
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &real_target,
+                &symlink_candidate,
+                &manifest,
+                &keyring,
+                "2.3.0",
+                "aarch64-apple-darwin",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(err, UpdaterError::UnsafePath { .. }));
+        assert_eq!(fs::read(&real_target).unwrap(), old_bytes);
+
+        // Direct verify_file_sha256 refuses symlink candidate too.
+        let err = verify_file_sha256(&symlink_candidate, &manifest.sha256, manifest.size_bytes)
+            .unwrap_err();
+        assert!(matches!(err, UpdaterError::UnsafePath { .. }));
+    }
+
+    #[test]
+    fn health_check_failure_triggers_automatic_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let candidate = dir.path().join("goat2-host.new");
+        let old_bytes = b"known-good-previous-binary";
+        let new_bytes = b"broken-post-swap-binary";
+        fs::write(&target, old_bytes).unwrap();
+        fs::write(&candidate, new_bytes).unwrap();
+
+        let (pair, trusted) = generate_test_key("k-roll");
+        let keyring = TrustedKeyring::new([trusted]).unwrap();
+        let manifest = sign_manifest("2.5.0", "aarch64-apple-darwin", new_bytes, "k-roll", &pair);
+
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &target,
+                &candidate,
+                &manifest,
+                &keyring,
+                "2.4.0",
+                "aarch64-apple-darwin",
+                |installed| {
+                    // Confirm the swap did happen before health check ran.
+                    assert_eq!(fs::read(installed).unwrap(), new_bytes);
+                    Err("self-check exited with code 2".to_owned())
+                },
+            )
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            UpdaterError::HealthCheckFailedRolledBack { ref reason }
+                if reason == "self-check exited with code 2"
+        ));
+        // Exact original binary bytes restored.
+        assert_eq!(fs::read(&target).unwrap(), old_bytes);
+    }
+
+    #[test]
+    fn dropped_uncommitted_rollback_guard_restores_original_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let backup = dir.path().join(".goat2-host.rollback.test");
+        let staged = dir.path().join(".goat2-host.stage.test");
+
+        let original_bytes = b"exact-original-bytes-before-panic";
+        let swapped_bytes = b"swapped-bytes-that-panicked";
+
+        fs::write(&backup, original_bytes).unwrap();
+        fs::write(&target, swapped_bytes).unwrap();
+        fs::write(&staged, b"leftover").unwrap();
+
+        {
+            let _guard = UpdateRollbackGuard::new(
+                target.clone(),
+                Some(backup.clone()),
+                Some(staged.clone()),
+                true,
+            );
+            // Guard dropped without calling commit().
+        }
+
+        assert_eq!(fs::read(&target).unwrap(), original_bytes);
+        assert!(!backup.exists());
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn manifest_deny_unknown_fields_and_signature_encodings() {
+        let (pair, trusted) = generate_test_key("enc-key");
+        let keyring = TrustedKeyring::new([trusted]).unwrap();
+        let payload = b"binary-bytes";
+
+        let mut manifest =
+            sign_manifest("2.6.0", "aarch64-apple-darwin", payload, "enc-key", &pair);
+        // Hex-encoded 64-byte signature works.
+        let sig = pair.sign(&manifest.canonical_signing_bytes());
+        manifest.signature_ed25519 = encode_lowercase_hex(sig.as_ref());
+        assert!(verify_manifest_signature(&manifest, &keyring).is_ok());
+
+        // URL-safe no-pad base64 signature works.
+        manifest.signature_ed25519 = URL_SAFE_NO_PAD.encode(sig.as_ref());
+        assert!(verify_manifest_signature(&manifest, &keyring).is_ok());
+
+        // Unknown JSON field rejected by deny_unknown_fields.
+        let mut json = serde_json::to_value(&manifest).unwrap();
+        json["extra_untrusted"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<UpdateManifest>(json).is_err());
+    }
+
+    #[test]
+    fn downgrade_replay_and_cross_platform_manifests_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("goat2-host");
+        let candidate = dir.path().join("goat2-host.new");
+        let old_bytes = b"current-host-binary";
+        let new_bytes = b"signed-candidate-binary";
+        fs::write(&target, old_bytes).unwrap();
+        fs::write(&candidate, new_bytes).unwrap();
+
+        let (pair, trusted) = generate_test_key("k-ver");
+        let keyring = TrustedKeyring::new([trusted]).unwrap();
+
+        // 1. Downgrade (2.5.0 -> 2.4.9) fails closed before touching target.
+        let downgrade = sign_manifest("2.4.9", "aarch64-apple-darwin", new_bytes, "k-ver", &pair);
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &target,
+                &candidate,
+                &downgrade,
+                &keyring,
+                "2.5.0",
+                "aarch64-apple-darwin",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdaterError::DowngradeOrReplayRejected { .. }
+        ));
+        assert_eq!(fs::read(&target).unwrap(), old_bytes);
+
+        // 2. Same-version replay (2.5.0 -> 2.5.0) fails closed.
+        let replay = sign_manifest("2.5.0", "aarch64-apple-darwin", new_bytes, "k-ver", &pair);
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &target,
+                &candidate,
+                &replay,
+                &keyring,
+                "2.5.0",
+                "aarch64-apple-darwin",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdaterError::DowngradeOrReplayRejected { .. }
+        ));
+
+        // 3. Prerelease downgrade (2.5.0 -> 2.5.0-rc.1) rejected; upgrade (2.5.0-rc.1 -> 2.5.0) allowed.
+        let pre_down = sign_manifest(
+            "2.5.0-rc.1",
+            "aarch64-apple-darwin",
+            new_bytes,
+            "k-ver",
+            &pair,
+        );
+        assert!(matches!(
+            AtomicBinaryUpdater::new()
+                .stage_and_apply(
+                    &target,
+                    &candidate,
+                    &pre_down,
+                    &keyring,
+                    "2.5.0",
+                    "aarch64-apple-darwin",
+                    |_| Ok(()),
+                )
+                .unwrap_err(),
+            UpdaterError::DowngradeOrReplayRejected { .. }
+        ));
+        assert!(ensure_strict_upgrade("2.5.0-rc.1", "2.5.0").is_ok());
+        assert!(ensure_strict_upgrade("2.5.0-rc.2", "2.5.0-rc.10").is_ok());
+
+        // 4. Cross-platform target triple mismatch fails closed before touching disk.
+        let linux_manifest = sign_manifest(
+            "2.6.0",
+            "x86_64-unknown-linux-gnu",
+            new_bytes,
+            "k-ver",
+            &pair,
+        );
+        let err = AtomicBinaryUpdater::new()
+            .stage_and_apply(
+                &target,
+                &candidate,
+                &linux_manifest,
+                &keyring,
+                "2.5.0",
+                "aarch64-apple-darwin",
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdaterError::TargetTripleMismatch { ref expected, ref actual }
+                if expected == "aarch64-apple-darwin" && actual == "x86_64-unknown-linux-gnu"
+        ));
+        assert_eq!(fs::read(&target).unwrap(), old_bytes);
+    }
+}

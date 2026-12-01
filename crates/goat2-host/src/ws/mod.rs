@@ -99,6 +99,8 @@ struct App {
     options: WsOptions,
     /// Each inbox snapshot's wire form, shared by every connection's subscriptions.
     inbox_wires: Arc<InboxWires>,
+    /// Single-use short-TTL ticket store for browser WebSocket upgrades (`?ticket=`).
+    ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     /// Tests only ([WriterPause]); None in a served router.
     pause: Option<Arc<WriterPause>>,
 }
@@ -178,13 +180,20 @@ impl Drop for Sub {
 #[derive(Deserialize)]
 struct Auth {
     token: Option<String>,
+    ticket: Option<String>,
 }
 
 pub fn router(host: Arc<dyn WsHost>) -> Router {
     router_with(host, WsOptions::default())
 }
 pub fn router_with(host: Arc<dyn WsHost>, options: WsOptions) -> Router {
-    router_paused(host, options, None)
+    router_inner(host, options, None, None)
+}
+pub fn router_with_tickets(
+    host: Arc<dyn WsHost>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+) -> Router {
+    router_inner(host, WsOptions::default(), Some(tickets), None)
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -204,9 +213,18 @@ struct DiagnosticsQuery {
 }
 
 /// [router_with] with a test's [WriterPause].
+#[cfg(test)]
 fn router_paused(
     host: Arc<dyn WsHost>,
     options: WsOptions,
+    pause: Option<Arc<WriterPause>>,
+) -> Router {
+    router_inner(host, options, None, pause)
+}
+fn router_inner(
+    host: Arc<dyn WsHost>,
+    options: WsOptions,
+    ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     pause: Option<Arc<WriterPause>>,
 ) -> Router {
     Router::new()
@@ -216,6 +234,7 @@ fn router_paused(
             host,
             options,
             inbox_wires: Arc::default(),
+            ws_tickets,
             pause,
         })
 }
@@ -254,6 +273,7 @@ fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWi
         host,
         options,
         inbox_wires,
+        ws_tickets: None,
         pause: None,
     }
 }
@@ -264,18 +284,33 @@ async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let header = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-    let expected = app.host.ui_token();
-    if !header.is_some_and(|s| util::token_eq(s, &expected))
-        && !auth
-            .token
-            .as_deref()
-            .is_some_and(|s| util::token_eq(s, &expected))
-    {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if let Some(raw_ticket) = auth.ticket.as_deref() {
+        let Some(store) = &app.ws_tickets else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let origin = headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        let Ok(principal) = store.consume_for_origin(raw_ticket, origin) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        if principal.scope != "ws" {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    } else {
+        let header = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "));
+        let expected = app.host.ui_token();
+        if !header.is_some_and(|s| util::token_eq(s, &expected))
+            && !auth
+                .token
+                .as_deref()
+                .is_some_and(|s| util::token_eq(s, &expected))
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
     }
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)

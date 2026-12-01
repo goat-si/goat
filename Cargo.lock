@@ -1150,6 +1150,7 @@ dependencies = [
  "rand 0.9.5",
  "regex",
  "reqwest",
+ "ring",
  "rmcp",
  "rusqlite",
  "serde",
@@ -1221,6 +1222,18 @@ dependencies = [
  "thiserror",
  "tokio",
  "tungstenite 0.28.0",
+]
+
+[[package]]
+name = "goat2-sandbox"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

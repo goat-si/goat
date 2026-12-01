@@ -9,6 +9,7 @@ pub mod env;
 pub mod launchd;
 pub mod systemd;
 pub mod task;
+pub mod updater;
 pub mod windows;
 
 // Advisory lock serializes GOAT commands. An unrelated editor that ignores it is outside this guarantee.

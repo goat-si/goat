@@ -1139,6 +1139,7 @@ async fn start_inner(
         "dataDir": data_dir.display().to_string(),
     });
     let http_guard = crate::http_guard::HttpGuard::for_server(port);
+    let ws_tickets = crate::auth::ws_ticket::WsTicketStore::default();
     let health_lifecycle = lifecycle.clone();
     let app = Router::new()
         .route(
@@ -1153,7 +1154,14 @@ async fn start_inner(
                 async move { axum::Json(health) }
             }),
         )
-        .merge(crate::ws::router(Arc::new(host.clone())))
+        .merge(crate::auth::ws_ticket::router(
+            ui_token.clone(),
+            ws_tickets.clone(),
+        ))
+        .merge(crate::ws::router_with_tickets(
+            Arc::new(host.clone()),
+            ws_tickets,
+        ))
         .merge(crate::speech::router(speech.clone()))
         .merge(crate::mcp::router_with_challenge_store(
             Arc::new(host.clone()),

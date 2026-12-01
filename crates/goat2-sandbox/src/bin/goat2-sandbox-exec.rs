@@ -1,0 +1,249 @@
+//! Fail-closed OS sandbox launcher (`goat2-sandbox-exec`).
+//!
+//! Usage:
+//!   `goat2-sandbox-exec --policy-fd <N> -- <program> [args...]`
+//!   `goat2-sandbox-exec --policy-fd <N> --check-only`
+//!
+//! Security invariants:
+//! - Never reads policy paths, flags, or bypass switches from any environment variable.
+//! - Rejects `--policy-fd <N>` with `N < 3`.
+//! - Enforces strict bounded reads (`MAX_POLICY_BYTES`), `deny_unknown_fields`, and full validation.
+//! - Closes the policy fd and all extra descriptors (`>= 3`) before executing the target.
+//! - Scrubs the process environment, applies resource limits, and installs the OS sandbox before `exec`.
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+#[derive(Debug, PartialEq, Eq)]
+struct CliArgs {
+    policy_fd: i32,
+    check_only: bool,
+    program: Option<OsString>,
+    program_args: Vec<OsString>,
+}
+
+fn parse_fd_value(raw: &str) -> Result<i32, String> {
+    let fd = raw
+        .parse::<i32>()
+        .map_err(|_| format!("invalid --policy-fd value {raw:?}: expected integer >= 3"))?;
+    if fd < 3 {
+        return Err(format!(
+            "invalid --policy-fd value {fd}: descriptor must be >= 3"
+        ));
+    }
+    Ok(fd)
+}
+
+fn parse_args<I, S>(args: I) -> Result<CliArgs, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let mut iter = args.into_iter().map(Into::into);
+    let mut policy_fd: Option<i32> = None;
+    let mut check_only = false;
+    let mut program: Option<OsString> = None;
+    let mut program_args: Vec<OsString> = Vec::new();
+    let mut saw_separator = false;
+
+    while let Some(arg) = iter.next() {
+        let Some(text) = arg.to_str() else {
+            return Err("non-UTF-8 flag before `--` is not permitted".to_string());
+        };
+
+        if text == "--" {
+            saw_separator = true;
+            program = iter.next();
+            program_args.extend(iter);
+            break;
+        } else if text == "--policy-fd" {
+            if policy_fd.is_some() {
+                return Err("duplicate --policy-fd flag".to_string());
+            }
+            let Some(val) = iter.next() else {
+                return Err("missing value for --policy-fd".to_string());
+            };
+            let Some(val_str) = val.to_str() else {
+                return Err("non-UTF-8 value for --policy-fd".to_string());
+            };
+            policy_fd = Some(parse_fd_value(val_str)?);
+        } else if let Some(rest) = text.strip_prefix("--policy-fd=") {
+            if policy_fd.is_some() {
+                return Err("duplicate --policy-fd flag".to_string());
+            }
+            policy_fd = Some(parse_fd_value(rest)?);
+        } else if text == "--check-only" {
+            if check_only {
+                return Err("duplicate --check-only flag".to_string());
+            }
+            check_only = true;
+        } else {
+            return Err(format!("unrecognized argument before `--`: {text:?}"));
+        }
+    }
+
+    let policy_fd = policy_fd.ok_or_else(|| "missing required --policy-fd <N> flag".to_string())?;
+
+    if check_only {
+        if saw_separator || program.is_some() {
+            return Err("--check-only cannot be combined with a target command".to_string());
+        }
+    } else {
+        if !saw_separator {
+            return Err("missing `-- <program> [args...]` separator".to_string());
+        }
+        match &program {
+            None => return Err("missing target <program> after `--`".to_string()),
+            Some(p) if p.is_empty() => {
+                return Err("target <program> must not be empty".to_string());
+            }
+            Some(_) => {}
+        }
+    }
+
+    Ok(CliArgs {
+        policy_fd,
+        check_only,
+        program,
+        program_args,
+    })
+}
+
+#[cfg(unix)]
+fn run(args: CliArgs) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    use goat2_sandbox::{
+        apply_os_sandbox, apply_rlimits, clear_process_environment, close_extra_fds,
+        read_policy_from_fd,
+    };
+
+    // 1. Read & validate policy from --policy-fd (closes the fd immediately).
+    let policy =
+        read_policy_from_fd(args.policy_fd).map_err(|e| format!("policy load failed: {e}"))?;
+
+    // 2. Close all remaining descriptors >= 3.
+    close_extra_fds(None).map_err(|e| format!("fd hygiene failed: {e}"))?;
+
+    // 3. Preflight check mode exits cleanly after policy verification.
+    if args.check_only {
+        return Ok(());
+    }
+
+    let program = args
+        .program
+        .ok_or_else(|| "missing target program".to_string())?;
+
+    // 4. Snapshot & scrub inherited environment, then wipe current process env.
+    let inherited: Vec<(String, String)> = std::env::vars().collect();
+    let scrubbed_env = policy
+        .scrub_environment(&inherited)
+        .map_err(|e| format!("environment scrub failed: {e}"))?;
+    clear_process_environment().map_err(|e| format!("environment clear failed: {e}"))?;
+
+    // 5. Switch working directory if requested.
+    if let Some(dir) = &policy.working_dir {
+        std::env::set_current_dir(dir)
+            .map_err(|e| format!("failed to set working_dir {dir:?}: {e}"))?;
+    }
+
+    // 6. Detach from any inherited controlling terminal (mitigates TIOCSTI ioctl injection).
+    // Ignore EPERM when this process is already a process group leader.
+    let _ = unsafe { libc::setsid() };
+
+    // 7. Enforce POSIX resource limits.
+    apply_rlimits(&policy.limits).map_err(|e| format!("rlimit enforcement failed: {e}"))?;
+
+    // 8. Apply native OS sandbox (Seatbelt on macOS, Landlock+Seccomp on Linux).
+    apply_os_sandbox(&policy).map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
+
+    // 9. Replace process image with target program and scrubbed environment.
+    let err = Command::new(&program)
+        .args(&args.program_args)
+        .env_clear()
+        .envs(&scrubbed_env)
+        .exec();
+
+    Err(format!("exec failed for {program:?}: {err}"))
+}
+
+#[cfg(windows)]
+fn run(_args: CliArgs) -> Result<(), String> {
+    Err(
+        "goat2-sandbox-exec POSIX `--policy-fd` exec launcher is unsupported on Windows; \
+         use Windows AppContainer + JobObject process creation APIs directly"
+            .to_string(),
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
+fn run(_args: CliArgs) -> Result<(), String> {
+    Err("goat2-sandbox-exec is unsupported on this operating system".to_string())
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args_os().skip(1)) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            eprintln!("goat2-sandbox-exec: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+
+    if let Err(msg) = run(args) {
+        eprintln!("goat2-sandbox-exec: {msg}");
+        return ExitCode::from(1);
+    }
+
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_exec_and_check_only_invocations() {
+        let exec_args =
+            parse_args(["--policy-fd", "3", "--", "/bin/echo", "hello", "world"]).unwrap();
+        assert_eq!(exec_args.policy_fd, 3);
+        assert!(!exec_args.check_only);
+        assert_eq!(exec_args.program, Some(OsString::from("/bin/echo")));
+        assert_eq!(
+            exec_args.program_args,
+            vec![OsString::from("hello"), OsString::from("world")]
+        );
+
+        let eq_args = parse_args(["--policy-fd=7", "--check-only"]).unwrap();
+        assert_eq!(eq_args.policy_fd, 7);
+        assert!(eq_args.check_only);
+        assert!(eq_args.program.is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_cli_arguments_fail_closed() {
+        let cases: &[&[&str]] = &[
+            &[],
+            &["--", "/bin/echo"],
+            &["--policy-fd", "0", "--", "/bin/echo"],
+            &["--policy-fd", "1", "--", "/bin/echo"],
+            &["--policy-fd", "2", "--", "/bin/echo"],
+            &["--policy-fd", "-5", "--", "/bin/echo"],
+            &["--policy-fd", "abc", "--", "/bin/echo"],
+            &["--policy-fd", "3"],
+            &["--policy-fd", "3", "--"],
+            &["--policy-fd", "3", "--", ""],
+            &["--policy-fd", "3", "--unknown", "--", "/bin/echo"],
+            &["--policy-fd", "3", "--policy-fd", "4", "--", "/bin/echo"],
+            &["--policy-fd", "3", "--check-only", "--", "/bin/echo"],
+        ];
+
+        for args in cases {
+            assert!(
+                parse_args(args.iter().copied()).is_err(),
+                "expected parse failure for {args:?}"
+            );
+        }
+    }
+}

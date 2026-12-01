@@ -1,0 +1,366 @@
+//! Unix resource limits, descriptor hygiene, policy-fd ingestion, and
+//! process-environment clearing.
+
+#[cfg(unix)]
+use std::fs::File;
+#[cfg(unix)]
+use std::io::{self, Read};
+#[cfg(unix)]
+use std::os::fd::{FromRawFd, OwnedFd};
+
+#[cfg(unix)]
+use crate::error::SandboxError;
+#[cfg(unix)]
+use crate::policy::{MAX_POLICY_BYTES, ResourceLimits, SandboxPolicy};
+
+#[cfg(target_os = "linux")]
+type RlimitResource = libc::__rlimit_resource_t;
+#[cfg(all(unix, not(target_os = "linux")))]
+type RlimitResource = libc::c_int;
+
+#[cfg(unix)]
+fn set_rlimit_capped(
+    stage: &'static str,
+    resource: RlimitResource,
+    value: u64,
+) -> Result<(), SandboxError> {
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(resource, &mut current) } != 0 {
+        return Err(SandboxError::Io {
+            stage,
+            source: io::Error::last_os_error(),
+        });
+    }
+
+    // Never raise an inherited hard limit; clamp soft <= hard.
+    let target = libc::rlim_t::try_from(value).unwrap_or(libc::RLIM_INFINITY);
+    let hard = current.rlim_max.min(target);
+    let next = libc::rlimit {
+        rlim_cur: current.rlim_cur.min(hard),
+        rlim_max: hard,
+    };
+    if unsafe { libc::setrlimit(resource, &next) } != 0 {
+        return Err(SandboxError::Io {
+            stage,
+            source: io::Error::last_os_error(),
+        });
+    }
+    Ok(())
+}
+
+/// Apply configured POSIX resource limits to the current process without ever
+/// raising an inherited hard limit.
+#[cfg(unix)]
+pub fn apply_rlimits(limits: &ResourceLimits) -> Result<(), SandboxError> {
+    if limits.disable_core_dumps {
+        set_rlimit_capped("rlimit_core", libc::RLIMIT_CORE, 0)?;
+    }
+    if let Some(cpu) = limits.max_cpu_seconds {
+        set_rlimit_capped("rlimit_cpu", libc::RLIMIT_CPU, cpu)?;
+    }
+    if let Some(nofile) = limits.max_open_files {
+        set_rlimit_capped("rlimit_nofile", libc::RLIMIT_NOFILE, nofile)?;
+    }
+    if let Some(nproc) = limits.max_processes {
+        set_rlimit_capped("rlimit_nproc", libc::RLIMIT_NPROC, nproc)?;
+    }
+    if let Some(fsize) = limits.max_file_size_bytes {
+        set_rlimit_capped("rlimit_fsize", libc::RLIMIT_FSIZE, fsize)?;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(as_bytes) = limits.max_memory_bytes {
+        set_rlimit_capped("rlimit_as", libc::RLIMIT_AS, as_bytes)?;
+    }
+    Ok(())
+}
+
+/// Close every open file descriptor `>= 3` except `keep_fd` (if specified).
+#[cfg(target_os = "macos")]
+pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
+    let pid = unsafe { libc::getpid() };
+    let needed =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return Err(SandboxError::Io {
+            stage: "close_extra_fds_size",
+            source: io::Error::last_os_error(),
+        });
+    }
+
+    let entry_size = std::mem::size_of::<libc::proc_fdinfo>();
+    let count = (needed as usize / entry_size) + 64;
+    let mut fds: Vec<libc::proc_fdinfo> = Vec::with_capacity(count);
+    let buf_bytes =
+        i32::try_from(count * entry_size).map_err(|_| SandboxError::EnforcementFailed {
+            stage: "close_extra_fds",
+            detail: "descriptor list buffer size overflow".to_string(),
+        })?;
+
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            buf_bytes,
+        )
+    };
+    if read <= 0 || read >= buf_bytes || !(read as usize).is_multiple_of(entry_size) {
+        return Err(SandboxError::EnforcementFailed {
+            stage: "close_extra_fds",
+            detail: "cannot enumerate all inherited file descriptors".to_string(),
+        });
+    }
+    unsafe { fds.set_len(read as usize / entry_size) };
+
+    for entry in fds {
+        let fd = entry.proc_fd;
+        if fd < 3 || Some(fd) == keep_fd {
+            continue;
+        }
+        if unsafe { libc::close(fd) } != 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EBADF) {
+                return Err(SandboxError::Io {
+                    stage: "close_extra_fds",
+                    source: err,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Close every open file descriptor `>= 3` except `keep_fd` (if specified).
+#[cfg(target_os = "linux")]
+pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
+    fn close_range_span(first: u32, last: u32) -> io::Result<()> {
+        if first > last {
+            return Ok(());
+        }
+        if unsafe { libc::syscall(libc::SYS_close_range, first, last, 0u32) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    let result = match keep_fd {
+        Some(k) if k >= 3 => {
+            let k_u32 = k as u32;
+            let r1 = if k_u32 > 3 {
+                close_range_span(3, k_u32 - 1)
+            } else {
+                Ok(())
+            };
+            let r2 = if k_u32 < u32::MAX {
+                close_range_span(k_u32 + 1, u32::MAX)
+            } else {
+                Ok(())
+            };
+            r1.and(r2)
+        }
+        _ => close_range_span(3, u32::MAX),
+    };
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => close_extra_fds_procfs(keep_fd),
+        Err(source) => Err(SandboxError::Io {
+            stage: "close_extra_fds",
+            source,
+        }),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn close_extra_fds_procfs(keep_fd: Option<i32>) -> Result<(), SandboxError> {
+    let entries = std::fs::read_dir("/proc/self/fd").map_err(|source| SandboxError::Io {
+        stage: "close_extra_fds_procfs",
+        source,
+    })?;
+    let mut to_close = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| SandboxError::Io {
+            stage: "close_extra_fds_procfs",
+            source,
+        })?;
+        if let Some(name) = entry.file_name().to_str()
+            && let Ok(fd) = name.parse::<i32>()
+            && fd >= 3
+            && Some(fd) != keep_fd
+        {
+            to_close.push(fd);
+        }
+    }
+    // Close after dropping the directory iterator so the directory fd itself is closed cleanly.
+    for fd in to_close {
+        if unsafe { libc::close(fd) } != 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EBADF) {
+                return Err(SandboxError::Io {
+                    stage: "close_extra_fds_procfs",
+                    source: err,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+pub fn close_extra_fds(keep_fd: Option<i32>) -> Result<(), SandboxError> {
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let max_fd: i32 = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut current) } == 0 {
+        i32::try_from(current.rlim_cur).unwrap_or(4096).min(65536)
+    } else {
+        4096
+    };
+    for fd in 3..max_fd {
+        if Some(fd) == keep_fd {
+            continue;
+        }
+        let _ = unsafe { libc::close(fd) };
+    }
+    Ok(())
+}
+
+/// Read, bound-check, parse, and validate a [`SandboxPolicy`] from an inherited
+/// file descriptor `fd >= 3`, closing `fd` unconditionally before returning.
+#[cfg(unix)]
+pub fn read_policy_from_fd(fd: i32) -> Result<SandboxPolicy, SandboxError> {
+    if fd < 3 {
+        return Err(SandboxError::InvalidPolicyFd(fd));
+    }
+
+    // Confirm the descriptor is open before taking ownership via OwnedFd.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+        return Err(SandboxError::InvalidPolicyFd(fd));
+    }
+
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    let file = File::from(owned);
+
+    let mut buf = Vec::new();
+    let mut limited = file.take((MAX_POLICY_BYTES + 1) as u64);
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|source| SandboxError::Io {
+            stage: "read_policy_fd",
+            source,
+        })?;
+    // Close the policy descriptor immediately before validation/further setup.
+    drop(limited);
+
+    SandboxPolicy::from_json_slice(&buf)
+}
+
+/// Clear the current process environment table in place.
+///
+/// Must only be called in a single-threaded launcher process before `exec`.
+#[cfg(target_os = "linux")]
+pub fn clear_process_environment() -> Result<(), SandboxError> {
+    if unsafe { libc::clearenv() } != 0 {
+        return Err(SandboxError::Io {
+            stage: "clear_environment",
+            source: io::Error::last_os_error(),
+        });
+    }
+    Ok(())
+}
+
+/// Clear the current process environment table in place.
+///
+/// Must only be called in a single-threaded launcher process before `exec`.
+#[cfg(target_os = "macos")]
+pub fn clear_process_environment() -> Result<(), SandboxError> {
+    unsafe extern "C" {
+        fn _NSGetEnviron() -> *mut *mut *mut libc::c_char;
+    }
+    static mut EMPTY_ENV: [*mut libc::c_char; 1] = [std::ptr::null_mut()];
+    let environ = unsafe { _NSGetEnviron() };
+    if environ.is_null() {
+        return Err(SandboxError::EnforcementFailed {
+            stage: "clear_environment",
+            detail: "cannot access process environment pointer".to_string(),
+        });
+    }
+    unsafe { *environ = std::ptr::addr_of_mut!(EMPTY_ENV).cast() };
+    Ok(())
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+pub fn clear_process_environment() -> Result<(), SandboxError> {
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::Write;
+    use std::os::fd::IntoRawFd;
+
+    use super::*;
+
+    #[test]
+    fn read_policy_from_fd_rejects_stdio_and_closed_fds() {
+        for fd in [-1, 0, 1, 2] {
+            assert!(matches!(
+                read_policy_from_fd(fd),
+                Err(SandboxError::InvalidPolicyFd(actual)) if actual == fd
+            ));
+        }
+
+        // Open a pipe, close read end, confirm InvalidPolicyFd.
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        assert!(matches!(
+            read_policy_from_fd(fds[0]),
+            Err(SandboxError::InvalidPolicyFd(_))
+        ));
+    }
+
+    #[test]
+    fn read_policy_from_fd_reads_valid_policy_and_closes_fd() {
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let read_fd = fds[0];
+        let mut writer = unsafe { File::from_raw_fd(fds[1]) };
+        let payload = serde_json::to_vec(&SandboxPolicy::default()).unwrap();
+        writer.write_all(&payload).unwrap();
+        drop(writer);
+
+        let policy = read_policy_from_fd(read_fd).unwrap();
+        assert_eq!(policy, SandboxPolicy::default());
+
+        // Descriptor must already be closed.
+        assert_eq!(unsafe { libc::fcntl(read_fd, libc::F_GETFD) }, -1);
+    }
+
+    #[test]
+    fn read_policy_from_fd_rejects_oversized_and_closes_fd() {
+        let tmp = tempfile::tempfile().unwrap();
+        let mut writer = tmp.try_clone().unwrap();
+        let oversized = vec![b' '; MAX_POLICY_BYTES + 16];
+        writer.write_all(&oversized).unwrap();
+        drop(writer);
+
+        // Rewind to start before reading.
+        use std::io::Seek;
+        let mut reader = tmp;
+        reader.rewind().unwrap();
+        let raw_fd = reader.into_raw_fd();
+
+        let err = read_policy_from_fd(raw_fd).unwrap_err();
+        assert!(matches!(err, SandboxError::PolicyTooLarge { .. }));
+        assert_eq!(unsafe { libc::fcntl(raw_fd, libc::F_GETFD) }, -1);
+    }
+}

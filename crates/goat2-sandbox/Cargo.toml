@@ -1,0 +1,30 @@
+[package]
+name = "goat2-sandbox"
+version = "0.0.0"
+description = "Cross-platform OS sandbox policy compiler and fail-closed launcher (goat2-sandbox-exec)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "goat2_sandbox"
+path = "src/lib.rs"
+
+[[bin]]
+name = "goat2-sandbox-exec"
+path = "src/bin/goat2-sandbox-exec.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security"] }
+
+[dev-dependencies]
+tempfile = "3"
