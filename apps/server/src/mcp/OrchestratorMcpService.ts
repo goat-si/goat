@@ -68,6 +68,7 @@ import {
   taskRunResult,
   pageIncludesTerminalTaskResult,
 } from "./delegatedTaskResult.ts";
+import { MCP_RESPONSE_MAX_BYTES, responseCapForDriver } from "./mcpResponseCap.ts";
 import { timelineItemsWithinBudget } from "./threadReadItems.ts";
 import * as Stream from "effect/Stream";
 import * as CloudSource from "../orchestration-v2/CloudTaskSourceService.ts";
@@ -3299,6 +3300,10 @@ const make = Effect.gen(function* () {
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, input.runLimit ?? (summary ? 1 : DEFAULT_THREAD_RUN_LIMIT))
       ).map(threadRun);
+      const responseCap = responseCapForDriver(scope.thread?.providerDriver);
+      // Reserve headroom for outer fields (`result`, `replicaStatus`, `stop`) when caller cap is tight.
+      const pageMaxBytes =
+        responseCap < MCP_RESPONSE_MAX_BYTES ? Math.max(1_024, responseCap - 512) : undefined;
       const { items, start } = timelineItemsWithinBudget(
         { thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null },
         timeline.items.map((row) => ({
@@ -3309,6 +3314,7 @@ const make = Effect.gen(function* () {
           ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
         })),
         newestFirst,
+        pageMaxBytes,
       );
       const page = timeline.items.slice(start, start + items.length);
       const returnedRunIds = new Set(
@@ -3331,6 +3337,27 @@ const make = Effect.gen(function* () {
             );
       // A read past the end of an item's text shows the agent nothing to acknowledge.
       const readPastEnd = (input.textOffset ?? 0) > 0 && items.every((item) => !item.text);
+      const cloudTask = cloudTaskForRun(
+        target.providerThreads ?? [],
+        target.runs.find((run) => run.id === (shell.activeRunId ?? shell.latestRunId)),
+      );
+      const summaryDigest = summary ? yield* readSummary(shell, target, timeline.totalItems) : null;
+      const stop = yield* readRunStop(shell.id, shell.activeRunId ?? shell.latestRunId);
+      const readResult = {
+        ...(stop === undefined ? {} : { stop }),
+        ...(cloudTask === undefined ? {} : { cloudTask }),
+        thread,
+        recentRuns,
+        ...(summaryDigest === null ? {} : { summaryDigest }),
+        ...(input.tail === undefined ? {} : { tailStartPosition: page[0]?.position ?? null }),
+        items,
+        nextPosition: items.at(-1)?.position ?? null,
+        // A summary returns no items, so there is nothing to page through.
+        hasMore:
+          !summary && (timeline.hasMore || (!newestFirst && items.length < timeline.items.length)),
+        earlierPosition:
+          !summary && (timeline.hasEarlier || start > 0) ? (items[0]?.position ?? null) : null,
+      } satisfies OrchestratorMcpThreadReadResult;
       if (parent !== undefined && scope.thread !== undefined && tasks.length > 0 && !readPastEnd) {
         for (const task of tasks) {
           const transfer = taskResultTransfer(parent.thread.id, target, task);
@@ -3378,27 +3405,7 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      const cloudTask = cloudTaskForRun(
-        target.providerThreads ?? [],
-        target.runs.find((run) => run.id === (shell.activeRunId ?? shell.latestRunId)),
-      );
-      const summaryDigest = summary ? yield* readSummary(shell, target, timeline.totalItems) : null;
-      const stop = yield* readRunStop(shell.id, shell.activeRunId ?? shell.latestRunId);
-      return {
-        ...(stop === undefined ? {} : { stop }),
-        ...(cloudTask === undefined ? {} : { cloudTask }),
-        thread,
-        recentRuns,
-        ...(summaryDigest === null ? {} : { summaryDigest }),
-        ...(input.tail === undefined ? {} : { tailStartPosition: page[0]?.position ?? null }),
-        items,
-        nextPosition: items.at(-1)?.position ?? null,
-        // A summary returns no items, so there is nothing to page through.
-        hasMore:
-          !summary && (timeline.hasMore || (!newestFirst && items.length < timeline.items.length)),
-        earlierPosition:
-          !summary && (timeline.hasEarlier || start > 0) ? (items[0]?.position ?? null) : null,
-      } satisfies OrchestratorMcpThreadReadResult;
+      return readResult;
     }),
     acknowledgeChildRead: Effect.fn("OrchestratorMcpService.acknowledgeChildRead")(
       function* (scope, input, observed) {

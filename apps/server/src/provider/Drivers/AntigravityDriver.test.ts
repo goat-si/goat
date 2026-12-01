@@ -21,7 +21,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
-import { HttpClient } from "effect/http";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
@@ -44,12 +43,6 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   prefix: "goat-antigravity-driver-config-",
 }).pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  Layer.provideMerge(
-    Layer.succeed(
-      HttpClient.HttpClient,
-      HttpClient.make(() => Effect.die("Unexpected quota request")),
-    ),
-  ),
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provideMerge(
     Layer.mock(BackgroundPolicy.BackgroundPolicy)({
@@ -719,10 +712,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             runtimePolicy: cliPolicy,
           });
           // The CLI's state follows the run's own GEMINI_HOME, never the shared profile.
-          expect(h.launches.at(-1)?.args).toEqual([
+          const cliLaunch = h.launches.filter((launch) => launch.args[0] === "acp").at(-1);
+          expect(cliLaunch?.args).toEqual([
             "acp",
             "--gemini-dir",
-            h.launches.at(-1)?.profileDirectory,
+            cliLaunch?.profileDirectory,
             "--app-data-dir",
             "antigravity-acp",
           ]);

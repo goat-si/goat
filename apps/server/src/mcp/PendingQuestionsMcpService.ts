@@ -33,7 +33,11 @@ import { exceededDispatchModeLimit } from "../orchestration-v2/DispatchModeLimit
 import { matchUserInputOption } from "../orchestration-v2/userInputAnswers.ts";
 import { McpInvocationContext, type McpInvocationScope } from "./McpInvocationContext.ts";
 import * as HostThreadsMcpService from "./HostThreadsMcpService.ts";
-import { withHostFanOutDeadline } from "./hostFanOutDeadline.ts";
+import {
+  hostFanOutFlightKey,
+  makeHostFanOutFlights,
+  withHostFanOutDeadline,
+} from "./hostFanOutDeadline.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -105,6 +109,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const dispatch = yield* SshRemoteDispatch.SshRemoteDispatch;
   const hosts = yield* HostThreadsMcpService.HostThreadsMcpService;
+  const flights = makeHostFanOutFlights();
   const inScope = <A, E, R>(scope: McpInvocationScope, effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       Effect.provideService(McpInvocationContext, scope),
@@ -338,7 +343,13 @@ const make = Effect.gen(function* () {
                       })),
                     }),
               ),
-              withHostFanOutDeadline(host),
+              withHostFanOutDeadline(host, {
+                flights,
+                key: hostFanOutFlightKey(scope.requestNamespace, "pending_request.list", host, {
+                  launcherThreadId,
+                  interactionMode: context.limits.interactionMode,
+                }),
+              }),
               Effect.result,
               Effect.map((result) => ({ host, result })),
             ),

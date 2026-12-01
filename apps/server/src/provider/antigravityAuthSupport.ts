@@ -12,6 +12,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -52,6 +53,11 @@ const ProfileSettingsFile = Schema.Struct({
   ),
 });
 const encodeProfileSettings = Schema.encodeSync(Schema.fromJsonString(ProfileSettingsFile));
+const McpConfigDocument = Schema.Record(Schema.String, Schema.Unknown);
+const decodeMcpConfigDocument = Schema.decodeUnknownOption(
+  Schema.fromJsonString(McpConfigDocument),
+);
+const encodeMcpConfigDocument = Schema.encodeSync(Schema.fromJsonString(McpConfigDocument));
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
 
@@ -204,7 +210,12 @@ function quoteBrowserArgument(value: string): string {
 }
 
 function antigravityEnvironment(
-  profile: AntigravityProfile,
+  profile: Pick<
+    AntigravityProfile,
+    "platform" | "geminiHome" | "tempDirectory" | "caBundlePath"
+  > & {
+    readonly browserCommand?: string;
+  },
   baseEnv: NodeJS.ProcessEnv,
   auth: AntigravityAuthConfig,
   runtimeTempDirectory?: string,
@@ -232,19 +243,40 @@ function antigravityEnvironment(
       ? { SSL_CERT_FILE: profile.caBundlePath }
       : {}),
     GEMINI_HOME: profile.geminiHome,
+    // Force file-backed OAuth token storage instead of the shared OS keyring so each instance stays isolated.
     ...(auth.authMethod === "oauth-personal"
       ? { SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
       : {}),
     AGY_ACP_FORCE_FILE_STORAGE: "1",
     // agy's troubleshooting docs specify "true"; the interactive CLI keeps self-updating with "1".
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-    BROWSER: profile.browserCommand,
+    ...(profile.browserCommand === undefined ? {} : { BROWSER: profile.browserCommand }),
     PYTHONUNBUFFERED: "1",
     ELECTRON_RUN_AS_NODE: "1",
     ...(profile.platform === "win32"
       ? { TEMP: tempDirectory, TMP: tempDirectory }
       : { TMPDIR: tempDirectory }),
   };
+}
+
+export function buildAntigravityUsageProbeEnvironment(input: {
+  readonly platform: NodeJS.Platform;
+  readonly geminiHome: string;
+  readonly tempDirectory: string;
+  readonly baseEnv?: NodeJS.ProcessEnv;
+  readonly auth: AntigravityAuthConfig;
+}): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv = antigravityEnvironment(
+    {
+      platform: input.platform,
+      geminiHome: input.geminiHome,
+      tempDirectory: input.tempDirectory,
+    },
+    input.baseEnv ?? process.env,
+    input.auth,
+  );
+  const { DISPLAY: _display, WAYLAND_DISPLAY: _wayland, ...env } = base;
+  return env;
 }
 
 /**
@@ -308,11 +340,111 @@ const linkAntigravityUserSkills = Effect.fn("linkAntigravityUserSkills")(functio
   }
 });
 
+function stripStaticGoatMcpEntry(raw: string): Option.Option<string> {
+  const parsed = decodeMcpConfigDocument(raw);
+  if (Option.isNone(parsed)) return Option.none();
+  const document = parsed.value;
+  if (document.mcpServers === undefined) {
+    return Option.some(`${encodeMcpConfigDocument(document)}\n`);
+  }
+  if (
+    typeof document.mcpServers !== "object" ||
+    document.mcpServers === null ||
+    Array.isArray(document.mcpServers)
+  ) {
+    return Option.none();
+  }
+  const { goat: _staticGoat, ...restServers } = document.mcpServers as Record<string, unknown>;
+  return Option.some(`${encodeMcpConfigDocument({ ...document, mcpServers: restServers })}\n`);
+}
+
+/**
+ * Stages `config/mcp_config.json` (and any legacy root `mcp_config.json`) into the per-run
+ * runtime home with any static `"goat"` server stripped from `mcpServers`, so GOAT's per-session,
+ * thread-attributed `"goat"` MCP server stays exclusive without mutating the user's real config.
+ */
+const stageAntigravityRuntimeMcpConfig = Effect.fn("stageAntigravityRuntimeMcpConfig")(
+  function* (input: {
+    readonly runtimeDirectory: string;
+    readonly profileDirectory: string;
+    readonly userHome: string;
+    readonly skipUserMcpConfig?: boolean;
+  }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const isSymlink = (filePath: string) =>
+      fs.readLink(filePath).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+    const existsOrLink = Effect.fnUntraced(function* (filePath: string) {
+      if (yield* isSymlink(filePath)) return true;
+      return yield* fs.exists(filePath).pipe(Effect.orElseSucceed(() => false));
+    });
+    const stageFile = Effect.fnUntraced(
+      function* (targetPath: string, sources: ReadonlyArray<string>) {
+        let sourcePath: string | undefined;
+        for (const candidate of sources) {
+          if (yield* existsOrLink(candidate)) {
+            sourcePath = candidate;
+            break;
+          }
+        }
+        if (sourcePath === undefined) return false;
+        const raw = yield* fs.readFileString(sourcePath);
+        // Never write through a symlink back into the user's or profile's real mcp_config.json.
+        if (yield* isSymlink(targetPath)) {
+          yield* fs.remove(targetPath);
+        }
+        const sanitized = stripStaticGoatMcpEntry(raw);
+        if (Option.isNone(sanitized)) {
+          yield* Effect.logWarning("Antigravity MCP configuration is malformed and was skipped.", {
+            source: sourcePath,
+            target: targetPath,
+          });
+          if (sourcePath === targetPath && (yield* existsOrLink(targetPath))) {
+            yield* fs.remove(targetPath);
+          }
+          return false;
+        }
+        yield* fs.makeDirectory(path.dirname(targetPath), { recursive: true });
+        yield* fs.writeFileString(targetPath, sanitized.value);
+        return true;
+      },
+      (effect, targetPath) =>
+        effect.pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Antigravity MCP configuration could not be staged.", {
+              target: targetPath,
+              error,
+            }).pipe(Effect.as(false)),
+          ),
+        ),
+    );
+
+    const runtimeConfigPath = path.join(input.runtimeDirectory, "config", "mcp_config.json");
+    const stagedConfig = yield* stageFile(runtimeConfigPath, [
+      runtimeConfigPath,
+      path.join(input.profileDirectory, "config", "mcp_config.json"),
+      ...(input.skipUserMcpConfig
+        ? []
+        : [path.join(input.userHome, ".gemini", "config", "mcp_config.json")]),
+    ]);
+
+    const runtimeLegacyPath = path.join(input.runtimeDirectory, "mcp_config.json");
+    yield* stageFile(runtimeLegacyPath, [
+      runtimeLegacyPath,
+      ...(stagedConfig ? [] : [path.join(input.profileDirectory, "mcp_config.json")]),
+    ]);
+  },
+);
+
 export const prepareAntigravityRuntimeHome = Effect.fn("prepareAntigravityRuntimeHome")(
   function* (input: {
     readonly directory: string;
     readonly profile: AntigravityProfile;
     readonly userHome: string;
+    readonly skipUserMcpConfig?: boolean;
   }) {
     const path = yield* Path.Path;
     yield* Effect.tryPromise(() =>
@@ -342,6 +474,14 @@ export const prepareAntigravityRuntimeHome = Effect.fn("prepareAntigravityRuntim
         sourceDirectory: input.profile.geminiHome,
       });
     }
+    yield* stageAntigravityRuntimeMcpConfig({
+      runtimeDirectory: input.directory,
+      profileDirectory: input.profile.geminiHome,
+      userHome: input.userHome,
+      ...(input.skipUserMcpConfig === undefined
+        ? {}
+        : { skipUserMcpConfig: input.skipUserMcpConfig }),
+    });
     return { ...input.profile, geminiHome: input.directory };
   },
 );
