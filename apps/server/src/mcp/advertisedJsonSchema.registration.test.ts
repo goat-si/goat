@@ -102,6 +102,35 @@ it.effect("omits redundant safe-integer bounds from every registered input schem
   }).pipe(Effect.provide(registered)),
 );
 
+/** Every enum in a JSON Schema, wherever it sits. */
+const enumsOf = (node: unknown, found: Array<{ path: string; values: unknown }> = [], at = "$") => {
+  if (Array.isArray(node)) node.forEach((item, index) => enumsOf(item, found, `${at}[${index}]`));
+  else if (Predicate.isObject(node))
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "enum") found.push({ path: at, values: value });
+      else enumsOf(value, found, `${at}.${key}`);
+    }
+  return found;
+};
+
+it.effect("advertises only non-empty string enums across the registered catalog", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const unsafe = server.tools.flatMap(({ tool }) =>
+      enumsOf(tool.inputSchema)
+        .filter(
+          ({ values }) =>
+            !Array.isArray(values) ||
+            values.length === 0 ||
+            values.some((value) => typeof value !== "string" || value.length === 0),
+        )
+        .map((entry) => ({ tool: tool.name, ...entry })),
+    );
+    expect(server.tools.length).toBeGreaterThan(50);
+    expect(unsafe).toEqual([]);
+  }).pipe(Effect.provide(registered), Effect.provideService(PlacementAdmissionEnabled, true)),
+);
+
 const patternsOf = (schema: unknown, found: Array<string> = []): Array<string> => {
   if (Array.isArray(schema)) for (const item of schema) patternsOf(item, found);
   else if (Predicate.isObject(schema))

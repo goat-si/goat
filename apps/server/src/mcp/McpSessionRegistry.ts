@@ -151,7 +151,8 @@ interface CredentialRecord {
   /** Bumped whenever authority is replaced under the same token. */
   readonly generation: number;
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
-  readonly lastAlive: AliveMark;
+  /** Refreshed in place by resolve, so a call does not rebuild both credential maps. */
+  lastAlive: AliveMark;
   readonly memoryPolicy: McpMemoryPolicy | undefined;
   readonly readCurrentPolicy: (() => Effect.Effect<McpMemoryPolicy | undefined>) | undefined;
   readonly isLiveCaller: Effect.Effect<boolean> | undefined;
@@ -356,10 +357,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     );
   };
 
-  /** Expires the record unless it was replaced or touched meanwhile. */
+  /** Expires the record unless it was replaced, touched or used meanwhile. */
   const expire = (record: CredentialRecord, now: AliveMark) =>
     SynchronizedRef.modify(state, (current) => {
-      if (current.records.get(record.tokenHash) !== record) return [false, current] as const;
+      if (current.records.get(record.tokenHash) !== record || !isIdle(record, now))
+        return [false, current] as const;
       const records = new Map(current.records);
       records.delete(record.tokenHash);
       return [
@@ -593,17 +595,15 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     return yield* SynchronizedRef.modify(state, (current) => {
       const latest = current.records.get(tokenHash);
       if (!latest) return [undefined, current] as const;
-      const records = new Map(current.records).set(tokenHash, {
-        ...latest,
-        lastAlive: now,
-      });
+      // Every reader of lastAlive reads the published record, so expiry is unchanged.
+      latest.lastAlive = now;
       // Authority replaced while the policy was read: answer with the
       // replacement's scope, never the superseded one.
       return [
         copyInvocationScope(
           latest.generation === generation ? scope : withoutMemoryAuthority(latest.scope),
         ),
-        registryState(records, current.tombstones),
+        current,
       ] as const;
     });
   });
