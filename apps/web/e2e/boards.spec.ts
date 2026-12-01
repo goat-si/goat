@@ -63,11 +63,11 @@ test("FF-1 sidebar folds and unfolds", async ({ page }) => {
   await open(page, "2R-1");
   const chatLeft = async () => (await page.getByLabel("Message Reviewer").boundingBox())!.x;
   const before = await chatLeft();
-  await page.getByLabel("Toggle main sidebar (⌘B)").first().click();
-  await expect(page.locator("[data-sidebar]")).toHaveCount(0);
+  await page.getByLabel("Toggle main sidebar").first().click();
+  await expect(page.locator('[data-sidebar=""]')).toHaveCount(0);
   expect(await chatLeft()).toBeLessThan(before);
-  await page.getByLabel("Toggle main sidebar (⌘B)").first().click();
-  await expect(page.locator("[data-sidebar]")).toHaveCount(1);
+  await page.getByLabel("Toggle main sidebar").first().click();
+  await expect(page.locator('[data-sidebar=""]')).toHaveCount(1);
   await open(page, "FF-1");
   await sideBySide(page, "FF-1");
 });
@@ -685,20 +685,24 @@ test("narrow bot home (700px): keeps Submit answer inside the viewport and overl
   await expect(page.locator('[data-right-panel-overlay="true"]')).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator('[data-right-panel-overlay="true"]')).toHaveCount(0);
-  // Inbox topbar keeps toggle, back, forward spaced cleanly and bell visible at both 700px and 1440px.
+  // Inbox topbar keeps toggle, back, forward, GOAT mark, and bell spaced cleanly at both 700px and 1440px, with zero overlap on "Inbox".
   await page.locator("[data-rail-inbox]").getByRole("button").click();
   await expect(page.locator("[data-goat2-inbox]")).toBeVisible();
   for (const size of [{ width: 700, height: 640 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(size);
     const topLeft = page.locator("[data-topleft]");
-    const toggleBox = (await topLeft.getByRole("button", { name: "Toggle main sidebar (⌘B)" }).boundingBox())!;
-    const backBox = (await topLeft.getByRole("button", { name: "Back" }).boundingBox())!;
-    const forwardBox = (await topLeft.getByRole("button", { name: "Forward" }).boundingBox())!;
+    const toggleBox = (await topLeft.getByRole("button", { name: "Toggle main sidebar" }).boundingBox())!;
+    const backBox = (await topLeft.getByRole("button", { name: "Go back" }).boundingBox())!;
+    const forwardBox = (await topLeft.getByRole("button", { name: "Go forward" }).boundingBox())!;
+    const brandBox = (await topLeft.getByRole("link", { name: "Open GOAT Bot" }).boundingBox())!;
     const bellBox = (await topLeft.locator('[data-planned="notifications"]').boundingBox())!;
+    const titleBox = (await page.locator("[data-top-title]").boundingBox())!;
     expect(toggleBox.width).toBeGreaterThanOrEqual(24);
     expect(backBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width);
     expect(forwardBox.x).toBeGreaterThanOrEqual(backBox.x + backBox.width);
-    expect(bellBox.x).toBeGreaterThan(forwardBox.x + forwardBox.width);
+    expect(brandBox.x).toBeGreaterThanOrEqual(forwardBox.x + forwardBox.width);
+    expect(bellBox.x).toBeGreaterThanOrEqual(brandBox.x + brandBox.width);
+    expect(titleBox.x).toBeGreaterThanOrEqual(bellBox.x + bellBox.width);
     expect(bellBox.x + bellBox.width).toBeLessThanOrEqual(size.width);
   }
 });
@@ -1271,7 +1275,9 @@ test("rail Inbox lists what waits on the person, counted per request; an item op
   await expect(railInbox.getByRole("button", { name: "Inbox, 3 waiting on you" })).toBeVisible();
   await railInbox.getByRole("button").click();
   const inbox = page.locator("[data-goat2-inbox]");
-  await expect(inbox.getByRole("heading", { name: "Decisions" })).toBeVisible();
+  await expect(page.locator("[data-topbar]")).toContainText("Inbox");
+  await expect(inbox.locator("[data-workspace-page-header]")).toHaveCount(0);
+  await expect(inbox.getByText("Pending questions, approvals and decisions from threads.")).toBeVisible();
   const items = inbox.getByRole("list", { name: "Waiting on you" }).getByRole("button");
   await expect(items).toHaveCount(3);
   // v1 order: oldest first (the Reviewer's decision, then t-csv, then t-auth).

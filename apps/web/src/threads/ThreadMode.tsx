@@ -2,14 +2,15 @@
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { openThreadFindForId } from "@v1/surfaces";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
+import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
+import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -180,10 +181,8 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
   return <span data-provider-icon={driver} style={{ display: "inline-flex", flexShrink: 0, opacity }}><ProviderGlyph driver={driver} size={size} /></span>;
 }
 
-// Thread frame geometry (ThreadFrame.tsx): the rail is 44px, the title bar controls start after the traffic lights, and
-// the sidebar column's width follows v1's rule (useThreadSidebarWidth: 256 by default, never narrower than that row).
-const RAIL = 44;
-const TITLEBAR_LEFT = 91;
+// Thread frame geometry lives in shell/TopBar.tsx (RAIL_WIDTH = 44, TITLEBAR_CONTROLS_LEFT = 91),
+// shared across every screen so sidebar width and collapsed inset never jump between modes.
 /** "Send to main thread" (owner, P3-T wp5b): the side composer's text goes to the main thread with this prefix. */
 export const FROM_SIDE_CHAT_PREFIX = "From side chat:";
 
@@ -193,9 +192,11 @@ const visits = new ReadVisits<ReadPosition>();
 /** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
 const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
-export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, sidebarOpen: sidebarOpenProp, sidebarOverlay = false, onDismissOverlay }: {
+export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, sidebarOpen: sidebarOpenProp, sidebarOverlay = false, onDismissOverlay, sidebarWidth: sidebarWidthProp, bellCount: bellCountProp }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
   sidebarOpen?: boolean; sidebarOverlay?: boolean; onDismissOverlay?: () => void;
+  sidebarWidth?: ReturnType<typeof useThreadSidebarWidth> | undefined;
+  bellCount?: number | undefined;
 }) {
   const effectiveSidebarOpen = sidebarOpenProp ?? ui.sidebarOpen;
   // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
@@ -216,8 +217,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("goat2-open-find-thread", onFind); window.removeEventListener("keydown", onKey); };
   }, [selected, setUi]);
-  const bellCount = needsYouCount(Object.values(snap.cards));
-  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
+  const bellCount = bellCountProp ?? needsYouCount(Object.values(snap.cards));
+  const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH, bellCount });
+  const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;
   const client = useClient();
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
@@ -534,8 +536,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         />
       ) : null}
       headerInset={inlineSidebarOpen ? undefined : sidebarWidth.collapsedInset}
+      collapsedInset={sidebarWidth.collapsedInset}
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+        <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow} onOpenThread={open}
           agentsCount={panelAgents.counts.total}
           agentsSurface={ui.threadId === null ? undefined : (key, revision) => <AgentsPanel key={ui.threadId!} threadId={ui.threadId!} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={open} onOpenAgent={openAgent} />}
@@ -549,12 +553,19 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           onNewSideChat={sideChatAvailable ? () => { sideChats.newSideChat({ focus: true }); } : undefined}
           newSideChatShortcut={sideChat.newSideChatShortcutLabel} sideChatParent={sideChatAvailable ? { card: selected, cards: snap.cards } : null} />
         <V1SideChatCloseConfirm />
+        </div>
       </V1Boundary>}
-      toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
-        {sidebarWidth.probe}
-        <ThreadTitlebarControls sidebarOpen={effectiveSidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
-          {...(effectiveSidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: bellCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
-      </V1Boundary>}
+      toggle={
+        <SharedTitlebarControls
+          sidebarOpen={effectiveSidebarOpen}
+          wordmark={inlineSidebarOpen}
+          onToggleSidebar={toggleSidebar}
+          onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
+          width={inlineSidebarOpen ? RAIL_WIDTH + sidebarWidth.width - TITLEBAR_CONTROLS_LEFT - 12 : undefined}
+          bellCount={inlineSidebarOpen ? bellCount : undefined}
+          probe={sidebarWidthProp ? undefined : fallbackSidebarWidth.probe}
+        />
+      }
       notes={<V1ThreadNotesButton />}
       bottom={btn("Toggle terminal drawer", terminalDrawer.toggle, {
         "aria-pressed": terminalDrawer.open, "aria-disabled": !terminalDrawer.available, "data-terminal-drawer-toggle": "",

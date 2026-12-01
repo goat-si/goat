@@ -1,7 +1,7 @@
 // Lane F, gap G6 (structure/71): the needs-you inbox. GOAT 2 rule (structure/71 top, structure/70; owner 2026-11-29): the
 // inbox is the list of what waits on the person and never the place to answer; opening an item lands on its thread
 // with the needs-you dock open at the composer. So the page is v1's decision inbox page frame and copy
-// (components/decisions/DecisionInbox.tsx:80-145, WorkspacePageHeader / WorkspacePageContainer) and each item uses the
+// (components/decisions/DecisionInbox.tsx:80-145, WorkspacePageContainer; the visible title lives in the shared TopBar) and each item uses the
 // header lines of v1's decision card (DecisionInbox.tsx:211-247: thread title, "Asked by an agent in", age, the
 // parent-routing and escalation notes), listed in v1's order (orderDecisionQueue: the person's first, oldest first);
 // v1's answer forms (DecisionCard's forms, useDecisionInbox) stay lifted but are not mounted. The items are v1's
@@ -10,9 +10,7 @@
 // only in the rail Inbox (owner 2026-11-29), so that row is not mounted. The rail count is v1's summary count.
 import { useAtomValue } from "@effect/atom-react";
 import { orderDecisionQueue, type DecisionItem } from "@goat/client-runtime/state/decision-inbox";
-import { isElectron } from "../../../env";
 import { WorkspacePageContainer } from "../../../components/WorkspacePageContainer";
-import { WorkspacePageHeader } from "../../../components/WorkspacePageHeader";
 import { SidebarInset } from "../../../components/ui/sidebar";
 import { decisionInbox } from "../../state/decisionInbox";
 import { useThreadShell } from "../../state/entities";
@@ -87,11 +85,9 @@ export function InboxScreen({ onOpenThread }: { readonly onOpenThread: (threadId
     <div data-goat2-inbox="" className="flex h-full min-h-0 flex-1 flex-col">
       <SidebarInset>
         <div className="flex h-dvh min-h-0 flex-col overflow-hidden">
-          <WorkspacePageHeader electron={isElectron}>
-            <h1>Decisions</h1>
-          </WorkspacePageHeader>
           <main className="min-h-0 flex-1 overflow-y-auto">
             <WorkspacePageContainer>
+              <h1 className="sr-only">Inbox</h1>
               <p className="text-sm text-muted-foreground">Pending questions, approvals and decisions from threads.</p>
               {snapshot.isLoading ? <p role="status">Loading decisions…</p> : null}
               {items.length > 0 ? (

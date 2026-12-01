@@ -24,7 +24,8 @@ import { botChatRows } from "./bot-home/botChatRows.ts";
 import { Face } from "./bot-home/Face.tsx";
 import { NowStrip } from "./bot-home/NowStrip.tsx";
 import { nowItems } from "./bot-home/nowItems.ts";
-import { cardNeedsYouCount } from "./requests/needsYouCount.ts";
+import { cardNeedsYouCount, needsYouCount } from "./requests/needsYouCount.ts";
+import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "./shell/TopBar.tsx";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
@@ -184,15 +185,23 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const toggleDesktopSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
   const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
   const toggleSidebar = responsiveSidebar.toggle;
+  const closeSidebarOverlay = responsiveSidebar.closeOverlay;
   const toggleDesktopRightPanel = useCallback(() => setUi((s) => ({ panelOpen: !s.panelOpen })), [setUi]);
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel);
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
+  const modeHasSidebar = ui.mode !== "inbox" && ui.mode !== "usage";
   useEffect(() => {
     if (ui.mode !== "bots") closeRightPanelOverlay();
-  }, [closeRightPanelOverlay, ui.mode]);
-  const sharedSidebarWidth = useThreadSidebarWidth({ insetLeft: 0, railWidth: 44, bellCount: 0, minWidth: 208 });
-  const modeHasSidebar = ui.mode !== "inbox";
+    if (!modeHasSidebar) closeSidebarOverlay();
+  }, [closeRightPanelOverlay, closeSidebarOverlay, modeHasSidebar, ui.mode]);
+  const globalNeedsYouCount = needsYouCount(Object.values(hostState.cards));
+  const sharedSidebarWidth = useThreadSidebarWidth({
+    insetLeft: TITLEBAR_INSET_LEFT,
+    railWidth: RAIL_WIDTH,
+    bellCount: globalNeedsYouCount,
+  });
+  const expandedWithSidebar = responsiveSidebar.inlineOpen && modeHasSidebar;
   const shortcutStateRef = useRef({
     ui,
     rows,
@@ -219,7 +228,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         state: shortcutStateRef.current,
         client,
         setUi,
-        toggleSidebar,
+        toggleSidebar: () => {
+          const mode = shortcutStateRef.current.ui.mode;
+          if (mode !== "inbox" && mode !== "usage") toggleSidebar();
+        },
         toggleBotRightPanel,
         closeRightPanelOverlay,
       });
@@ -229,14 +241,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   }, [client, closeRightPanelOverlay, setUi, toggleBotRightPanel, toggleSidebar]);
 
   const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
-  const navProps = {
-    toggle: btn("Toggle main sidebar (⌘B)", toggleSidebar, { title: "Toggle main sidebar (⌘B)" }),
-    back: btn("Back", () => history.back()),
-    forward: btn("Forward", () => history.forward()),
+  const openGoatHome = () => setUi({ mode: "bots", botId: "main", panelThreadId: null });
+  const toggleModeSidebar = () => {
+    if (modeHasSidebar) toggleSidebar();
   };
-  const topLeft = ui.mode === "inbox" || responsiveSidebar.inlineOpen
-    ? <P.TopLeft lights={lights} nav={<P.NavButtons {...navProps} />} bell={<P.Bell button={plannedProps("notifications")} count={null} />} />
-    : <P.TopLeftCollapsed lights={lights} nav={<P.NavButtonsCollapsed {...navProps} />} />;
   const stamp = build ? (
     <span data-build-stamp="" title={`${build.branch} · built ${build.builtAt}`} style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
       {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
@@ -244,14 +252,24 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   ) : demo ? (
     <span data-demo-tag="" title="No GOAT host is connected: this prototype runs a demo host in the page." style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? `Demo · ${import.meta.env.VITE_GOAT2_COMMIT}` : "Demo"}</span>
   ) : null;
-  const topRight = (
-    <P.TopRight>
-      {ui.mode === "settings"
-        ? (main ? <P.TopTitle face={<Face bot={main} size={20} live />} name={`Settings › ${settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH)?.label ?? "Providers"}`} button={{}} /> : <span />)
-        : bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : <span />}
-      <P.TopActions split={plannedProps("multiplexer")} share={plannedProps("share")} stamp={stamp}
-        panel={btn("Toggle right panel", toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />
-    </P.TopRight>
+  const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = expandedWithSidebar) => (
+    <TopBar
+      lights={lights}
+      sidebarOpen={modeHasSidebar && responsiveSidebar.effectiveOpen}
+      sidebarToggleDisabled={!modeHasSidebar}
+      expandedWithSidebar={expandedWithSidebar}
+      showBell={showBell}
+      bellCount={globalNeedsYouCount}
+      onToggleSidebar={toggleModeSidebar}
+      onOpenGoat={openGoatHome}
+      title={title}
+      actions={actions}
+    />
+  );
+  const botTopBar = renderTopBar(
+    bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
+    <P.TopActions split={plannedProps("multiplexer")} share={plannedProps("share")} stamp={stamp}
+      panel={btn("Toggle right panel", toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
   );
 
   const resolvedRailDestinations = useMemo(() => resolveGoat2RailDestinations(ui.railPrefs), [ui.railPrefs]);
@@ -628,23 +646,24 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         sidebarOpen={responsiveSidebar.effectiveOpen}
         sidebarOverlay={responsiveSidebar.overlayOpen}
         onDismissOverlay={responsiveSidebar.closeOverlay}
+        sidebarWidth={sharedSidebarWidth}
+        bellCount={globalNeedsYouCount}
       />
     );
   } else if (ui.mode === "fleet") {
     screen = (
       <FleetMode ui={ui} setUi={setUi} rail={rail} sidebarOpen={responsiveSidebar.effectiveOpen} wrapSidebar={wrapFrameSidebar}
         onDismissOverlay={responsiveSidebar.overlayOpen ? responsiveSidebar.closeOverlay : undefined}
-        top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Fleet</span><span /></P.TopRight></P.TopBar>} />
+        top={renderTopBar(<TopBarTitle>Fleet</TopBarTitle>)} />
     );
   } else if (ui.mode === "usage") {
     screen = (
       <UsageMode setUi={setUi} rail={rail} cards={hostState.cards} bots={rows}
-        top={<P.TopBar>{topLeft}<P.TopRight><span style={{ color: "var(--goat2-ink, #0D0D0D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, fontWeight: 600 }}>Usage</span><span /></P.TopRight></P.TopBar>} />
+        top={renderTopBar(<TopBarTitle>Usage</TopBarTitle>)} />
     );
   } else if (ui.mode === "inbox") {
-    const inboxTop = main ? <P.TopTitle face={<Face bot={main} size={20} live />} name="Inbox" button={{}} /> : <span />;
     screen = (
-      <P.Frame top={<P.TopBar>{topLeft}<P.TopRight>{inboxTop}<span /></P.TopRight></P.TopBar>} rail={rail} sidebar={null}
+      <P.Frame top={renderTopBar(<TopBarTitle>Inbox</TopBarTitle>, stamp, true)} rail={rail} sidebar={null}
         main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
           {/* An item opens where it is answered (structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
           <V1InboxScreen onOpenThread={(threadId) => {
@@ -654,7 +673,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </V1Boundary>} />
     );
   } else if (ui.mode === "settings") {
-    const top = <P.TopBar>{topLeft}{topRight}</P.TopBar>;
+    const top = renderTopBar(
+      <TopBarTitle>{`Settings › ${settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH)?.label ?? "Providers"}`}</TopBarTitle>,
+    );
     const settingsNav = (
       <SettingsNav
         path={ui.settingsPath ?? SETTINGS_PROVIDERS_PATH}
@@ -705,7 +726,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   } else {
     screen = (
       <>
-        <P.Frame top={<P.TopBar>{topLeft}{topRight}</P.TopBar>} rail={rail} sidebar={sidebar} main={mainArea} />
+        <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />
         {newBot && <NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null }); }}
           initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} />}
       </>
@@ -715,12 +736,21 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     <div
       data-desktop={desktop ? "" : undefined}
       data-shell-root=""
-      data-shell-sidebar-open={responsiveSidebar.inlineOpen && modeHasSidebar ? "true" : "false"}
+      data-shell-sidebar-open={expandedWithSidebar ? "true" : "false"}
+      data-sidebar-state={expandedWithSidebar ? "expanded" : "collapsed"}
       data-shell-narrow={responsiveSidebar.isNarrow ? "true" : "false"}
-      style={{ height: "100%", ["--goat2-sidebar-width" as string]: `${sharedSidebarWidth.width}px` }}
+      style={{
+        height: "100%",
+        ["--goat2-sidebar-width" as string]: `${sharedSidebarWidth.width}px`,
+        ["--workspace-titlebar-content-left" as string]: `${sharedSidebarWidth.collapsedInset}px`,
+        ["--workspace-collapsed-brand-inline-size" as string]: "0px",
+      }}
     >
       {screen}
       {commandPalette}
+      <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
+        {sharedSidebarWidth.probe}
+      </V1Boundary>
     </div>
   );
 }

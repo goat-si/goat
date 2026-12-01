@@ -28,7 +28,7 @@ import {
   THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
 } from "../../components/threadSidebarWidth.ts";
 
-function SidebarTrigger({ isOpen, onToggle, className, onClick, ...props }: ComponentProps<typeof Button> & { isOpen: boolean; onToggle: () => void }) {
+function SidebarTrigger({ isOpen, onToggle, className, onClick, disabled, ...props }: ComponentProps<typeof Button> & { isOpen: boolean; onToggle: () => void }) {
   return (
     <Button
       className={cn(
@@ -38,9 +38,10 @@ function SidebarTrigger({ isOpen, onToggle, className, onClick, ...props }: Comp
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
       aria-pressed={isOpen}
+      disabled={disabled}
       onClick={(event) => {
         onClick?.(event);
-        onToggle();
+        if (!disabled) onToggle();
       }}
       size="icon"
       variant="ghost"
@@ -92,16 +93,45 @@ export function ThreadTitlebarControls(props: {
   /** Open sidebar: the row's width (to the sidebar's right edge) and the bell at its end. */
   readonly width?: number | undefined;
   readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
+  /** Whether to show the full GOAT wordmark (defaults to sidebarOpen). */
+  readonly wordmark?: boolean | undefined;
+  /** Fill available horizontal width inside a flex container (shared TopBar). */
+  readonly fill?: boolean | undefined;
+  /** Disable the sidebar toggle on screens that have no sidebar (Inbox, Usage). */
+  readonly sidebarToggleDisabled?: boolean | undefined;
   /** Width probe copy: inert, no ids. */
   readonly probe?: boolean | undefined;
 }) {
+  const showWordmark = props.wordmark ?? props.sidebarOpen;
+  if (props.probe) {
+    return (
+      <div className="flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1">
+        <span className="size-[var(--workspace-titlebar-control-size)] shrink-0" />
+        {hasNavigationApi() ? (
+          <div className="flex items-center">
+            <span className="size-8 shrink-0 sm:size-7" />
+            <span className="size-8 shrink-0 sm:size-7" />
+          </div>
+        ) : null}
+        <span className="inline-flex h-7 w-fit min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md px-1.5">
+          <SidebarBrandMark wordmark={showWordmark} />
+        </span>
+        {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} probe /> : null}
+      </div>
+    );
+  }
   return (
-    <div data-thread-titlebar={props.probe ? undefined : ""} className="flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1" style={props.width ? { width: props.width } : undefined}>
+    <div
+      data-thread-titlebar=""
+      className={cn("flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1", props.fill && "w-full")}
+      style={props.width ? { width: props.width } : undefined}
+    >
       <Tooltip>
         <TooltipTrigger
           render={
             <SidebarTrigger
               isOpen={props.sidebarOpen}
+              disabled={props.sidebarToggleDisabled}
               onToggle={props.onToggleSidebar}
               aria-label="Toggle main sidebar"
             />
@@ -111,11 +141,15 @@ export function ThreadTitlebarControls(props: {
       </Tooltip>
       {/* The lifted navigationHistory reads the Navigation API (Electron's Chromium has it); without it there is no
           back / forward (v1: "Only for Electron"). */}
-      {hasNavigationApi() ? <HistoryNavigationButtons /> : null}
+      {hasNavigationApi() ? (
+        <div data-topbar-history="" className="contents">
+          <HistoryNavigationButtons />
+        </div>
+      ) : null}
       <a
         href="#"
         aria-label="Open GOAT Bot"
-        data-goat-brand={props.probe ? undefined : ""}
+        data-goat-brand=""
         onClick={(event) => {
           event.preventDefault();
           props.onOpenGoat();
@@ -126,9 +160,9 @@ export function ThreadTitlebarControls(props: {
           "text-foreground",
         )}
       >
-        <SidebarBrandMark wordmark={props.sidebarOpen} />
+        <SidebarBrandMark wordmark={showWordmark} />
       </a>
-      {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} probe={props.probe} /> : null}
+      {props.bell ? <ThreadSidebarBell count={props.bell.count} bell={props.bell.props} /> : null}
     </div>
   );
 }

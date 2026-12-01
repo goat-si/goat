@@ -621,5 +621,37 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     const appCss = fs.readFileSync(path.join(srcRoot, "app.css"), "utf8");
     expect(appCss).toContain('[data-frame] > div > div:has(> [data-card=""]) > div:first-child');
     expect(appCss).toContain('[data-thread-frame] [data-rail-col]');
+    // Shared TopBar Electron 44 drag-region parity.
+    expect(appCss).toContain("[data-desktop] [data-topbar] a");
+    expect(appCss).toContain('[data-desktop] [data-topbar] [role="tab"]');
+    expect(appCss).toContain("@layer base");
+    expect(appCss).toContain("[data-desktop] [data-topbar] > *");
+    expect(appCss).toContain("[data-desktop] [data-right-panel-tabbar] > *");
+    expect(appCss).toContain("[data-desktop] [data-topbar-left-drag]");
+  });
+
+  it("publishes data-sidebar-state and collapsed titlebar left-edge CSS vars on ThreadFrame", () => {
+    const host = render(
+      createElement(ThreadFrame, {
+        rail: createElement("div"),
+        main: createElement("div"),
+        header: createElement("div"),
+        lights: null,
+        sidebar: null,
+        toggle: createElement("div"),
+        bottom: {},
+        panel: {},
+        stamp: null,
+        sidebarWidth: 0,
+        headerInset: 191,
+        collapsedInset: 191,
+      }),
+    );
+
+    const frame = host.querySelector<HTMLDivElement>("[data-thread-frame]");
+    expect(frame?.getAttribute("data-sidebar-state")).toBe("collapsed");
+    expect(frame?.style.getPropertyValue("--workspace-titlebar-content-left")).toBe("191px");
+    expect(frame?.style.getPropertyValue("--workspace-collapsed-brand-inline-size")).toBe("0px");
+    expect(host.querySelector("[data-topbar-left-drag]")).not.toBeNull();
   });
 });

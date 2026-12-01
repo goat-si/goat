@@ -101,3 +101,8 @@
 [data-v1] [data-goat2-timeline-root] .messages-timeline-scroll {
   padding-inline: clamp(16px, 4.5cqi, 48px);
 }
+
+/* Shared TopBar: keep History Back/Forward visible at narrow widths (e.g. 700px) so every screen keeps identical controls. */
+[data-v1] [data-topbar-history] > div {
+  display: flex;
+}

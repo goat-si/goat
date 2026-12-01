@@ -67,6 +67,12 @@ export declare const ThreadTitlebarControls: ComponentType<{
   /** Open sidebar: the row's width (to the sidebar's right edge) and the bell + needs-you count at its end. */
   readonly width?: number | undefined;
   readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
+  /** Whether to show the full GOAT wordmark (defaults to sidebarOpen). */
+  readonly wordmark?: boolean | undefined;
+  /** Fill available horizontal width inside a flex container (shared TopBar). */
+  readonly fill?: boolean | undefined;
+  /** Disable the sidebar toggle on screens that have no sidebar (Inbox, Usage). */
+  readonly sidebarToggleDisabled?: boolean | undefined;
 }>;
 /** The thread sidebar's list from v1 (structure/72): Pinned, Priority, the Threads fold, launch groups; v1 two-line rows. */
 export declare const ThreadSidebarList: ComponentType<{

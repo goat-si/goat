@@ -193,9 +193,21 @@ html[data-reduced-motion="true"] *::after {
 }
 
 /* Desktop shell (hiddenInset): the top bar moves the window; controls stay clickable. */
-[data-desktop] [data-topbar] { -webkit-app-region: drag; }
-[data-desktop] [data-topbar] [role="button"], [data-desktop] [data-topbar] button, [data-desktop] [data-topbar] input,
-[data-desktop] [data-topbar] [data-planned], [data-desktop] [data-topbar] [data-no-drag] { -webkit-app-region: no-drag; }
+[data-desktop] [data-topbar],
+[data-desktop] [data-topbar-left-drag] { -webkit-app-region: drag; }
+/* Electron 44 inherits app-region (GOAT 1 index.css:2150-2158): reset direct children in @layer base so
+   they do not add drag rectangles over fixed controls while explicit drag/no-drag utilities still win. */
+@layer base {
+  [data-desktop] [data-topbar] > *,
+  [data-desktop] [data-topbar-left-drag] > *,
+  [data-desktop] [data-right-panel-tabbar] > * { -webkit-app-region: initial; }
+}
+[data-desktop] [data-topbar] [role="button"], [data-desktop] [data-topbar] [role="tab"], [data-desktop] [data-topbar] button, [data-desktop] [data-topbar] a, [data-desktop] [data-topbar] input,
+[data-desktop] [data-topbar] [data-planned], [data-desktop] [data-topbar] [data-no-drag],
+[data-desktop] [data-topbar-left-drag] [role="button"], [data-desktop] [data-topbar-left-drag] button, [data-desktop] [data-topbar-left-drag] a, [data-desktop] [data-topbar-left-drag] input,
+[data-desktop] [data-topbar-left-drag] [data-planned], [data-desktop] [data-topbar-left-drag] [data-no-drag],
+[data-desktop] [data-thread-titlebar-controls] [role="button"], [data-desktop] [data-thread-titlebar-controls] button, [data-desktop] [data-thread-titlebar-controls] a,
+[data-desktop] [data-thread-titlebar-controls] input, [data-desktop] [data-thread-titlebar-controls] [data-planned], [data-desktop] [data-thread-titlebar-controls] [data-no-drag] { -webkit-app-region: no-drag; }
 /* P3-W: the right panel's tab row sits in the title bar and moves the window too (v1 RightPanelTabs.tsx drag-region,
    which keys off v1's desktopBridge that GOAT 2's shell does not set). Tabs, buttons and an overflowing tab list stay
    clickable and scrollable (v1 makes the scroll area no-drag only while it overflows). */

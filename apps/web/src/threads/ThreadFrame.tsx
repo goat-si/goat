@@ -15,7 +15,7 @@ import type { El } from "../paper/parts.tsx";
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
 // G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
 // the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, notes, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, collapsedInset, notes, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined;
   /** P3-T wp5b: the side chat toggle, before the details toggle in the PRD's fixed order (part3/sidebar.md: notes, side chat, menu,
    * terminal, panel); v1 ChatHeader.tsx:506-522. */
   sideChat?: ReactNode;
@@ -40,8 +40,9 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, botto
   const inlineOpen = sidebarWidth > 0 && !sidebarOverlay;
   const mainLeft = inlineOpen ? `calc(44px + var(--goat2-sidebar-width, ${sidebarWidth}px))` : '44px';
   const sidebarColWidth = sidebarOverlay || inlineOpen ? `var(--goat2-sidebar-width, ${sidebarWidth}px)` : '0px';
+  const titlebarInset = collapsedInset ?? headerInset;
   return (
-    <div data-frame="" data-thread-frame="" data-sidebar-open={inlineOpen ? 'true' : 'false'} style={{ ['--goat2-sidebar-width' as string]: `${sidebarWidth}px`, backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
+    <div data-frame="" data-thread-frame="" data-sidebar-open={inlineOpen ? 'true' : 'false'} data-sidebar-state={inlineOpen ? 'expanded' : 'collapsed'} style={{ ['--goat2-sidebar-width' as string]: `${sidebarWidth}px`, ...(titlebarInset !== undefined ? { ['--workspace-titlebar-content-left' as string]: `${titlebarInset}px`, ['--workspace-collapsed-brand-inline-size' as string]: '0px' } : {}), backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
       <div style={{ backgroundColor: 'var(--goat2-bg, #FFFFFF)', boxSizing: 'border-box', flexShrink: 0, height: '900px', minHeight: '0px', overflow: 'clip', position: 'relative', width: '1440px' }}>
         <div data-rail-col="" style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', top: '40px', width: '44px' }}>
           {rail}
@@ -78,7 +79,10 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, botto
           </div>
           {rightPanel}
         </div>
-        {lights}
+        <div data-topbar-left-drag="" style={{ boxSizing: 'border-box', height: '40px', left: '0px', position: 'absolute', top: '0px', width: mainLeft, zIndex: 42 }} />
+        <div style={{ left: '0px', pointerEvents: 'none', position: 'absolute', top: '0px', zIndex: 44 }}>
+          {lights}
+        </div>
         {sidebarOverlay ? (
           <div data-sidebar-scrim="" aria-hidden="true" onClick={onDismissOverlay} style={{ backgroundColor: 'var(--goat2-backdrop, #F2F2F3)', bottom: '0px', left: '44px', opacity: 0.65, position: 'absolute', right: '0px', top: '39px', zIndex: 35 }} />
         ) : null}

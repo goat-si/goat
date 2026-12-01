@@ -69,6 +69,7 @@ describe("dark mode surface tokens", () => {
 
     const checkedFiles = [
       "paper/parts.tsx",
+      "shell/TopBar.tsx",
       "threads/ThreadFrame.tsx",
       "threads/ThreadMode.tsx",
       "threads/StatusBanners.tsx",
