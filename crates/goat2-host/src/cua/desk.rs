@@ -12,7 +12,8 @@ use std::sync::OnceLock;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    LogEvent, RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RunId, ThreadId,
+    Actor, ComputerUseApp, CreationSource, InputSource, LogEvent, RequestId, RequestKind,
+    RequestOpened, RequestOrigin, RequestOutcome, RunId, ThreadCard, ThreadId, ThreadKind,
 };
 
 use super::approvals::AppAnswer;
@@ -25,11 +26,152 @@ use crate::core::Host;
 #[derive(Default)]
 pub struct HostDesk {
     host: OnceLock<std::sync::Weak<crate::core::Inner>>,
+    /// Revokes since the engine last looked: (thread, app_key) -> app. The running engine drops
+    /// these apps at once; the log record keeps them revoked for later runs and restarts.
+    /// Deduplicated and bounded; on overflow `revoke_all` forces a fail-closed cache drop.
+    revoked: std::sync::Mutex<std::collections::BTreeMap<(ThreadId, String), String>>,
+    /// Set if `revoked` overflows its cap so the engine drops all cached allows fail-closed
+    /// rather than silently losing a pending revocation.
+    revoke_all: std::sync::atomic::AtomicBool,
+}
+
+/// Why a revoke or a list could not be answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeskError {
+    /// The host is gone (shutting down).
+    Unavailable,
+    NotFound,
+    /// The log changed while the revoke was being written; nothing was written (retry).
+    Conflict,
+    Store(String),
 }
 
 impl HostDesk {
     pub fn attach(&self, host: &Host) {
         let _ = self.host.set(std::sync::Arc::downgrade(&host.inner));
+    }
+
+    /// The apps a person always-allowed in `thread` and has not revoked (C5-47
+    /// list_computer_use_apps). Blocking: reads the thread's log.
+    pub fn always_allowed_apps(&self, thread: &ThreadId) -> Result<Vec<String>, DeskError> {
+        let host = self.host().ok_or(DeskError::Unavailable)?;
+        if host.store().card(thread).is_none() {
+            return Err(DeskError::NotFound);
+        }
+        let lines = host
+            .store()
+            .read_after(thread, 0)
+            .map_err(|e| DeskError::Store(e.to_string()))?;
+        Ok(always_allowed_apps_in(
+            lines.iter().map(|l| &l.event),
+            thread,
+        ))
+    }
+
+    /// A person revokes `app`'s Always allow in `thread` (C5-47 revoke_computer_use_app; UI
+    /// clients only). Idempotent: an app that is not always-allowed writes nothing. Otherwise the
+    /// revoke is recorded in the log (it holds across runs and restarts) and the running engine
+    /// drops the app before its next call, Allow once of the current run included. Answers the
+    /// list after the revoke. Blocking: reads and appends to the thread's log.
+    pub fn revoke(&self, thread: &ThreadId, app: &str) -> Result<Vec<String>, DeskError> {
+        // The log can move under a running thread (its run writes); try a few cursors.
+        for _ in 0..5 {
+            match self.revoke_at_cursor(thread, app) {
+                Err(DeskError::Conflict) => continue,
+                other => return other,
+            }
+        }
+        Err(DeskError::Conflict)
+    }
+
+    fn queue_revocation(&self, thread: &ThreadId, app: &str) {
+        let mut revoked = self.revoked.lock().unwrap_or_else(|e| e.into_inner());
+        let entry_key = (thread.clone(), app_key(app));
+        if revoked.len() >= 4096 && !revoked.contains_key(&entry_key) {
+            revoked.clear();
+            self.revoke_all
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        revoked.insert(entry_key, app.to_owned());
+    }
+
+    fn revoke_at_cursor(&self, thread: &ThreadId, app: &str) -> Result<Vec<String>, DeskError> {
+        let host = self.host().ok_or(DeskError::Unavailable)?;
+        let card = host.store().card(thread).ok_or(DeskError::NotFound)?;
+        let cursor = crate::store::card_cursor(&card);
+        let lines = host
+            .store()
+            .read_after(thread, 0)
+            .map_err(|e| DeskError::Store(e.to_string()))?;
+        let events = || lines.iter().map(|l| &l.event);
+        let key = app_key(app);
+        let named = always_allowed_apps_in(events(), thread)
+            .into_iter()
+            .find(|a| app_key(a) == key)
+            .or_else(|| {
+                let active_run = host.runtime_of(thread).and_then(|rt| rt.active_run)?;
+                active_run_allowed_app(events(), thread, &active_run, app)
+            });
+        let Some(named) = named else {
+            self.queue_revocation(thread, app);
+            return Ok(always_allowed_apps_in(events(), thread));
+        };
+        let base = revoke_request_base(thread, &named);
+        let next_attempt = events()
+            .filter_map(|e| match e {
+                LogEvent::RequestOpened(o) => attempt_number(&o.request_id, &base),
+                _ => None,
+            })
+            .max()
+            .map_or(0, |n| n.saturating_add(1));
+        let id = attempt_id(&base, next_attempt);
+        let opened = RequestOpened {
+            computer_use_app: Some(ComputerUseApp { app: named.clone() }),
+            opened_at: None,
+            request_id: id.clone(),
+            run_id: None,
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: clamp_summary(format!("{REVOKED_PREFIX}{named}")),
+            context: Some(format!(
+                "You revoked Always allow for {named} in this conversation. GOAT asks again before it uses {named}."
+            )),
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Engine),
+            expires_at: None,
+            secret: None,
+            handoff: None,
+        };
+        let resolved = goat2_contracts::RequestResolved {
+            request_id: id,
+            outcome: RequestOutcome::Withdrawn,
+            option_id: None,
+            text: Some(format!("Always allow revoked for {named}.")),
+            answers: None,
+        };
+        match host.append_if(
+            thread,
+            &cursor,
+            vec![
+                LogEvent::RequestOpened(opened),
+                LogEvent::RequestResolved(resolved),
+            ],
+        ) {
+            Ok(Some(_)) => {
+                // Queue AFTER the durable log append commits so a concurrent `approved()` cannot
+                // drain this revocation before `append_if` lands and then re-read the pre-revoke
+                // log to resurrect `AlwaysAllow` in memory.
+                self.queue_revocation(thread, app);
+            }
+            Ok(None) => return Err(DeskError::Conflict),
+            Err(e) => {
+                tracing::warn!(target: "goat2_host::cua::desk", "revoke not recorded: {e}");
+                return Err(DeskError::Store(e.to_string()));
+            }
+        }
+        self.always_allowed_apps(thread)
     }
 }
 
@@ -103,42 +245,206 @@ fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
     }
 }
 
+/// The attempt number `n` when `id` is `base` (0) or `<base>_<n>`.
+fn attempt_number(id: &RequestId, base: &RequestId) -> Option<u32> {
+    let rest = id.as_str().strip_prefix(base.as_str())?;
+    if rest.is_empty() {
+        Some(0)
+    } else {
+        rest.strip_prefix('_')?.parse().ok()
+    }
+}
+
+/// Whether `id` is `base` or one of its attempts `<base>_<n>`.
+fn is_attempt_of(id: &RequestId, base: &RequestId) -> bool {
+    attempt_number(id, base).is_some()
+}
+
+/// The base id of a person's revokes of `app`'s Always allow in `thread`; revoke n is
+/// `<base>_<n>`. A revoke is an engine-origin, runless Approval request opened and resolved
+/// Withdrawn in one append (an audit row in the conversation); only the desk writes
+/// engine-origin requests, so an agent cannot forge or remove one.
+pub fn revoke_request_base(thread: &ThreadId, app: &str) -> RequestId {
+    RequestId::new(format!(
+        "cua_{}",
+        crate::util::stable_id(&[thread.as_str(), "cua.app_revoke", &app_key(app)])
+    ))
+}
+
+const ASK_PREFIX: &str = "Allow GOAT to use ";
+const REVOKED_PREFIX: &str = "Always allow revoked: ";
+
+/// Validates `app` against C5-47's `ComputerUseApp` wire constraints (trimmed, 1..=256 UTF-16
+/// code units, single plain line). Fails closed if the app name cannot be represented on the wire.
+fn valid_computer_use_app(app: &str) -> Option<ComputerUseApp> {
+    let candidate = ComputerUseApp {
+        app: app.trim().to_owned(),
+    };
+    serde_json::to_value(&candidate).ok()?;
+    Some(candidate)
+}
+
+/// Clamps a needs-you request summary to the contract's char limit; the exact app identity travels
+/// in `RequestOpened.computer_use_app`, never in the summary.
+fn clamp_summary(summary: String) -> String {
+    let max = goat2_contracts::limits::NEEDS_YOU_SUMMARY_MAX_CHARS;
+    if summary.chars().count() <= max {
+        summary
+    } else {
+        summary.chars().take(max).collect()
+    }
+}
+
+/// The app a desk approval request names: scanned strictly from the structured `computer_use_app`
+/// field (never the clamped summary), accepted only when the request's id matches the desk's
+/// deterministic id for that app and the app is not excluded.
+fn approval_app(o: &RequestOpened, thread: &ThreadId) -> Option<String> {
+    let run = o.run_id.as_ref()?;
+    let app = o.computer_use_app.as_ref()?.app.as_str();
+    if super::approvals::is_excluded(app) {
+        return None;
+    }
+    is_attempt_of(&o.request_id, &request_id(thread, run, app)).then(|| app.to_owned())
+}
+
+/// The app a desk revoke audit record names: runless, scanned strictly from `computer_use_app`,
+/// accepted only when the request's id matches `revoke_request_base(thread, app)`.
+fn revoked_app(o: &RequestOpened, thread: &ThreadId) -> Option<String> {
+    if o.run_id.is_some() {
+        return None;
+    }
+    let app = o.computer_use_app.as_ref()?.app.as_str();
+    is_attempt_of(&o.request_id, &revoke_request_base(thread, app)).then(|| app.to_owned())
+}
+
+/// The apps a person always-allowed in `thread` and has not revoked since, deduplicated by
+/// driver key, each with the name the person approved, sorted by app name (C5-47 invariant).
+/// Scans structured `RequestOpened.computer_use_app` (never the clamped summary); a `Withdrawn`
+/// revoke supersedes earlier `AcceptForSession` for that app. At most 256 (C5-47's bound); the
+/// oldest go first before sorting.
+pub fn always_allowed_apps_in<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    thread: &ThreadId,
+) -> Vec<String> {
+    let mut asked: std::collections::HashMap<RequestId, String> = Default::default();
+    let mut revokes: std::collections::HashMap<RequestId, String> = Default::default();
+    let mut allowed: Vec<(String, String)> = Vec::new();
+    for event in events {
+        match event {
+            LogEvent::RequestOpened(o)
+                if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
+            {
+                if let Some(app) = approval_app(o, thread) {
+                    asked.insert(o.request_id.clone(), app);
+                } else if let Some(app) = revoked_app(o, thread) {
+                    revokes.insert(o.request_id.clone(), app);
+                }
+            }
+            LogEvent::RequestResolved(r) => {
+                if let Some(app) = asked.remove(&r.request_id)
+                    && r.outcome == RequestOutcome::AcceptForSession
+                {
+                    let key = app_key(&app);
+                    allowed.retain(|(k, _)| *k != key);
+                    allowed.push((key, app));
+                } else if let Some(app) = revokes.remove(&r.request_id)
+                    && r.outcome == RequestOutcome::Withdrawn
+                {
+                    let key = app_key(&app);
+                    allowed.retain(|(k, _)| *k != key);
+                }
+            }
+            _ => {}
+        }
+    }
+    let skip = allowed.len().saturating_sub(256);
+    let mut apps: Vec<String> = allowed.into_iter().skip(skip).map(|(_, app)| app).collect();
+    apps.sort();
+    apps
+}
+
+/// Whether `run` of the thread `card` was started by a person (owner 2026-12-01: only such runs
+/// inherit Always allow). Fails closed: the thread must be a person's own (kind user, no parent,
+/// no bot), and every input in the run's run.started (at least one) must be an input the person
+/// typed (InputSource::User, kind None, not created by an agent or the system, not through MCP or
+/// a provider). A mixed batch containing any non-person input, or a run the log does not show, is
+/// not person-started.
+pub fn person_started_in<'a>(
+    card: &ThreadCard,
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+) -> bool {
+    if card.kind != ThreadKind::User || card.parent.is_some() || card.bot_id.is_some() {
+        return false;
+    }
+    let mut person_inputs = std::collections::HashSet::new();
+    let mut started = None;
+    for event in events {
+        match event {
+            LogEvent::InputAccepted(i) => {
+                let by_person = i.from == InputSource::User
+                    && i.kind.is_none()
+                    && i.created_by.as_ref().is_none_or(|a| *a == Actor::User)
+                    && i.sender_thread_id.is_none()
+                    && i.creation_source
+                        .as_ref()
+                        .is_none_or(|s| *s == CreationSource::Web || *s == CreationSource::Mobile);
+                if by_person {
+                    person_inputs.insert(i.input_id.clone());
+                }
+            }
+            LogEvent::RunStarted(s) if s.run_id == *run => started = Some(s.input_ids.clone()),
+            _ => {}
+        }
+    }
+    started.is_some_and(|inputs| {
+        !inputs.is_empty() && inputs.iter().all(|id| person_inputs.contains(id))
+    })
+}
+
 /// Whether `events` (one thread's log) hold a person's Always allow for `app`: an engine-origin
-/// approval request whose id is this thread's request_id for `app` in its run (any attempt),
-/// resolved AcceptForSession. Agent-origin requests, other apps, other threads and every other
-/// outcome count for nothing.
+/// approval request whose id is this thread's request_id for `app` in its run (any attempt) and
+/// whose structured `computer_use_app` names `app`, resolved `AcceptForSession`, with no
+/// `Withdrawn` revoke of `app` after it. Excluded apps, agent-origin requests, other apps, other
+/// threads and every other outcome count for nothing.
 pub fn always_allowed_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     thread: &ThreadId,
     app: &str,
 ) -> bool {
+    if super::approvals::is_excluded(app) {
+        return false;
+    }
+    let key = app_key(app);
     let mut ours = std::collections::HashSet::new();
+    let mut revokes = std::collections::HashSet::new();
+    let mut allowed = false;
     for event in events {
         match event {
-            LogEvent::RequestOpened(o) if o.origin == Some(RequestOrigin::Engine) => {
-                if let Some(run) = &o.run_id {
-                    let base = request_id(thread, run, app);
-                    let id = o.request_id.as_str();
-                    let attempt = id == base.as_str()
-                        || id
-                            .strip_prefix(base.as_str())
-                            .and_then(|rest| rest.strip_prefix('_'))
-                            .is_some_and(|n| n.parse::<u32>().is_ok());
-                    if attempt {
-                        ours.insert(o.request_id.clone());
-                    }
+            LogEvent::RequestOpened(o)
+                if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
+            {
+                if let Some(found) = approval_app(o, thread)
+                    && app_key(&found) == key
+                {
+                    ours.insert(o.request_id.clone());
+                } else if let Some(found) = revoked_app(o, thread)
+                    && app_key(&found) == key
+                {
+                    revokes.insert(o.request_id.clone());
                 }
             }
-            LogEvent::RequestResolved(r)
-                if r.outcome == RequestOutcome::AcceptForSession
-                    && ours.contains(&r.request_id) =>
-            {
-                return true;
+            LogEvent::RequestResolved(r) => {
+                if ours.remove(&r.request_id) && r.outcome == RequestOutcome::AcceptForSession {
+                    allowed = true;
+                } else if revokes.remove(&r.request_id) && r.outcome == RequestOutcome::Withdrawn {
+                    allowed = false;
+                }
             }
             _ => {}
         }
     }
-    false
+    allowed
 }
 
 /// Whether a request is one of the desk's app approvals (any attempt); the actor closes them
@@ -158,31 +464,49 @@ pub fn answer_of(outcome: &RequestOutcome) -> Option<AppAnswer> {
 }
 
 impl HostDesk {
-    /// Opens the request `base` (or its next attempt after one closed undecided) in the thread's
-    /// active run, once.
+    /// Opens the request `base` (or its next attempt after one closed undecided, or after a
+    /// same-run revoke when `revoke_base` is set) in the thread's active run, once.
+    #[allow(clippy::too_many_arguments)]
     async fn open(
         &self,
         thread: &ThreadId,
         run: &RunId,
         base: &RequestId,
+        revoke_base: Option<&RequestId>,
+        computer_use_app: Option<ComputerUseApp>,
         summary: String,
         context: String,
     ) -> Result<(), ()> {
-        self.open_with(thread, run, base, summary, context, true)
-            .await
+        self.open_with(
+            thread,
+            run,
+            base,
+            revoke_base,
+            computer_use_app,
+            summary,
+            context,
+            true,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn open_with(
         &self,
         thread: &ThreadId,
         run: &RunId,
         base: &RequestId,
+        revoke_base: Option<&RequestId>,
+        computer_use_app: Option<ComputerUseApp>,
         summary: String,
         context: String,
         accept_decides: bool,
     ) -> Result<(), ()> {
         let base = base.clone();
-        let id = match self.state_with(thread, &base, accept_decides).await? {
+        let id = match self
+            .state_with(thread, &base, revoke_base, accept_decides)
+            .await?
+        {
             RequestState::Open | RequestState::Decided(_) => return Ok(()),
             RequestState::None | RequestState::Closed => attempt_id(&base, 0),
             RequestState::ClosedAt(n) => attempt_id(&base, n + 1),
@@ -202,13 +526,13 @@ impl HostDesk {
             return Err(());
         }
         let opened = RequestOpened {
-            computer_use_app: None,
+            computer_use_app,
             opened_at: None,
             request_id: id,
             run_id: Some(run.clone()),
             item_id: None,
             kind: RequestKind::Approval,
-            summary,
+            summary: clamp_summary(summary),
             context: Some(context),
             options: None,
             recommended: None,
@@ -232,9 +556,15 @@ impl HostDesk {
 
     /// The latest attempt's state in the thread. Only a decision counts as an answer (a cancel,
     /// expiry or withdrawal decides nothing, whatever option it carries: 5a review P1); a closed
-    /// attempt without one lets the next call open attempt n+1.
-    async fn state(&self, thread: &ThreadId, base: &RequestId) -> Result<RequestState, ()> {
-        self.state_with(thread, base, true).await
+    /// attempt without one (or an app approval superseded by a revoke) lets the next call open
+    /// attempt n+1.
+    async fn state(
+        &self,
+        thread: &ThreadId,
+        base: &RequestId,
+        revoke_base: Option<&RequestId>,
+    ) -> Result<RequestState, ()> {
+        self.state_with(thread, base, revoke_base, true).await
     }
 
     /// [HostDesk::state]; with `accept_decides` false an Accept closes the attempt without a
@@ -244,90 +574,167 @@ impl HostDesk {
         &self,
         thread: &ThreadId,
         base: &RequestId,
+        revoke_base: Option<&RequestId>,
         accept_decides: bool,
     ) -> Result<RequestState, ()> {
         let host = self.host().ok_or(())?;
         let thread = thread.clone();
         let base = base.clone();
+        let revoke_base = revoke_base.cloned();
         tokio::task::spawn_blocking(move || {
             let store = host.store();
             let lines = store.read_after(&thread, 0).map_err(|_| ())?;
-            let mut latest: Option<(u32, RequestState)> = None;
-            let attempt_of = |id: &RequestId| -> Option<u32> {
-                let id = id.as_str();
-                let rest = id.strip_prefix(base.as_str())?;
-                if rest.is_empty() {
-                    Some(0)
-                } else {
-                    rest.strip_prefix('_')?.parse().ok()
-                }
-            };
-            for line in &lines {
-                match &line.event {
-                    LogEvent::RequestOpened(o) => {
-                        if let Some(n) = attempt_of(&o.request_id)
-                            && latest.as_ref().is_none_or(|(m, _)| n >= *m)
-                        {
-                            latest = Some((n, RequestState::Open));
-                        }
-                    }
-                    LogEvent::RequestResolved(r) => {
-                        if let Some(n) = attempt_of(&r.request_id)
-                            && latest.as_ref().is_some_and(|(m, _)| *m == n)
-                        {
-                            let decided = answer_of(&r.outcome)
-                                .filter(|a| accept_decides || *a == AppAnswer::Deny);
-                            latest = Some((
-                                n,
-                                match decided {
-                                    Some(answer) => RequestState::Decided(answer),
-                                    None => RequestState::Closed,
-                                },
-                            ));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(match latest {
-                None => RequestState::None,
-                Some((n, state)) => match state {
-                    RequestState::Closed => RequestState::ClosedAt(n),
-                    other => other,
-                },
-            })
+            Ok(request_state_in(
+                lines.iter().map(|l| &l.event),
+                &base,
+                revoke_base.as_ref(),
+                accept_decides,
+            ))
         })
         .await
         .map_err(|_| ())?
     }
 }
 
+/// The latest attempt's state for `base` in `events`. Only engine-origin approval requests count.
+/// When `revoke_base` is given (app approvals), an engine-origin runless revoke resolved
+/// `Withdrawn` after an `AllowOnce` or `AlwaysAllow` decision invalidates that decision (yielding
+/// `ClosedAt(n)` so `answer` returns `None` and `ask` opens attempt `n + 1`). A `Deny` holds for
+/// the rest of the run even after a revoke.
+fn request_state_in<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    base: &RequestId,
+    revoke_base: Option<&RequestId>,
+    accept_decides: bool,
+) -> RequestState {
+    let mut latest: Option<(u32, RequestState)> = None;
+    let mut open_revokes = std::collections::HashSet::new();
+    for event in events {
+        match event {
+            LogEvent::RequestOpened(o)
+                if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
+            {
+                if let Some(n) = attempt_number(&o.request_id, base)
+                    && latest.as_ref().is_none_or(|(m, _)| n >= *m)
+                {
+                    latest = Some((n, RequestState::Open));
+                } else if let Some(revoke) = revoke_base
+                    && o.run_id.is_none()
+                    && o.computer_use_app.is_some()
+                    && is_attempt_of(&o.request_id, revoke)
+                {
+                    open_revokes.insert(o.request_id.clone());
+                }
+            }
+            LogEvent::RequestResolved(r) => {
+                if let Some(n) = attempt_number(&r.request_id, base)
+                    && latest
+                        .as_ref()
+                        .is_some_and(|(m, state)| *m == n && matches!(state, RequestState::Open))
+                {
+                    let decided =
+                        answer_of(&r.outcome).filter(|a| accept_decides || *a == AppAnswer::Deny);
+                    latest = Some((
+                        n,
+                        match decided {
+                            Some(answer) => RequestState::Decided(answer),
+                            None => RequestState::Closed,
+                        },
+                    ));
+                } else if open_revokes.remove(&r.request_id)
+                    && r.outcome == RequestOutcome::Withdrawn
+                    && let Some((
+                        n,
+                        RequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow),
+                    )) = &latest
+                {
+                    latest = Some((*n, RequestState::Closed));
+                }
+            }
+            _ => {}
+        }
+    }
+    match latest {
+        None => RequestState::None,
+        Some((n, state)) => match state {
+            RequestState::Closed => RequestState::ClosedAt(n),
+            other => other,
+        },
+    }
+}
+
+/// If `run` currently has an unrevoked `AllowOnce` or `AlwaysAllow` decision for `app` in
+/// `events`, returns the exact card-approved app name from that run's approval request. Used by
+/// `revoke_at_cursor` so revoking a same-run `AllowOnce` (even without an earlier `AlwaysAllow`)
+/// writes a durable `Withdrawn` revoke record instead of allowing `desk.answer()` to resurrect it.
+fn active_run_allowed_app<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    thread: &ThreadId,
+    run: &RunId,
+    app: &str,
+) -> Option<String> {
+    let base = request_id(thread, run, app);
+    let revoke_base = revoke_request_base(thread, app);
+    let mut latest_name: Option<(u32, String)> = None;
+    let collected: Vec<&'a LogEvent> = events.into_iter().collect();
+    if !matches!(
+        request_state_in(collected.iter().copied(), &base, Some(&revoke_base), true),
+        RequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow)
+    ) {
+        return None;
+    }
+    for event in collected {
+        if let LogEvent::RequestOpened(o) = event
+            && o.origin == Some(RequestOrigin::Engine)
+            && o.kind == RequestKind::Approval
+            && let Some(n) = attempt_number(&o.request_id, &base)
+            && let Some(found) = approval_app(o, thread)
+            && latest_name.as_ref().is_none_or(|(m, _)| n >= *m)
+        {
+            latest_name = Some((n, found));
+        }
+    }
+    latest_name.map(|(_, name)| name)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RequestState {
     None,
     Open,
     Decided(AppAnswer),
     Closed,
-    /// The latest attempt (n) closed without a decision.
+    /// The latest attempt (n) closed without a decision (or was invalidated by a revoke).
     ClosedAt(u32),
 }
 
 #[async_trait]
 impl ApprovalDesk for HostDesk {
     async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()> {
+        let Some(cua_app) = valid_computer_use_app(app) else {
+            return Err(());
+        };
+        let app_name = cua_app.app.clone();
+        let revoke_base = revoke_request_base(thread, &app_name);
         self.open(
             thread,
             run,
-            &request_id(thread, run, app),
-            format!("Allow GOAT to use {app}?"),
+            &request_id(thread, run, &app_name),
+            Some(&revoke_base),
+            Some(cua_app),
+            format!("{ASK_PREFIX}{app_name}?"),
             format!(
-                "GOAT's computer use wants to read and control {app} for this conversation. Approve: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run. Nothing is sent to {app} until you answer."
+                "GOAT's computer use wants to read and control {app_name} for this conversation. Approve: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run. Nothing is sent to {app_name} until you answer."
             ),
         )
         .await
     }
 
     async fn answer(&self, thread: &ThreadId, run: &RunId, app: &str) -> Option<AppAnswer> {
-        match self.state(thread, &request_id(thread, run, app)).await {
+        let revoke_base = revoke_request_base(thread, app);
+        match self
+            .state(thread, &request_id(thread, run, app), Some(&revoke_base))
+            .await
+        {
             Ok(RequestState::Decided(answer)) => Some(answer),
             _ => None,
         }
@@ -357,6 +764,37 @@ impl ApprovalDesk for HostDesk {
         .unwrap_or(false)
     }
 
+    async fn person_started(&self, thread: &ThreadId, run: &RunId) -> bool {
+        let Some(host) = self.host() else {
+            return false;
+        };
+        let thread = thread.clone();
+        let run = run.clone();
+        tokio::task::spawn_blocking(move || {
+            let Some(card) = host.store().card(&thread) else {
+                return false;
+            };
+            let Ok(lines) = host.store().read_after(&thread, 0) else {
+                return false;
+            };
+            person_started_in(&card, lines.iter().map(|l| &l.event), &run)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    fn take_revocations(&self) -> Vec<(ThreadId, String)> {
+        std::mem::take(&mut *self.revoked.lock().unwrap_or_else(|e| e.into_inner()))
+            .into_iter()
+            .map(|((thread, _), app)| (thread, app))
+            .collect()
+    }
+
+    fn take_revoke_all(&self) -> bool {
+        self.revoke_all
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
     async fn ask_permissions(
         &self,
         thread: &ThreadId,
@@ -375,6 +813,8 @@ impl ApprovalDesk for HostDesk {
             thread,
             run,
             &permission_request_id(thread, run),
+            None,
+            None,
             format!("Allow {grantee} to control apps"),
             format!(
                 "GOAT's computer use needs {} for {grantee}. macOS shows its own prompt; or open System Settings > Privacy & Security > {}, turn on {grantee} (drag it into the list with + if it is not there). If it is already on but GOAT still asks, remove it with - and add it again (a rebuilt Dev helper is a new app to macOS). GOAT goes on by itself once it is allowed. Decline: no computer use in this run.",
@@ -388,7 +828,7 @@ impl ApprovalDesk for HostDesk {
 
     async fn permissions_declined(&self, thread: &ThreadId, run: &RunId) -> bool {
         matches!(
-            self.state_with(thread, &permission_request_id(thread, run), false)
+            self.state_with(thread, &permission_request_id(thread, run), None, false)
                 .await,
             Ok(RequestState::Decided(AppAnswer::Deny))
         )
@@ -438,6 +878,8 @@ impl ApprovalDesk for HostDesk {
             thread,
             run,
             &resume_request_id(thread, run, paused_at),
+            None,
+            None,
             "Paused, you used the screen".to_owned(),
             "GOAT's computer use stopped sending input to apps when you used the mouse or keyboard. Approve to resume it (for every conversation using the screen); Decline keeps it paused.".to_owned(),
         )
@@ -447,7 +889,7 @@ impl ApprovalDesk for HostDesk {
     /// Resume is the person's Approve (or Always allow) on that request; Decline keeps the pause.
     async fn resumed(&self, thread: &ThreadId, run: &RunId, paused_at: i64) -> bool {
         matches!(
-            self.state(thread, &resume_request_id(thread, run, paused_at))
+            self.state(thread, &resume_request_id(thread, run, paused_at), None)
                 .await,
             Ok(RequestState::Decided(
                 AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
@@ -459,6 +901,782 @@ impl ApprovalDesk for HostDesk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Owner 2026-12-01 on a real host: a person's send starts a person run (and a thread no
+    /// person owns, or an input no person typed, does not); a revoke supersedes Always allow,
+    /// reaches the running engine, leaves no open request and is idempotent.
+    #[tokio::test]
+    async fn person_runs_and_a_revoke_on_a_real_host() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let command = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+        let t = host
+            .command(command(serde_json::json!({
+                "type":"start_thread",
+                "reqId":"a",
+                "clientRequestId":"desk-start",
+                "kind":"user",
+                "title":"t",
+                "modelSelection":{"instanceId":"codex","model":"m"}
+            })))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        host.command(command(
+            serde_json::json!({"type":"send_input", "reqId":"b",
+            "clientRequestId":"desk-send", "threadId":t, "text":"hi", "mode":"followup"}),
+        ))
+        .await
+        .unwrap();
+        let run = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let lines = host.store().read_after(&t, 0).unwrap();
+                if let Some(run) = lines.iter().find_map(|l| match &l.event {
+                    LogEvent::RunStarted(s) => Some(s.run_id.clone()),
+                    _ => None,
+                }) {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the send started a run");
+        let desk = HostDesk::default();
+        desk.attach(&host);
+        assert!(desk.person_started(&t, &run).await);
+        assert!(!desk.person_started(&t, &RunId::new("unseen")).await);
+
+        let card = host.store().card(&t).unwrap();
+        let lines = host.store().read_after(&t, 0).unwrap();
+        let events: Vec<LogEvent> = lines.iter().map(|l| l.event.clone()).collect();
+        assert!(person_started_in(&card, events.iter(), &run));
+        let mut bot = card.clone();
+        bot.kind = ThreadKind::Bot;
+        assert!(!person_started_in(&bot, events.iter(), &run));
+        let mut worker = card.clone();
+        worker.kind = ThreadKind::Worker;
+        assert!(!person_started_in(&worker, events.iter(), &run));
+        let not_typed = |change: &dyn Fn(&mut goat2_contracts::InputAccepted)| {
+            let events: Vec<LogEvent> = events
+                .iter()
+                .cloned()
+                .map(|e| match e {
+                    LogEvent::InputAccepted(mut i) => {
+                        change(&mut i);
+                        LogEvent::InputAccepted(i)
+                    }
+                    other => other,
+                })
+                .collect();
+            person_started_in(&card, events.iter(), &run)
+        };
+        assert!(!not_typed(&|i| i.from = InputSource::System));
+        assert!(!not_typed(&|i| i.created_by = Some(Actor::Agent)));
+        assert!(!not_typed(
+            &|i| i.creation_source = Some(CreationSource::Mcp)
+        ));
+        assert!(!not_typed(
+            &|i| i.sender_thread_id = Some(ThreadId::new("parent"))
+        ));
+        assert!(not_typed(&|i| i.creation_source = Some(CreationSource::Web)));
+
+        // The person's Always allow, then a revoke.
+        let app = "com.apple.Keynote";
+        let ask = request_id(&t, &run, app);
+        let asked = opened_app(ask.clone(), Some(run.as_str()), RequestOrigin::Engine, app);
+        host.append(
+            &t,
+            vec![asked, resolved(ask, RequestOutcome::AcceptForSession)],
+        )
+        .unwrap();
+        assert_eq!(desk.always_allowed_apps(&t).unwrap(), vec![app.to_owned()]);
+        assert!(desk.always_allowed(&t, app).await);
+        assert_eq!(
+            desk.revoke(&t, "COM.APPLE.KEYNOTE").unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(!desk.always_allowed(&t, app).await);
+        assert_eq!(
+            desk.take_revocations(),
+            vec![(t.clone(), "COM.APPLE.KEYNOTE".to_owned())]
+        );
+        // Same-run revoke supersedes the earlier AcceptForSession on desk.answer() too!
+        assert_eq!(desk.answer(&t, &run, app).await, None);
+        let count = || host.store().read_after(&t, 0).unwrap().len();
+        let before = count();
+        assert_eq!(desk.revoke(&t, app).unwrap(), Vec::<String>::new());
+        assert_eq!(count(), before, "a second revoke writes nothing");
+        let _ = desk.take_revocations();
+        assert!(
+            host.store().fold(&t).is_none_or(|f| f
+                .open_requests
+                .iter()
+                .all(|r| !is_desk_request(&r.request_id))),
+            "the revoke leaves no open request"
+        );
+        assert_eq!(
+            desk.revoke(&ThreadId::new("missing"), app),
+            Err(DeskError::NotFound)
+        );
+        assert!(
+            desk.take_revocations().is_empty(),
+            "NotFound revoke must not queue a revocation"
+        );
+    }
+
+    /// C5-47 host command wiring: list_computer_use_apps (reserved read), revoke_computer_use_app
+    /// (keyed write, idempotent on absent grant), unknown thread -> not_found / thread_not_found,
+    /// host_status.computerUseApps (serves_computer_use_apps), and same-run revoke immediately
+    /// blocking and opening the next approval attempt on the running engine.
+    #[tokio::test]
+    async fn c547_commands_and_same_run_revoke_end_to_end() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::cua::engine::CuaAppEngine;
+        use crate::engine::fake::FakeEngine;
+        use crate::screen::app_port::{AppBinding, AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::AgentSurfaceErrorCode;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.cua_desk = Some(desk.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        assert!(host.serves_computer_use_apps());
+        host.start(&[]).await.unwrap();
+        let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+        let t = host
+            .command(cmd(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "s1",
+                "clientRequestId": "c547-start",
+                "kind": "user",
+                "title": "c547",
+                "modelSelection": {"instanceId": "codex", "model": "m"}
+            })))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        host.command(cmd(serde_json::json!({
+            "type": "send_input",
+            "reqId": "s2",
+            "clientRequestId": "c547-send",
+            "threadId": t,
+            "text": "hi",
+            "mode": "followup"
+        })))
+        .await
+        .unwrap();
+        let run = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let lines = host.store().read_after(&t, 0).unwrap();
+                if let Some(run) = lines.iter().find_map(|l| match &l.event {
+                    LogEvent::RunStarted(s) => Some(s.run_id.clone()),
+                    _ => None,
+                }) {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("run started");
+
+        // Approve two apps (out of alphabetical order, including one with a long name whose
+        // summary gets clamped while computer_use_app keeps the exact identity).
+        let long_app = format!("com.example.{}", "a".repeat(200));
+        let keynote = "com.apple.Keynote";
+        let ask_long = request_id(&t, &run, &long_app);
+        let ask_keynote = request_id(&t, &run, keynote);
+        host.append(
+            &t,
+            vec![
+                opened_app(
+                    ask_long.clone(),
+                    Some(run.as_str()),
+                    RequestOrigin::Engine,
+                    &long_app,
+                ),
+                resolved(ask_long, RequestOutcome::AcceptForSession),
+                opened_app(
+                    ask_keynote.clone(),
+                    Some(run.as_str()),
+                    RequestOrigin::Engine,
+                    keynote,
+                ),
+                resolved(ask_keynote.clone(), RequestOutcome::AcceptForSession),
+            ],
+        )
+        .unwrap();
+
+        // list_computer_use_apps returns sorted unique ComputerUseApps and reruns on repeat key.
+        let list_frame = serde_json::json!({
+            "type": "list_computer_use_apps",
+            "reqId": "l1",
+            "clientRequestId": "c547-list-1",
+            "threadId": t
+        });
+        let listed = host
+            .command(cmd(list_frame.clone()))
+            .await
+            .unwrap()
+            .computer_use_apps
+            .expect("computerUseApps");
+        assert_eq!(listed.thread_id, t);
+        let names: Vec<&str> = listed.apps.iter().map(|a| a.app.as_str()).collect();
+        assert_eq!(names, vec![keynote, long_app.as_str()]);
+
+        // Conflicting args under the same read key -> idempotency_conflict.
+        let conflict = host
+            .command(cmd(serde_json::json!({
+                "type": "list_computer_use_apps",
+                "reqId": "l2",
+                "clientRequestId": "c547-list-1",
+                "threadId": "other-thread"
+            })))
+            .await
+            .unwrap_err();
+        assert_eq!(conflict.reason, "idempotency_conflict");
+
+        // Unknown thread returns not_found / thread_not_found for both list and revoke.
+        for (req_id, key, frame) in [
+            (
+                "nf1",
+                "c547-nf-list",
+                serde_json::json!({
+                    "type": "list_computer_use_apps",
+                    "reqId": "nf1",
+                    "clientRequestId": "c547-nf-list",
+                    "threadId": "missing-thread"
+                }),
+            ),
+            (
+                "nf2",
+                "c547-nf-revoke",
+                serde_json::json!({
+                    "type": "revoke_computer_use_app",
+                    "reqId": "nf2",
+                    "clientRequestId": "c547-nf-revoke",
+                    "threadId": "missing-thread",
+                    "app": keynote
+                }),
+            ),
+        ] {
+            let err = host.command(cmd(frame)).await.unwrap_err();
+            assert_eq!(err.code, AgentSurfaceErrorCode::NotFound, "{req_id} {key}");
+            assert_eq!(err.reason, "thread_not_found", "{req_id} {key}");
+        }
+
+        // Revoke Keynote via the command dispatcher; response lists remaining apps.
+        let revoked = host
+            .command(cmd(serde_json::json!({
+                "type": "revoke_computer_use_app",
+                "reqId": "r1",
+                "clientRequestId": "c547-revoke-1",
+                "threadId": t,
+                "app": keynote
+            })))
+            .await
+            .unwrap()
+            .computer_use_apps
+            .expect("computerUseApps");
+        assert_eq!(
+            revoked
+                .apps
+                .iter()
+                .map(|a| a.app.as_str())
+                .collect::<Vec<_>>(),
+            vec![long_app.as_str()]
+        );
+
+        // Identical list key reruns and sees the updated list!
+        let listed_after = host
+            .command(cmd(list_frame))
+            .await
+            .unwrap()
+            .computer_use_apps
+            .expect("computerUseApps");
+        assert_eq!(
+            listed_after
+                .apps
+                .iter()
+                .map(|a| a.app.as_str())
+                .collect::<Vec<_>>(),
+            vec![long_app.as_str()]
+        );
+
+        // Idempotent revoke of an absent grant succeeds without writing new log lines.
+        let lines_before = host.store().read_after(&t, 0).unwrap().len();
+        let absent = host
+            .command(cmd(serde_json::json!({
+                "type": "revoke_computer_use_app",
+                "reqId": "r2",
+                "clientRequestId": "c547-revoke-absent",
+                "threadId": t,
+                "app": "com.apple.NeverAllowed"
+            })))
+            .await
+            .unwrap()
+            .computer_use_apps
+            .expect("computerUseApps");
+        assert_eq!(
+            absent
+                .apps
+                .iter()
+                .map(|a| a.app.as_str())
+                .collect::<Vec<_>>(),
+            vec![long_app.as_str()]
+        );
+        assert_eq!(host.store().read_after(&t, 0).unwrap().len(), lines_before);
+
+        // Revoke the long-named app (proving clamped summary does not break revoke!).
+        let empty = host
+            .command(cmd(serde_json::json!({
+                "type": "revoke_computer_use_app",
+                "reqId": "r3",
+                "clientRequestId": "c547-revoke-long",
+                "threadId": t,
+                "app": long_app
+            })))
+            .await
+            .unwrap()
+            .computer_use_apps
+            .expect("computerUseApps");
+        assert!(empty.apps.is_empty());
+
+        // Same-run revoke on a running CuaAppEngine backed by the real HostDesk:
+        // must NOT re-grant from the pre-revoke AcceptForSession in the log, and MUST open attempt _1.
+        host.runtime_update(&t, |rt| rt.active_run = Some(run.clone()));
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let target = serde_json::json!({
+            "id": "k1",
+            "kind": "app",
+            "environmentId": "e",
+            "runId": run.as_str(),
+            "turnId": "turn-1",
+            "generation": 1
+        });
+        let ctx = AppCallCtx {
+            thread: t.clone(),
+            run_id: run.clone(),
+            turn_id: "turn-1".into(),
+            cell_id: "c1".into(),
+            call_id: 1,
+            binding: Some(AppBinding {
+                pid: 42,
+                window_id: 100,
+            }),
+            target_ref: Some(target),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            limits: AppLimits::default(),
+        };
+        // Pre-bind Keynote on the engine via LaunchApp (LaunchApp checks approved() first!).
+        let asked = engine
+            .call(
+                ctx.clone(),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": keynote}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            asked.code(),
+            "app_needs_approval",
+            "same-run revoke must invalidate the earlier AcceptForSession on desk.answer()"
+        );
+        assert!(asked.nothing_sent());
+        let attempt_1 = attempt_id(&ask_keynote, 1);
+        let opened_attempt_1 = host
+            .store()
+            .read_after(&t, 0)
+            .unwrap()
+            .into_iter()
+            .any(|l| {
+                matches!(
+                    l.event,
+                    LogEvent::RequestOpened(o)
+                        if o.request_id == attempt_1
+                            && o.computer_use_app
+                                .as_ref()
+                                .is_some_and(|a| a.app == keynote)
+                )
+            });
+        assert!(
+            opened_attempt_1,
+            "same-run revoke must let ask() open attempt _1 with computer_use_app set"
+        );
+        // Answering attempt _1 with AllowOnce restores access for this run (fails on missing driver
+        // rather than app_needs_approval).
+        host.append(&t, vec![resolved(attempt_1, RequestOutcome::Accept)])
+            .unwrap();
+        let after_reapprove = engine
+            .call(
+                ctx.clone(),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": keynote}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            after_reapprove.code(),
+            "computer_use_driver_missing",
+            "post-revoke AllowOnce on attempt _1 must pass the approval gate"
+        );
+
+        // P1-2 regression: revoking a same-run AllowOnce (with NO AlwaysAllow in the log) MUST
+        // write a Withdrawn revoke record so `desk.answer()` cannot resurrect AllowOnce and
+        // `desk.ask()` opens attempt _2; a second revoke is then idempotent (writes nothing).
+        let revoked_allow_once = host
+            .command(cmd(serde_json::json!({
+                "type": "revoke_computer_use_app",
+                "reqId": "r4",
+                "clientRequestId": "c547-revoke-allow-once",
+                "threadId": t,
+                "app": keynote
+            })))
+            .await
+            .unwrap()
+            .computer_use_apps
+            .expect("computerUseApps");
+        assert!(revoked_allow_once.apps.is_empty());
+        let asked_again = engine
+            .call(
+                ctx,
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": keynote}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            asked_again.code(),
+            "app_needs_approval",
+            "revoking a same-run AllowOnce without AlwaysAllow must block the next call"
+        );
+        assert!(asked_again.nothing_sent());
+        let attempt_2 = attempt_id(&ask_keynote, 2);
+        assert!(
+            host.store().read_after(&t, 0).unwrap().into_iter().any(
+                |l| matches!(l.event, LogEvent::RequestOpened(o) if o.request_id == attempt_2)
+            ),
+            "revoking AllowOnce must allow ask() to open attempt _2"
+        );
+        let count_before_repeat = host.store().read_after(&t, 0).unwrap().len();
+        host.command(cmd(serde_json::json!({
+            "type": "revoke_computer_use_app",
+            "reqId": "r5",
+            "clientRequestId": "c547-revoke-allow-once-repeat",
+            "threadId": t,
+            "app": keynote
+        })))
+        .await
+        .unwrap();
+        assert_eq!(
+            host.store().read_after(&t, 0).unwrap().len(),
+            count_before_repeat,
+            "second revoke after AllowOnce was revoked writes nothing"
+        );
+
+        // P1-1 overflow regression: overflowing HostDesk's pending revocation queue sets
+        // `take_revoke_all()` fail-closed instead of silently dropping pending revocations.
+        for i in 0..4100 {
+            desk.queue_revocation(&t, &format!("com.example.app{i}"));
+        }
+        assert!(
+            desk.take_revoke_all(),
+            "queue overflow must signal fail-closed cache reset"
+        );
+        assert!(!desk.take_revoke_all(), "take_revoke_all resets once read");
+    }
+
+    #[test]
+    fn a_revoke_supersedes_earlier_always_allow_and_a_later_one_grants_again() {
+        let t = ThreadId::new("t");
+        let app = "com.apple.TextEdit";
+        let ask = |run: &str| request_id(&t, &RunId::new(run), app);
+        let named = |id: RequestId, run: Option<&str>, summary: String, cua_app: Option<&str>| {
+            let mut e = opened(id, run.unwrap_or("x"), RequestOrigin::Engine);
+            if let LogEvent::RequestOpened(o) = &mut e {
+                o.run_id = run.map(RunId::new);
+                o.summary = summary;
+                o.computer_use_app = cua_app.map(|a| ComputerUseApp { app: a.to_owned() });
+            }
+            e
+        };
+        let grant = |run: &str| {
+            vec![
+                named(
+                    ask(run),
+                    Some(run),
+                    format!("{ASK_PREFIX}{app}?"),
+                    Some(app),
+                ),
+                resolved(ask(run), RequestOutcome::AcceptForSession),
+            ]
+        };
+        let revoke = |n: u32| {
+            let id = attempt_id(&revoke_request_base(&t, app), n);
+            vec![
+                named(
+                    id.clone(),
+                    None,
+                    format!("{REVOKED_PREFIX}{app}"),
+                    Some(app),
+                ),
+                resolved(id, RequestOutcome::Withdrawn),
+            ]
+        };
+        let check = |events: Vec<LogEvent>| {
+            (
+                always_allowed_in(events.iter(), &t, app),
+                always_allowed_apps_in(events.iter(), &t),
+            )
+        };
+        assert_eq!(check(grant("r1")), (true, vec![app.to_owned()]));
+        assert_eq!(check([grant("r1"), revoke(0)].concat()), (false, vec![]));
+        assert_eq!(
+            check([grant("r1"), revoke(0), grant("r2")].concat()),
+            (true, vec![app.to_owned()])
+        );
+        assert_eq!(
+            check([grant("r1"), revoke(0), grant("r2"), revoke(1)].concat()),
+            (false, vec![])
+        );
+        // A revoke whose summary was clamped still revokes because scans use computer_use_app.
+        let mut clamped_revoke = revoke(0);
+        if let LogEvent::RequestOpened(o) = &mut clamped_revoke[0] {
+            o.summary = "clamped".into();
+        }
+        assert_eq!(
+            check([grant("r1"), clamped_revoke].concat()),
+            (false, vec![])
+        );
+        // A revoke not resolved Withdrawn does not revoke.
+        let mut non_withdrawn = revoke(0);
+        if let LogEvent::RequestResolved(r) = &mut non_withdrawn[1] {
+            r.outcome = RequestOutcome::Cancel;
+        }
+        assert_eq!(
+            check([grant("r1"), non_withdrawn].concat()),
+            (true, vec![app.to_owned()])
+        );
+        // A revoke opened by an agent, under a run, or of another thread counts for nothing.
+        let mut agent = revoke(0);
+        if let LogEvent::RequestOpened(o) = &mut agent[0] {
+            o.origin = Some(RequestOrigin::Agent);
+        }
+        assert!(check([grant("r1"), agent].concat()).0);
+        let mut in_run = revoke(0);
+        if let LogEvent::RequestOpened(o) = &mut in_run[0] {
+            o.run_id = Some(RunId::new("r1"));
+        }
+        assert!(check([grant("r1"), in_run].concat()).0);
+        let other = ThreadId::new("t2");
+        let id = revoke_request_base(&other, app);
+        let foreign = vec![
+            named(
+                id.clone(),
+                None,
+                format!("{REVOKED_PREFIX}{app}"),
+                Some(app),
+            ),
+            resolved(id, RequestOutcome::Withdrawn),
+        ];
+        assert!(check([grant("r1"), foreign].concat()).0);
+        // A computer_use_app naming another app than the id's, or absent computer_use_app, is ignored.
+        let forged = [
+            named(
+                ask("r3"),
+                Some("r3"),
+                format!("{ASK_PREFIX}com.apple.Notes?"),
+                Some("com.apple.Notes"),
+            ),
+            resolved(ask("r3"), RequestOutcome::AcceptForSession),
+        ];
+        assert_eq!(
+            always_allowed_apps_in(forged.iter(), &t),
+            Vec::<String>::new()
+        );
+        let missing_identity = vec![
+            named(ask("r4"), Some("r4"), format!("{ASK_PREFIX}{app}?"), None),
+            resolved(ask("r4"), RequestOutcome::AcceptForSession),
+        ];
+        assert_eq!(check(missing_identity), (false, vec![]));
+        // Excluded apps can never be reported as always-allowed even from a hand-edited log.
+        let excluded_app = "com.1password.1password";
+        let excluded_id = request_id(&t, &RunId::new("r5"), excluded_app);
+        let excluded_events = [
+            named(
+                excluded_id.clone(),
+                Some("r5"),
+                format!("{ASK_PREFIX}{excluded_app}?"),
+                Some(excluded_app),
+            ),
+            resolved(excluded_id, RequestOutcome::AcceptForSession),
+        ];
+        assert!(!always_allowed_in(excluded_events.iter(), &t, excluded_app));
+        assert!(always_allowed_apps_in(excluded_events.iter(), &t).is_empty());
+    }
+
+    #[test]
+    fn request_state_in_invalidates_allow_on_revoke_but_preserves_deny() {
+        let t = ThreadId::new("t");
+        let r = RunId::new("r1");
+        let app = "com.apple.Keynote";
+        let base = request_id(&t, &r, app);
+        let rev_base = revoke_request_base(&t, app);
+        let ask0 = opened_app(base.clone(), Some(r.as_str()), RequestOrigin::Engine, app);
+        let rev0 = opened_app(rev_base.clone(), None, RequestOrigin::Engine, app);
+        // AlwaysAllow then Withdrawn revoke -> ClosedAt(0) so answer() is None and ask() opens _1.
+        let events = [
+            ask0.clone(),
+            resolved(base.clone(), RequestOutcome::AcceptForSession),
+            rev0.clone(),
+            resolved(rev_base.clone(), RequestOutcome::Withdrawn),
+        ];
+        assert_eq!(
+            request_state_in(events.iter(), &base, Some(&rev_base), true),
+            RequestState::ClosedAt(0)
+        );
+        // Deny then Withdrawn revoke -> stays Decided(Deny).
+        let deny_events = [
+            ask0,
+            resolved(base.clone(), RequestOutcome::Decline),
+            rev0,
+            resolved(rev_base.clone(), RequestOutcome::Withdrawn),
+        ];
+        assert_eq!(
+            request_state_in(deny_events.iter(), &base, Some(&rev_base), true),
+            RequestState::Decided(AppAnswer::Deny)
+        );
+    }
+
+    #[test]
+    fn mixed_batch_and_merge_back_inputs_are_not_person_started() {
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{
+            EngineConfig, FollowUpMode, InputAccepted, InputId, InputKind, InputMode,
+            ModelSelection, RunStarted, RuntimeMode, ThreadCreated,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let t = ThreadId::new("t");
+        let run = RunId::new("r1");
+        let created = ThreadCreated {
+            kind: ThreadKind::User,
+            title: "t".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            engine: EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: "/tmp".into(),
+            },
+            follow_up_mode: FollowUpMode::Steer,
+        };
+        store.create(&t, created).unwrap();
+        let card = store.card(&t).unwrap();
+        let mk_input = |id: &str, from: InputSource, kind: Option<InputKind>| {
+            LogEvent::InputAccepted(InputAccepted {
+                input_id: InputId::new(id),
+                from,
+                mode: InputMode::Collect,
+                text: "hi".into(),
+                attachments: Vec::new(),
+                client_request_id: id.into(),
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                kind,
+                source: None,
+                request_hash: None,
+                starts_run: true,
+            })
+        };
+        let started = |ids: &[&str]| {
+            LogEvent::RunStarted(RunStarted {
+                run_id: run.clone(),
+                input_ids: ids.iter().map(|s| InputId::new(*s)).collect(),
+                generation: 1,
+                engine_ref: None,
+            })
+        };
+        // Mixed user + system batch -> false (fails closed).
+        let mixed = [
+            mk_input("u1", InputSource::User, None),
+            mk_input("s1", InputSource::System, None),
+            started(&["u1", "s1"]),
+        ];
+        assert!(!person_started_in(&card, mixed.iter(), &run));
+        // Empty input_ids -> false.
+        assert!(!person_started_in(&card, [started(&[])].iter(), &run));
+        // InputKind::MergeBack even with User source -> false.
+        let merge_kind = [
+            mk_input("m1", InputSource::User, Some(InputKind::MergeBack)),
+            started(&["m1"]),
+        ];
+        assert!(!person_started_in(&card, merge_kind.iter(), &run));
+        // Two pure user inputs -> true.
+        let pure_user = [
+            mk_input("u1", InputSource::User, None),
+            mk_input("u2", InputSource::User, None),
+            started(&["u1", "u2"]),
+        ];
+        assert!(person_started_in(&card, pure_user.iter(), &run));
+    }
+
+    fn opened_app(id: RequestId, run: Option<&str>, origin: RequestOrigin, app: &str) -> LogEvent {
+        let mut e = opened(id, run.unwrap_or("x"), origin);
+        if let LogEvent::RequestOpened(o) = &mut e {
+            o.run_id = run.map(RunId::new);
+            o.summary = clamp_summary(match run {
+                Some(_) => format!("{ASK_PREFIX}{app}?"),
+                None => format!("{REVOKED_PREFIX}{app}"),
+            });
+            o.computer_use_app = Some(ComputerUseApp {
+                app: app.to_owned(),
+            });
+        }
+        e
+    }
 
     fn opened(id: RequestId, run: &str, origin: RequestOrigin) -> LogEvent {
         LogEvent::RequestOpened(RequestOpened {
@@ -500,12 +1718,12 @@ mod tests {
         let check = |events: Vec<LogEvent>| always_allowed_in(events.iter(), &t, app);
         // The person's AcceptForSession in an earlier run, also on a later attempt.
         assert!(check(vec![
-            opened(id(&t, "r1", app), "r1", RequestOrigin::Engine),
+            opened_app(id(&t, "r1", app), Some("r1"), RequestOrigin::Engine, app),
             resolved(id(&t, "r1", app), RequestOutcome::AcceptForSession),
         ]));
         let second = RequestId::new(format!("{}_1", id(&t, "r1", app)));
         assert!(check(vec![
-            opened(second.clone(), "r1", RequestOrigin::Engine),
+            opened_app(second.clone(), Some("r1"), RequestOrigin::Engine, app),
             resolved(second, RequestOutcome::AcceptForSession),
         ]));
         // Any other outcome decides nothing lasting.
@@ -518,7 +1736,7 @@ mod tests {
         ] {
             assert!(
                 !check(vec![
-                    opened(id(&t, "r1", app), "r1", RequestOrigin::Engine),
+                    opened_app(id(&t, "r1", app), Some("r1"), RequestOrigin::Engine, app),
                     resolved(id(&t, "r1", app), outcome.clone()),
                 ]),
                 "{outcome:?}"
@@ -526,11 +1744,16 @@ mod tests {
         }
         // An agent-origin request with the same id, another app's, another thread's.
         assert!(!check(vec![
-            opened(id(&t, "r1", app), "r1", RequestOrigin::Agent),
+            opened_app(id(&t, "r1", app), Some("r1"), RequestOrigin::Agent, app),
             resolved(id(&t, "r1", app), RequestOutcome::AcceptForSession),
         ]));
         assert!(!check(vec![
-            opened(id(&t, "r1", "com.apple.Notes"), "r1", RequestOrigin::Engine),
+            opened_app(
+                id(&t, "r1", "com.apple.Notes"),
+                Some("r1"),
+                RequestOrigin::Engine,
+                "com.apple.Notes",
+            ),
             resolved(
                 id(&t, "r1", "com.apple.Notes"),
                 RequestOutcome::AcceptForSession
@@ -538,7 +1761,12 @@ mod tests {
         ]));
         let other = ThreadId::new("t2");
         assert!(!check(vec![
-            opened(id(&other, "r1", app), "r1", RequestOrigin::Engine),
+            opened_app(
+                id(&other, "r1", app),
+                Some("r1"),
+                RequestOrigin::Engine,
+                app,
+            ),
             resolved(id(&other, "r1", app), RequestOutcome::AcceptForSession),
         ]));
         // A resolution with no matching engine request, and a request opened under another run.
@@ -547,7 +1775,7 @@ mod tests {
             RequestOutcome::AcceptForSession
         )]));
         assert!(!check(vec![
-            opened(id(&t, "r1", app), "r2", RequestOrigin::Engine),
+            opened_app(id(&t, "r1", app), Some("r2"), RequestOrigin::Engine, app),
             resolved(id(&t, "r1", app), RequestOutcome::AcceptForSession),
         ]));
     }

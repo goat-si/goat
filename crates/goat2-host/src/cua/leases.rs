@@ -277,6 +277,14 @@ impl AppLeases {
         self.leases.retain(|l| &l.thread != thread);
     }
 
+    /// A person revoked `app` for `thread`: release any lease `thread` holds on it so other
+    /// threads are not blocked by `app_busy`.
+    pub fn release_app(&mut self, thread: &ThreadId, app: &str) {
+        let key = app_key(app);
+        self.leases
+            .retain(|l| &l.thread != thread || l.app.as_deref().is_none_or(|a| app_key(a) != key));
+    }
+
     /// Stop all: every lease ends; returns the threads that held one.
     pub fn release_all(&mut self) -> Vec<ThreadId> {
         let mut holders: Vec<ThreadId> = self.leases.drain(..).map(|l| l.thread).collect();

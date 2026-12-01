@@ -394,6 +394,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_computer_use_permissions(&self) -> bool {
         false
     }
+    /// True when this host runs the real computer-use engine and answers `list_computer_use_apps`
+    /// and `revoke_computer_use_app` (C5-47): sent as `host_status.computerUseApps`.
+    fn serves_computer_use_apps(&self) -> bool {
+        false
+    }
     /// The latest storage cleanup report, now and on every change (C5-37); None = this host has
     /// no storage cleanup (the feed answers not_available).
     #[allow(clippy::type_complexity)]

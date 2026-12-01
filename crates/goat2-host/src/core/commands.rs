@@ -970,12 +970,9 @@ async fn handle_merge_back_inner(
     }
     // C5-47: reserve the read even while the handler is unavailable, so identical requests
     // rerun and a different thread or command cannot reuse the key.
-    if matches!(frame, Command::ListComputerUseApps { .. }) {
+    if let Command::ListComputerUseApps { thread_id, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        return Err(command_error(
-            Reason::NotAvailable,
-            "computer use apps are not available on this host",
-        ));
+        return Box::pin(list_computer_use_apps(host, thread_id.clone())).await;
     }
     if let Command::GetThreadWorkspaceStatus { thread_id, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
@@ -2860,11 +2857,14 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
         // C5-38: answered above where crate::cua::status serves it (macOS); elsewhere it passes
-        Command::ListComputerUseApps { .. } | Command::RevokeComputerUseApp { .. } => {
-            Err(Refused::passing(
-                Reason::NotAvailable,
-                "computer use apps are not available on this host",
-            ))
+        // C5-47: list_computer_use_apps is answered above as a reserved read; revoke_computer_use_app
+        // is a keyed write for UI clients only (never exposed to MCP).
+        Command::ListComputerUseApps { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "computer use apps are not available on this host",
+        )),
+        Command::RevokeComputerUseApp { thread_id, app, .. } => {
+            Box::pin(revoke_computer_use_app(host, thread_id, app)).await
         }
         Command::ComputerUsePermissions { .. } => Err(Refused::passing(
             Reason::NotAvailable,
@@ -4739,6 +4739,9 @@ impl WsHost for Host {
     fn serves_computer_use_permissions(&self) -> bool {
         crate::cua::status::serves()
     }
+    fn serves_computer_use_apps(&self) -> bool {
+        self.cua_desk().is_some()
+    }
     fn overlaid_threads(&self) -> Vec<ThreadId> {
         self.fenced_threads()
     }
@@ -5068,6 +5071,93 @@ impl WsHost for Host {
     ) {
         self.inner.cursor.subscribe(thread_id)
     }
+}
+
+/// C5-47: list the always-allowed desktop apps of `thread_id` (reserved read, boxed off the
+/// command dispatcher stack).
+async fn list_computer_use_apps(host: &Host, thread_id: ThreadId) -> CommandReply {
+    let Some(desk) = host.cua_desk().cloned() else {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "computer use apps are not available on this host",
+        ));
+    };
+    let tid = thread_id.clone();
+    let apps = tokio::task::spawn_blocking(move || desk.always_allowed_apps(&tid))
+        .await
+        .map_err(|_| command_error(Reason::Internal, "could not read computer use apps"))?
+        .map_err(|err| match err {
+            crate::cua::desk::DeskError::NotFound => command_error(
+                Reason::ThreadNotFound,
+                format!("thread {thread_id} not found"),
+            ),
+            crate::cua::desk::DeskError::Unavailable => command_error(
+                Reason::NotAvailable,
+                "computer use apps are not available on this host",
+            ),
+            crate::cua::desk::DeskError::Conflict | crate::cua::desk::DeskError::Store(_) => {
+                command_error(Reason::Internal, "could not read computer use apps")
+            }
+        })?;
+    Ok(CommandValue {
+        computer_use_apps: Some(goat2_contracts::ComputerUseApps {
+            thread_id,
+            apps: apps
+                .into_iter()
+                .map(|app| goat2_contracts::ComputerUseApp { app })
+                .collect(),
+        }),
+        ..CommandValue::default()
+    })
+}
+
+/// C5-47: revoke an always-allowed desktop app of `thread_id` (keyed UI-only write, idempotent on
+/// absent grants, boxed off the `execute_2` stack).
+async fn revoke_computer_use_app(host: &Host, thread_id: ThreadId, app: String) -> Executed {
+    let Some(desk) = host.cua_desk().cloned() else {
+        return Err(Refused::passing(
+            Reason::NotAvailable,
+            "computer use apps are not available on this host",
+        ));
+    };
+    let tid = thread_id.clone();
+    let apps = tokio::task::spawn_blocking(move || desk.revoke(&tid, &app))
+        .await
+        .map_err(|_| Refused::passing(Reason::Internal, "could not revoke computer use app"))?
+        .map_err(|err| match err {
+            crate::cua::desk::DeskError::NotFound => Refused::passing(
+                Reason::ThreadNotFound,
+                format!("thread {thread_id} not found"),
+            ),
+            crate::cua::desk::DeskError::Unavailable => Refused::passing(
+                Reason::NotAvailable,
+                "computer use apps are not available on this host",
+            ),
+            crate::cua::desk::DeskError::Conflict => Refused {
+                error: CommandError {
+                    code: goat2_contracts::AgentSurfaceErrorCode::Conflict,
+                    reason: "conflict".to_owned(),
+                    message: "thread changed while revoking computer use app; retry".to_owned(),
+                    retryable: true,
+                    details: None,
+                },
+                passing: true,
+                reconcile_fork: false,
+            },
+            crate::cua::desk::DeskError::Store(_) => {
+                Refused::passing(Reason::Internal, "could not revoke computer use app")
+            }
+        })?;
+    Ok(CommandValue {
+        computer_use_apps: Some(goat2_contracts::ComputerUseApps {
+            thread_id,
+            apps: apps
+                .into_iter()
+                .map(|app| goat2_contracts::ComputerUseApp { app })
+                .collect(),
+        }),
+        ..CommandValue::default()
+    })
 }
 
 /// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over

@@ -987,6 +987,7 @@ async fn start_inner(
         ));
         cua_engine = Some(engine.clone());
         opts.app_engine = Some(engine);
+        opts.cua_desk = Some(cua_desk.clone());
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;

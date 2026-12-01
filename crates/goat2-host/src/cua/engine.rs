@@ -63,6 +63,22 @@ pub trait ApprovalDesk: Send + Sync {
     async fn always_allowed(&self, _thread: &ThreadId, _app: &str) -> bool {
         false
     }
+    /// Whether a person started `thread`'s `run` (cua::desk::person_started_in): only such runs
+    /// inherit Always allow (owner 2026-12-01). Default: not, so nothing is inherited.
+    async fn person_started(&self, _thread: &ThreadId, _run: &RunId) -> bool {
+        false
+    }
+    /// The (thread, app) Always allows a person revoked since the last call; the engine drops
+    /// them (and this run's Allow once of them) before its next approval check.
+    fn take_revocations(&self) -> Vec<(ThreadId, String)> {
+        Vec::new()
+    }
+    /// True when the desk overflowed its per-app revocation queue and the engine must drop all
+    /// cached Always allow / Allow once entries and leases fail-closed (re-reading the durable
+    /// log on the next call).
+    fn take_revoke_all(&self) -> bool {
+        false
+    }
     /// Open the person-only "Paused, you used the screen" request for the pause that began at
     /// `paused_at` (wall ms) in `thread`'s `run`, once.
     async fn ask_resume(
@@ -160,6 +176,8 @@ struct Inner {
     /// Bundle ids the running driver's manifest admits.
     admitted: BTreeSet<String>,
     approvals: AppApprovals,
+    /// Whether a person started each run seen (asked once per run; fails closed).
+    person_runs: HashMap<(ThreadId, RunId), bool>,
     leases: AppLeases,
     /// The human-input monitor, started with the first admitted input.
     monitor: Option<super::human_input::InputMonitor>,
@@ -523,6 +541,7 @@ impl CuaAppEngine {
                 generation: 0,
                 admitted: BTreeSet::new(),
                 approvals: AppApprovals::default(),
+                person_runs: HashMap::new(),
                 leases: AppLeases::default(),
                 monitor: None,
                 resume_cards: Vec::new(),
@@ -611,6 +630,19 @@ impl CuaAppEngine {
         Ok(inner.driver.insert(driver))
     }
 
+    /// Applies any revocations recorded on the desk since the last call: drops both in-memory
+    /// approvals (keeping any Deny for the current run) and active leases for the revoked app.
+    fn drain_revocations(&self, inner: &mut Inner) {
+        if self.desk.take_revoke_all() {
+            inner.approvals.drop_cached_allows();
+            inner.leases.release_all();
+        }
+        for (thread, revoked) in self.desk.take_revocations() {
+            inner.approvals.revoke(&thread, &revoked);
+            inner.leases.release_app(&thread, &revoked);
+        }
+    }
+
     /// The approval gate for one app (v1's per-session admission, GOAT 2 scopes).
     async fn approved(
         &self,
@@ -618,7 +650,23 @@ impl CuaAppEngine {
         ctx: &AppCallCtx,
         app: &str,
     ) -> Result<(), AppError> {
-        match inner.approvals.verdict(&ctx.thread, &ctx.run_id, app) {
+        self.drain_revocations(inner);
+        let run_key = (ctx.thread.clone(), ctx.run_id.clone());
+        let person = match inner.person_runs.get(&run_key) {
+            Some(person) => *person,
+            None => {
+                let person = self.desk.person_started(&ctx.thread, &ctx.run_id).await;
+                if inner.person_runs.len() >= 4096 {
+                    inner.person_runs.clear();
+                }
+                inner.person_runs.insert(run_key, person);
+                person
+            }
+        };
+        match inner
+            .approvals
+            .verdict_in_run(&ctx.thread, &ctx.run_id, app, person)
+        {
             AppVerdict::Allowed => return Ok(()),
             AppVerdict::Denied => {
                 return Err(not_sent(
@@ -636,9 +684,10 @@ impl CuaAppEngine {
             }
             AppVerdict::Ask => {}
         }
-        // An earlier run's Always allow (persisted in the thread's log) holds for this run too,
-        // unless this run denied it (the verdict above).
-        if self.desk.always_allowed(&ctx.thread, app).await
+        // An earlier run's Always allow (persisted in the thread's log, unless revoked since)
+        // holds for this run too when a person started it, unless this run denied it.
+        if person
+            && self.desk.always_allowed(&ctx.thread, app).await
             && inner
                 .approvals
                 .answer(&ctx.thread, &ctx.run_id, app, AppAnswer::AlwaysAllow)
@@ -912,6 +961,9 @@ impl CuaAppEngine {
             .clone()
             .or(name.clone())
             .unwrap_or_else(|| format!("pid {pid}"));
+        if app_bundle.is_none() {
+            self.approved(inner, ctx, &app_id).await?;
+        }
         inner
             .bindings
             .insert((ctx.thread.clone(), pid, requested), (app_id, row_bundle));
@@ -1796,6 +1848,7 @@ impl AppEngine for CuaAppEngine {
             ));
         };
         let inner = &mut *inner;
+        self.drain_revocations(inner);
         if self
             .restart_driver
             .swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -1939,6 +1992,10 @@ mod tests {
         closed_permissions: std::sync::atomic::AtomicUsize,
         /// An earlier run's Always allow, as the log would show it.
         always: std::sync::atomic::AtomicBool,
+        /// The run was not started by a person (a bot, schedule or agent started it).
+        not_person: std::sync::atomic::AtomicBool,
+        /// Revokes waiting for the engine.
+        revoked: std::sync::Mutex<Vec<(ThreadId, String)>>,
     }
 
     #[async_trait]
@@ -1963,6 +2020,12 @@ mod tests {
         }
         async fn always_allowed(&self, _: &ThreadId, _: &str) -> bool {
             self.always.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        async fn person_started(&self, _: &ThreadId, _: &RunId) -> bool {
+            !self.not_person.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn take_revocations(&self) -> Vec<(ThreadId, String)> {
+            std::mem::take(&mut *self.revoked.lock().unwrap())
         }
         async fn ask_permissions(
             &self,
@@ -2587,6 +2650,106 @@ read line
             .await
             .unwrap_err();
         assert_eq!(denied.code(), "app_denied");
+    }
+
+    /// Owner 2026-12-01: a run no person started (bot, schedule, agent) never inherits Always
+    /// allow; the person is asked for that run.
+    #[tokio::test]
+    async fn a_run_no_person_started_asks_despite_always_allow() {
+        let desk = Arc::new(Desk::default());
+        desk.always.store(true, std::sync::atomic::Ordering::SeqCst);
+        desk.not_person
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let engine = engine_with_binding(desk.clone()).await;
+        // The in-memory Always allow of an earlier person-started run does not carry either.
+        engine
+            .inner
+            .lock()
+            .await
+            .approvals
+            .answer(
+                &bound_ctx().thread,
+                &RunId::new("earlier"),
+                "com.apple.TextEdit",
+                AppAnswer::AlwaysAllow,
+            )
+            .unwrap();
+        let asked = engine
+            .call(bound_ctx(), AppMethod::Click, json!({"x": 1, "y": 1}))
+            .await
+            .unwrap_err();
+        assert_eq!(asked.code(), "app_needs_approval");
+        assert!(asked.nothing_sent());
+        assert_eq!(*desk.asked.lock().unwrap(), vec!["com.apple.TextEdit"]);
+    }
+
+    /// A person's revoke reaches the running engine before its next call: the app (with this
+    /// run's Allow once of it) is asked for again.
+    #[tokio::test]
+    async fn a_revoke_drops_the_app_before_the_next_call() {
+        let desk = Arc::new(Desk::default());
+        let engine = engine_with_binding(desk.clone()).await;
+        engine
+            .inner
+            .lock()
+            .await
+            .approvals
+            .answer(
+                &bound_ctx().thread,
+                &bound_ctx().run_id,
+                "com.apple.TextEdit",
+                AppAnswer::AlwaysAllow,
+            )
+            .unwrap();
+        desk.revoked
+            .lock()
+            .unwrap()
+            .push((bound_ctx().thread, "COM.APPLE.TEXTEDIT".into()));
+        let asked = engine
+            .call(bound_ctx(), AppMethod::Click, json!({"x": 1, "y": 1}))
+            .await
+            .unwrap_err();
+        assert_eq!(asked.code(), "app_needs_approval");
+        assert!(asked.nothing_sent());
+    }
+
+    /// A revoke also releases any live app lease the revoked thread held so another thread is not
+    /// blocked by `app_busy`.
+    #[tokio::test]
+    async fn a_revoke_releases_the_threads_app_lease() {
+        let desk = Arc::new(Desk::default());
+        let engine = engine_with_binding(desk.clone()).await;
+        let t1 = bound_ctx().thread;
+        let t2 = ThreadId::new("other");
+        let now = now_ms();
+        {
+            let mut inner = engine.inner.lock().await;
+            inner.leases.record_use(
+                &t1,
+                &AppNeed::App {
+                    pid: 42,
+                    window_id: 1,
+                    app: Some("com.apple.TextEdit".into()),
+                },
+                now,
+            );
+            assert!(
+                !inner.leases.app_holders(&t2, now).is_empty(),
+                "t1 holds the lease before revoke"
+            );
+        }
+        desk.revoked
+            .lock()
+            .unwrap()
+            .push((t1, "COM.APPLE.TEXTEDIT".into()));
+        let _ = engine
+            .call(bound_ctx(), AppMethod::Click, json!({"x": 1, "y": 1}))
+            .await;
+        let inner = engine.inner.lock().await;
+        assert!(
+            inner.leases.app_holders(&t2, now).is_empty(),
+            "revoke must release t1's lease on the revoked app"
+        );
     }
 
     #[tokio::test]

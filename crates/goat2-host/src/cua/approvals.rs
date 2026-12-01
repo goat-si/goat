@@ -8,6 +8,8 @@
 //! - Deny: refused for this thread until the current run ends; the next run may ask again.
 //!
 //! This run's answer outranks Always allow, so a Deny holds even for an always-allowed app.
+//! Always allow is inherited only by runs a person started (owner 2026-12-01): a bot-, schedule-
+//! or agent-started run asks the person on every run ([AppApprovals::verdict_in_run]).
 //! Apps compare by the driver's key ([app_key]); an app the capability manifest never lets the
 //! driver touch (GOAT itself, credential stores, System Settings) is [AppVerdict::Excluded] and can
 //! never be approved.
@@ -20,11 +22,15 @@ use serde::{Deserialize, Serialize};
 use super::manifest::app_key;
 
 /// Excluded whatever spelling reaches us: the raw name, trimmed, and its driver key.
-fn excluded(app: &str) -> bool {
+pub(crate) fn is_excluded(app: &str) -> bool {
     use super::manifest::is_excluded_application;
     is_excluded_application(app)
         || is_excluded_application(app.trim())
         || is_excluded_application(&app_key(app))
+}
+
+fn excluded(app: &str) -> bool {
+    is_excluded(app)
 }
 
 /// A person's answer on the card.
@@ -61,7 +67,20 @@ pub struct AppApprovals {
 }
 
 impl AppApprovals {
+    #[cfg(test)]
     pub fn verdict(&self, thread: &ThreadId, run: &RunId, app: &str) -> AppVerdict {
+        self.verdict_in_run(thread, run, app, true)
+    }
+
+    /// The verdict for `run`; `person_started` says whether a person started it, the only
+    /// runs that inherit the thread's Always allow.
+    pub fn verdict_in_run(
+        &self,
+        thread: &ThreadId,
+        run: &RunId,
+        app: &str,
+        person_started: bool,
+    ) -> AppVerdict {
         if excluded(app) {
             return AppVerdict::Excluded;
         }
@@ -72,10 +91,11 @@ impl AppApprovals {
         {
             Some(AppAnswer::Deny) => AppVerdict::Denied,
             Some(_) => AppVerdict::Allowed,
-            None if self
-                .always
-                .get(thread)
-                .is_some_and(|apps| apps.contains(&key)) =>
+            None if person_started
+                && self
+                    .always
+                    .get(thread)
+                    .is_some_and(|apps| apps.contains(&key)) =>
             {
                 AppVerdict::Allowed
             }
@@ -111,14 +131,23 @@ impl AppApprovals {
         self.this_run.retain(|(t, r, _), _| t != thread || r != run);
     }
 
-    /// A person withdrew the app from this thread (every answer for it goes).
+    /// A person withdrew the app from this thread (Always allow and this run's Allow once go;
+    /// a Deny for this run stays so revoking can never weaken a denial).
     pub fn revoke(&mut self, thread: &ThreadId, app: &str) {
         let key = app_key(app);
         if let Some(apps) = self.always.get_mut(thread) {
             apps.remove(&key);
         }
         self.this_run
-            .retain(|(t, _, a), _| t != thread || a != &key);
+            .retain(|(t, _, a), answer| t != thread || a != &key || *answer == AppAnswer::Deny);
+    }
+
+    /// Fail-closed cache reset (e.g. if the desk's pending revocation queue overflowed): drop all
+    /// cached Always allow and Allow once entries so every subsequent check consults the durable
+    /// log, while preserving any active-run Deny.
+    pub fn drop_cached_allows(&mut self) {
+        self.always.clear();
+        self.this_run.retain(|_, answer| *answer == AppAnswer::Deny);
     }
 
     /// The thread was deleted.
@@ -227,6 +256,80 @@ mod tests {
             a.verdict(&t, &r4, "com.apple.Notes"),
             AppVerdict::Denied,
             "this run outranks always"
+        );
+    }
+
+    #[test]
+    fn only_a_person_started_run_inherits_always_allow() {
+        let mut a = AppApprovals::default();
+        let (t, r1) = ids("t", "r1");
+        a.answer(&t, &r1, "com.apple.Keynote", AppAnswer::AlwaysAllow)
+            .unwrap();
+        let r2 = RunId::new("r2");
+        assert_eq!(
+            a.verdict_in_run(&t, &r2, "com.apple.Keynote", true),
+            AppVerdict::Allowed
+        );
+        assert_eq!(
+            a.verdict_in_run(&t, &r2, "com.apple.Keynote", false),
+            AppVerdict::Ask,
+            "a bot-, schedule- or agent-started run asks the person"
+        );
+        // The person's own answer in that run still counts for that run.
+        a.answer(&t, &r2, "com.apple.Keynote", AppAnswer::AllowOnce)
+            .unwrap();
+        assert_eq!(
+            a.verdict_in_run(&t, &r2, "com.apple.Keynote", false),
+            AppVerdict::Allowed
+        );
+    }
+
+    #[test]
+    fn revoke_drops_always_and_allow_once_but_keeps_this_runs_deny() {
+        let mut a = AppApprovals::default();
+        let (t, r1) = ids("t", "r1");
+        a.answer(&t, &r1, "com.apple.Keynote", AppAnswer::AlwaysAllow)
+            .unwrap();
+        let r2 = RunId::new("r2");
+        a.answer(&t, &r2, "com.apple.Keynote", AppAnswer::Deny)
+            .unwrap();
+        a.answer(&t, &r2, "com.apple.TextEdit", AppAnswer::AllowOnce)
+            .unwrap();
+        a.revoke(&t, "com.apple.Keynote");
+        a.revoke(&t, "com.apple.TextEdit");
+        assert_eq!(
+            a.verdict_in_run(&t, &r2, "com.apple.Keynote", true),
+            AppVerdict::Denied,
+            "revoking an app never weakens this run's Deny into Ask"
+        );
+        assert_eq!(
+            a.verdict_in_run(&t, &RunId::new("r3"), "com.apple.Keynote", true),
+            AppVerdict::Ask,
+            "Always allow itself was dropped"
+        );
+        assert_eq!(
+            a.verdict_in_run(&t, &r2, "com.apple.TextEdit", true),
+            AppVerdict::Ask,
+            "Allow once was dropped"
+        );
+        // drop_cached_allows clears all Always allow / Allow once entries while preserving Deny.
+        a.answer(&t, &r2, "com.apple.Notes", AppAnswer::AlwaysAllow)
+            .unwrap();
+        a.answer(&t, &r2, "com.apple.Pages", AppAnswer::AllowOnce)
+            .unwrap();
+        a.drop_cached_allows();
+        assert_eq!(
+            a.verdict_in_run(&t, &r2, "com.apple.Keynote", true),
+            AppVerdict::Denied,
+            "drop_cached_allows preserves active-run Deny"
+        );
+        assert_eq!(
+            a.verdict_in_run(&t, &r2, "com.apple.Notes", true),
+            AppVerdict::Ask
+        );
+        assert_eq!(
+            a.verdict_in_run(&t, &r2, "com.apple.Pages", true),
+            AppVerdict::Ask
         );
     }
 

@@ -131,6 +131,10 @@ pub struct HostOptions {
     pub secret_clock: Option<crate::secrets::Clock>,
     /// Optional platform computer-use engine for screen cells.
     pub app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+    /// Optional computer-use approval desk (C5-47: set when this host runs the real computer-use
+    /// engine so `list_computer_use_apps`, `revoke_computer_use_app`, and `host_status.computerUseApps`
+    /// are active).
+    pub cua_desk: Option<Arc<crate::cua::desk::HostDesk>>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
@@ -239,6 +243,7 @@ impl HostOptions {
             secret_reader: None,
             secret_clock: None,
             app_engine: None,
+            cua_desk: None,
             upload_clock: None,
             forge: None,
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
@@ -966,6 +971,9 @@ impl Host {
                 keys: Mutex::new(None),
             }),
         };
+        if let Some(desk) = &host.inner.opts.cua_desk {
+            desk.attach(&host);
+        }
         card_forward::spawn(&host.inner);
         // host_status.screenRelayReady follows the desktop's attachment (P3-S). The hook holds the
         // scheduler only, never the host (tests take the host's inner with Arc::get_mut).
@@ -974,6 +982,11 @@ impl Host {
             .screen_relay
             .set_on_change(Box::new(move || sched.touch()));
         Ok(host)
+    }
+
+    /// The computer-use approval desk, when this host runs the real computer-use engine (C5-47).
+    pub fn cua_desk(&self) -> Option<&Arc<crate::cua::desk::HostDesk>> {
+        self.inner.opts.cua_desk.as_ref()
     }
 
     /// Called with the live engine process groups whenever they change (`host.json`).

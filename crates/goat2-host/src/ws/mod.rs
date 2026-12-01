@@ -1725,8 +1725,9 @@ async fn host_status(
                     keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                         std::env::consts::OS,
                     ),
+                    // C5-47: true when this host runs the real computer-use engine.
+                    computer_use_apps: host.serves_computer_use_apps(),
                     // C5-38: where the host answers computer_use_permissions (crate::cua::status).
-                    computer_use_apps: false,
                     computer_use_permissions: host.serves_computer_use_permissions(),
                     // C5-44: macOS, relay served and a desktop that listed "permission_guide"
                     // attached (attach and detach wake this feed).
