@@ -32,6 +32,29 @@ struct Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    async fn worktree_inventory(
+        &self,
+        _: &api::Caller,
+        _: api::WorktreeInventoryArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("worktree.inventory");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn authorize_worktree_cleanup(
+        &self,
+        _: &api::Caller,
+        _: &api::WorktreeCleanupArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn worktree_cleanup(
+        &self,
+        _: &api::Caller,
+        _: api::WorktreeCleanupArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("worktree.cleanup");
+        SurfaceResult::ok(json!({}))
+    }
     async fn authorize_thread_fork(
         &self,
         _: &api::Caller,
@@ -968,6 +991,12 @@ fn registry_examples_decode() {
                 }
                 "thread.start" => serde_json::from_value::<api::ThreadStartArgs>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
+                "worktree.inventory" => {
+                    serde_json::from_value::<api::WorktreeInventoryArgs>(a).map(|_| ())
+                }
+                "worktree.cleanup" => {
+                    serde_json::from_value::<api::WorktreeCleanupArgs>(a).map(|_| ())
+                }
                 "workspace.list" => serde_json::from_value::<api::WorkspaceListArgs>(a).map(|_| ()),
                 "workspace.search" => {
                     serde_json::from_value::<api::WorkspaceSearchArgs>(a).map(|_| ())
@@ -1144,6 +1173,8 @@ fn registry_schema_fields_match_structs() {
             "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
             "thread.start" => fields::<api::ThreadStartArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),
+            "worktree.inventory" => fields::<api::WorktreeInventoryArgs>(e),
+            "worktree.cleanup" => fields::<api::WorktreeCleanupArgs>(e),
             "workspace.list" => fields::<api::WorkspaceListArgs>(e),
             "workspace.write" => fields::<api::WorkspaceWriteArgs>(e),
             "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
@@ -1290,6 +1321,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "decision.read"
                 | "decision.answer"
                 | "decision.escalate"
+                | "worktree.inventory"
+                | "worktree.cleanup"
                 | "workspace.list"
                 | "workspace.read"
                 | "workspace.search"
@@ -2387,4 +2420,43 @@ fn screen_images_become_base64_image_blocks_outside_the_json() {
     let structured = output.structured_content.unwrap().to_string();
     assert!(!structured.contains("SlBFR0JZVEVT") && !structured.contains("JPEGBYTES"));
     assert_eq!(output.is_error, Some(false));
+}
+
+#[tokio::test]
+async fn worktree_cleanup_validates_and_replays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    let invoke = |args: Value| {
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"worktree.cleanup", "args":args}),
+        )
+    };
+    for bad in [
+        json!({}),
+        json!({"clientRequestId":""}),
+        json!({"clientRequestId":"k", "host":"remote"}),
+        json!({"clientRequestId":"k", "unknown":true}),
+        json!({"clientRequestId":"k", "repo":null}),
+    ] {
+        assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
+    }
+    let no = invoke(json!({"clientRequestId":"k", "dryRun":false})).await;
+    assert_eq!(no["error"]["reason"], "not_available");
+    assert!(host.routes.lock().unwrap().is_empty());
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let args = json!({"clientRequestId":"k", "repo":"/one"});
+    let first = invoke(args.clone()).await;
+    assert_eq!(first["status"], "ok");
+    assert_eq!(invoke(args).await, first);
+    assert_eq!(
+        invoke(json!({"clientRequestId":"k", "repo":"/two"})).await["error"]["reason"],
+        "idempotency_mismatch"
+    );
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["worktree.cleanup"]
+    );
 }

@@ -1,0 +1,243 @@
+[
+  {
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "effect": "read",
+    "path": "worktree.inventory",
+    "name": "goat_worktree_inventory",
+    "summary": "Inventory worktrees",
+    "description": "Read git worktrees in registered project repositories, with paths, branches, bound threads, busy status, dirtyCount and aheadCount. repo, when supplied, must be an absolute path within a registered repository.",
+    "guide": "Read every git worktree in registered project repositories, or supply an absolute repo path within one. dirtyCount counts uncommitted files; aheadCount counts commits on no remote-tracking ref as of the last fetch. Bound threads include their status and whether they are busy.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "worktrees": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "repository": {
+                "type": "string"
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "main": {
+                "type": "boolean"
+              },
+              "missing": {
+                "type": "boolean"
+              },
+              "managed": {
+                "type": "boolean"
+              },
+              "threads": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "threadId": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "archived": {
+                      "type": "boolean"
+                    },
+                    "busy": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "threadId",
+                    "title",
+                    "status",
+                    "archived",
+                    "busy"
+                  ]
+                }
+              },
+              "dirtyCount": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "aheadCount": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            },
+            "required": [
+              "path",
+              "repository",
+              "branch",
+              "main",
+              "missing",
+              "managed",
+              "threads",
+              "dirtyCount",
+              "aheadCount"
+            ]
+          }
+        }
+      },
+      "required": [
+        "worktrees"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Inventory worktrees",
+        "args": {
+          "repo": "/example"
+        }
+      }
+    ]
+  },
+  {
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "effect": "destructive",
+    "path": "worktree.cleanup",
+    "name": "goat_worktree_cleanup",
+    "summary": "Preview stale worktrees",
+    "description": "Preview stale managed worktrees of registered projects. dryRun defaults to true; dryRun:false is not available yet. removed lists candidates, kept gives reasons, and remaining is always 0. Use a new clientRequestId for every sweep; reusing one within 24 hours replays the earlier result, including a dry run preview.",
+    "guide": "Only worktrees in GOAT's managed worktrees folder qualify, bound or not. A bound worktree qualifies when every thread has finished or is archived and none is busy. It must have no uncommitted changes, and its commits must be held by a remote ref or another local branch. Branches stay; main checkouts are left out. Only registered project repositories are scanned; repo, if supplied, must be an absolute path within one.\n\ndryRun defaults to true and reports candidates in removed and blockers in kept. dryRun:false is not available yet. remaining is always 0 for a dry run. Use a new clientRequestId for every sweep; reusing one within 24 hours replays the earlier result (including a dry run's preview).",
+    "capability": "worktree.create",
+    "dryRun": "supported",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "worktree.inventory",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "dryRun": {
+          "type": "boolean",
+          "default": true
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "dryRun": {
+          "type": "boolean"
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "branch",
+              "reason"
+            ]
+          }
+        },
+        "kept": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "branch",
+              "reason"
+            ]
+          }
+        },
+        "remaining": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "dryRun",
+        "removed",
+        "kept",
+        "remaining"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Preview stale worktrees",
+        "args": {
+          "repo": "/example",
+          "dryRun": true,
+          "clientRequestId": "example"
+        }
+      }
+    ]
+  }
+]

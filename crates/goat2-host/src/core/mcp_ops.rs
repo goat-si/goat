@@ -121,6 +121,34 @@ fn card_json(card: &ThreadCard) -> serde_json::Value {
     value
 }
 
+fn authorize_worktree_preview(
+    _: &Caller,
+    args: &crate::api::WorktreeCleanupArgs,
+) -> Result<(), Box<SurfaceError>> {
+    if args.dry_run {
+        Ok(())
+    } else {
+        Err(Box::new(SurfaceError::new(
+            ErrorCode::Unavailable,
+            "not_available",
+            "Worktree removal is not available yet",
+            false,
+        )))
+    }
+}
+
+fn inventory_error(error: crate::worktree::inventory::InventoryError) -> SurfaceResult {
+    use crate::worktree::inventory::InventoryError;
+    match error {
+        InventoryError::InvalidRequest(message) => {
+            err(ErrorCode::InvalidRequest, "invalid_request", message)
+        }
+        InventoryError::Unavailable(message) => {
+            err(ErrorCode::Unavailable, "projects_unavailable", message)
+        }
+    }
+}
+
 impl Host {
     /// Writes commit only while the caller's run is still the thread's active run (the MCP
     /// layer checks the caller once at admission; this fences a call that outlived its run).
@@ -704,6 +732,59 @@ fn collect_strings<'a>(
 
 #[async_trait]
 impl McpHost for Host {
+    async fn worktree_inventory(
+        &self,
+        _: &Caller,
+        args: crate::api::WorktreeInventoryArgs,
+    ) -> SurfaceResult {
+        match crate::worktree::inventory::host_inventory(
+            self,
+            args.repo.as_deref().map(std::path::Path::new),
+        )
+        .await
+        {
+            Ok(entries) => {
+                // Sent as the host serializes it: WorktreeMcpInventoryResult's ProjectText would
+                // trim a real path that ends in a space (review P2). tests/mcp_worktree.rs checks
+                // the shape still decodes as the contract type.
+                SurfaceResult::ok(json!({"worktrees": entries}))
+            }
+            Err(error) => inventory_error(error),
+        }
+    }
+    async fn authorize_worktree_cleanup(
+        &self,
+        caller: &Caller,
+        args: &crate::api::WorktreeCleanupArgs,
+    ) -> Result<(), SurfaceError> {
+        authorize_worktree_preview(caller, args).map_err(|error| *error)
+    }
+    async fn worktree_cleanup(
+        &self,
+        caller: &Caller,
+        args: crate::api::WorktreeCleanupArgs,
+    ) -> SurfaceResult {
+        if let Err(error) = authorize_worktree_preview(caller, &args) {
+            return (*error).into();
+        }
+        match crate::worktree::inventory::host_cleanup_preview(
+            self,
+            args.repo.as_deref().map(std::path::Path::new),
+        )
+        .await
+        {
+            Ok(preview) => {
+                // Unconverted for the same reason as worktree_inventory.
+                SurfaceResult::ok(json!({
+                    "dryRun": true,
+                    "removed": preview.removed,
+                    "kept": preview.kept,
+                    "remaining": 0,
+                }))
+            }
+            Err(error) => inventory_error(error),
+        }
+    }
     async fn workspace_search(&self, caller: &Caller, args: WorkspaceSearchArgs) -> SurfaceResult {
         use crate::mcp::workspace_path::{
             AgentPathError, agent_workspace_path, valid_agent_relative_path,

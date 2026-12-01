@@ -17,6 +17,10 @@ pub(super) const SOURCES: &[Source] = &[
         json: include_str!("catalog/workspace.json"),
     },
     Source {
+        name: "catalog/worktree.json",
+        json: include_str!("catalog/worktree.json"),
+    },
+    Source {
         name: "catalog/project.json",
         json: include_str!("catalog/project.json"),
     },

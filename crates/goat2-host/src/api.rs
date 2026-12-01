@@ -70,6 +70,27 @@ pub enum MergeBackSourcePoint {
     Checkpoint { checkpoint_id: String },
 }
 
+/// Local worktree inventory arguments.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeInventoryArgs {
+    pub repo: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Local cleanup preview arguments.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeCleanupArgs {
+    pub repo: Option<String>,
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+    pub client_request_id: String,
+}
+
 /// Agent workspace listing arguments (v1 agentWorkspace.ts:33).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -846,6 +867,17 @@ pub trait McpHost: Send + Sync + 'static {
         args: &WorkspaceWriteArgs,
     ) -> Result<(), SurfaceError>;
     async fn workspace_write(&self, caller: &Caller, args: WorkspaceWriteArgs) -> SurfaceResult;
+    async fn worktree_inventory(
+        &self,
+        caller: &Caller,
+        args: WorktreeInventoryArgs,
+    ) -> SurfaceResult;
+    async fn authorize_worktree_cleanup(
+        &self,
+        caller: &Caller,
+        args: &WorktreeCleanupArgs,
+    ) -> Result<(), SurfaceError>;
+    async fn worktree_cleanup(&self, caller: &Caller, args: WorktreeCleanupArgs) -> SurfaceResult;
     async fn project_list(
         &self,
         caller: &Caller,

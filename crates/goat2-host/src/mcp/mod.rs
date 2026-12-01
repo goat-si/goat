@@ -481,6 +481,14 @@ async fn dispatch(
             host.workspace_read(caller, decode!(args, e, api::WorkspaceReadArgs))
                 .await
         }
+        "worktree.inventory" => {
+            host.worktree_inventory(caller, decode!(args, e, api::WorktreeInventoryArgs))
+                .await
+        }
+        "worktree.cleanup" => {
+            host.worktree_cleanup(caller, decode!(args, e, api::WorktreeCleanupArgs))
+                .await
+        }
         "project.list" => {
             host.project_list(caller, decode!(args, e, goat2_contracts::ProjectListInput))
                 .await
@@ -722,6 +730,12 @@ impl Service {
             "workspace.read" => {
                 serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
             }
+            "worktree.inventory" => {
+                serde_json::from_value::<api::WorktreeInventoryArgs>(args.clone()).map(|_| ())
+            }
+            "worktree.cleanup" => {
+                serde_json::from_value::<api::WorktreeCleanupArgs>(args.clone()).map(|_| ())
+            }
             // GOAT 2 reads projects on this machine only until Part 4 opens host routing.
             "project.list" | "project.read" | "project.create" | "project.update"
                 if args.get("host").is_some() =>
@@ -908,6 +922,30 @@ impl Service {
                 return invalid(e, "invalid fork or merge arguments".into());
             }
         }
+        if path == "worktree.cleanup" {
+            let decoded: api::WorktreeCleanupArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if decoded.client_request_id.trim().is_empty() {
+                return invalid(e, "clientRequestId is required".into());
+            }
+            if !decoded.dry_run {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "Worktree removal is not available yet",
+                    false,
+                );
+            }
+        }
+        if matches!(path, "worktree.inventory" | "worktree.cleanup")
+            && args.get("repo").is_some_and(|value| {
+                value
+                    .as_str()
+                    .is_none_or(|p| p.trim().is_empty() || !std::path::Path::new(p).is_absolute())
+            })
+        {
+            return invalid(e, "repo must be an absolute path".into());
+        }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,
             Err(err) => return err.into(),
@@ -1047,6 +1085,16 @@ impl Service {
         if path == "thread.organize" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_thread_organize(&caller, &decoded).await {
+                return error.into();
+            }
+        }
+        if path == "worktree.cleanup" {
+            let decoded = serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(error) = self
+                .host
+                .authorize_worktree_cleanup(&caller, &decoded)
+                .await
+            {
                 return error.into();
             }
         }
