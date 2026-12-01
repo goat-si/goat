@@ -769,7 +769,7 @@ async fn untrusted_engine_cannot_discover_or_call_screen_run() {
         ("goat_screen_run", json!({"code":"return 1"})),
         (
             "goat_screen_run",
-            json!({"code":"SOURCE_CANARY", "invocationToken":"invalid"}),
+            json!({"code":"return SOURCE_CANARY", "invocationToken":"invalid"}),
         ),
         (
             "goat_call",
@@ -822,7 +822,7 @@ async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
         json!({"code":"x", "invocationToken":"wrong"}),
         json!({"code":"a".repeat(65537)}),
         json!({"code":"x", "UNKNOWN_CANARY":true}),
-        json!({"code":"SOURCE_CANARY", "title":"TITLE_CANARY\n", "invocationToken":"TOKEN_CANARY"}),
+        json!({"code":"return SOURCE_CANARY", "title":"TITLE_CANARY\n", "invocationToken":"TOKEN_CANARY"}),
     ] {
         for direct in [true, false] {
             let (name, payload) = if direct {
@@ -911,7 +911,7 @@ async fn real_host_unvalidated_token_does_not_record_a_cell_or_key() {
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, router(host.clone())).into_future());
     let url = format!("http://{address}/mcp");
-    let args = json!({"code":"CELL_CANARY", "title":"TITLE_CANARY", "invocationToken":format!("scrnv1_{}", "A".repeat(43))});
+    let args = json!({"code":"return CELL_CANARY", "title":"TITLE_CANARY", "invocationToken":format!("scrnv1_{}", "A".repeat(43))});
     let direct = call(&url, &bearer, "goat_screen_run", args.clone()).await;
     let nested = call(
         &url,
@@ -956,7 +956,13 @@ async fn real_host_unvalidated_token_does_not_record_a_cell_or_key() {
     }
     host.runtime_update(&thread, |rt| rt.stopping = true);
     assert_eq!(
-        call(&url, &bearer, "goat_screen_run", json!({"code":"1+1"})).await["error"]["reason"],
+        call(
+            &url,
+            &bearer,
+            "goat_screen_run",
+            json!({"code":"return 1+1"})
+        )
+        .await["error"]["reason"],
         "screen_stopped"
     );
     assert!(!path.join("threads").join(thread.as_str()).exists());

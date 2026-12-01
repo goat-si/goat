@@ -965,7 +965,7 @@ read reply
             .unwrap();
         let result = child.run(CellRequest {
             run_id: "run", turn_id: "turn", cell_id: "cell",
-            code: "try { await screen.list_apps() } catch (e) { ({code:e.code, nextStep:e.nextStep, nothingSent:e.nothingSent}) }",
+            code: "try { return await screen.list_apps() } catch (e) { return ({code:e.code, nextStep:e.nextStep, nothingSent:e.nothingSent}) }",
             reset: false, limits: json!({}), wall_ms: 30_000,
         }).await.unwrap();
         assert_eq!(

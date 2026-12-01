@@ -19,6 +19,11 @@ const MAX_BINDINGS: usize = 4096;
 const MAX_BINDING_BYTES: usize = 2048;
 const PRELUDE: &str = include_str!("prelude.js");
 const NOTES: &str = include_str!("notes.js");
+/// v1 ScreenCellScope.ts (cells run as async function bodies, top-level bindings kept), trusted
+/// context only.
+const CELL_SCOPE: &str = include_str!("cell_scope.js");
+/// v1 keepDeclarations: the guest's __screenKeep, installed after screen and console.
+const KEEP_DECLARATIONS: &str = include_str!("keep_declarations.js");
 
 thread_local! {
     static OUTPUT_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -397,6 +402,8 @@ impl Bridge {
 struct Engine {
     dispatch: Option<Persistent<Function<'static>>>,
     receipt: Option<Persistent<Function<'static>>>,
+    /// {plainCell, sloppyProbe, keptCell} from CELL_SCOPE, in the trusted context.
+    scope: Option<Persistent<rquickjs::Object<'static>>>,
     bridge: Rc<RefCell<Bridge>>,
     deadline: Rc<Cell<Option<Instant>>>,
     tracked: Rc<RefCell<Vec<Persistent<Value<'static>>>>>,
@@ -416,6 +423,7 @@ impl Drop for Engine {
         self.tracked.borrow_mut().clear();
         self.dispatch.take();
         self.receipt.take();
+        self.scope.take();
         self.ctx.take();
         self.trusted.take();
         self.rt.run_gc();
@@ -486,7 +494,7 @@ impl Engine {
             console_bytes: 0,
             console_truncated: false,
         }));
-        let (dispatch, receipt, screen, console) = trusted.with(|ctx| -> rquickjs::Result<_> {
+        let (dispatch, receipt, screen, console, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
             let b=bridge.clone();
             let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>, binding:Option<u64>| {
                 let args=args.unwrap_or_else(||"null".into());
@@ -531,12 +539,15 @@ impl Engine {
             let install:Function=ctx.eval(format!("(__native,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((host,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
             let screen: Value = ctx.globals().get("screen")?;
             let console: Value = ctx.globals().get("console")?;
+            let scope: rquickjs::Object = ctx.eval(CELL_SCOPE)?;
             ctx.eval::<(), _>(include_str!("freeze_intrinsics.js"))?;
-            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,screen), Persistent::save(&ctx,console)))
+            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,screen), Persistent::save(&ctx,console), Persistent::save(&ctx,scope)))
         })?;
         ctx.with(|ctx| -> rquickjs::Result<()> {
             ctx.globals().set("screen", screen.restore(&ctx)?)?;
             ctx.globals().set("console", console.restore(&ctx)?)?;
+            // After screen and console, so both count as the runtime's own names.
+            ctx.eval::<(), _>(KEEP_DECLARATIONS)?;
             Ok(())
         })?;
         Ok(Self {
@@ -549,6 +560,7 @@ impl Engine {
             overflow,
             dispatch: Some(dispatch),
             receipt: Some(receipt),
+            scope: Some(scope),
             poisoned: false,
         })
     }
@@ -660,6 +672,117 @@ fn cell_deadline(
     Ok((remaining > 0).then(|| instant + Duration::from_millis(remaining)))
 }
 
+/// A cell's sources from the lifted v1 scope: the kept form (with its saver) and the plain
+/// async function it falls back to, as v1 ScreenRunChild.ts startCell builds them.
+struct CellSources {
+    kept: String,
+    plain: String,
+}
+
+fn cell_sources(engine: &Engine, source: &str, id: &str) -> Option<CellSources> {
+    let suffix: String = id.chars().filter(char::is_ascii_alphanumeric).collect();
+    let call = |name: &str, args: (String, Option<(String, bool)>)| -> Option<String> {
+        engine.trusted.as_ref()?.with(|ctx| {
+            let scope = engine.scope.as_ref()?.clone().restore(&ctx).ok()?;
+            let function: Function = scope.get(name).ok()?;
+            let text: rquickjs::Result<String> = match args.1 {
+                None => function.call((args.0,)),
+                Some((suffix, strict)) => function.call((args.0, suffix, strict)),
+            };
+            text.map_err(|_| {
+                let _ = ctx.catch();
+            })
+            .ok()
+        })
+    };
+    let probe = call("sloppyProbe", (source.to_owned(), None))?;
+    // Only a sloppy body compiles with a with statement appended (v1 compiles the probe).
+    let strict = engine.ctx.as_ref()?.with(|ctx| {
+        let compiled = ctx.eval_with_options::<Value, _>(probe, sloppy()).is_ok();
+        if !compiled {
+            let _ = ctx.catch();
+        }
+        !compiled
+    });
+    Some(CellSources {
+        kept: call("keptCell", (source.to_owned(), Some((suffix, strict))))?,
+        plain: call("plainCell", (source.to_owned(), None))?,
+    })
+}
+
+/// Cells compile sloppy, as v1's quickjs-emscripten evalCode does (rquickjs forces strict by
+/// default); a cell may still opt in with 'use strict', which the probe detects.
+fn sloppy() -> rquickjs::context::EvalOptions {
+    let mut options = rquickjs::context::EvalOptions::default();
+    options.strict = false;
+    options
+}
+
+/// Runs the saver that publishes the cell's top-level bindings, after the cell's own outcome is
+/// read (v1 ScreenRunChild.ts: "Saving publishes the cell's bindings as globals, so it waits until
+/// the cell's own result and error are read"). A pending exception from `outcome` is taken first
+/// and thrown again afterwards, so the saver (whose reads may meet an uninitialized binding)
+/// cannot clear it; the saver's own failure is cleared and dropped.
+fn save_after<'js, T>(
+    ctx: &rquickjs::Ctx<'js>,
+    saver: Option<Function<'js>>,
+    outcome: rquickjs::Result<T>,
+) -> rquickjs::Result<T> {
+    let Some(save) = saver else {
+        return outcome;
+    };
+    let thrown = matches!(outcome, Err(rquickjs::Error::Exception)).then(|| ctx.catch());
+    if save.call::<_, ()>(()).is_err() {
+        let _ = ctx.catch();
+    }
+    match thrown {
+        Some(thrown) => Err(ctx.throw(thrown)),
+        None => outcome,
+    }
+}
+
+/// Starts the cell: the kept form when it compiles (its run, and the saver for its bindings),
+/// else the cell as written, keeping nothing (v1 startCell). The plain form is only a fallback for
+/// a kept form that does not compile; once the kept form evaluated, nothing runs a second time.
+fn start_cell<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    cell: &CellSources,
+) -> rquickjs::Result<(rquickjs::Promise<'js>, Option<Function<'js>>)> {
+    match ctx.eval_with_options::<Value, _>(cell.kept.as_str(), sloppy()) {
+        Ok(pair) => {
+            let Some(pair) = pair.into_array() else {
+                return Err(rquickjs::Error::new_from_js("value", "cell"));
+            };
+            let run: Function = pair.get(0)?;
+            let save: Function = pair.get(1)?;
+            match run.call::<_, rquickjs::Promise>(()) {
+                Ok(promise) => Ok((promise, Some(save))),
+                // Thrown before its first await: keep what it declared, then fail as thrown.
+                Err(error) => save_after(ctx, Some(save), Err(error)),
+            }
+        }
+        Err(rquickjs::Error::Exception) => {
+            let thrown = ctx.catch();
+            let syntax = thrown
+                .as_object()
+                .and_then(|error| {
+                    error
+                        .get::<_, Option<rquickjs::String>>("name")
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|name| name.to_string().ok())
+                .is_some_and(|name| name == "SyntaxError");
+            if !syntax {
+                return Err(ctx.throw(thrown));
+            }
+            let function: Function = ctx.eval_with_options(cell.plain.as_str(), sloppy())?;
+            Ok((function.call(())?, None))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn evaluate(
     engine: &mut Engine,
     input: &mut Input,
@@ -705,43 +828,50 @@ fn evaluate(
         b.console_bytes = 0;
         b.console_truncated = false;
     }
+    // GOAT v1 runs every cell as an async function body (ScreenCellScope.ts plainCell, called by
+    // ScreenRunChild.ts startCell @ 916b5ccc1b2): return gives the cell's value, await works, and
+    // the cell's top-level declarations are kept for later cells (keptCell + __screenKeep).
+    let Some(cell) = cell_sources(engine, source, id) else {
+        return failure(id, "failed", "The cell could not be prepared.");
+    };
     let mut thrown_receipt = None;
     let mut result = engine.ctx.as_ref().unwrap().with(|ctx| {
         let mut work = || -> rquickjs::Result<Option<Json>> {
-            let completion = ctx.eval_promise(source)?;
-            let mut promise = completion;
-            let mut top = true;
+            let (mut promise, mut saver) = start_cell(&ctx, &cell)?;
             loop {
                 ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
                     Ok(v) => ctx.throw(v),
                     Err(e) => e,
                 })?;
-                if let Some(value) = promise.result::<Value>() {
-                    let mut value = value?;
-                    if top {
-                        value = value
-                            .as_object()
-                            .ok_or(rquickjs::Error::Unknown)?
-                            .get("value")?;
-                        top = false;
-                    }
+                if let Some(settled) = promise.result::<Value>() {
+                    // The cell settled (returned or threw): read its error or dump its value
+                    // first, then keep its top-level bindings, as v1 does; a cell ended by its
+                    // deadline or a reset keeps nothing.
+                    let value = match settled {
+                        Ok(value) => value,
+                        Err(error) => return save_after(&ctx, saver.take(), Err(error)),
+                    };
                     if let Some(p) = value.as_promise() {
                         promise = p.clone();
                         continue;
                     }
-                    ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
-                        Ok(v) => ctx.throw(v),
-                        Err(e) => e,
-                    })?;
-                    let output = ctx.json_stringify(value)?;
-                    let Some(output) = output else {
+                    let dumped = (|| {
+                        ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
+                            Ok(v) => ctx.throw(v),
+                            Err(e) => e,
+                        })?;
+                        let Some(output) = ctx.json_stringify(value)? else {
+                            return Ok(None);
+                        };
+                        ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
+                            Ok(v) => ctx.throw(v),
+                            Err(e) => e,
+                        })?;
+                        output.to_string().map(Some)
+                    })();
+                    let Some(text) = save_after(&ctx, saver.take(), dumped)? else {
                         return Ok(None);
                     };
-                    ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
-                        Ok(v) => ctx.throw(v),
-                        Err(e) => e,
-                    })?;
-                    let text = output.to_string()?;
                     if text.len() > limits.output {
                         return Err(rquickjs::Error::new_from_js_message(
                             "value",
@@ -1107,8 +1237,7 @@ mod tests {
         let mut engine = Engine::new(0).unwrap();
         let mut input = Input { bytes: Vec::new() };
         let limits = Limits::parse(&json!({})).unwrap();
-        let frame =
-            json!({"cellId":"a", "code":"screen.state.n = 2; null", "deadlineMs":now_ms()+5000});
+        let frame = json!({"cellId":"a", "code":"screen.state.n = 2; return null", "deadlineMs":now_ms()+5000});
         let out = evaluate(
             &mut engine,
             &mut input,
@@ -1118,7 +1247,8 @@ mod tests {
         );
         assert_eq!(out["status"], "completed", "{out}");
         assert_eq!(out["value"], Json::Null);
-        let frame = json!({"cellId":"b", "code":"screen.state.n", "deadlineMs":now_ms()+5000});
+        let frame =
+            json!({"cellId":"b", "code":"return screen.state.n", "deadlineMs":now_ms()+5000});
         let out = evaluate(
             &mut engine,
             &mut input,
@@ -1128,12 +1258,83 @@ mod tests {
         );
         assert_eq!(out["value"], 2, "{out}");
     }
+    /// G30 (v1 parity): a cell is an async function body (v1 ScreenCellScope.ts plainCell,
+    /// ScreenRunChild.ts startCell @ 916b5ccc1b2): return gives its value, a cell without return
+    /// gives none, top-level await works, and top-level declarations reach later cells (keptCell).
+    #[test]
+    fn cells_run_as_async_function_bodies_and_keep_their_declarations() {
+        let mut engine = Engine::new(0).unwrap();
+        let mut input = Input { bytes: Vec::new() };
+        let mut run = |id: &str, code: &str| {
+            let frame = json!({"cellId":id, "code":code, "deadlineMs":now_ms()+5000});
+            evaluate(
+                &mut engine,
+                &mut input,
+                &frame,
+                Limits::parse(&json!({})).unwrap(),
+                Instant::now() + Duration::from_secs(5),
+            )
+        };
+        let out = run("a", "return 1");
+        assert_eq!(
+            (out["status"].clone(), out["value"].clone()),
+            (json!("completed"), json!(1)),
+            "{out}"
+        );
+        let out = run("b", "1 + 1");
+        assert_eq!(out["status"], "completed", "{out}");
+        assert!(out.get("value").is_none(), "no return, no value: {out}");
+        let out = run(
+            "c",
+            "const v = await Promise.resolve(7); let w = 1; function twice(n) { return n * 2 } class K {}; return v",
+        );
+        assert_eq!(out["value"], 7, "{out}");
+        let out = run("d", "w = 20; return twice(v) + w + (typeof K)");
+        assert_eq!(
+            out["value"], "34function",
+            "kept bindings, writable let: {out}"
+        );
+        let out = run("e", "return w");
+        assert_eq!(out["value"], 20, "a later cell sees the write: {out}");
+        let out = run("f", "'use strict'; const z = 3; return z + v");
+        assert_eq!(out["value"], 10, "a strict body runs and keeps: {out}");
+        let out = run("g", "screen.state.n = 5; throw new Error('boom')");
+        assert_eq!(out["status"], "failed", "{out}");
+        assert!(out.to_string().contains("boom"), "{out}");
+        // Review P1 (G30 r1): a declaration still uninitialized when the cell fails must not
+        // erase the cell's own error while its bindings are saved.
+        let out = run("g2", "throw new Error('early'); const later = 1");
+        assert!(out.to_string().contains("early"), "{out}");
+        let out = run(
+            "g3",
+            "const r = await Promise.reject(new Error('rejected')); return r",
+        );
+        assert!(out.to_string().contains("rejected"), "{out}");
+        // Review P2: cells compile sloppy as in v1, so an undeclared assignment works.
+        let out = run("g4", "undeclared = 4; return undeclared");
+        assert_eq!(out["value"], 4, "{out}");
+        let out = run(
+            "g5",
+            "'use strict'; try { undeclared2 = 1; return 'sloppy' } catch { return 'strict' }",
+        );
+        assert_eq!(out["value"], "strict", "{out}");
+        let out = run("h", "return screen.state.n");
+        assert_eq!(
+            out["value"], 5,
+            "screen.state persists across a failed cell: {out}"
+        );
+        let out = run("i", "return screen");
+        assert_eq!(
+            out["status"], "completed",
+            "the runtime's own names are never kept over: {out}"
+        );
+    }
+
     #[test]
     fn host_promise_ignores_stale_replies_and_resolves() {
         let mut engine = Engine::new(0).unwrap();
         let mut input = Input { bytes: b"{\"t\":\"reply\",\"cellId\":\"old\",\"callId\":1,\"result\":[1]}\n{\"t\":\"reply\",\"cellId\":\"a\",\"callId\":1,\"result\":[2]}\n".to_vec() };
-        let frame =
-            json!({"cellId":"a", "code":"await screen.listTabs()", "deadlineMs":now_ms()+5000});
+        let frame = json!({"cellId":"a", "code":"return await screen.listTabs()", "deadlineMs":now_ms()+5000});
         let out = evaluate(
             &mut engine,
             &mut input,
@@ -1148,8 +1349,7 @@ mod tests {
     fn reset_drops_a_suspended_context() {
         let mut engine = Engine::new(0).unwrap();
         let mut input = Input { bytes: Vec::new() };
-        let frame =
-            json!({"cellId":"a", "code":"new Promise(() => {}); 1", "deadlineMs":now_ms()+5000});
+        let frame = json!({"cellId":"a", "code":"new Promise(() => {}); return 1", "deadlineMs":now_ms()+5000});
         let out = evaluate(
             &mut engine,
             &mut input,
@@ -1159,7 +1359,7 @@ mod tests {
         );
         assert_eq!(out["status"], "failed", "{out}");
         engine = Engine::new(1).unwrap();
-        let frame = json!({"cellId":"b", "code":"2", "deadlineMs":now_ms()+5000});
+        let frame = json!({"cellId":"b", "code":"return 2", "deadlineMs":now_ms()+5000});
         let out = evaluate(
             &mut engine,
             &mut input,

@@ -158,7 +158,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         .collect();
     assert_eq!(names, vec!["goat_describe", "goat_call", "goat_screen_run"]);
     let (_, refused) = mcp(&ready.mcp_url, &token, "tools/call", json!({
-        "name":"goat_screen_run", "arguments":{"code":"1+1", "invocationToken":format!("scrnv1_{}", "A".repeat(43))}
+        "name":"goat_screen_run", "arguments":{"code":"return 1+1", "invocationToken":format!("scrnv1_{}", "A".repeat(43))}
     })).await;
     assert_eq!(
         refused["result"]["structuredContent"]["error"]["reason"],
@@ -170,7 +170,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         &token,
         "tools/call",
         json!({
-            "name":"goat_screen_run", "arguments":{"code":"1+1", "title":"private title"}
+            "name":"goat_screen_run", "arguments":{"code":"return 1+1", "title":"private title"}
         }),
     )
     .await;
@@ -201,7 +201,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         &token,
         "tools/call",
         json!({
-            "name":"goat_screen_run", "arguments":{"code":"'abcdefgh'", "limits":{"returnBytes":2}}
+            "name":"goat_screen_run", "arguments":{"code":"return 'abcdefgh'", "limits":{"returnBytes":2}}
         }),
     )
     .await;
@@ -221,7 +221,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         &token,
         "tools/call",
         json!({
-            "name":"goat_screen_run", "arguments":{"code":"await screen.listTabs()"}
+            "name":"goat_screen_run", "arguments":{"code":"return await screen.listTabs()"}
         }),
     )
     .await;
@@ -272,12 +272,12 @@ async fn ui_and_agent_paths_through_the_real_server() {
         (
             "screen-acp",
             "Run mcp_goat_goat_screen_run?",
-            json!({"code":"SOURCE_CANARY"}),
+            json!({"code":"return SOURCE_CANARY"}),
         ),
         (
             "screen-acp-conflicting-tool-name",
             "goat_call",
-            json!({"path":"screen.run","args":{"code":"SOURCE_CANARY"},"tool_name":"other__read"}),
+            json!({"path":"screen.run","args":{"code":"return SOURCE_CANARY"},"tool_name":"other__read"}),
         ),
         (
             "screen-grok-direct",

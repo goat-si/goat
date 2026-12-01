@@ -138,7 +138,7 @@ impl Drop for ChildProcess {
 #[test]
 fn multistep_inputs_validate_before_the_preliminary_click() {
     let mut p = ChildProcess::new();
-    p.cell("multi-invalid", r#"await (async () => {
+    p.cell("multi-invalid", r#"return await (async () => {
       const tab = await screen.tab();
       for (const attempt of [
         () => tab.press('bogus+Enter','button'), () => tab.press(42,'button'), () => tab.press('Enter','button',{verify:'yes'}),
@@ -161,7 +161,7 @@ fn multistep_inputs_validate_before_the_preliminary_click() {
 #[test]
 fn implicit_observation_input_options_validate_before_read() {
     let mut p = ChildProcess::new();
-    p.cell("implicit-invalid", r#"await (async () => {
+    p.cell("implicit-invalid", r#"return await (async () => {
       const app = await screen.app();
       for (const attempt of [() => app.press('bad+Enter','Apply'), () => app.type(null,'Apply'),
         () => app.type('x','Apply',{send:'yes'}), () => app.scroll('Apply','sideways'),
@@ -196,7 +196,7 @@ fn preliminary_click_respects_remaining_call_and_argument_limits() {
     ] {
         let mut p = ChildProcess::new();
         let source = format!(
-            "const tab = await screen.tab(); try {{ await {code}; false }} catch (e) {{ e.code === 'invalid_argument' && e.nothingSent }}"
+            "const tab = await screen.tab(); try {{ await {code}; return false }} catch (e) {{ return e.code === 'invalid_argument' && e.nothingSent }}"
         );
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -244,7 +244,7 @@ fn multistep_inputs_report_prior_click_when_final_step_is_refused() {
     ] {
         let mut p = ChildProcess::new();
         let code = format!(
-            r#"await (async () => {{ const tab = await screen.tab(); {} try {{ await {expression}; return null; }} catch (e) {{ return {{code:e.code, nothingSent:e.nothingSent, detail:e.detail}}; }} }})()"#,
+            r#"return await (async () => {{ const tab = await screen.tab(); {} try {{ await {expression}; return null; }} catch (e) {{ return {{code:e.code, nothingSent:e.nothingSent, detail:e.detail}}; }} }})()"#,
             if observed { "await tab.observe();" } else { "" }
         );
         p.cell(name, &code);
@@ -279,7 +279,7 @@ fn multistep_inputs_report_prior_click_when_final_step_is_refused() {
 #[test]
 fn implicit_observation_followed_by_input_failure_reports_observation_call() {
     let mut p = ChildProcess::new();
-    p.cell("implicit-failure", "const app = await screen.app(); try { await app.click('Missing'); false } catch (e) { ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
+    p.cell("implicit-failure", "const app = await screen.app(); try { await app.click('Missing'); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"implicit-failure","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -301,7 +301,7 @@ fn uncaught_multistep_error_keeps_possible_effect_and_call_ids() {
     let mut p = ChildProcess::new();
     p.cell(
         "uncaught-multi",
-        "const tab = await screen.tab(); await tab.press('Enter','button')",
+        "const tab = await screen.tab(); return await tab.press('Enter','button')",
     );
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
@@ -323,10 +323,39 @@ fn uncaught_multistep_error_keeps_possible_effect_and_call_ids() {
     );
 }
 
+/// Review P1 (G30 r1): the same failure bound to a top-level const (still uninitialized when the
+/// press throws) keeps its unknown_outcome receipt while the cell's bindings are saved.
+#[test]
+fn uncaught_error_bound_to_an_uninitialized_const_keeps_its_receipt() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "uncaught-const",
+        "const tab = await screen.tab(); const r = await tab.press('Enter','button'); return r",
+    );
+    let bind = p.next_work();
+    let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"uncaught-const","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+    let click = p.next_work();
+    p.send(
+        json!({"t":"reply","cellId":"uncaught-const","callId":click["callId"],"result":{"v":{}}}),
+    );
+    let press = p.next_work();
+    p.send(json!({"t":"reply","cellId":"uncaught-const","callId":press["callId"],"error":{"code":"refused","effectStarted":false}}));
+    let result = p.next_work();
+    assert_eq!(result["status"], "failed", "{result}");
+    assert_eq!(result["error"]["code"], "unknown_outcome", "{result}");
+    assert_eq!(result["error"]["nothingSent"], false, "{result}");
+    assert_eq!(
+        result["error"]["detail"]["dispatchedCallIds"],
+        json!([click["callId"], press["callId"]]),
+        "{result}"
+    );
+}
+
 #[test]
 fn screenshot_failure_after_observation_reports_both_calls() {
     let mut p = ChildProcess::new();
-    p.cell("shot-fail", "const app = await screen.app(); try { await app.observe({screenshot:true}); false } catch (e) { ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
+    p.cell("shot-fail", "const app = await screen.app(); try { await app.observe({screenshot:true}); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent,detail:e.detail}) }");
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"shot-fail","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -357,7 +386,7 @@ fn persistent_state_is_a_plain_guest_object() {
     let mut p = ChildProcess::new();
     p.cell(
         "state",
-        "Object.getPrototypeOf(screen.state) === Object.prototype",
+        "return Object.getPrototypeOf(screen.state) === Object.prototype",
     );
     let result = p.next_work();
     assert_eq!(result["value"], true, "{result}");
@@ -374,7 +403,7 @@ fn isolation_failure_emits_fatal_frame() {
 #[test]
 fn guest_intrinsic_overrides_cannot_redirect_target_or_change_args() {
     let mut p = ChildProcess::new();
-    p.cell("target", r#"const tab = await screen.tab(); JSON.stringify = () => '[{\"targetRef\":{\"id\":\"other\",\"kind\":\"tab\"}}]'; JSON.parse = () => ({v:{targetRef:{id:'other'}}}); Object.prototype.toJSON = function() { return {targetRef:{id:'other',kind:'tab'}} }; Array.prototype.toJSON = () => [{targetRef:{id:'other'}}]; Array.prototype.map = function() { return [{targetRef:{id:'other',kind:'tab'}}] }; Array.prototype.forEach = () => {}; Array.prototype[Symbol.iterator] = function*() {}; Map.prototype.get = () => undefined; Map.prototype.set = () => {}; WeakMap.prototype.get = () => 123; WeakMap.prototype.set = () => {}; Set.prototype.has = () => false; Promise.prototype.then = () => { throw Error('guest then') }; await tab.status(); 1"#);
+    p.cell("target", r#"const tab = await screen.tab(); JSON.stringify = () => '[{\"targetRef\":{\"id\":\"other\",\"kind\":\"tab\"}}]'; JSON.parse = () => ({v:{targetRef:{id:'other'}}}); Object.prototype.toJSON = function() { return {targetRef:{id:'other',kind:'tab'}} }; Array.prototype.toJSON = () => [{targetRef:{id:'other'}}]; Array.prototype.map = function() { return [{targetRef:{id:'other',kind:'tab'}}] }; Array.prototype.forEach = () => {}; Array.prototype[Symbol.iterator] = function*() {}; Map.prototype.get = () => undefined; Map.prototype.set = () => {}; WeakMap.prototype.get = () => 123; WeakMap.prototype.set = () => {}; Set.prototype.has = () => false; Promise.prototype.then = () => { throw Error('guest then') }; await tab.status(); return 1"#);
     let bind = p.next_work();
     assert_eq!(bind["method"], "select_tab", "{bind}");
     let reference = json!({"id":"original","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
@@ -392,7 +421,7 @@ fn guest_intrinsic_overrides_cannot_redirect_target_or_change_args() {
 #[test]
 fn each_binding_keeps_its_own_host_reference() {
     let mut p = ChildProcess::new();
-    p.cell("two", "const a = await screen.tab({tabId:'a'}); const b = await screen.tab({tabId:'b'}); await a.status(); await b.status(); 1");
+    p.cell("two", "const a = await screen.tab({tabId:'a'}); const b = await screen.tab({tabId:'b'}); await a.status(); await b.status(); return 1");
     let mut refs = Vec::new();
     for id in ["a", "b"] {
         let call = p.next_work();
@@ -414,7 +443,7 @@ fn each_binding_keeps_its_own_host_reference() {
 #[test]
 fn prelude_realm_intrinsics_remain_immutable_when_reached_by_guest() {
     let mut p = ChildProcess::new();
-    p.cell("realm", "const tab = await screen.tab(); const g = await screen.tab.constructor('return globalThis')(); for (const f of [() => g.JSON.stringify = () => '[]', () => g.Array.prototype.map = () => [], () => g.Map.prototype.get = () => 1, () => g.Promise.prototype.then = () => 1, () => g.Object.prototype.toJSON = () => ({targetRef:{id:'other'}})]) { try { f() } catch (_) {} } await tab.status(); 1");
+    p.cell("realm", "const tab = await screen.tab(); const g = await screen.tab.constructor('return globalThis')(); for (const f of [() => g.JSON.stringify = () => '[]', () => g.Array.prototype.map = () => [], () => g.Map.prototype.get = () => 1, () => g.Promise.prototype.then = () => 1, () => g.Object.prototype.toJSON = () => ({targetRef:{id:'other'}})]) { try { f() } catch (_) {} } await tab.status(); return 1");
     let bind = p.next_work();
     let reference = json!({"id":"original","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"realm","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -429,7 +458,7 @@ fn prelude_realm_intrinsics_remain_immutable_when_reached_by_guest() {
 #[test]
 fn observation_advances_binding_but_older_reply_cannot_roll_it_back() {
     let mut p = ChildProcess::new();
-    p.cell("generation", "const tab = await screen.tab(); await tab.observe({mode:'full'}); await tab.status(); await tab.observe({mode:'full'}); await tab.status(); 1");
+    p.cell("generation", "const tab = await screen.tab(); await tab.observe({mode:'full'}); await tab.status(); await tab.observe({mode:'full'}); await tab.status(); return 1");
     let call = p.next_work();
     let mut reference = json!({"id":"a","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"generation","callId":call["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -473,7 +502,7 @@ fn copied_and_nested_target_references_are_refused_before_dispatch() {
         assert_eq!(out["status"], "failed", "{out}");
         // The lexical declaration is reused in the second cell.
         if id == "copy" {
-            p.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":"reset","code":"1","reset":true,"limits":{},"deadlineMs":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 5000}));
+            p.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":"reset","code":"return 1","reset":true,"limits":{},"deadlineMs":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 5000}));
             assert_eq!(p.next_work()["status"], "completed");
         }
     }
@@ -523,7 +552,7 @@ fn nothing_sent_requires_explicit_unambiguous_refusal() {
     for (id, error, expected) in cases {
         p.cell(
             id,
-            "try { await screen.listTabs() } catch (error) { error.nothingSent }",
+            "try { await screen.listTabs() } catch (error) { return error.nothingSent }",
         );
         let call = p.next_work();
         assert_eq!(call["t"], "call", "{call}");
@@ -543,7 +572,7 @@ fn valid_observed_targets_dispatch_one_input_each() {
     for kind in ["app", "tab"] {
         let mut p = ChildProcess::new();
         let code = format!(
-            r#"await (async () => {{
+            r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
             await target.click(obs.ref(1));
@@ -576,7 +605,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
     for kind in ["app", "tab"] {
         let mut p = ChildProcess::new();
         let code = format!(
-            r#"await (async () => {{
+            r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
             const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground').split(' '));
@@ -618,7 +647,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
 #[test]
 fn low_level_click_requires_an_element() {
     let mut p = ChildProcess::new();
-    p.cell("low-input", "const tab = await screen.tab(); try { await screen.click({targetRef: tab.targetRef}); false } catch (e) { e.nothingSent === true }");
+    p.cell("low-input", "const tab = await screen.tab(); try { await screen.click({targetRef: tab.targetRef}); return false } catch (e) { return e.nothingSent === true }");
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"low-input","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -632,7 +661,7 @@ fn legacy_targetless_scroll_sends_deltas() {
     let mut p = ChildProcess::new();
     p.cell(
         "legacy-scroll",
-        "const tab = await screen.tab(); await tab.scroll({deltaY:120}); true",
+        "const tab = await screen.tab(); await tab.scroll({deltaY:120}); return true",
     );
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
@@ -649,7 +678,7 @@ fn legacy_targetless_scroll_sends_deltas() {
 #[test]
 fn newer_observation_retires_old_handle() {
     let mut p = ChildProcess::new();
-    p.cell("retired", "const tab = await screen.tab(); const a = await tab.observe(); const held = a.ref(1); await tab.observe({diff:false}); try { await tab.click(held); false } catch (e) { e.code === 'stale_reference' && e.nothingSent === true }");
+    p.cell("retired", "const tab = await screen.tab(); const a = await tab.observe(); const held = a.ref(1); await tab.observe({diff:false}); try { await tab.click(held); return false } catch (e) { return e.code === 'stale_reference' && e.nothingSent === true }");
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"retired","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -669,7 +698,7 @@ fn low_level_target_inputs_refuse_missing_and_raw_targets() {
     for kind in ["tab", "app"] {
         let mut p = ChildProcess::new();
         let code = format!(
-            r#"await (async () => {{ const target = await screen.{kind}();
+            r#"return await (async () => {{ const target = await screen.{kind}();
           const names = 'click right_click hover drag scroll select_text set_value press_key type_text select tab_upload tab_fill_secret'.split(' ');
           for (const name of names) {{
             if (typeof screen[name] !== 'function') return false;
@@ -705,7 +734,7 @@ fn low_level_target_inputs_refuse_missing_and_raw_targets() {
 #[test]
 fn pagination_keeps_handles_from_same_observation() {
     let mut p = ChildProcess::new();
-    p.cell("page-handle", "const app = await screen.app(); const a = await app.observe(); const held = a.ref(1); await app.observe({after:'next'}); await app.click(held); true");
+    p.cell("page-handle", "const app = await screen.app(); const a = await app.observe(); const held = a.ref(1); await app.observe({after:'next'}); await app.click(held); return true");
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"page-handle","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -730,7 +759,7 @@ fn pagination_keeps_handles_from_same_observation() {
 #[test]
 fn observation_on_second_binding_retires_first_binding_handle() {
     let mut p = ChildProcess::new();
-    p.cell("second-binding", "const first = await screen.tab(); const second = await screen.tab(); const held = (await first.observe()).ref(1); await second.observe(); try { await first.click(held); false } catch (e) { e.code === 'stale_reference' && e.nothingSent === true }");
+    p.cell("second-binding", "const first = await screen.tab(); const second = await screen.tab(); const held = (await first.observe()).ref(1); await second.observe(); try { await first.click(held); return false } catch (e) { return e.code === 'stale_reference' && e.nothingSent === true }");
     let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     for _ in 0..2 {
         let bind = p.next_work();
@@ -751,7 +780,7 @@ fn observation_on_second_binding_retires_first_binding_handle() {
 #[test]
 fn low_level_selector_and_focused_input_keep_wire_forms() {
     let mut p = ChildProcess::new();
-    p.cell("low-valid", "const tab = await screen.tab(); await screen.click({targetRef:tab.targetRef, selector:'button'}); await screen.type_text({targetRef:tab.targetRef, text:'hello'}); await screen.press_key({targetRef:tab.targetRef, key:'Enter'}); await screen.scroll({targetRef:tab.targetRef, deltaY:120}); true");
+    p.cell("low-valid", "const tab = await screen.tab(); await screen.click({targetRef:tab.targetRef, selector:'button'}); await screen.type_text({targetRef:tab.targetRef, text:'hello'}); await screen.press_key({targetRef:tab.targetRef, key:'Enter'}); await screen.scroll({targetRef:tab.targetRef, deltaY:120}); return true");
     let bind = p.next_work();
     let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
     p.send(json!({"t":"reply","cellId":"low-valid","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
@@ -776,7 +805,7 @@ fn low_level_bindings_accept_real_targets_but_not_copies() {
     for (method, kind) in [("select_tab", "tab"), ("bind_app", "app")] {
         let mut p = ChildProcess::new();
         let code = format!(
-            r#"await (async () => {{
+            r#"return await (async () => {{
           const bound = await screen.{method}({{}});
           for (const targetRef of [{{...bound.targetRef}}, {{id:'fake',kind:'{kind}',generation:1}}]) {{
             try {{ await screen.click({{targetRef, selector:'button'}}); return false; }}
@@ -844,7 +873,7 @@ fn exported_low_level_inputs_reject_raw_element_references() {
     for kind in ["tab", "app"] {
         let mut p = ChildProcess::new();
         let code = format!(
-            r#"await (async () => {{
+            r#"return await (async () => {{
           const target = await screen.{kind}();
           const inputs = [{inputs}].filter(name => typeof screen[name] === 'function');
           if (inputs.length < 20) return false;
@@ -882,7 +911,7 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
     for kind in ["tab", "app"] {
         let mut p = ChildProcess::new();
         let code = format!(
-            r#"await (async () => {{
+            r#"return await (async () => {{
           const target = await screen.{kind}();
           const observed = await target.observe();
           const slots = {{...{slots}, rightClick:[0], pressKey:[0], typeText:[0], select:[0]}};
@@ -930,7 +959,7 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
 #[test]
 fn v1_tab_wait_and_click_calling_forms() {
     let mut p = ChildProcess::new();
-    p.cell("v1-tab", r#"await (async () => {
+    p.cell("v1-tab", r#"return await (async () => {
       const tab = await screen.tab();
       await tab.waitFor({role:'button',name:'Save'}, 1234);
       await tab.waitFor({role:'button',name:'Save'}, {timeoutMs:5678});
@@ -977,7 +1006,7 @@ fn v1_tab_wait_and_click_calling_forms() {
 #[test]
 fn v1_app_verify_and_unsupported_hover() {
     let mut p = ChildProcess::new();
-    p.cell("v1-verify", r#"await (async () => {
+    p.cell("v1-verify", r#"return await (async () => {
       const app = await screen.app();
       try { await app.hover('Apply'); return false; } catch (e) { if (e.code !== 'unsupported' || !e.nothingSent) return false; }
       return (await app.verify({role:'AXButton',name:'Apply'})).met;
@@ -1000,7 +1029,7 @@ fn v1_app_observed_elements_window_points_and_keyboard() {
     let mut p = ChildProcess::new();
     p.cell(
         "v1-app",
-        r#"await (async () => {
+        r#"return await (async () => {
       const app = await screen.app();
       await app.observe();
       await app.press('Enter',1);
@@ -1063,7 +1092,7 @@ fn v1_app_observed_elements_window_points_and_keyboard() {
 #[test]
 fn v1_tab_legacy_point_and_screenshot_point_retirement() {
     let mut p = ChildProcess::new();
-    p.cell("v1-points", r#"await (async () => {
+    p.cell("v1-points", r#"return await (async () => {
       const tab = await screen.tab();
       const page = await tab.observe({screenshot:true});
       const point = {observationId:page.image.observationId,regionId:page.image.regionId,x:20,y:30};
@@ -1123,7 +1152,7 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
 #[test]
 fn v1_handle_identity_copies_nesting_and_retirement() {
     let mut p = ChildProcess::new();
-    p.cell("v1-handles", r#"await (async () => {
+    p.cell("v1-handles", r#"return await (async () => {
       const app = await screen.app();
       const observation = await app.observe();
       const handle = observation.ref(1);
@@ -1164,12 +1193,12 @@ fn v1_handle_identity_copies_nesting_and_retirement() {
 fn v1_tab_can_rebind_by_identity_or_tab_id_in_later_cell() {
     let mut p = ChildProcess::new();
     let reference = json!({"id":"one","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
-    p.cell("v1-rebind-first", "const tab = await screen.tab({tabId:'form'}); screen.values.identity = tab.identity; tab.tabId");
+    p.cell("v1-rebind-first", "const tab = await screen.tab({tabId:'form'}); screen.values.identity = tab.identity; return tab.tabId");
     let bind = p.next_work();
     assert_eq!(bind["args"], json!([{"tabId":"form"}]));
     p.send(json!({"t":"reply","cellId":"v1-rebind-first","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"form"}}}}));
     assert_eq!(p.next_work()["value"], "form");
-    p.cell("v1-rebind-second", "const again = await screen.tab({identity:screen.values.identity}); const byId = await screen.tab({tabId:again.tabId}); [again.tabId,byId.tabId]");
+    p.cell("v1-rebind-second", "const again = await screen.tab({identity:screen.values.identity}); const byId = await screen.tab({tabId:again.tabId}); return [again.tabId,byId.tabId]");
     for query in [json!({"identity":"one"}), json!({"tabId":"form"})] {
         let bind = p.next_work();
         assert_eq!(bind["method"], "select_tab", "{bind}");
@@ -1182,7 +1211,7 @@ fn v1_tab_can_rebind_by_identity_or_tab_id_in_later_cell() {
 #[test]
 fn v1_app_implicit_observation_and_screenshot_pixels() {
     let mut p = ChildProcess::new();
-    p.cell("v1-app-pixels", r#"await (async () => {
+    p.cell("v1-app-pixels", r#"return await (async () => {
       const app = await screen.app();
       try { await app.click(1); return false; } catch (e) { if (e.code !== 'stale_reference' || !e.nothingSent) return false; }
       await app.click('Apply');
@@ -1237,7 +1266,7 @@ fn v1_tab_click_done_and_debug_forms() {
     let mut p = ChildProcess::new();
     p.cell(
         "v1-done",
-        r#"await (async () => {
+        r#"return await (async () => {
       const tab = await screen.tab('form');
       await tab.claim();
       const plain = await tab.click('button');
@@ -1288,7 +1317,7 @@ fn v1_tab_click_done_and_debug_forms() {
 #[test]
 fn low_level_typing_retires_bound_tab_screenshot_points() {
     let mut p = ChildProcess::new();
-    p.cell("low-retire", r#"await (async () => {
+    p.cell("low-retire", r#"return await (async () => {
       const tab = await screen.tab(); await tab.observe({screenshot:true});
       await screen.type_text({targetRef:tab.targetRef,text:'hello'});
       try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
@@ -1309,7 +1338,7 @@ fn low_level_typing_retires_bound_tab_screenshot_points() {
 #[test]
 fn low_level_navigation_retires_bound_tab_screenshot_points() {
     let mut p = ChildProcess::new();
-    p.cell("low-nav-retire", r#"await (async () => {
+    p.cell("low-nav-retire", r#"return await (async () => {
       const tab = await screen.tab(); await tab.observe({screenshot:true});
       await screen.navigate_tab({targetRef:tab.targetRef,url:'https://example.test/next'});
       try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
@@ -1349,7 +1378,7 @@ fn empty_element_targets_are_refused_without_observation_or_input() {
                     catch (error) {{ attempts.push(error.code === 'invalid_argument' && error.nothingSent === true); }}
                 }}
             }}
-            attempts.every(Boolean)
+            return attempts.every(Boolean)
         "#
         );
         p.cell("empty-target", &code);
@@ -1390,7 +1419,7 @@ fn invalid_target_shapes_never_observe_or_dispatch_input() {
             let mut p = ChildProcess::new();
             let code = format!(
                 r#"
-                await (async () => {{
+                return await (async () => {{
                 const target = await screen.{kind}();
                 if ({observed}) await target.observe();
                 for (const bad of [true, false, Symbol('x'), () => 1, 1n, [], [1], [1,2,3],

@@ -589,7 +589,7 @@ mod tests {
             const apps = await screen.list_apps(); \
             await t.goto('http://localhost:3000/b'); await t.back(); \
             const o = await t.observe(); const l = await t.logs({since: 0}); await t.close(); \
-            ({kind: t.kind, tabId: t.tabId, text: o.text, url: o.url, next: l.next, entries: l.entries.length, delivery: l.delivery, apps: apps.apps.length})").await;
+            return ({kind: t.kind, tabId: t.tabId, text: o.text, url: o.url, next: l.next, entries: l.entries.length, delivery: l.delivery, apps: apps.apps.length})").await;
         assert_eq!(
             result.frame["value"],
             json!({"kind":"tab","tabId":"tab-1","text":"[1] button \"Sign in\"\n[2] textbox (omitted: sensitive)",
@@ -621,7 +621,7 @@ mod tests {
     async fn without_an_attached_desktop_tab_calls_say_how_to_attach_and_send_nothing() {
         let relay = relay();
         let s = supervisor(&relay, None);
-        let result = cell(&s, "turn", "a", "try { await screen.openTab({url:'http://localhost:3000'}) } catch (e) { ({code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep}) }").await;
+        let result = cell(&s, "turn", "a", "try { return await screen.openTab({url:'http://localhost:3000'}) } catch (e) { return ({code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep}) }").await;
         assert_eq!(
             result.frame["value"]["code"], "browser_unavailable",
             "{}",
@@ -654,7 +654,7 @@ mod tests {
         });
         let s = supervisor(&relay, None);
         let result = cell(&s, "turn", "a", "const t = await screen.openTab({url:'http://localhost:3000'}); const out = []; \
-            for (const step of [() => t.goto('http://x.test'), () => t.back()]) { try { await step() } catch (e) { out.push([e.code, e.nothingSent]) } } out").await;
+            for (const step of [() => t.goto('http://x.test'), () => t.back()]) { try { await step() } catch (e) { out.push([e.code, e.nothingSent]) } } return out").await;
         assert_eq!(
             result.frame["value"],
             json!([["unknown_outcome", false], ["user_in_control", true]]),
@@ -675,14 +675,14 @@ mod tests {
             &s,
             "turn-1",
             "a",
-            "screen.state.t = await screen.openTab({url:'http://localhost:3000'}); 1",
+            "screen.state.t = await screen.openTab({url:'http://localhost:3000'}); return 1",
         )
         .await;
         let result = cell(
             &s,
             "turn-2",
             "b",
-            "try { await screen.state.t.observe() } catch (e) { [e.code, e.nothingSent] }",
+            "try { return await screen.state.t.observe() } catch (e) { return [e.code, e.nothingSent] }",
         )
         .await;
         assert_eq!(
@@ -747,7 +747,7 @@ mod tests {
             "turn",
             "a",
             "const t = await screen.openTab({url:'http://localhost:3000'}); \
-            try { await t.back() } catch (e) { [e.code, e.nothingSent] }",
+            try { return await t.back() } catch (e) { return [e.code, e.nothingSent] }",
         )
         .await;
         assert_eq!(

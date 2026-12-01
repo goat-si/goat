@@ -3333,7 +3333,7 @@ mod handoff_tests {
                 .await
             }
         };
-        let returned = run("const r = await screen.list_apps(); r").await;
+        let returned = run("const r = await screen.list_apps(); return r").await;
         let SurfaceResult::Ok { value, images, .. } = &returned else {
             panic!("{returned:?}")
         };
@@ -3345,7 +3345,7 @@ mod handoff_tests {
         assert!(!serialized.contains("images"), "{serialized}");
         assert!(!serialized.contains("PNG"), "image bytes never serialize");
 
-        let dropped = run("await screen.list_apps(); 'not returned'").await;
+        let dropped = run("await screen.list_apps(); return 'not returned'").await;
         let SurfaceResult::Ok { value, images, .. } = &dropped else {
             panic!("{dropped:?}")
         };
@@ -3372,7 +3372,7 @@ mod handoff_tests {
             Effect::Started,
         );
         let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
-        let value = screen_value(&host, &caller, "screen.debug=true; const a=await screen.app({window_id:7}); const r=await a.click({window:[3,4]}); ({windowId:a.windowId, result:r.result.debug.value})").await;
+        let value = screen_value(&host, &caller, "screen.debug=true; const a=await screen.app({window_id:7}); const r=await a.click({window:[3,4]}); return ({windowId:a.windowId, result:r.result.debug.value})").await;
         assert_eq!(
             value,
             serde_json::json!({"windowId":7,"result":{"clicked":true}})
@@ -3401,7 +3401,7 @@ mod handoff_tests {
         crate::screen::test_support::ensure_helper();
         let app = Arc::new(FakeApp::new());
         let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
-        let value = screen_value(&host,&caller,"for (let i=0;i<16;i++) await screen.list_apps(); try { await screen.list_apps(); 'sent' } catch(e) { ({code:e.code,nothingSent:e.nothingSent,message:e.message}) }").await;
+        let value = screen_value(&host,&caller,"for (let i=0;i<16;i++) await screen.list_apps(); try { await screen.list_apps(); return 'sent' } catch(e) { return ({code:e.code,nothingSent:e.nothingSent,message:e.message}) }").await;
         assert_eq!(value["nothingSent"], true, "{value}");
         assert_eq!(value["code"], "call_limit", "{value}");
         assert_eq!(app.calls().len(), 16);
@@ -3413,7 +3413,7 @@ mod handoff_tests {
         crate::screen::test_support::ensure_helper();
         let app = Arc::new(FakeApp::new());
         let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
-        let value = screen_value(&host,&caller,"await screen.list_apps(); let error; try { await screen.listTabs() } catch(e) { error={code:e.code,nothingSent:e.nothingSent} } await screen.list_windows(); error").await;
+        let value = screen_value(&host,&caller,"await screen.list_apps(); let error; try { await screen.listTabs() } catch(e) { error={code:e.code,nothingSent:e.nothingSent} } await screen.list_windows(); return error").await;
         assert_eq!(
             value,
             serde_json::json!({"code":"unavailable","nothingSent":true})
@@ -3435,12 +3435,17 @@ mod handoff_tests {
             Effect::NotSent,
         );
         let (dir, host, thread, caller) = test_host_with_app(Some(app.clone()));
-        let bound = screen_value(&host, &caller, "await screen.bind_app({window_id:7})").await;
+        let bound = screen_value(
+            &host,
+            &caller,
+            "return await screen.bind_app({window_id:7})",
+        )
+        .await;
         let reference = bound["targetRef"].clone();
         assert!(reference["id"].is_string(), "{bound}");
         let try_ref = |reference: &serde_json::Value| {
             format!(
-                "try {{ await screen.click({{targetRef:{reference}, x:3,y:4}}); 'sent' }} catch(e) {{ ({{code:e.code,nothingSent:e.nothingSent}}) }}"
+                "try {{ await screen.click({{targetRef:{reference}, x:3,y:4}}); return 'sent' }} catch(e) {{ return ({{code:e.code,nothingSent:e.nothingSent}}) }}"
             )
         };
         let before = app.calls().len();
@@ -3558,7 +3563,7 @@ mod handoff_tests {
                 .screen_run(
                     &invoking,
                     serde_json::from_value(
-                        serde_json::json!({"code":"await screen.launch({name:'Example'})"}),
+                        serde_json::json!({"code":"return await screen.launch({name:'Example'})"}),
                     )
                     .unwrap(),
                     true,
@@ -3633,7 +3638,7 @@ mod handoff_tests {
                 .screen_run(
                     &invoking,
                     serde_json::from_value(
-                        serde_json::json!({"code":"await screen.launch({name:'Example'})"}),
+                        serde_json::json!({"code":"return await screen.launch({name:'Example'})"}),
                     )
                     .unwrap(),
                     true,
@@ -3654,6 +3659,32 @@ mod handoff_tests {
         assert_eq!(value["error"]["code"], "unknown_outcome");
         assert_eq!(value["error"]["effectStarted"], true);
         assert_eq!(value["possiblyLandedCallIds"], serde_json::json!([1]));
+    }
+
+    /// G30: the screen_run tool's own registry example (registry.json screen.run, return 1) runs
+    /// end to end and returns 1.
+    #[tokio::test]
+    async fn the_registry_example_cell_returns_its_value() {
+        crate::screen::test_support::ensure_helper();
+        let registry: serde_json::Value =
+            serde_json::from_str(include_str!("../mcp/registry.json")).unwrap();
+        let entry = registry
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == "screen.run")
+            .expect("screen.run in the registry");
+        let example = entry["examples"][0]["args"].clone();
+        assert_eq!(example, serde_json::json!({"code":"return 1"}));
+        let (_dir, host, _thread, caller) = test_host();
+        let SurfaceResult::Ok { value, .. } = host
+            .screen_run(&caller, serde_json::from_value(example).unwrap(), true)
+            .await
+        else {
+            panic!("unexpected result")
+        };
+        assert_eq!(value["status"], "completed", "{value}");
+        assert_eq!(value["value"], 1, "{value}");
     }
 
     #[tokio::test]
