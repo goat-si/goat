@@ -178,6 +178,12 @@ fn without_private_home(mut result: ProviderProbeResult, redact: &Redactor) -> P
         .models
         .retain(|m| !redact.mentions(&m.slug) && !m.slug.contains(REDACTED));
     let left_out = before - result.models.len();
+    // Skills first, text by text: a replacement can push a skill text past the contract's bound,
+    // and the whole-result pass below would then keep the unredacted value.
+    result.skills = result
+        .skills
+        .take()
+        .map(|skills| crate::skills::redacted(skills, |t| redact.apply(t)));
     let mut result = redact.value(result);
     if left_out > 0 {
         if result.status == ServerProviderState::Ready {

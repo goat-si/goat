@@ -8,11 +8,79 @@ use goat2_contracts::{
 use serde_json::Value;
 
 /// Contract bounds (goat2-contracts `provider_inventory_validation`): names and scopes 256
-/// characters, descriptions 1,024, paths 4,096, at most 500 entries.
+/// UTF-16 units, descriptions 1,024, paths 4,096, at most 500 entries.
 const NAME_MAX: usize = 256;
 const DESCRIPTION_MAX: usize = 1024;
 const PATH_MAX: usize = 4096;
 const LIST_MAX: usize = 500;
+
+/// ECMAScript `\s`, the whitespace the contract trims (a copy of goat2-contracts
+/// `serde_util::is_ecmascript_whitespace`, which is crate-private): it includes U+FEFF and
+/// excludes U+0085, unlike Rust's `str::trim`.
+fn is_ecmascript_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// `text` as the contract carries it: trimmed of ECMAScript whitespace, nonblank and at most
+/// `max` UTF-16 units (the contract checks all three on serialization, so a string that fails
+/// would make the whole provider frame unsendable). None when it cannot be carried.
+fn carry(text: &str, max: usize) -> Option<String> {
+    let text = text.trim_matches(is_ecmascript_whitespace);
+    (!text.is_empty() && text.encode_utf16().count() <= max).then(|| text.to_owned())
+}
+
+/// A skill rebuilt so the contract can carry it: required texts that cannot be carried leave
+/// the skill out, optional ones are dropped, and the result must serialize (the contract is the
+/// last word, so a rule this copy misses still never reaches the wire).
+fn carried(skill: ServerProviderSkill) -> Option<ServerProviderSkill> {
+    let opt = |text: Option<String>, max: usize| text.and_then(|t| carry(&t, max));
+    let skill = ServerProviderSkill {
+        name: carry(&skill.name, NAME_MAX)?,
+        path: carry(&skill.path, PATH_MAX)?,
+        enabled: skill.enabled,
+        description: opt(skill.description, DESCRIPTION_MAX),
+        scope: opt(skill.scope, NAME_MAX),
+        display_name: opt(skill.display_name, NAME_MAX),
+        short_description: opt(skill.short_description, DESCRIPTION_MAX),
+        user_invocation_only: skill.user_invocation_only,
+        user_invocable: skill.user_invocable,
+    };
+    serde_json::to_value(&skill).is_ok().then_some(skill)
+}
+
+/// `skills` with `redact` applied to every text, each skill carried again afterwards: a
+/// replacement can change a text's length, and a result that no longer fits the contract must
+/// not fall back to the unredacted text.
+pub fn redacted(
+    skills: Vec<ServerProviderSkill>,
+    redact: impl Fn(&str) -> String,
+) -> Vec<ServerProviderSkill> {
+    let opt = |text: Option<String>| text.map(|t| redact(&t));
+    skills
+        .into_iter()
+        .filter_map(|s| {
+            carried(ServerProviderSkill {
+                name: redact(&s.name),
+                path: redact(&s.path),
+                description: opt(s.description),
+                scope: opt(s.scope),
+                display_name: opt(s.display_name),
+                short_description: opt(s.short_description),
+                ..s
+            })
+        })
+        .collect()
+}
 
 /// v1 parseCodexSkillsListResponse: the entry for `cwd`, else every entry's skills. The contract
 /// trims and refuses blank or over-limit strings (lane C, C5-42), so a skill whose name or path
@@ -39,14 +107,10 @@ pub fn skills_from_list(response: &Value, cwd: &str) -> Option<Vec<ServerProvide
 }
 
 fn skill(value: &Value) -> Option<ServerProviderSkill> {
-    let text = |v: Option<&Value>, max: usize| {
-        v.and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.chars().count() <= max)
-            .map(str::to_owned)
-    };
+    let text =
+        |v: Option<&Value>, max: usize| v.and_then(Value::as_str).and_then(|s| carry(s, max));
     let interface = value.get("interface").filter(|i| i.is_object());
-    Some(ServerProviderSkill {
+    carried(ServerProviderSkill {
         name: text(value.get("name"), NAME_MAX)?,
         path: text(value.get("path"), PATH_MAX)?,
         enabled: value.get("enabled")?.as_bool()?,

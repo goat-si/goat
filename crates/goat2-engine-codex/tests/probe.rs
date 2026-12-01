@@ -180,6 +180,7 @@ async fn an_api_key_login_lists_every_page_with_configured_defaults() {
     e.push(expect(
         json!({"id": 4, "method": "model/list", "params": {}}),
     ));
+    let emoji_name = "\u{1F600}".repeat(200);
     // v1 CodexProvider.ts:539: skills/list for the probe's cwd, written with the catalog request.
     e.push(Entry::ExpectOutbound {
         label: None,
@@ -190,8 +191,10 @@ async fn an_api_key_login_lists_every_page_with_configured_defaults() {
         {"name": "review", "path": "/skills/review/SKILL.md", "enabled": true, "description": "Review a diff",
             "scope": "user", "interface": {"displayName": "Review", "shortDescription": "Reviews"}},
         {"name": "  ", "path": "/skills/blank/SKILL.md", "enabled": true, "description": "", "scope": "user"},
+        {"name": emoji_name, "path": "/skills/emoji/SKILL.md", "enabled": true},
         {"name": "off", "path": "/skills/off/SKILL.md", "enabled": false, "description": "Off", "scope": "repo",
-            "shortDescription": "Legacy short"}]}]}})));
+            "shortDescription": "Legacy short"},
+        {"name": "\u{feff}bom", "path": "/skills/bom/SKILL.md", "enabled": true}]}]}})));
     e.push(emit(json!({"id": 4, "result": {"nextCursor": "page-2", "data": [
         model("gpt-6.1-terra", true, json!({"serviceTiers": [{"id": "priority", "name": "Fast", "description": "Faster"}],
             "availableAccessPrograms": {"cyber": ["daybreakBlue"]}}))]}})));
@@ -208,9 +211,10 @@ async fn an_api_key_login_lists_every_page_with_configured_defaults() {
     let slugs: Vec<_> = p.models.iter().map(|m| m.slug.as_str()).collect();
     assert_eq!(slugs, ["gpt-6.1-terra", "gpt-5.6-sol"]);
     // v1 parseCodexSkillsListResponse: no entry for the probe's cwd, so every entry's skills; a
-    // blank name cannot be carried (the contract refuses it) and is left out.
+    // blank name and a name of 400 UTF-16 units cannot be carried (the contract refuses them)
+    // and are left out; a leading U+FEFF is trimmed as the contract trims it.
     let skills = p.skills.as_ref().expect("skills listed");
-    assert_eq!(skills.len(), 2, "{skills:?}");
+    assert_eq!(skills.len(), 3, "{skills:?}");
     assert_eq!(skills[0].name, "review");
     assert_eq!(skills[0].display_name.as_deref(), Some("Review"));
     assert_eq!(skills[0].short_description.as_deref(), Some("Reviews"));
@@ -219,6 +223,8 @@ async fn an_api_key_login_lists_every_page_with_configured_defaults() {
     assert_eq!(skills[1].name, "off");
     assert!(!skills[1].enabled);
     assert_eq!(skills[1].short_description.as_deref(), Some("Legacy short"));
+    assert_eq!(skills[2].name, "bom");
+    serde_json::to_string(&p).expect("the probe result serializes for the providers frame");
     let commands: Vec<_> = p
         .slash_commands
         .as_ref()
