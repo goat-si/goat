@@ -2482,6 +2482,11 @@ fn native_agents_at(
         from: fold.native_agents_from,
     }
 }
+/// The rule that picks a fresh replay's start, sent on every `thread_caught_up` so a client drops
+/// lines it kept under another rule (owner 2026-12-01, G28: cached threads opened blank). Bump it
+/// whenever the start rule changes. 1: the latest turns ([turn_checkpoint]).
+const REPLAY_RULE: u32 = 1;
+
 /// How far back [turn_checkpoint] reads, in log seqs (unknown event types count too): a latest
 /// turn longer than this (items, inputs and requests, not text deltas) opens at its run-end
 /// checkpoint as before. Far above a cursor replay's bound ([limits::REPLAY_MAX_EVENTS]), since a
@@ -2745,6 +2750,7 @@ async fn do_replay(
             native_agents: replay.native.agents,
             native_agents_truncated: replay.native.truncated,
             native_agents_from: replay.native.from,
+            replay_rule: REPLAY_RULE,
         },
     );
     Some(cursor)
@@ -5160,6 +5166,10 @@ mod tests {
         loop {
             let v = read(&mut ws).await;
             if v["type"] == "thread_caught_up" {
+                // The rule that chose this start rides along, so a client drops lines it kept
+                // under another (G28).
+                assert_eq!(v["replayRule"], json!(super::REPLAY_RULE), "{v}");
+                assert_eq!(super::REPLAY_RULE, 1);
                 break;
             }
             seq += 1;

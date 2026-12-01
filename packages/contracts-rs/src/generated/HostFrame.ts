@@ -124,7 +124,16 @@ machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor,
  * a resumed and a fresh subscription see the same list for the same cursor); live updates
  * use the existing item and run frames.
  */
-nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number, } | { "type": "agent_cursor",
+nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number,
+/**
+ * Which rule chose where this host's fresh replay starts. A client keeping a thread's
+ * lines across restarts stores the value with them and, when a later `thread_caught_up`
+ * for a subscription it resumed from a cursor carries another value, drops those lines
+ * and subscribes again without a cursor: lines kept under an older rule may miss what
+ * the current one sends (G28: 1 = a fresh replay opens with the latest turns, not only
+ * the last run-end checkpoint). Absent = 0, the rule before this field. Absent-only.
+ */
+replayRule?: number, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */

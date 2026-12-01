@@ -1,7 +1,7 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import { goat2PerfHook } from "./perfHook.ts";
-import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState } from "./store.ts";
+import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
@@ -38,6 +38,9 @@ type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "error">;
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
   lines?: Record<string, LogLine[]>;
+  /** The host replay rule each thread's lines were kept under (thread_caught_up replayRule; G28). A thread with lines
+   * and no entry was saved before the rule was kept, which reads as rule 0. */
+  replayRules?: Record<string, number>;
 }
 export interface CacheStorage {
   load(): CacheSnapshot | null;
@@ -139,6 +142,9 @@ export class HostClient {
   private vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void }>();
   private agentPages = new Map<string, { resolve: ((page: FrameOf<HostFrame, "page">) => void) | null; reject: ((error: Error) => void) | null; timer?: ReturnType<typeof setTimeout> }>();
   private subCounter = 0;
+  /** Thread subscriptions sent with a cursor whose thread_caught_up has not come yet (G28: their kept lines are checked
+   * against the host's replay rule there). */
+  private resumedSubs = new Set<string>();
   private terminalWatches = new Set<TerminalWatch>();
   private terminalSubs = new Map<string, TerminalWatch>();
   private terminalInput = new Map<string, { tail: Promise<void>; pendingUnits: number; overflowed?: boolean }>();
@@ -190,8 +196,9 @@ export class HostClient {
       for (const [threadId, lines] of Object.entries(cached.lines ?? {})) {
         const card = cached.cards[threadId];
         const last = lines.at(-1);
+        const replayRule = cached.replayRules?.[threadId];
         state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
-          cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null };
+          cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null, ...(replayRule === undefined ? {} : { replayRule }) };
       }
       // Cached transcripts are closed threads too: newest by card time are kept, the rest dropped (and not re-saved).
       const byAge = Object.keys(state.threads).sort((a, b) => (cached.cards[a]?.updatedAt ?? "").localeCompare(cached.cards[b]?.updatedAt ?? ""));
@@ -411,6 +418,7 @@ export class HostClient {
       const cardsSubId = `cards-${++this.subCounter}`;
       let state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false };
       // Resubscribe every watched thread from its cursor with a fresh subId (older frames become stale).
+      this.resumedSubs.clear();
       const threads = { ...state.threads };
       for (const threadId of this.watched.keys()) {
         const prev = threads[threadId] ?? emptyThread(threadId, null);
@@ -423,9 +431,13 @@ export class HostClient {
       // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
       // (store.ts). A host without remote cards ignores it and serves local cards.
       this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true });
+      let resubscribed = threads;
       for (const t of Object.values(threads)) {
-        if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
+        if (!this.watched.has(t.threadId) || !t.subId) continue;
+        const next = this.subscribeThreadView(t);
+        if (next !== t) resubscribed = { ...resubscribed, [t.threadId]: next };
       }
+      if (resubscribed !== threads) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });
       if (this.providerSubscribers() > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.fleetWatchers.size > 0) this.subscribeFleet();
@@ -601,6 +613,7 @@ export class HostClient {
       if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
     }
     if (this.applyFullSync(frame)) return;
+    if (frame.type === "thread_caught_up" && this.retryUnderNewReplayRule(frame)) return;
     const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
     const { state, outgoing } = apply(this.snapshot.state, frame);
     if (state !== this.snapshot.state) {
@@ -658,9 +671,45 @@ export class HostClient {
   private saveCache() {
     if (!this.cache) return;
     const lines: Record<string, LogLine[]> = {};
-    for (const t of Object.values(this.snapshot.state.threads)) if (t.lines.length) lines[t.threadId] = t.lines.slice(-CACHE_LINES);
+    const replayRules: Record<string, number> = {};
+    for (const t of Object.values(this.snapshot.state.threads)) {
+      if (!t.lines.length) continue;
+      lines[t.threadId] = t.lines.slice(-CACHE_LINES);
+      if (t.replayRule !== undefined) replayRules[t.threadId] = t.replayRule;
+    }
     this.cardsShared = true;
-    this.cache.save({ cards: this.snapshot.state.cards, bots: this.snapshot.state.bots, lines });
+    this.cache.save({ cards: this.snapshot.state.cards, bots: this.snapshot.state.bots, lines, replayRules });
+  }
+
+  /** Send subscribe_thread for this view: from its cursor, or without one when its kept lines cannot be trusted. A
+   * finished thread whose kept lines hold no input.accepted (kept under an older replay rule, or a cache tail cut inside
+   * a long turn) would open with its question missing (G28), so it starts again from the host's replay start. Returns
+   * the view to keep (emptied when it starts again). */
+  private subscribeThreadView(view: ThreadView): ThreadView {
+    if (!view.subId) return view;
+    const card = this.snapshot.state.cards[view.threadId];
+    const finished = card !== undefined && !card.activeRunId && card.latestRunOutcome != null;
+    const questionless = view.lines.length > 0 && !view.lines.some((line) => line.type === "input.accepted");
+    const fresh = view.cursor !== null && finished && questionless;
+    const next = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
+    if (next.cursor) this.resumedSubs.add(next.subId!);
+    this.send({ type: "subscribe_thread", subId: next.subId!, threadId: next.threadId, after: next.cursor });
+    return next;
+  }
+
+  /** thread_caught_up of a subscription resumed from kept lines: when the host's replay rule differs from the one the
+   * lines were kept under, they are dropped and the thread subscribes again without a cursor. True when it did. */
+  private retryUnderNewReplayRule(frame: FrameOf<HostFrame, "thread_caught_up">): boolean {
+    if (!this.resumedSubs.delete(frame.subId)) return false;
+    const view = this.snapshot.state.threads[frame.threadId];
+    if (!view || view.subId !== frame.subId || (view.replayRule ?? 0) === (frame.replayRule ?? 0)) return false;
+    this.send({ type: "unsubscribe", subId: frame.subId });
+    const subId = `thread-${++this.subCounter}`;
+    const fresh: ThreadView = { ...emptyThread(view.threadId, subId), resetCount: view.resetCount + 1 };
+    const state = dropToolOutput(this.snapshot.state, view.threadId);
+    this.setState({ ...state, threads: { ...state.threads, [view.threadId]: fresh } });
+    this.send({ type: "subscribe_thread", subId, threadId: view.threadId, after: null });
+    return true;
   }
 
   resolveTarget = (t: OutboxTarget): string | null => {
@@ -739,9 +788,9 @@ export class HostClient {
     if (n === 0) {
       const subId = `thread-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
-      const view = prev ? { ...prev, subId, caughtUp: false } : emptyThread(threadId, subId);
+      let view = prev ? { ...prev, subId, caughtUp: false } : emptyThread(threadId, subId);
+      if (this.snapshot.connection === "open") view = this.subscribeThreadView(view);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });
-      if (this.snapshot.connection === "open") this.send({ type: "subscribe_thread", subId, threadId, after: view.cursor });
     }
     return () => {
       const m = (this.watched.get(threadId) ?? 1) - 1;

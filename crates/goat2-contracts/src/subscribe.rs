@@ -3650,6 +3650,18 @@ pub enum HostFrame {
         #[ts(optional, as = "Option<u64>")]
         #[schemars(with = "u64")]
         native_agents_from: Option<u64>,
+        /// Which rule chose where this host's fresh replay starts. A client keeping a thread's
+        /// lines across restarts stores the value with them and, when a later `thread_caught_up`
+        /// for a subscription it resumed from a cursor carries another value, drops those lines
+        /// and subscribes again without a cursor: lines kept under an older rule may miss what
+        /// the current one sends (G28: 1 = a fresh replay opens with the latest turns, not only
+        /// the last run-end checkpoint). Absent = 0, the rule before this field. Absent-only.
+        #[serde(
+            default,
+            skip_serializing_if = "crate::log::native_agent_fields::is_zero"
+        )]
+        #[ts(optional, as = "Option<u32>")]
+        replay_rule: u32,
     },
     /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
     /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with

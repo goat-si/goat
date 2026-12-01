@@ -351,6 +351,69 @@ describe("cold start from the cache against the real host", () => {
     close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
   }
 
+  // G28 (owner 2026-12-01): lines a cache kept under an older host replay rule, or a finished thread's cached tail with
+  // no question in it, must not be trusted; the thread starts again from the host's replay start.
+  const finishedCard = () => {
+    const card = { ...demoWorld().threads["t-main"]!.card, latestRunOutcome: "completed" as const };
+    delete (card as { activeRunId?: unknown }).activeRunId;
+    return card;
+  };
+  const question = (seq: number) => ({ v: 1, seq, at: "2026-11-30T00:00:00Z", type: "input.accepted" as const, inputId: `i${seq}`, from: { kind: "user" as const }, mode: "followup" as const, text: "q", clientRequestId: `c${seq}` });
+  const done = (seq: number) => ({ v: 1, seq, at: "2026-11-30T00:00:00Z", type: "run.finished" as const, runId: `r${seq}`, outcome: "completed" as const });
+  const subscribes = (t: ScriptedTransport) => t.sent.filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread");
+
+  it("drops a cached thread kept under another replay rule and subscribes again without a cursor (G28)", () => {
+    const transport = new ScriptedTransport();
+    const card = finishedCard();
+    let saved: Parameters<CacheStorage["save"]>[0] | null = null;
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [question(9), done(10)] } }), save: (s) => { saved = s; } }, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    const resumed = subscribes(transport).at(-1)!;
+    expect(resumed.after).toEqual({ epoch: card.epoch, seq: 10 });
+    // The host answers under rule 1; the lines were kept before rules were kept (rule 0).
+    transport.emit({ type: "thread_caught_up", subId: resumed.subId, threadId: "t-main", cursor: { epoch: card.epoch, seq: 10 }, replayRule: 1 });
+    expect(transport.sent.some((f) => f.type === "unsubscribe" && f.subId === resumed.subId)).toBe(true);
+    const fresh = subscribes(transport).at(-1)!;
+    expect(fresh.subId).not.toBe(resumed.subId);
+    expect(fresh.after).toBeNull();
+    expect(client.getSnapshot().state.threads["t-main"]!.lines).toEqual([]);
+    // The fresh answer is kept with its rule, and the cache saves it.
+    transport.emit({ type: "thread_event", subId: fresh.subId, threadId: "t-main", line: question(9) });
+    transport.emit({ type: "thread_caught_up", subId: fresh.subId, threadId: "t-main", cursor: { epoch: card.epoch, seq: 9 }, replayRule: 1 });
+    expect(subscribes(transport)).toHaveLength(2);
+    expect(client.getSnapshot().state.threads["t-main"]).toMatchObject({ caughtUp: true, replayRule: 1 });
+    expect(saved!.replayRules).toEqual({ "t-main": 1 });
+    stop();
+  });
+
+  it("resumes a cached thread kept under the host's current replay rule (G28)", () => {
+    const transport = new ScriptedTransport();
+    const card = finishedCard();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [question(9), done(10)] }, replayRules: { "t-main": 1 } }), save: () => {} }, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-main");
+    const resumed = subscribes(transport).at(-1)!;
+    transport.emit({ type: "thread_caught_up", subId: resumed.subId, threadId: "t-main", cursor: { epoch: card.epoch, seq: 10 }, replayRule: 1 });
+    expect(subscribes(transport)).toHaveLength(1);
+    expect(client.getSnapshot().state.threads["t-main"]!.lines.map((l) => l.seq)).toEqual([9, 10]);
+    stop();
+  });
+
+  it("starts a finished thread again when its cached lines hold no question; a running one resumes (G28)", () => {
+    const transport = new ScriptedTransport();
+    const card = finishedCard();
+    const running = { ...card, threadId: "t-run", activeRunId: "r-live" } as typeof card;
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card, "t-run": running }, bots: {}, lines: { "t-main": [done(10)], "t-run": [done(10)] }, replayRules: { "t-main": 1, "t-run": 1 } }), save: () => {} }, demo: null });
+    transport.open();
+    const stopMain = client.watchThread("t-main");
+    expect(subscribes(transport).at(-1)).toMatchObject({ threadId: "t-main", after: null });
+    expect(client.getSnapshot().state.threads["t-main"]!.lines).toEqual([]);
+    const stopRun = client.watchThread("t-run");
+    expect(subscribes(transport).at(-1)).toMatchObject({ threadId: "t-run", after: { epoch: card.epoch, seq: 10 } });
+    stopMain(); stopRun();
+  });
+
   it("keeps detached history replies, errors and late cancellations out of the transcript", async () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });

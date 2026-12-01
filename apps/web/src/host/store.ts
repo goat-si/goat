@@ -44,6 +44,9 @@ export interface ThreadView {
   nativeAgents?: NativeAgentSummary[] | undefined;
   nativeAgentsTruncated?: number | undefined;
   nativeAgentsFrom?: number | undefined;
+  /** The host's replay rule from the last thread_caught_up (absent = 0, or lines restored from a cache saved before it
+   * was kept). HostClient drops lines kept under another rule (G28). */
+  replayRule?: number | undefined;
 }
 
 export interface HostState {
@@ -409,6 +412,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
         nativeAgents: frame.nativeAgents ?? v.checkpointFold?.nativeAgents,
         nativeAgentsTruncated: frame.nativeAgentsTruncated ?? v.checkpointFold?.nativeAgentsTruncated,
         nativeAgentsFrom: frame.nativeAgentsFrom ?? v.checkpointFold?.nativeAgentsFrom,
+        replayRule: frame.replayRule ?? 0,
       })));
     }
     case "page": {
