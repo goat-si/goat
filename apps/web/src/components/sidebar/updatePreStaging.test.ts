@@ -340,4 +340,32 @@ describe("createUpdatePreStagingController", () => {
     );
     expect(controller.isPrepared(id("host-1"), "0.0.52")).toBe(true);
   });
+
+  it("lets callers await an in-flight pre-stage for an environment before explicit activation", async () => {
+    const gate = deferred<boolean>();
+    const controller = createUpdatePreStagingController({
+      stage: () => gate.promise,
+    });
+
+    controller.reconcile(
+      "0.0.51",
+      collectPreStageTargets([candidate("host-1", "0.0.50")], "0.0.51"),
+    );
+
+    // Unrelated environment or version resolves immediately.
+    await expect(controller.waitForInFlight(id("host-other"), "0.0.51")).resolves.toBeUndefined();
+    await expect(controller.waitForInFlight(id("host-1"), "0.0.52")).resolves.toBeUndefined();
+
+    let waited = false;
+    const waitPromise = controller.waitForInFlight(id("host-1"), "0.0.51").then(() => {
+      waited = true;
+    });
+    await Promise.resolve();
+    expect(waited).toBe(false);
+
+    gate.resolve(true);
+    await waitPromise;
+    expect(waited).toBe(true);
+    expect(controller.isPrepared(id("host-1"), "0.0.51")).toBe(true);
+  });
 });

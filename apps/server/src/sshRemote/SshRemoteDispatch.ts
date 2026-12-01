@@ -1159,8 +1159,7 @@ const make = Effect.gen(function* () {
       if (native !== undefined) return native;
     }
     const attached = yield* manager.attachedServerKind?.(target) ?? Effect.succeed(null);
-    const admission = yield* SshPreparationAdmission;
-    const result = yield* admission
+    const result = yield* (yield* SshPreparationAdmission)
       .admit(
         targetConnectionKey(target),
         withRuntime(
@@ -1169,6 +1168,7 @@ const make = Effect.gen(function* () {
             timeoutMs: 15_000,
           }),
         ),
+        "session",
       )
       .pipe(
         Effect.mapError(() =>

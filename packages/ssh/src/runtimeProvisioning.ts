@@ -19,6 +19,7 @@ import { downloadRuntimeArchiveWithGh } from "./runtimeArchiveGh.ts";
 import { downloadRuntimeArchiveWithHttps } from "./runtimeArchiveHttp.ts";
 import { findPublishedRuntime, type PublishedRuntimeMiss } from "./runtimePublished.ts";
 import {
+  annotateOptionalSpan,
   decodeRemoteJsonOutput,
   isNodeScriptRunner,
   matchesSignals,
@@ -450,8 +451,8 @@ export function makeRuntimeProvisioning(
             yield* Effect.annotateCurrentSpan("goat.runtime.source", "host-download");
             return { ...exact, requireInstalled: true, uploaded: true };
           }
-          // Hub-side archive download and upload are always bounded on the upload lane,
-          // including when a host-download attempt falls back here.
+          // Bound hub-side archive work on the upload lane; keep telemetry on the parent prepare span.
+          const prepareSpan = yield* Effect.option(Effect.currentSpan);
           return yield* Effect.flatMap(SshPreparationAdmission, (admission) =>
             admission.admit(
               targetConnectionKey(target),
@@ -483,7 +484,7 @@ export function makeRuntimeProvisioning(
                       );
                 if (bundledArchive === null && localArchive === null && mirror !== "") {
                   sourcesTried.push("mirror");
-                  yield* Effect.annotateCurrentSpan("goat.runtime.source", "download");
+                  yield* annotateOptionalSpan(prepareSpan, { "goat.runtime.source": "download" });
                   return exact;
                 }
                 if (bundledArchive === null && localArchive === null) {
@@ -561,15 +562,13 @@ export function makeRuntimeProvisioning(
                     }),
                     Effect.mapError(archiveSupplyError),
                   ));
-                yield* Effect.annotateCurrentSpan(
-                  "goat.runtime.acquisition",
-                  bundledArchive !== null
-                    ? "bundle"
-                    : localArchive !== null
-                      ? "cache"
-                      : "https-or-gh",
-                );
-                yield* Effect.annotateCurrentSpan({
+                yield* annotateOptionalSpan(prepareSpan, {
+                  "goat.runtime.acquisition":
+                    bundledArchive !== null
+                      ? "bundle"
+                      : localArchive !== null
+                        ? "cache"
+                        : "https-or-gh",
                   "goat.runtime.source": "upload",
                   "goat.runtime.upload.bytes": archive.bytes.byteLength,
                   "goat.runtime.upload.sha256": archive.sha256,
@@ -642,7 +641,9 @@ export function makeRuntimeProvisioning(
                           ),
                   }),
                 );
-                yield* Effect.annotateCurrentSpan("goat.runtime.upload.installComplete", true);
+                yield* annotateOptionalSpan(prepareSpan, {
+                  "goat.runtime.upload.installComplete": true,
+                });
                 return { ...exact, requireInstalled: true, uploaded: true };
               }),
               "upload",

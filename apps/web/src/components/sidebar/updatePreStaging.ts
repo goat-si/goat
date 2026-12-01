@@ -194,6 +194,7 @@ export interface UpdatePreStagingController {
     targets: ReadonlyArray<PreStageTarget>,
   ) => void;
   readonly isPrepared: (environmentId: EnvironmentId, targetVersion: string) => boolean;
+  readonly waitForInFlight: (environmentId: EnvironmentId, targetVersion: string) => Promise<void>;
   readonly reset: () => void;
 }
 
@@ -205,6 +206,7 @@ export function createUpdatePreStagingController(options: {
   readonly registry?: AtomRegistry.AtomRegistry;
 }): UpdatePreStagingController {
   const registry = options.registry ?? AtomRegistry.make();
+  const inFlightPromises = new Map<string, Promise<void>>();
   const stateAtom = Atom.make<PreStagingState>(EMPTY_STATE).pipe(
     Atom.keepAlive,
     Atom.withLabel("update-pre-staging-state"),
@@ -277,10 +279,18 @@ export function createUpdatePreStagingController(options: {
         settle(targetVersion, target.canonicalKey, "failed");
         continue;
       }
-      void pending.then(
-        (ok) => settle(targetVersion, target.canonicalKey, ok ? "prepared" : "failed"),
-        () => settle(targetVersion, target.canonicalKey, "failed"),
-      );
+      const inFlightKey = `${targetVersion}\0${target.environmentId}`;
+      const tracked = pending
+        .then(
+          (ok) => settle(targetVersion, target.canonicalKey, ok ? "prepared" : "failed"),
+          () => settle(targetVersion, target.canonicalKey, "failed"),
+        )
+        .finally(() => {
+          if (inFlightPromises.get(inFlightKey) === tracked) {
+            inFlightPromises.delete(inFlightKey);
+          }
+        });
+      inFlightPromises.set(inFlightKey, tracked);
     }
   };
 
@@ -295,12 +305,19 @@ export function createUpdatePreStagingController(options: {
     return false;
   };
 
+  const waitForInFlight = (environmentId: EnvironmentId, targetVersion: string): Promise<void> =>
+    inFlightPromises.get(`${targetVersion}\0${environmentId}`) ?? Promise.resolve();
+
   return {
     progressAtom,
     getProgress: () => registry.get(progressAtom),
     reconcile,
     isPrepared,
-    reset: () => registry.set(stateAtom, EMPTY_STATE),
+    waitForInFlight,
+    reset: () => {
+      inFlightPromises.clear();
+      registry.set(stateAtom, EMPTY_STATE);
+    },
   };
 }
 
@@ -320,6 +337,14 @@ export function isEnvironmentPreStaged(
   targetVersion: string,
 ): boolean {
   return defaultUpdatePreStagingController.isPrepared(environmentId, targetVersion);
+}
+
+/** Waits for any in-flight background pre-stage on this environment/version so an explicit update does not race it. */
+export function waitForEnvironmentPreStage(
+  environmentId: EnvironmentId,
+  targetVersion: string,
+): Promise<void> {
+  return defaultUpdatePreStagingController.waitForInFlight(environmentId, targetVersion);
 }
 
 /**
@@ -363,6 +388,8 @@ export function useUpdatePreStaging(
 
   const cliPublished = useCliReleasePublished(targets.length > 0 ? downloadedVersion : null);
 
+  const serializedTargets = JSON.stringify(targets);
+
   // oxlint-disable-next-line goat/react-effect-budget -- Fans out background stageOnly RPCs when a desktop update downloads and newly eligible remote hosts connect.
   useEffect(() => {
     if (downloadedVersion === null) {
@@ -370,8 +397,11 @@ export function useUpdatePreStaging(
       return;
     }
     if (!cliPublished) return;
-    defaultUpdatePreStagingController.reconcile(downloadedVersion, targets);
-  }, [downloadedVersion, cliPublished, targets]);
+    defaultUpdatePreStagingController.reconcile(
+      downloadedVersion,
+      JSON.parse(serializedTargets) as ReadonlyArray<PreStageTarget>,
+    );
+  }, [downloadedVersion, cliPublished, serializedTargets]);
 
   return downloadedVersion !== null && progress?.version === downloadedVersion ? progress : null;
 }

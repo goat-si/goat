@@ -42,7 +42,7 @@ import {
   type UpdateDialogRow,
   type UpdateRunMachine,
 } from "./updateEverything.logic";
-import { isEnvironmentPreStaged } from "./updatePreStaging";
+import { isEnvironmentPreStaged, waitForEnvironmentPreStage } from "./updatePreStaging";
 import {
   clearSavedUpdateEverythingResult,
   saveUpdateEverythingResult,
@@ -399,7 +399,10 @@ export function useUpdateEverything(
             beforeIdle: providerWork,
             ...(stagingFailure === undefined ? {} : { stagingFailure }),
             idle: () => waitForIdleMachine(key, server.environmentId),
-            attempt: () => updateServer(server, { quiet: true, whenIdle: true }),
+            attempt: async () => {
+              await waitForEnvironmentPreStage(key, server.targetVersion);
+              return updateServer(server, { quiet: true, whenIdle: true });
+            },
             isBusy: isBusyRefusal,
             retryLater: () => waitToRetryBusyMachine(key, BUSY_RETRY_MS),
           }).then((result) => {

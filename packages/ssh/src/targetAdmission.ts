@@ -58,9 +58,9 @@ export function makeTargetAdmission(
       () => targetLocks.withLock(key, effect),
       () => releaseLockUser(key),
     );
-  // Lock order: host-download < targetLock < session < upload.
-  // "host-download" admits before targetLock so queued hosts stay unlocked; "upload" takes
-  // targetLock first so it never inverts with host-download fallback or pairing issuance.
+  // Lease order: host-download < targetLock < upload; "session" is a leaf lane (single SSH
+  // command, never waits on targetLock or upload) so upload holders may acquire it for pairing.
+  // "host-download" admits before targetLock so queued hosts stay unlocked.
   const withAdmittedTargetLock = <A, E, R>(
     key: string,
     effect: Effect.Effect<A, E, R>,
