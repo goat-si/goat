@@ -1570,3 +1570,47 @@ async fn failed_startup_and_probe_calls_never_pass_pi_error_text() {
     let probed = factory(PiProfile::Pi).probe_instance(&target).await;
     assert!(!format!("{probed:?}").contains("SECRET123"), "{probed:?}");
 }
+
+// v1 turnGates.ts / mcpInjection.ts:30-44,378-380: GOAT owns the subagent gate. A caller-provided
+// GOAT_SUBAGENT_GATE never reaches Pi; Pi gets a private per-session file reading "on" (GOAT 2
+// has no native subagent limit), removed when the session ends.
+#[tokio::test]
+async fn subagent_gate_is_goat_owned_per_session_and_removed_at_the_end() {
+    for profile in [PiProfile::Pi, PiProfile::Omo] {
+        let mut gated = spec("pi-subagent-gate");
+        if let Some(launch) = gated.instance.as_mut().and_then(|t| t.launch.as_mut()) {
+            launch
+                .env
+                .insert("GOAT_SUBAGENT_GATE".into(), "/caller/gate".into());
+        }
+        let mut h = factory(profile).start(gated).await.expect("fake starts");
+        accepted(
+            h.session
+                .start_turn(input("inspect-subagent-gate"), &settings())
+                .await,
+        );
+        let reply = text(&finished(&mut h).await);
+        let (path, value) = reply
+            .strip_prefix("gate: ")
+            .and_then(|rest| rest.split_once('|'))
+            .unwrap_or_else(|| panic!("{profile:?}: {reply}"));
+        assert_ne!(path, "/caller/gate", "{profile:?}");
+        assert!(!path.is_empty(), "{profile:?}: no gate");
+        assert_eq!(value, "on", "{profile:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path)
+                .expect("gate exists")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{profile:?}");
+        }
+        h.session.shutdown().await;
+        drop(h);
+        assert!(
+            !std::path::Path::new(path).exists(),
+            "{profile:?}: gate left behind"
+        );
+    }
+}

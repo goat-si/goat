@@ -522,6 +522,12 @@ fn main() {
                         );
                         active = false;
                     }
+                    "inspect-subagent-gate" => {
+                        let path = std::env::var("GOAT_SUBAGENT_GATE").unwrap_or_default();
+                        let value = std::fs::read_to_string(&path).unwrap_or_default();
+                        finish(&format!("gate: {path}|{value}"), false);
+                        active = false;
+                    }
                     "inspect-config" => {
                         finish(
                             &format!("{model_provider}|{model_id}:{thinking}:{tier}"),

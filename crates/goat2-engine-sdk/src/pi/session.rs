@@ -428,6 +428,8 @@ struct PiSession {
     thread_id: ThreadId,
     cwd: PathBuf,
     attachments: Option<AttachmentResolver>,
+    /// Removed when the session is dropped (v1 makeTempFileScoped).
+    _subagent_gate: Option<extension::SubagentGate>,
 }
 /// A call failure as GOAT may store it: Pi's own error text is never passed on.
 pub(super) fn call_reason(error: &CallError) -> String {
@@ -1151,11 +1153,12 @@ impl EngineFactory for PiFactory {
                 ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
             ]);
         }
-        // A caller-provided environment cannot replace this thread's MCP credentials.
+        // A caller-provided environment cannot replace this thread's MCP credentials or its
+        // turn gates (v1 mcpInjection.ts:30-44 deletes inherited GOAT_* names, the subagent gate
+        // included, and sets its own).
         launch.env_set.retain(|(k, _)| {
             let name = k.to_string_lossy();
-            name == "GOAT_SUBAGENT_GATE"
-                || (!name.starts_with("GOAT_") && !name.starts_with("T3CODE_"))
+            !name.starts_with("GOAT_") && !name.starts_with("T3CODE_")
         });
         let cache_dir = match &self.cache_dir {
             Some(path) => path.clone(),
@@ -1166,6 +1169,8 @@ impl EngineFactory for PiFactory {
         };
         let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir)
             .map_err(|e| EngineError::StartFailed(format!("Pi extension: {e}")))?;
+        let subagent_gate = extension::SubagentGate::create(&cache_dir)
+            .map_err(|e| EngineError::StartFailed(format!("Pi subagent gate: {e}")))?;
         launch.args.extend(["--mode".into(), "rpc".into()]);
         if let Some(reference) = &spec.resume {
             if reference.driver != self.profile.driver() {
@@ -1203,6 +1208,10 @@ impl EngineFactory for PiFactory {
             ("GOAT_PI_PROFILE".into(), self.profile.binary().into()),
             ("GOAT_PI_RUNTIME_MODE".into(), mode.into()),
             ("GOAT_PI_MCP_EXTENSION_PATH".into(), ext.into_os_string()),
+            (
+                "GOAT_SUBAGENT_GATE".into(),
+                subagent_gate.path().as_os_str().to_owned(),
+            ),
         ]);
         let (mut process, client, mut inbound) = spawn(&launch)?;
         if self.profile == PiProfile::Omo
@@ -1330,6 +1339,7 @@ impl EngineFactory for PiFactory {
                     .join(&spec.engine.cwd)
             },
             attachments: self.attachments.clone(),
+            _subagent_gate: Some(subagent_gate),
         };
         Ok(EngineHandle {
             session: Box::new(session),
@@ -2387,6 +2397,7 @@ mod dialog_lifecycle_tests {
                 thread_id: ThreadId::from("test"),
                 cwd: PathBuf::from("/"),
                 attachments: None,
+                _subagent_gate: None,
             },
             outbound,
             events_rx,
