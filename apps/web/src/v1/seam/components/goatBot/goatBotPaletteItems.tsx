@@ -45,7 +45,7 @@ export function goatBotPaletteItems(
 
   const search: CommandPaletteActionItem[] = [];
   for (const bot of bots) {
-    if (bot.role === "main") continue;
+    if (bot === main) continue;
     search.push({
       kind: "action",
       value: `action:goat-bot:${bot.botId}`,

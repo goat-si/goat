@@ -901,7 +901,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
                   searchQuery={search.query}
                   searchMatchQuery={threadSearch.query}
                   onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
-                  onSelect={() => openSidebarSearchResult(thread.id as string, props.onOpenThread, searchResultFinds.get(thread.id as string))}
+                  onSelect={() => openSidebarSearchResult(thread.id as string, props.onOpenThread, searchResultFinds.get(thread.id as string) ?? null)}
                   onContextMenu={(_ref, position) => openMenu(key, position, true)}
                   onFileDropThreads={noop}
                 />

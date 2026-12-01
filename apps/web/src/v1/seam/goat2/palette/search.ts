@@ -426,6 +426,7 @@ export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher |
 
 interface InternalRemoteThreadSearchState extends RemoteThreadSearchState {
   readonly settledProjectId?: string | undefined;
+  readonly settledSearcher?: HostThreadSearcher | null | undefined;
 }
 
 /**
@@ -465,8 +466,9 @@ export function usePaletteRemoteThreadSearch(input: {
       requestSeqRef.current++;
       setState({
         matches: [],
-        settledQuery: trimmed,
-        settledProjectId: projectId,
+        settledQuery: null,
+        settledProjectId: undefined,
+        settledSearcher: null,
         loading: false,
         failed: false,
         statusMessage: "Offline — showing local matches.",
@@ -480,12 +482,14 @@ export function usePaletteRemoteThreadSearch(input: {
     setState((prev) => {
       const related =
         !prev.failed &&
+        prev.settledSearcher === searcher &&
         prev.settledProjectId === projectId &&
         isRelatedSearchQuery(prev.settledQuery, trimmed);
       return {
         matches: related ? prev.matches : [],
         settledQuery: related ? prev.settledQuery : null,
         settledProjectId: related ? prev.settledProjectId : undefined,
+        settledSearcher: related ? prev.settledSearcher : null,
         loading: true,
         failed: false,
         statusMessage: null,
@@ -508,6 +512,7 @@ export function usePaletteRemoteThreadSearch(input: {
             matches: result.matches,
             settledQuery: trimmed,
             settledProjectId: projectId,
+            settledSearcher: searcher,
             loading: false,
             failed: false,
             statusMessage: indexProgress
@@ -522,6 +527,7 @@ export function usePaletteRemoteThreadSearch(input: {
             matches: [],
             settledQuery: trimmed,
             settledProjectId: projectId,
+            settledSearcher: searcher,
             loading: false,
             failed: true,
             statusMessage: "Couldn't search thread messages — showing local matches.",
@@ -544,18 +550,24 @@ export function usePaletteRemoteThreadSearch(input: {
   if (!connected) {
     return {
       matches: [],
-      settledQuery: trimmed,
+      settledQuery: null,
       loading: false,
       failed: false,
       statusMessage: "Offline — showing local matches.",
       indexProgress: null,
     };
   }
-  if (state.settledQuery === trimmed && state.settledProjectId === projectId && !state.loading) {
+  if (
+    state.settledQuery === trimmed &&
+    state.settledProjectId === projectId &&
+    state.settledSearcher === searcher &&
+    !state.loading
+  ) {
     return state;
   }
   const related =
     !state.failed &&
+    state.settledSearcher === searcher &&
     state.settledProjectId === projectId &&
     isRelatedSearchQuery(state.settledQuery, trimmed);
   return {

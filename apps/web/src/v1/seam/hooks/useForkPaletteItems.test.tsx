@@ -227,4 +227,80 @@ describe("useForkPaletteItems parity with GOAT 1 & host fork_thread command", ()
     expect(items[0]?.title).toBe("Fork thread");
     expect(items[0]?.disabled).toBe(true);
   });
+
+  it("guards fork_thread synchronously against rapid double-invocation and shows in-flight status", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-fork-race");
+    world.threads[card.id] = { card, lines: [] };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+
+    let resolveCommand: ((value: { type: "command_result"; ok: true; value: { threadId: string } }) => void) | null = null;
+    const commandSpy = vi.spyOn(client, "command").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCommand = resolve as typeof resolveCommand;
+        }),
+    );
+
+    const opened: string[] = [];
+    installPalettePort({
+      browse: async () => ({ error: { message: "unused" } }),
+      openProjectFolder: async () => ({ error: "unused" }),
+      cards: () => ({ [card.id]: card }),
+      openThread: (id) => opened.push(id),
+      openNewThread: () => {},
+      openBot: () => {},
+      projectsUnavailable: () => null,
+      searcher: null,
+      connected: true,
+      bots: [],
+    });
+
+    let items: ReadonlyArray<CommandPaletteActionItem> = [];
+    function Harness() {
+      items = useForkPaletteItems({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        id: ThreadId.make(card.id),
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(Harness),
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Rapid double-invocation before the first command settles -> only 1 fork_thread RPC fires.
+    let firstRun: Promise<void> | undefined;
+    let secondRun: Promise<void> | undefined;
+    await act(async () => {
+      firstRun = items[0]!.run();
+      secondRun = items[0]!.run();
+      await Promise.resolve();
+    });
+
+    expect(commandSpy).toHaveBeenCalledTimes(1);
+    expect(items[0]?.disabled).toBe(true);
+    expect(items[0]?.description).toBe("Forking thread…");
+
+    // Once resolved, opens the forked thread and re-enables the action cleanly.
+    await act(async () => {
+      resolveCommand?.({
+        type: "command_result",
+        ok: true,
+        value: { threadId: "t-forked-once" },
+      });
+      await Promise.all([firstRun, secondRun]);
+    });
+
+    expect(commandSpy).toHaveBeenCalledTimes(1);
+    expect(opened).toEqual(["t-forked-once"]);
+    expect(items[0]?.disabled).toBeUndefined();
+  });
 });

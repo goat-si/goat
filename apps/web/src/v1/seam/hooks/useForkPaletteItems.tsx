@@ -1,6 +1,6 @@
 // Seam (G20) for v1 apps/web/src/hooks/useForkPaletteItems.tsx @916b5ccc1b2:
 // Wires CommandPalette "Fork thread" / "Fork thread in new worktree" actions to GOAT 2's live `fork_thread` host command.
-import { createElement, useSyncExternalStore } from "react";
+import { createElement, useRef, useState, useSyncExternalStore } from "react";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
@@ -25,6 +25,8 @@ export function useForkPaletteItems(
   const client = useOptionalHostClient();
   const port = usePalettePort();
   const navigate = useNavigate();
+  const inFlightRef = useRef(false);
+  const [forking, setForking] = useState(false);
 
   const hostCard = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
@@ -44,8 +46,9 @@ export function useForkPaletteItems(
   if (card === null || card.sideChatOf || card.kind === "bot") return EMPTY;
 
   const connected = client !== null ? hostConnected : (port?.connected ?? false);
-  const disabled =
-    !connected || client === null
+  const disabled = forking
+    ? { disabled: true as const, description: "Forking thread…" }
+    : !connected || client === null
       ? { disabled: true as const, description: "Not connected to GOAT host." }
       : {};
   const inWorktree = Boolean(card.workspace?.worktreePath);
@@ -54,6 +57,7 @@ export function useForkPaletteItems(
   );
 
   const runFork = async (worktree?: ForkWorktreeOptions) => {
+    if (inFlightRef.current) return;
     if (!client) {
       toastManager.add({
         type: "error",
@@ -62,32 +66,39 @@ export function useForkPaletteItems(
       });
       return;
     }
-    const result = await client.command({
-      type: "fork_thread",
-      threadId: card.id,
-      ...(worktree ? { worktree } : {}),
-    });
-    if (!result.ok) {
-      toastManager.add({
-        type: "error",
-        title: "Could not fork thread",
-        description: result.error?.message || "Failed to fork thread.",
+    inFlightRef.current = true;
+    setForking(true);
+    try {
+      const result = await client.command({
+        type: "fork_thread",
+        threadId: card.id,
+        ...(worktree ? { worktree } : {}),
       });
-      return;
-    }
-    const forkedId = result.value?.threadId;
-    if (forkedId) {
-      const currentPort = currentPalettePort();
-      if (currentPort) {
-        currentPort.openThread(forkedId);
-      } else {
-        await navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(
-            scopeThreadRef(activeThread.environmentId, ThreadId.make(forkedId)),
-          ),
+      if (!result.ok) {
+        toastManager.add({
+          type: "error",
+          title: "Could not fork thread",
+          description: result.error?.message || "Failed to fork thread.",
         });
+        return;
       }
+      const forkedId = result.value?.threadId;
+      if (forkedId) {
+        const currentPort = currentPalettePort();
+        if (currentPort) {
+          currentPort.openThread(forkedId);
+        } else {
+          await navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(
+              scopeThreadRef(activeThread.environmentId, ThreadId.make(forkedId)),
+            ),
+          });
+        }
+      }
+    } finally {
+      inFlightRef.current = false;
+      setForking(false);
     }
   };
 

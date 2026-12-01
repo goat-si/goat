@@ -62,14 +62,17 @@ export function publishThreadSidebarResults(
   set({ results });
 }
 export function setThreadSidebarHighlight(threadId: string | null) { set({ highlight: threadId }); }
-export function clearThreadSidebarSearch() { set({ query: "", highlight: null }); }
+export function clearThreadSidebarSearch() {
+  resultFinds = new Map();
+  set({ query: "", highlight: null, results: [] });
+}
 /** Opens a sidebar search result (click or Enter), launching ThreadFind on the matched message when listed via message match (v1 Sidebar.tsx:1223-1233). */
 export function openSidebarSearchResult(
   threadId: string,
   onOpenThread: (threadId: string) => void,
-  pendingFind?: PendingThreadFind,
+  pendingFind?: PendingThreadFind | null,
 ): void {
-  const find = pendingFind ?? resultFinds.get(threadId);
+  const find = pendingFind === undefined ? resultFinds.get(threadId) : pendingFind;
   clearThreadSidebarSearch();
   onOpenThread(threadId);
   if (find) {
@@ -100,13 +103,14 @@ export function ThreadSidebarHeader(props: {
   const isSearching = search.query.trim().length > 0;
   const active = activeResultIndex(search);
   const unavailable = props.projectsUnavailable ?? null;
-  const clear = () => set({ query: "", highlight: null });
+  const clear = () => clearThreadSidebarSearch();
   // v1 handleThreadSearchKeyDown (Sidebar.tsx:1234-1258). Reads the live module store so rapid
   // ArrowDown+Enter keystrokes in the same frame always target the latest highlight/results.
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const current = state;
-    if (event.key === "Escape" && current.query.trim().length > 0) {
+    if (current.query.trim().length === 0) return;
+    if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       clear();

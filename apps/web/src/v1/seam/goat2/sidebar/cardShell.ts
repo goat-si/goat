@@ -91,6 +91,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
       ? null
       : { id: `goat2-request:${card.id}`, kind: kind === "approval" ? "command" : "user_input", createdAt: card.updatedAt, blocking: true };
   const parent = card.parent ? cards[card.parent.threadId] : undefined;
+  const opens = readLocalThreadOpens(card.id);
   return {
     createdBy: card.parent ? "agent" : "user",
     creationSource: card.parent ? "mcp" : "web",
@@ -144,7 +145,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).
     lastVisitedAt: card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt,
-    ...(readLocalThreadOpens(card.id) ? { opens: readLocalThreadOpens(card.id) } : {}),
+    ...(opens ? { opens } : {}),
     deletedAt: null,
   };
 }

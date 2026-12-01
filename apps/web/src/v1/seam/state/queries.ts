@@ -18,7 +18,11 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { usePalettePort } from "../goat2/palette/palettePort";
-import { resolveHostThreadSearcher, usePaletteRemoteThreadSearch } from "../goat2/palette/search";
+import {
+  resolveHostThreadSearcher,
+  usePaletteRemoteThreadSearch,
+  type HostThreadSearcher,
+} from "../goat2/palette/search";
 
 // Lane F (new-thread brief, BranchToolbar): v1 usePaginatedBranches (queries.ts:202-282) over the host's list_refs
 // (vcs.ts listGoat2Refs): pages by cursor of VCS_REF_LIST_LIMIT, merged by name as v1 does, the first page refetched
@@ -162,6 +166,8 @@ export function useThreadSearch(
 
   const trimmed = query.trim();
   const hasLocalEnv = environmentIds.includes(GOAT2_ENVIRONMENT_ID);
+  const hasEmptyProjectScope =
+    options?.projectIds !== undefined && options.projectIds.length === 0;
   const scopedProjectIds =
     options?.projectIds !== undefined && options.projectIds.length > 0
       ? options.projectIds
@@ -172,7 +178,7 @@ export function useThreadSearch(
   // so 1-2 char Latin queries skip remote RPCs while 2-char Korean/CJK tokens do trigger remote search.
   const hasSearchableToken =
     options?.titlesOnly !== true && messageSearchTokens(trimmed).long.length > 0;
-  const active = hasLocalEnv && hasSearchableToken && searcher !== null;
+  const active = hasLocalEnv && !hasEmptyProjectScope && hasSearchableToken && searcher !== null;
 
   const remote = usePaletteRemoteThreadSearch({
     query: trimmed,
@@ -223,20 +229,27 @@ export function useThreadSearch(
 
   const [previous, setPrevious] = useState<{
     readonly scopeKey: string;
+    readonly searcher: HostThreadSearcher | null;
     readonly settled: SettledThreadSearch;
   } | null>(null);
-  if ((!active || (previous !== null && previous.scopeKey !== scopeKey)) && previous !== null) {
+  if (
+    (!active ||
+      (previous !== null && (previous.scopeKey !== scopeKey || previous.searcher !== searcher))) &&
+    previous !== null
+  ) {
     setPrevious(null);
   } else if (
     ready !== null &&
     (previous?.scopeKey !== scopeKey ||
+      previous.searcher !== searcher ||
       previous.settled.query !== ready.query ||
       previous.settled.matches !== ready.matches)
   ) {
-    setPrevious({ scopeKey, settled: ready });
+    setPrevious({ scopeKey, searcher, settled: ready });
   }
 
-  const scopedPrevious = previous?.scopeKey === scopeKey ? previous.settled : null;
+  const scopedPrevious =
+    previous?.scopeKey === scopeKey && previous.searcher === searcher ? previous.settled : null;
   const visible = active
     ? visibleThreadSearch(trimmed, ready, scopedPrevious)
     : { query: "", matches: NO_THREAD_SEARCH_MATCHES };

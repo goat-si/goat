@@ -315,4 +315,132 @@ describe("useThreadSearch seam (queries.ts)", () => {
     expect(overrideSearcher).toHaveBeenCalledTimes(1);
     expect(latest?.matches[0]?.threadId).toBe("t-override");
   });
+
+  it("treats explicit empty projectIds: [] as an empty scope and fires zero remote RPCs", async () => {
+    const searcher = vi.fn<HostThreadSearcher>(async () => ({
+      matches: [
+        {
+          threadId: "t-should-not-search",
+          projectId: "proj-1",
+          title: "Unscoped",
+          updatedAt: "2026-11-30T12:00:00.000Z",
+          source: "assistant_message",
+          snippet: "Should never be returned",
+        },
+      ],
+    }));
+    const client = await makeConnectedClient(searcher);
+
+    let latest: SearchOutput | null = null;
+    function Harness() {
+      latest = useThreadSearch(ENVS, "billing", { projectIds: [] });
+      return null;
+    }
+
+    await renderAndSettle(
+      createElement(HostProvider, {
+        value: { client, now: () => new Date(), desktop: false, build: null },
+        children: createElement(Harness),
+      }),
+    );
+
+    expect(searcher).not.toHaveBeenCalled();
+    expect(latest?.matches).toEqual([]);
+    expect(latest?.query).toBe("");
+    expect(latest?.isPending).toBe(false);
+    expect(latest?.failed).toBe(false);
+  });
+
+  it("never treats offline results as settled on reconnect (connected: false -> true) and clears stale hits on searcher swap", async () => {
+    const offlineClient = new HostClient(new OfflineTransport(), {
+      outbox: memoryStorage(),
+      cache: null,
+      demo: null,
+    });
+    const searcherA = vi.fn<HostThreadSearcher>(async (req) => ({
+      matches: [
+        {
+          threadId: "t-from-a",
+          projectId: "proj-1",
+          title: "From A",
+          updatedAt: "2026-11-30T12:00:00.000Z",
+          source: "assistant_message",
+          snippet: `A hit for ${req.query}`,
+        },
+      ],
+    }));
+    const searcherB = vi.fn<HostThreadSearcher>(async (req) => ({
+      matches: [
+        {
+          threadId: "t-from-b",
+          projectId: "proj-1",
+          title: "From B",
+          updatedAt: "2026-11-30T12:00:00.000Z",
+          source: "assistant_message",
+          snippet: `B hit for ${req.query}`,
+        },
+      ],
+    }));
+
+    const install = (connected: boolean, searcher: HostThreadSearcher) => {
+      installPalettePort({
+        browse: async () => ({ error: { message: "unused" } }),
+        openProjectFolder: async () => ({ error: "unused" }),
+        cards: () => ({}),
+        openThread: () => {},
+        openNewThread: () => {},
+        openBot: () => {},
+        projectsUnavailable: () => null,
+        connected,
+        bots: [],
+        searcher,
+      });
+    };
+
+    let latest: SearchOutput | null = null;
+    function Harness() {
+      latest = useThreadSearch(ENVS, "billing");
+      return null;
+    }
+
+    // 1. Start offline -> no RPC, not pending, empty matches.
+    install(false, searcherA);
+    await renderAndSettle(
+      createElement(HostProvider, {
+        value: { client: offlineClient, now: () => new Date(), desktop: false, build: null },
+        children: createElement(Harness),
+      }),
+    );
+    expect(searcherA).not.toHaveBeenCalled();
+    expect(latest?.matches).toEqual([]);
+    expect(latest?.isPending).toBe(false);
+
+    // 2. Reconnect (false -> true): render-1 must immediately enter pending (NOT settled empty!).
+    await act(async () => {
+      install(true, searcherA);
+    });
+    expect(latest?.isPending).toBe(true);
+    expect(latest?.matches).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(searcherA).toHaveBeenCalledTimes(1);
+    expect(latest?.isPending).toBe(false);
+    expect(latest?.matches.map((m) => m.threadId)).toEqual(["t-from-a"]);
+
+    // 3. Swap searcher (A -> B): render-1 immediately drops stale matches from A and enters pending.
+    await act(async () => {
+      install(true, searcherB);
+    });
+    expect(latest?.isPending).toBe(true);
+    expect(latest?.matches).toEqual([]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(searcherB).toHaveBeenCalledTimes(1);
+    expect(latest?.isPending).toBe(false);
+    expect(latest?.matches.map((m) => m.threadId)).toEqual(["t-from-b"]);
+  });
 });

@@ -81,7 +81,10 @@ export const threadEnvironment: {
           readonly opened?: unknown;
           readonly searchQuery?: unknown;
         };
-        const threadId = typeof record.threadId === "string" ? record.threadId : null;
+        const threadId =
+          typeof record.threadId === "string" && record.threadId.length > 0
+            ? record.threadId
+            : null;
         const searchQuery =
           typeof record.searchQuery === "string" && record.searchQuery.trim().length > 0
             ? record.searchQuery
