@@ -639,6 +639,9 @@ struct State {
     replaying: bool,
     /// The `--settings` object from the launch arguments.
     launch_settings: Map<String, Value>,
+    /// The running turn's prompt effort (v1 `promptEffort`, `ultrathink`): its prompt and steers
+    /// carry it as a prefix (ClaudeAdapterV2.ts:9351-9353, 9949-9957).
+    prompt_effort: Option<String>,
     /// Context windows Claude reported per API model id (v1 `createClaudeReportedContext`).
     reported_windows: HashMap<String, u64>,
 }
@@ -789,6 +792,7 @@ async fn start_session(
             wake: None,
             replaying: false,
             launch_settings: Map::new(),
+            prompt_effort: None,
             reported_windows: HashMap::new(),
         }),
         events,
@@ -3113,6 +3117,10 @@ impl Inner {
             .map(|input| input.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
+        let prompt_effort = self.state.lock().ok().and_then(|s| s.prompt_effort.clone());
+        if prompt_effort.is_some() {
+            text = crate::catalog::apply_prompt_effort(&text, prompt_effort.as_deref());
+        }
         let attachments: Vec<&ChatAttachment> =
             inputs.iter().flat_map(|i| i.attachments.iter()).collect();
         if attachments.is_empty() {
@@ -3469,6 +3477,9 @@ impl EngineSession for ClaudeSession {
         }
         if let Err(reason) = inner.apply_settings(settings).await {
             return TurnStartResult::Declined { reason };
+        }
+        if let Ok(mut state) = inner.state.lock() {
+            state.prompt_effort = CompiledModel::compile(&settings.model_selection).prompt_effort;
         }
         let content = match inner.content(&inputs) {
             Ok(content) => content,
@@ -4706,7 +4717,10 @@ for line in sys.stdin:
             .iter()
             .position(|a| a == "--model")
             .expect("--model flag passed");
-        assert_eq!(recorded[pos + 1], "us.anthropic.claude-opus-4-6-v1");
+        // The catalog's default context window for claude-opus-4-6 is 1M, so v1's
+        // resolveClaudeCatalogApiModelId adds `[1m]` (ClaudeModelCatalog.ts:517-534) and the route
+        // keeps it (models::resolve_routed_model).
+        assert_eq!(recorded[pos + 1], "us.anthropic.claude-opus-4-6-v1[1m]");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -264,7 +264,7 @@ async fn model_change_uses_set_model_and_mode_change_reopens() {
     turn(
         &handle,
         "two",
-        "claude-opus-5-5",
+        "claude-sonnet-5",
         RuntimeMode::ApprovalRequired,
     )
     .await;
@@ -275,7 +275,7 @@ async fn model_change_uses_set_model_and_mode_change_reopens() {
     turn(
         &handle,
         "three",
-        "claude-opus-5-5",
+        "claude-sonnet-5",
         RuntimeMode::AutoAcceptEdits,
     )
     .await;
@@ -1297,7 +1297,7 @@ async fn set_config_refuses_option_changes_it_cannot_apply() {
     let mut changed = settings(MODEL, RuntimeMode::FullAccess);
     changed.model_selection.options = Some(vec![goat2_contracts::ProviderOptionSelection {
         id: "effort".into(),
-        value: goat2_contracts::ProviderOptionSelectionValue::Text("high".into()),
+        value: goat2_contracts::ProviderOptionSelectionValue::Text("low".into()),
     }]);
     let result = handle.session.set_config(&changed).await;
     assert!(
@@ -1372,7 +1372,7 @@ async fn set_config_refuses_before_changing_anything() {
     let handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
     let result = handle
         .session
-        .set_config(&settings("claude-opus-5-5", RuntimeMode::FullAccess))
+        .set_config(&settings("claude-sonnet-5", RuntimeMode::FullAccess))
         .await;
     assert!(
         matches!(result, Err(goat2_engine_api::EngineError::Unsupported(_))),
@@ -1536,7 +1536,7 @@ async fn a_failed_set_config_rolls_the_model_back() {
     let handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
     let result = handle
         .session
-        .set_config(&settings("claude-opus-5-5", RuntimeMode::AutoAcceptEdits))
+        .set_config(&settings("claude-sonnet-5", RuntimeMode::AutoAcceptEdits))
         .await;
     assert!(result.is_err(), "{result:?}");
     handle.session.shutdown().await;
@@ -1548,7 +1548,7 @@ async fn a_failed_set_config_rolls_the_model_back() {
         .collect();
     assert_eq!(
         models,
-        vec!["claude-opus-5-5".to_string(), MODEL.to_string()]
+        vec!["claude-sonnet-5".to_string(), MODEL.to_string()]
     );
     run.assert_replayed(1);
 }

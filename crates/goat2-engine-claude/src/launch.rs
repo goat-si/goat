@@ -21,7 +21,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use goat2_contracts::{ModelSelection, ProviderOptionSelectionValue, RuntimeMode};
+use goat2_contracts::{ModelSelection, RuntimeMode};
 use serde_json::{Map, Value, json};
 
 use crate::process::Launch;
@@ -72,49 +72,28 @@ impl PermissionMode {
     }
 }
 
-/// The model part of a v1 `ModelSelection` as Claude Code takes it (v1
-/// `compileClaudeModelSelection`, `claudeModelOptions.ts:31-79`, without the model catalog:
-/// the model id goes through as written and only the `effort`, `thinking` and `fastMode` options
-/// are read).
+/// The model part of a v1 `ModelSelection` as Claude Code takes it: v1
+/// `compileClaudeModelSelection` (`claudeModelOptions.ts`) against the bundled catalog
+/// ([crate::catalog::compile]): catalog effort with its `effortMap`, the `[1m]` model suffix, the
+/// Ultracode toggle and Ultrathink as a prompt prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledModel {
     pub api_model_id: String,
     pub effort: Option<String>,
-    /// Claude settings from the options (`alwaysThinkingEnabled`, `fastMode`).
+    /// An effort sent as a prompt prefix, not `--effort` (v1 `promptEffort`: `ultrathink`).
+    pub prompt_effort: Option<String>,
+    /// Claude settings from the options (`alwaysThinkingEnabled`, `fastMode`, `ultracode`).
     pub settings: Vec<(String, bool)>,
 }
 
 impl CompiledModel {
     pub fn compile(selection: &ModelSelection) -> Self {
-        let option = |id: &str| {
-            selection
-                .options
-                .iter()
-                .flatten()
-                .find(|option| option.id == id)
-                .map(|option| &option.value)
-        };
-        // `"default"` means "let Claude Code pick" (v1 ClaudeReportedModels.ts:73-77,
-        // ClaudeModelCatalog.ts:436-441): omit `--effort` because the CLI rejects `--effort default`.
-        let effort = match option("effort") {
-            Some(ProviderOptionSelectionValue::Text(value))
-                if !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("default") =>
-            {
-                Some(value.trim().to_string())
-            }
-            _ => None,
-        };
-        let mut settings = Vec::new();
-        if let Some(ProviderOptionSelectionValue::Flag(value)) = option("thinking") {
-            settings.push(("alwaysThinkingEnabled".to_string(), *value));
-        }
-        if let Some(ProviderOptionSelectionValue::Flag(value)) = option("fastMode") {
-            settings.push(("fastMode".to_string(), *value));
-        }
+        let compiled = crate::catalog::compile(selection);
         Self {
-            api_model_id: selection.model.trim().to_string(),
-            effort,
-            settings,
+            api_model_id: compiled.api_model_id,
+            effort: compiled.effort,
+            prompt_effort: compiled.prompt_effort,
+            settings: compiled.settings,
         }
     }
 

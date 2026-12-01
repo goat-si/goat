@@ -17,9 +17,13 @@ fn args(launch: &goat2_engine_claude::process::Launch) -> Vec<String> {
 }
 
 fn model(options: Option<Vec<ProviderOptionSelection>>) -> CompiledModel {
+    model_of("claude-opus-5-5", options)
+}
+
+fn model_of(slug: &str, options: Option<Vec<ProviderOptionSelection>>) -> CompiledModel {
     CompiledModel::compile(&ModelSelection {
         instance_id: "claudeAgent".into(),
-        model: "claude-opus-5-5".into(),
+        model: slug.into(),
         options,
     })
 }
@@ -178,10 +182,14 @@ fn argv_follows_the_sdk_order_and_options() {
 
 #[test]
 fn thinking_off_drops_summaries() {
-    let model = model(Some(vec![ProviderOptionSelection {
-        id: "thinking".into(),
-        value: ProviderOptionSelectionValue::Flag(false),
-    }]));
+    // A catalog model that offers the thinking choice (v1 compiles it only for those).
+    let model = model_of(
+        "claude-haiku-4-5",
+        Some(vec![ProviderOptionSelection {
+            id: "thinking".into(),
+            value: ProviderOptionSelectionValue::Flag(false),
+        }]),
+    );
     let identity = SessionIdentity::Resume("s-2".into());
     let (launch, _, _) = build_launch(
         &LaunchOptions::default(),
@@ -340,7 +348,8 @@ fn terminal_resume_keeps_configuration_and_drops_stream_json_flags() {
             "--mcp-config",
             "/opt/mcp.json",
             "--settings",
-            r#"{"cleanupPeriodDays":3}"#,
+            // v1 compiles Fast Mode off for a model that offers it (claudeModelOptions.ts).
+            r#"{"cleanupPeriodDays":3,"fastMode":false}"#,
             "--append-system-prompt",
             "Be brief.",
             "--resume",
