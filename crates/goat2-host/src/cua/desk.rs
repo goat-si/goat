@@ -909,7 +909,7 @@ mod tests {
     async fn person_runs_and_a_revoke_on_a_real_host() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
-        use crate::engine::fake::FakeEngine;
+        use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::stall::StallRecorder;
         use crate::store::LaneAStore;
         use std::sync::Arc;
@@ -918,7 +918,12 @@ mod tests {
         let host = Host::open(
             HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
             Arc::new(store),
-            Arc::new(FakeEngine::new(Default::default())),
+            // The run stays active to the end, so its end cannot write to the log between the
+            // counts below or close the desk requests the last checks look at.
+            Arc::new(FakeEngine::new(FakeScript {
+                auto_finish: false,
+                ..FakeScript::default()
+            })),
             StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap();
@@ -1049,7 +1054,7 @@ mod tests {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::cua::engine::CuaAppEngine;
-        use crate::engine::fake::FakeEngine;
+        use crate::engine::fake::{FakeEngine, FakeScript};
         use crate::screen::app_port::{AppBinding, AppCallCtx, AppEngine, AppLimits, AppMethod};
         use crate::stall::StallRecorder;
         use crate::store::LaneAStore;
@@ -1064,7 +1069,13 @@ mod tests {
         let host = Host::open(
             opts,
             Arc::new(store),
-            Arc::new(FakeEngine::new(Default::default())),
+            // The run this test starts must stay active to the end: an auto-finishing fake turn
+            // ends it at a time that depends on scheduling (under --test-threads it landed
+            // mid-test), clearing the active run and closing the open desk requests.
+            Arc::new(FakeEngine::new(FakeScript {
+                auto_finish: false,
+                ..FakeScript::default()
+            })),
             StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap();
@@ -1108,6 +1119,14 @@ mod tests {
         })
         .await
         .expect("run started");
+        // The desk reads the active run from the host's runtime; wait until the host publishes it.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while host.runtime_of(&t).and_then(|rt| rt.active_run).as_ref() != Some(&run) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the run is published as active");
 
         // Approve two apps (out of alphabetical order, including one with a long name whose
         // summary gets clamped while computer_use_app keeps the exact identity).
@@ -1273,7 +1292,11 @@ mod tests {
 
         // Same-run revoke on a running CuaAppEngine backed by the real HostDesk:
         // must NOT re-grant from the pre-revoke AcceptForSession in the log, and MUST open attempt _1.
-        host.runtime_update(&t, |rt| rt.active_run = Some(run.clone()));
+        assert_eq!(
+            host.runtime_of(&t).and_then(|rt| rt.active_run),
+            Some(run.clone()),
+            "the run is still active"
+        );
         let engine = CuaAppEngine::new(None, None, desk.clone());
         let target = serde_json::json!({
             "id": "k1",
