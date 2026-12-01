@@ -249,7 +249,11 @@ impl<'a> Ctx<'a> {
     fn item(&self, r: &RequestOpened, limit: Option<&RuntimeMode>) -> DecisionItem {
         let (host, card) = (self.host, self.card);
         let at = self.opened_at(r);
-        let body = request_item(&self.lines, r).map(|done| done.item.body.clone());
+        let body = r
+            .item
+            .as_ref()
+            .map(|item| item.body.clone())
+            .or_else(|| request_item(&self.lines, r).map(|done| done.item.body.clone()));
         let (questions, approval, context) = match body {
             Some(TurnItemBody::UserInputRequest { questions, .. }) => {
                 let context = questions

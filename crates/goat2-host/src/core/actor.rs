@@ -4628,8 +4628,25 @@ impl Actor {
             }
         });
         // Built under the fence: MCP writes for the run in the start window are all in by now.
-        let events = events(self);
-        self.append(events);
+        let mut combined = Vec::new();
+        if let Some(fold) = self.host.inner.store.fold(&self.id) {
+            for request in &fold.open_requests {
+                if request.run_id.as_ref() == Some(run_id)
+                    && (crate::cua::desk::is_desk_request(&request.request_id)
+                        || crate::grants::is_grant_request(&request.request_id))
+                {
+                    combined.push(LogEvent::RequestResolved(RequestResolved {
+                        request_id: request.request_id.clone(),
+                        outcome: RequestOutcome::Cancel,
+                        option_id: None,
+                        text: Some("the run ended".to_owned()),
+                        answers: None,
+                    }));
+                }
+            }
+        }
+        combined.extend(events(self));
+        self.append(combined);
         drop(fenced);
         self.stop_wait_children(run_id);
         self.host.forget_wait_mode(run_id);
@@ -4764,7 +4781,8 @@ impl Actor {
         if let Some(fold) = self.host.inner.store.fold(&self.id) {
             for request in &fold.open_requests {
                 let close_desk = request.run_id.as_ref() == Some(&run.run_id)
-                    && crate::cua::desk::is_desk_request(&request.request_id);
+                    && (crate::cua::desk::is_desk_request(&request.request_id)
+                        || crate::grants::is_grant_request(&request.request_id));
                 let close_secret = request.kind == RequestKind::Secret
                     && (request.run_id.is_none() || request.run_id.as_ref() == Some(&run.run_id));
                 if close_desk || close_secret {

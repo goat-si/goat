@@ -1701,6 +1701,7 @@ impl Host {
             .remove(id);
         self.revoke_tokens(id);
         self.inner.project_scripts.forget_thread(id);
+        self.notify_secret_request(id);
     }
 
     /// Read the observed check state (`runAsCheck`) for a thread's completed run.
@@ -2008,11 +2009,13 @@ impl Host {
         {
             self.inner.inbox_feed.poke();
         }
-        // Wake waiting `handoff.create` callers on run end or non-`Saved` request resolution.
+        // Wake waiting `handoff.create` and `grants::require_grant` callers on run end,
+        // non-`Saved` request resolution, or mode/archive changes that affect preconditions.
         // (`Saved` notifies right after `SecretRequests::answer` confirms `unconfirmed = None`.)
         let wake_secret = appended.lines.iter().any(|line| match &line.event {
             LogEvent::RunFinished(_) => true,
             LogEvent::RequestResolved(r) => r.outcome != goat2_contracts::RequestOutcome::Saved,
+            LogEvent::ThreadChanged(c) => c.runtime_mode.is_some() || c.archived_at.is_some(),
             _ => false,
         });
         if wake_secret {
@@ -2220,8 +2223,22 @@ impl Host {
     }
 
     pub(crate) fn runtime_update(&self, id: &ThreadId, f: impl FnOnce(&mut Runtime)) {
-        let mut rt = self.inner.runtime.lock().expect("runtime");
-        f(rt.entry(id.clone()).or_default());
+        let wake = {
+            let mut rt = self.inner.runtime.lock().expect("runtime");
+            let entry = rt.entry(id.clone()).or_default();
+            let was_stopping = entry.stopping;
+            let was_fenced = entry.fenced.is_some();
+            let prev_run = entry.active_run.clone();
+            let prev_gen = entry.process_generation;
+            f(entry);
+            (!was_stopping && entry.stopping)
+                || (!was_fenced && entry.fenced.is_some())
+                || entry.active_run != prev_run
+                || entry.process_generation != prev_gen
+        };
+        if wake {
+            self.notify_secret_request(id);
+        }
     }
 
     pub(crate) fn runtime_of(&self, id: &ThreadId) -> Option<Runtime> {

@@ -243,8 +243,8 @@ impl Host {
         Ok(())
     }
 
-    /// Lend the caller run's slot while it waits on a child (see sched::RunSlot::park).
-    fn park_caller(&self, caller: &Caller) -> Option<super::sched::Parked> {
+    /// Lend the caller run's slot while it waits on a child or person approval (see sched::RunSlot::park).
+    pub(crate) fn park_caller(&self, caller: &Caller) -> Option<super::sched::Parked> {
         let rt = self.runtime_of(&caller.thread_id)?;
         if rt.active_run.as_ref() != Some(&caller.run_id) {
             return None;
