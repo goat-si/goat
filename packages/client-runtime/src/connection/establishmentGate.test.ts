@@ -13,11 +13,12 @@ import {
   type ConnectionRoute,
 } from "./catalog.ts";
 import {
+  makeEnvironmentEstablishmentSlots,
   makeEstablishmentGate,
   type EstablishmentPriority,
   type EstablishmentSlot,
 } from "./establishmentGate.ts";
-import { BearerConnectionTarget } from "./model.ts";
+import { BearerConnectionTarget, HubProxyConnectionTarget } from "./model.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import { TARGET, awaitState, makeHarness } from "./supervisorTestSupport.ts";
 
@@ -138,6 +139,56 @@ describe("EstablishmentGate", () => {
 
       const admission = yield* Effect.scoped(gate("proxied")(Effect.never));
       expect(admission._tag).toBe("Admitted");
+    }),
+  );
+
+  it.effect("admits up to 8 concurrent HubProxy environments before queueing the 9th", () =>
+    Effect.gen(function* () {
+      const slotFor = makeEnvironmentEstablishmentSlots();
+      const proxiedEntry = (index: number): ConnectionCatalogEntry => ({
+        target: new HubProxyConnectionTarget({
+          environmentId: `${TARGET.environmentId}-node-${index}` as typeof TARGET.environmentId,
+          label: `Node ${index}`,
+          connectionId: `hub-proxy:node-${index}`,
+        }),
+        profile: Option.none(),
+        enabled: true,
+      });
+
+      const releaseFirst = yield* Deferred.make<void>();
+      const holdForever = yield* Deferred.make<void>();
+      const admitted = yield* Ref.make(0);
+
+      for (let i = 0; i < 8; i += 1) {
+        const slot = slotFor(proxiedEntry(i));
+        expect(slot).toBeDefined();
+        const held = yield* Deferred.make<void>();
+        yield* Effect.scoped(
+          slot!(Effect.never).pipe(
+            Effect.andThen(Ref.update(admitted, (n) => n + 1)),
+            Effect.andThen(Deferred.succeed(held, undefined)),
+            Effect.andThen(Deferred.await(i === 0 ? releaseFirst : holdForever)),
+          ),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(held);
+      }
+      expect(yield* Ref.get(admitted)).toBe(8);
+
+      const ninthSlot = slotFor(proxiedEntry(8));
+      expect(ninthSlot).toBeDefined();
+      const ninthAdmitted = yield* Deferred.make<void>();
+      const ninthFiber = yield* Effect.scoped(
+        ninthSlot!(Effect.never).pipe(
+          Effect.andThen(Ref.update(admitted, (n) => n + 1)),
+          Effect.andThen(Deferred.succeed(ninthAdmitted, undefined)),
+        ),
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+
+      expect(yield* Deferred.isDone(ninthAdmitted)).toBe(false);
+      yield* Deferred.succeed(releaseFirst, undefined);
+      yield* Fiber.join(ninthFiber);
+      expect(yield* Ref.get(admitted)).toBe(9);
+      yield* Deferred.succeed(holdForever, undefined);
     }),
   );
 });

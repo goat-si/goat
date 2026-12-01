@@ -128,7 +128,7 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 
 // Cached shells are local reads that end in a fraction of this time; the limit keeps a failed
 // read, or a list that does not lay out, from holding the splash screen.
-const SPLASH_WAIT_MS = 1_500;
+const SPLASH_WAIT_MS = 350;
 
 function SplashScreenCoordinator() {
   const { isReady } = useAppearancePreferences();

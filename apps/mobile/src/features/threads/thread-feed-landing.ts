@@ -3,6 +3,7 @@ import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "./pending-thre
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 
 export const AUTO_LOAD_EARLIER_THRESHOLD_PX = 240;
+export const FEED_LANDED_DISTANCE_TOLERANCE_PX = 8;
 
 export function feedHeaderHidden(hasEntries: boolean, listLoaded: boolean): boolean {
   return hasEntries && !listLoaded;
@@ -17,7 +18,9 @@ export function feedHasLanded(input: {
 }): boolean {
   return (
     input.loaded &&
-    (!input.followsEnd || input.jumping || (input.measured !== false && input.distanceFromEnd <= 2))
+    (!input.followsEnd ||
+      input.jumping ||
+      (input.measured !== false && input.distanceFromEnd <= FEED_LANDED_DISTANCE_TOLERANCE_PX))
   );
 }
 

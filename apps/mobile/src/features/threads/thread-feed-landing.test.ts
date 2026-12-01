@@ -18,6 +18,12 @@ it("waits for actual end landing while allowing explicit jumps and manual scroll
     feedHasLanded({ loaded: true, distanceFromEnd: 500, followsEnd: true, jumping: false }),
   ).toBe(false);
   expect(
+    feedHasLanded({ loaded: true, distanceFromEnd: 9, followsEnd: true, jumping: false }),
+  ).toBe(false);
+  expect(
+    feedHasLanded({ loaded: true, distanceFromEnd: 8, followsEnd: true, jumping: false }),
+  ).toBe(true);
+  expect(
     feedHasLanded({ loaded: true, distanceFromEnd: 2, followsEnd: true, jumping: false }),
   ).toBe(true);
   expect(
