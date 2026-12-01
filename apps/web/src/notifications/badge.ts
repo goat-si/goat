@@ -42,7 +42,7 @@ export function setNotificationBadge(count: number) {
         badgeFavicon = document.createElement("link");
         badgeFavicon.rel = "icon";
         badgeFavicon.type = "image/png";
-        badgeFavicon.sizes.value = "64x64";
+        badgeFavicon.setAttribute("sizes", "64x64");
         originalFavicon?.remove();
         document.head.append(badgeFavicon);
       }

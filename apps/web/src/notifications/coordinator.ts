@@ -45,7 +45,9 @@ import {
 export type NotificationKit = Pick<
   typeof v1Notifications,
   "mode" | "hasDesktopNotifications" | "hasNotificationSound" | "playSound" | "tag" | "createGate" | "nextBackgroundAnnouncement"
->;
+> & {
+  readonly subscribe?: typeof v1Notifications.subscribe;
+};
 
 /** What the coordinator reads from the host client (HostClient structurally). */
 export interface NotificationSource {
@@ -496,11 +498,20 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
 
   const unsubscribe = source.watchCards ? source.watchCards(observe) : source.subscribe(() => observe());
   const stopFocus = env.onFocus(clearPending);
+  // v1 applyMode (ThreadNotificationCoordinator.tsx:715-725): clear pending desktop notifications when the mode changes.
+  let appliedMode = kit.mode();
+  const stopMode = kit.subscribe?.(() => {
+    const nextMode = kit.mode();
+    if (nextMode === appliedMode) return;
+    appliedMode = nextMode;
+    clearPending();
+  });
   observe();
   return () => {
     stopped = true;
     unsubscribe();
     stopFocus();
+    stopMode?.();
     for (const gate of gates.values()) gate.clear();
     gates.clear();
     clearPending();

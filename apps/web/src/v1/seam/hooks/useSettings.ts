@@ -36,12 +36,24 @@ const CLIENT_SETTINGS_KEY = "goat2:v1-client-settings";
 // box, sound off (v1 packages/contracts/src/settings.ts:278 defaults notificationMode to "off"). What they cover (needs
 // you by default, results opt-in) is GOAT 2's notifications/prefs.ts.
 const GOAT2_CLIENT_SETTINGS: ClientSettings = { ...DEFAULT_CLIENT_SETTINGS, notificationMode: "notifications" };
+const VALID_NOTIFICATION_MODES = new Set<string>(["off", "notifications", "sound", "notifications-and-sound"]);
 const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields));
+
+function isValidNotificationMode(value: unknown): value is ClientSettings["notificationMode"] {
+  return typeof value === "string" && VALID_NOTIFICATION_MODES.has(value);
+}
 
 function readStoredClientSettings(): ClientSettings {
   try {
     const raw = window.localStorage.getItem(CLIENT_SETTINGS_KEY);
-    return raw ? { ...GOAT2_CLIENT_SETTINGS, ...(JSON.parse(raw) as Partial<ClientSettings>) } : GOAT2_CLIENT_SETTINGS;
+    if (!raw) return GOAT2_CLIENT_SETTINGS;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return GOAT2_CLIENT_SETTINGS;
+    const merged = { ...GOAT2_CLIENT_SETTINGS, ...(parsed as Partial<ClientSettings>) };
+    if (!isValidNotificationMode(merged.notificationMode)) {
+      merged.notificationMode = GOAT2_CLIENT_SETTINGS.notificationMode;
+    }
+    return merged;
   } catch {
     return GOAT2_CLIENT_SETTINGS;
   }
@@ -87,14 +99,24 @@ export function __setClientSettingsForTests(settings: ClientSettings): Disposabl
   };
 }
 
+/** Clears the in-memory client settings cache so the next read reloads from localStorage. */
+export function __resetClientSettingsForTests(): void {
+  clientSettings = null;
+  for (const listener of clientListeners) listener();
+}
+
 export function updateClientSettings(patch: ClientSettingsPatch): Promise<boolean> {
-  clientSettings = { ...getClientSettingsSnapshot(), ...patch } as ClientSettings;
+  if ("notificationMode" in patch && !isValidNotificationMode(patch.notificationMode)) {
+    return Promise.resolve(false);
+  }
+  const next = { ...getClientSettingsSnapshot(), ...patch } as ClientSettings;
   try {
-    window.localStorage.setItem(CLIENT_SETTINGS_KEY, JSON.stringify(clientSettings));
+    window.localStorage.setItem(CLIENT_SETTINGS_KEY, JSON.stringify(next));
   } catch {
     toastManager.add({ type: "error", title: "Setting not saved", description: "Could not save settings on this device. Try again." });
     return Promise.resolve(false);
   }
+  clientSettings = next;
   for (const listener of clientListeners) listener();
   return Promise.resolve(true);
 }

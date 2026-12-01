@@ -13,6 +13,7 @@
 //   browser has not granted permission, this row asks for it with v1's button and messages.
 import { useEffect, useState } from "react";
 import { hasDesktopNotifications } from "../../threadNotifications";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { useClientSettings } from "../hooks/useSettings";
 import { NotificationSettings } from "../../components/settings/NotificationSettings";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
@@ -37,49 +38,63 @@ const BOT_ALERT_CHOICES: ReadonlyArray<{ value: BotAlerts; label: string }> = [
 
 export function NotificationSettingsScreen(props: Props) {
   return (
-    <FallbackToastProviders>
-      <SettingsPageContainer>
-          <SettingsSection id="behavior" title="Notifications">
-            <NotificationSettings />
-            <AllowNotificationsRow />
-            <SettingsRow
-              id="thread-alerts"
-              title="Thread alerts"
-              description="Needs you: approvals, questions, decisions and sign-in codes. Results add threads that finish or fail. The thread you are looking at never notifies."
-              control={
-                <Select
-                  value={props.threadAlerts}
-                  items={THREAD_ALERT_CHOICES}
-                  onValueChange={(value) => {
-                    if (value === "needs_you" || value === "needs_you_and_results") props.onThreadAlertsChange(value);
-                  }}
-                >
-                  <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Thread alerts">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup align="end" alignItemWithTrigger={false}>
-                    {THREAD_ALERT_CHOICES.map(({ value, label }) => (
-                      <SelectItem key={value} hideIndicator value={value}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              }
-            />
-          </SettingsSection>
-          <SettingsSection id="goat-bot-alerts" title="Bot alerts">
-            <BotAlertRow {...props} />
-          </SettingsSection>
-        </SettingsPageContainer>
-    </FallbackToastProviders>
+    <AppAtomRegistryProvider>
+      <FallbackToastProviders>
+        <SettingsPageContainer>
+            <SettingsSection id="behavior" title="Notifications">
+              <NotificationSettings />
+              <AllowNotificationsRow />
+              <SettingsRow
+                id="thread-alerts"
+                title="Thread alerts"
+                description="Needs you: approvals, questions, decisions and sign-in codes. Results add threads that finish or fail. The thread you are looking at never notifies."
+                control={
+                  <Select
+                    value={props.threadAlerts}
+                    items={THREAD_ALERT_CHOICES}
+                    onValueChange={(value) => {
+                      if (value === "needs_you" || value === "needs_you_and_results") props.onThreadAlertsChange(value);
+                    }}
+                  >
+                    <SelectTrigger size="sm" className="w-full sm:w-56" aria-label="Thread alerts">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup align="end" alignItemWithTrigger={false}>
+                      {THREAD_ALERT_CHOICES.map(({ value, label }) => (
+                        <SelectItem key={value} hideIndicator value={value}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                }
+              />
+            </SettingsSection>
+            <SettingsSection id="goat-bot-alerts" title="Bot alerts">
+              <BotAlertRow {...props} />
+            </SettingsSection>
+          </SettingsPageContainer>
+      </FallbackToastProviders>
+    </AppAtomRegistryProvider>
   );
+}
+
+/** Reads Notification.permission fresh on every render and when the window regains focus (system settings change). */
+function useNotificationPermission(): NotificationPermission | "unsupported" {
+  const [, setFocusTick] = useState(0);
+  useEffect(() => {
+    const onFocus = () => setFocusTick((n) => n + 1);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+  return typeof Notification === "undefined" ? "unsupported" : Notification.permission;
 }
 
 function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsSaving }: Props) {
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
   // With banners on, the Allow notifications row above already asks for the same permission.
   const bannersOn = hasDesktopNotifications(useClientSettings((settings) => settings.notificationMode));
+  const permission = useNotificationPermission();
   return (
     <SettingsRow
       title="This computer"
@@ -87,15 +102,15 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
       status={botAlertsStatus ?? permissionMessage}
       control={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          {botAlerts !== "off" && !bannersOn && typeof Notification !== "undefined" && Notification.permission !== "granted" ? (
+          {botAlerts !== "off" && !bannersOn && permission !== "granted" && permission !== "unsupported" ? (
             <Button
               variant="outline"
               size="sm"
               onClick={() => {
                 void Notification.requestPermission().then(
-                  (permission) => {
+                  (next) => {
                     setPermissionMessage(
-                      permission === "granted"
+                      next === "granted"
                         ? "Notifications allowed."
                         : "Allow notifications in your browser or system settings.",
                     );
@@ -135,16 +150,7 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
 function AllowNotificationsRow() {
   const mode = useClientSettings((settings) => settings.notificationMode);
   const [message, setMessage] = useState<string | null>(null);
-  // Permission is read on every render, never cached: it can change in browser or system settings, or through the
-  // Thread notifications selector's own request (which re-renders this row through the mode). Coming back to the
-  // window re-renders too.
-  const [, setFocusTick] = useState(0);
-  useEffect(() => {
-    const onFocus = () => setFocusTick((n) => n + 1);
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
-  const permission = typeof Notification === "undefined" ? "unsupported" : Notification.permission;
+  const permission = useNotificationPermission();
   if (!hasDesktopNotifications(mode) || permission === "granted" || permission === "unsupported") return null;
   return (
     <SettingsRow

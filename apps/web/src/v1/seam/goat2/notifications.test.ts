@@ -35,10 +35,12 @@ function harness(opts: { mode?: string; threadAlerts?: ThreadAlerts; botAlerts?:
   };
   const shown: Array<{ title: string; body?: string; tag: string; silent?: boolean; click: () => void; closed: boolean }> = [];
   const sounds: string[] = [];
+  const soundChecks: Array<{ kind: string; shouldPlay: () => boolean }> = [];
   const opened: string[] = [];
   const spoken: string[] = [];
   let reveals = 0;
   const focusListeners = new Set<() => void>();
+  const modeListeners = new Set<() => void>();
   const page = { focused: false, open: [] as string[], permission: "granted" as ReturnType<NotificationEnv["permission"]>, mode: opts.mode ?? "notifications-and-sound" };
   const prefs = { threadAlerts: opts.threadAlerts ?? "needs_you", botAlerts: opts.botAlerts ?? "needs_you" };
   const env: NotificationEnv = {
@@ -58,7 +60,11 @@ function harness(opts: { mode?: string; threadAlerts?: ThreadAlerts; botAlerts?:
     kit: {
       ...v1Notifications,
       mode: () => page.mode as ReturnType<typeof v1Notifications.mode>,
-      playSound: async (kind) => { sounds.push(kind); },
+      subscribe: (listener) => { modeListeners.add(listener); return () => modeListeners.delete(listener); },
+      playSound: async (kind, shouldPlay) => {
+        sounds.push(kind);
+        soundChecks.push({ kind, shouldPlay });
+      },
     },
     source: { getSnapshot: () => snapshot, subscribe: (l) => { listeners.add(l); return () => listeners.delete(l); } },
     env,
@@ -91,8 +97,12 @@ function harness(opts: { mode?: string; threadAlerts?: ThreadAlerts; botAlerts?:
     snapshot = { ...snapshot, state: { ...snapshot.state, cardsCaughtUp: !on } };
     for (const l of listeners) l();
   };
+  const setMode = (mode: ReturnType<typeof v1Notifications.mode>) => {
+    page.mode = mode;
+    for (const l of modeListeners) l();
+  };
   const focus = () => { page.focused = true; for (const l of focusListeners) l(); };
-  return { push, connection, resetting, setBots, remove, focus, page, prefs, shown, sounds, opened, spoken, get reveals() { return reveals; }, stop };
+  return { push, connection, resetting, setBots, remove, setMode, focus, page, prefs, shown, sounds, soundChecks, opened, spoken, get reveals() { return reveals; }, stop };
 }
 
 describe("thread notifications (P5-N)", () => {
@@ -254,7 +264,74 @@ describe("thread notifications (P5-N)", () => {
       h.push(card("a"));
       h.push(card("a", ask("approval", "Run it")));
       expect([mode, h.shown.length, h.sounds.length]).toEqual([mode, shows, sounds]);
+      h.stop();
     }
+  });
+
+  it("applies all four sound modes to completions, focused background threads, open threads, and outage summaries (S19)", () => {
+    for (const [mode, expectedBanners, expectedSounds] of [
+      ["off", 0, []],
+      ["notifications", 2, []],
+      ["sound", 0, ["input", "completion"]],
+      ["notifications-and-sound", 2, ["input", "completion"]],
+    ] as const) {
+      // Unfocused: input ask + completed run (results on)
+      const h = harness({ mode, threadAlerts: "needs_you_and_results" });
+      h.push(card("a", { status: "running" }), card("b", { status: "running" }));
+      h.push(card("a", ask("question", "Which branch?")));
+      h.push(card("b", { status: "idle", latestRunCompletedAt: at(1), latestRunOutcome: "completed" }));
+      expect([mode, h.shown.length, h.sounds]).toEqual([mode, expectedBanners, [...expectedSounds]]);
+      // Focused on thread "a": open thread stays silent in all 4 modes; another thread "b" sounds only in sound modes, never shows a banner.
+      h.page.focused = true;
+      h.page.open = ["a"];
+      const beforeShown = h.shown.length;
+      const beforeSounds = h.sounds.length;
+      h.push(card("a", ask("approval", "Open thread ask", 2)));
+      expect([h.shown.length, h.sounds.length]).toEqual([beforeShown, beforeSounds]);
+      h.push(card("b", { status: "running", latestRunCompletedAt: at(1) }));
+      h.push(card("b", { status: "idle", latestRunCompletedAt: at(2), latestRunOutcome: "completed" }));
+      expect(h.shown.length).toBe(beforeShown);
+      expect(h.sounds.slice(beforeSounds)).toEqual(mode === "sound" || mode === "notifications-and-sound" ? ["completion"] : []);
+      // Outage summary while unfocused: respects banner and sound flags independently for all 4 modes.
+      h.page.focused = false;
+      h.page.open = [];
+      const preOutageShown = h.shown.length;
+      const preOutageSounds = h.sounds.length;
+      h.push(card("c", { status: "running" }), card("d", { status: "running" }));
+      h.connection("closed");
+      h.push(
+        card("c", { status: "idle", latestRunCompletedAt: at(3), latestRunOutcome: "completed" }),
+        card("d", { status: "idle", latestRunCompletedAt: at(4), latestRunOutcome: "completed" }),
+      );
+      h.connection("open");
+      expect(h.shown.length - preOutageShown).toBe(mode === "notifications" || mode === "notifications-and-sound" ? 1 : 0);
+      expect(h.sounds.slice(preOutageSounds)).toEqual(mode === "sound" || mode === "notifications-and-sound" ? ["completion"] : []);
+      h.stop();
+    }
+  });
+
+  it("switching mode clears pending desktop notifications and cancels in-flight sound playback (v1 applyMode)", () => {
+    const h = harness({ mode: "notifications-and-sound" });
+    h.push(card("a"));
+    h.push(card("a", ask("approval", "Run it")));
+    expect(h.shown).toHaveLength(1);
+    expect(h.shown[0]!.closed).toBe(false);
+    expect(h.soundChecks[0]!.shouldPlay()).toBe(true);
+    // Switching to "sound" closes pending desktop banners while keeping audio enabled.
+    h.setMode("sound");
+    expect(h.shown[0]!.closed).toBe(true);
+    expect(h.soundChecks[0]!.shouldPlay()).toBe(true);
+    // Switching to "notifications" disables in-flight sound playback.
+    h.setMode("notifications");
+    expect(h.soundChecks[0]!.shouldPlay()).toBe(false);
+    // Switching to "off" closes newly opened banners and keeps sound disabled.
+    h.push(card("a", ask("approval", "Run it again", 2)));
+    expect(h.shown).toHaveLength(2);
+    expect(h.shown[1]!.closed).toBe(false);
+    h.setMode("off");
+    expect(h.shown[1]!.closed).toBe(true);
+    expect(h.soundChecks[0]!.shouldPlay()).toBe(false);
+    h.stop();
   });
 
   it("needs notification permission for a system alert; the sound still plays", () => {
