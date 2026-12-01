@@ -525,7 +525,18 @@ impl AntigravityAccounts {
             if authoritative && let Some(slug) = session_model_slug(setup) {
                 p.default_model = Some(slug);
             }
-            observe_thinking_levels(&mut p.thinking, &setup.config_options, authoritative);
+            let meta_covered = observe_meta_thinking_levels(
+                &mut p.thinking,
+                &setup.config_options,
+                setup.models.as_ref(),
+                authoritative,
+            );
+            observe_thinking_levels(
+                &mut p.thinking,
+                &setup.config_options,
+                &meta_covered,
+                authoritative,
+            );
             let previous_version = match &p.account {
                 Some(ObservedAccount::SignedIn { version, .. }) => version.clone(),
                 _ => None,
@@ -548,11 +559,35 @@ impl AntigravityAccounts {
         });
     }
 
+    /// Record authoritative thinking levels observed for the currently selected model during a
+    /// disposable catalog check (`session/set_config_option` on `"model"`), without changing the
+    /// profile's remembered default model, and immediately refresh the signed-in model list.
+    pub fn observe_catalog_thinking(&self, profile: &Path, options: &[Value]) {
+        self.with(profile, |p| {
+            if !matches!(p.account, Some(ObservedAccount::SignedIn { .. })) {
+                return;
+            }
+            let meta_covered = observe_meta_thinking_levels(&mut p.thinking, options, None, true);
+            observe_thinking_levels(&mut p.thinking, options, &meta_covered, true);
+            let next = build_models(
+                options,
+                None,
+                &p.thinking,
+                p.default_model.as_deref(),
+                false,
+            );
+            if let Some(ObservedAccount::SignedIn { models, .. }) = &mut p.account {
+                *models = next;
+            }
+        });
+    }
+
     /// v1 `onConfigOptionsUpdated` for a live session (not a catalog probe): the models follow
     /// the session's list while the account is signed in.
     pub fn config_options_updated(&self, profile: &Path, options: &[Value]) {
         self.with(profile, |p| {
-            observe_thinking_levels(&mut p.thinking, options, false);
+            let meta_covered = observe_meta_thinking_levels(&mut p.thinking, options, None, false);
+            observe_thinking_levels(&mut p.thinking, options, &meta_covered, false);
             let next = build_models(
                 options,
                 None,
@@ -657,8 +692,241 @@ fn model_option(options: &[Value]) -> Option<&Value> {
 fn thinking_config(options: &[Value]) -> Option<&Value> {
     options
         .iter()
-        .find(|o| str_of(o, "category") == Some("thought_level"))
-        .filter(|o| is_select(o))
+        .find(|o| crate::probe::models::is_thought_level_option(o) && is_select(o))
+}
+
+/// What a catalog check needs to probe per-model thinking levels via `session/set_config_option`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogModelProbePlan {
+    pub config_id: String,
+    pub original_model: Option<String>,
+    pub candidates: Vec<String>,
+}
+
+/// Active model slug reported by a session's `configOptions` model select, if any.
+pub(crate) fn active_model_slug(options: &[Value]) -> Option<String> {
+    let model = model_option(options).filter(|m| is_select(m))?;
+    str_of(model, "currentValue")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+/// Models in `setup` that still need `session/set_config_option` probing to observe their
+/// `thought_level` options: skips the already-active initial model and any model whose `_meta`
+/// already advertised its thinking levels (or explicitly opted out).
+pub(crate) fn catalog_model_probe_plan(setup: &SessionSetup) -> Option<CatalogModelProbePlan> {
+    let model = model_option(&setup.config_options).filter(|m| is_select(m))?;
+    let config_id = crate::wire::config_option_id(model)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?
+        .to_owned();
+    let original_model = str_of(model, "currentValue")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let meta_covered = meta_observed_models(&setup.config_options, setup.models.as_ref());
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    for choice in flatten_select_choices(model) {
+        if choice.value.trim().is_empty() || !seen.insert(choice.value.clone()) {
+            continue;
+        }
+        if original_model.as_deref() == Some(choice.value.as_str())
+            || meta_covered.contains(&choice.value)
+        {
+            continue;
+        }
+        candidates.push(choice.value);
+    }
+    Some(CatalogModelProbePlan {
+        config_id,
+        original_model,
+        candidates,
+    })
+}
+
+/// Build a `thought_level` select option from per-model `_meta` thinking metadata, if present.
+/// Returns `None` when `_meta` does not describe thinking levels, `Some(None)` on explicit opt-out,
+/// and `Some(Some(option))` when valid levels are advertised.
+fn thinking_config_from_meta(
+    template: Option<&Value>,
+    meta: Option<&Value>,
+) -> Option<Option<Value>> {
+    let meta = meta.filter(|m| m.is_object())?;
+    if meta.get("supportsReasoningEffort") == Some(&Value::Bool(false))
+        || meta.get("supportsThoughtLevel") == Some(&Value::Bool(false))
+    {
+        return Some(None);
+    }
+    let levels = meta
+        .get("reasoningEfforts")
+        .or_else(|| meta.get("thoughtLevels"))
+        .and_then(Value::as_array)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut options = Vec::new();
+    let mut default_entry: Option<String> = None;
+    for level in levels {
+        let Some(value) = level
+            .get("value")
+            .or_else(|| level.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        if !seen.insert(value.to_owned()) {
+            continue;
+        }
+        let name = level
+            .get("label")
+            .or_else(|| level.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(value);
+        let mut entry = serde_json::json!({
+            "value": value,
+            "name": name,
+        });
+        if let Some(description) = level
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            entry["description"] = Value::String(description.to_owned());
+        }
+        if default_entry.is_none()
+            && (level.get("default") == Some(&Value::Bool(true))
+                || level.get("isDefault") == Some(&Value::Bool(true)))
+        {
+            default_entry = Some(value.to_owned());
+        }
+        options.push(entry);
+    }
+    if options.is_empty() {
+        return None;
+    }
+    let explicit_current = meta
+        .get("reasoningEffort")
+        .or_else(|| meta.get("thoughtLevel"))
+        .or_else(|| meta.get("defaultThoughtLevel"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| seen.contains(*v))
+        .map(str::to_owned);
+    let current = explicit_current.or(default_entry).unwrap_or_default();
+    let mut built = template
+        .filter(|t| t.is_object())
+        .cloned()
+        .unwrap_or_else(|| {
+            serde_json::json!({
+                "id": "thought_level",
+                "name": "Thinking Level",
+                "category": "thought_level",
+                "type": "select",
+            })
+        });
+    if let Some(object) = built.as_object_mut() {
+        object.insert("type".into(), Value::String("select".into()));
+        if !object
+            .get("category")
+            .and_then(Value::as_str)
+            .is_some_and(|c| c == "thought_level" || c == "thinking")
+        {
+            object.insert("category".into(), Value::String("thought_level".into()));
+        }
+        object.insert("options".into(), Value::Array(options));
+        object.insert("currentValue".into(), Value::String(current));
+    }
+    Some(Some(built))
+}
+
+fn model_choice_metas(option: &Value) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    for entry in option
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(value) = str_of(entry, "value").filter(|v| !v.trim().is_empty()) {
+            if let Some(meta) = entry.get("_meta").filter(|m| m.is_object()) {
+                out.push((value.to_owned(), meta.clone()));
+            }
+        } else if let Some(group) = entry.get("options").and_then(Value::as_array) {
+            for choice in group {
+                if let Some(value) = str_of(choice, "value").filter(|v| !v.trim().is_empty())
+                    && let Some(meta) = choice.get("_meta").filter(|m| m.is_object())
+                {
+                    out.push((value.to_owned(), meta.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn meta_observed_models(
+    options: &[Value],
+    session_models: Option<&ModelState>,
+) -> std::collections::HashSet<String> {
+    let template = thinking_config(options);
+    let mut covered = std::collections::HashSet::new();
+    if let Some(model) = model_option(options).filter(|m| is_select(m)) {
+        for (slug, meta) in model_choice_metas(model) {
+            if thinking_config_from_meta(template, Some(&meta)).is_some() {
+                covered.insert(slug);
+            }
+        }
+    }
+    if let Some(state) = session_models {
+        for (id, _, meta) in &state.available {
+            if !id.trim().is_empty() && thinking_config_from_meta(template, meta.as_ref()).is_some()
+            {
+                covered.insert(id.clone());
+            }
+        }
+    }
+    covered
+}
+
+fn observe_meta_thinking_levels(
+    levels: &mut ThinkingLevels,
+    options: &[Value],
+    session_models: Option<&ModelState>,
+    authoritative: bool,
+) -> std::collections::HashSet<String> {
+    let template = thinking_config(options);
+    let mut covered = std::collections::HashSet::new();
+    let mut apply = |slug: String, meta: &Value| {
+        let Some(next) = thinking_config_from_meta(template, Some(meta)) else {
+            return;
+        };
+        covered.insert(slug.clone());
+        if authoritative {
+            levels.insert(slug, next);
+        } else if let Some(merged) = merge_live_thinking(levels.get(&slug), next) {
+            levels.insert(slug, merged);
+        }
+    };
+    if let Some(state) = session_models {
+        for (id, _, meta) in &state.available {
+            if !id.trim().is_empty()
+                && let Some(meta) = meta.as_ref()
+            {
+                apply(id.clone(), meta);
+            }
+        }
+    }
+    if let Some(model) = model_option(options).filter(|m| is_select(m)) {
+        for (slug, meta) in model_choice_metas(model) {
+            apply(slug, &meta);
+        }
+    }
+    covered
 }
 
 /// v1 `sessionModelSlug`.
@@ -680,16 +948,19 @@ fn select_option_values(config: &Value) -> Vec<String> {
         .collect()
 }
 
-/// v1 `mergeLiveThinkingConfig`: `None` leaves the stored level as it is.
+/// v1 `mergeLiveThinkingConfig`, extended so a previously unseen model (or one that previously
+/// had no thinking option) learns its thinking levels from a live session, while a model that
+/// already has an authoritative catalog default keeps that default `currentValue` if still valid.
 fn merge_live_thinking(
     existing: Option<&Option<Value>>,
     next: Option<Value>,
 ) -> Option<Option<Value>> {
-    let existing = existing?;
     let Some(next) = next else {
         return Some(None);
     };
-    let existing = existing.as_ref()?;
+    let Some(existing) = existing.and_then(Option::as_ref) else {
+        return Some(Some(next));
+    };
     let current = str_of(existing, "currentValue").unwrap_or_default();
     if select_option_values(&next).iter().any(|v| v == current) {
         let mut merged = next;
@@ -700,8 +971,15 @@ fn merge_live_thinking(
     }
 }
 
-/// v1 `observeThinkingLevels`.
-fn observe_thinking_levels(levels: &mut ThinkingLevels, options: &[Value], authoritative: bool) {
+/// v1 `observeThinkingLevels`. When the current model already advertised thinking levels in `_meta`
+/// and `options` carries no top-level `thought_level` select, keep the `_meta` observation instead
+/// of overwriting it with `None`.
+fn observe_thinking_levels(
+    levels: &mut ThinkingLevels,
+    options: &[Value],
+    meta_covered: &std::collections::HashSet<String>,
+    authoritative: bool,
+) {
     let Some(model) = model_option(options).filter(|m| is_select(m)) else {
         return;
     };
@@ -709,6 +987,9 @@ fn observe_thinking_levels(levels: &mut ThinkingLevels, options: &[Value], autho
         return;
     };
     let next = thinking_config(options).cloned();
+    if next.is_none() && meta_covered.contains(current) {
+        return;
+    }
     if authoritative {
         levels.insert(current.to_owned(), next);
         return;
@@ -786,7 +1067,7 @@ pub fn build_models(
         };
         names.insert(base);
         let observed = if authoritative && Some(&value) == current.as_ref() {
-            current_thinking
+            current_thinking.or_else(|| thinking.get(&value).and_then(Option::as_ref))
         } else {
             thinking.get(&value).and_then(Option::as_ref)
         };
@@ -1255,5 +1536,369 @@ mod tests {
             "switching auth mode after recheck must clear stale SignedIn state"
         );
         assert_eq!(accounts.catalog(profile), CatalogCheck::Idle);
+    }
+
+    fn thought_select(current: &str, levels: &[(&str, &str)]) -> Value {
+        json!({
+            "id": "thought_level",
+            "name": "Thinking Level",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": current,
+            "options": levels.iter().map(|(v, n)| json!({"value": v, "name": n})).collect::<Vec<_>>()
+        })
+    }
+
+    fn reasoning_descriptor(model: &ServerProviderModel) -> Option<&ProviderOptionDescriptor> {
+        model
+            .capabilities
+            .as_ref()?
+            .option_descriptors
+            .as_ref()?
+            .iter()
+            .find(|d| {
+                matches!(
+                    d,
+                    ProviderOptionDescriptor::Select {
+                        role: Some(goat2_contracts::ProviderOptionRole::Reasoning),
+                        ..
+                    }
+                )
+            })
+    }
+
+    #[test]
+    fn catalog_probe_plan_skips_initial_and_meta_covered_models() {
+        let model_opt = json!({
+            "id": "model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "gemini-4-neon",
+            "options": [
+                {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                {
+                    "value": "gemini-4-carbon",
+                    "name": "Gemini 4 Carbon",
+                    "_meta": {
+                        "reasoningEfforts": [
+                            {"value": "low", "label": "Low"},
+                            {"value": "high", "label": "High"}
+                        ],
+                        "reasoningEffort": "high"
+                    }
+                },
+                {
+                    "value": "gemini-4-lite",
+                    "name": "Gemini 4 Lite",
+                    "_meta": {"supportsReasoningEffort": false}
+                },
+                {"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"},
+                {"value": "orchestrator-neon", "name": "Orchestrator (Neon)"},
+                {"value": "gemini-4-hydrogen", "name": "Duplicate"}
+            ]
+        });
+        let setup = SessionSetup {
+            config_options: vec![
+                model_opt,
+                thought_select("high", &[("low", "Low"), ("high", "High")]),
+            ],
+            ..SessionSetup::default()
+        };
+        let plan = catalog_model_probe_plan(&setup).expect("probe plan");
+        assert_eq!(plan.config_id, "model");
+        assert_eq!(plan.original_model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(
+            plan.candidates,
+            vec!["gemini-4-hydrogen", "orchestrator-neon"]
+        );
+    }
+
+    #[test]
+    fn observe_catalog_thinking_preserves_default_and_handles_no_thinking_and_signed_out() {
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/antigravity-catalog");
+        let choices = [
+            ("gemini-4-neon", "Gemini 4 Neon"),
+            ("gemini-4-carbon", "Gemini 4 Carbon"),
+            ("gemini-4-lite", "Gemini 4 Lite"),
+        ];
+        let initial = SessionSetup {
+            config_options: vec![
+                model_select("gemini-4-neon", &choices),
+                thought_select(
+                    "high",
+                    &[("low", "Low"), ("medium", "Medium"), ("high", "High")],
+                ),
+            ],
+            ..SessionSetup::default()
+        };
+        accounts.session_started(profile, &initial, false, Some("1.6.0"));
+
+        // Probing carbon records its distinct levels while keeping neon as default.
+        accounts.observe_catalog_thinking(
+            profile,
+            &[
+                model_select("gemini-4-carbon", &choices),
+                thought_select("medium", &[("low", "Low"), ("medium", "Medium")]),
+            ],
+        );
+        // Probing lite records explicit absence of thinking levels.
+        accounts.observe_catalog_thinking(profile, &[model_select("gemini-4-lite", &choices)]);
+
+        let Some(ObservedAccount::SignedIn { models, .. }) = accounts.observed(profile) else {
+            panic!("expected SignedIn");
+        };
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].slug, "gemini-4-neon");
+        assert_eq!(models[0].is_default, Some(true));
+        assert_eq!(models[1].is_default, None);
+        assert_eq!(models[2].is_default, None);
+
+        match reasoning_descriptor(&models[0]) {
+            Some(ProviderOptionDescriptor::Select {
+                id,
+                current_value,
+                options,
+                ..
+            }) => {
+                assert_eq!(id, "thought_level");
+                assert_eq!(current_value.as_deref(), Some("high"));
+                assert_eq!(options.len(), 3);
+            }
+            other => panic!("neon reasoning: {other:?}"),
+        }
+        match reasoning_descriptor(&models[1]) {
+            Some(ProviderOptionDescriptor::Select {
+                id,
+                current_value,
+                options,
+                ..
+            }) => {
+                assert_eq!(id, "thought_level");
+                assert_eq!(current_value.as_deref(), Some("medium"));
+                assert_eq!(options.len(), 2);
+            }
+            other => panic!("carbon reasoning: {other:?}"),
+        }
+        assert!(reasoning_descriptor(&models[2]).is_none());
+
+        // After sign-out, a late observe_catalog_thinking must not revive SignedIn state.
+        accounts.sign_in_required(profile);
+        accounts.observe_catalog_thinking(
+            profile,
+            &[
+                model_select("gemini-4-carbon", &choices),
+                thought_select("medium", &[("low", "Low"), ("medium", "Medium")]),
+            ],
+        );
+        assert_eq!(accounts.observed(profile), Some(ObservedAccount::SignedOut));
+    }
+
+    #[test]
+    fn meta_thinking_levels_populate_from_config_options_and_session_models() {
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/antigravity-meta");
+        let setup = SessionSetup {
+            config_options: vec![
+                json!({
+                    "id": "model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gemini-4-neon",
+                    "options": [
+                        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                        {
+                            "value": "gemini-4-carbon",
+                            "name": "Gemini 4 Carbon",
+                            "_meta": {
+                                "thoughtLevels": [
+                                    {"value": "low", "name": "Low"},
+                                    {"value": "high", "name": "High"}
+                                ],
+                                "thoughtLevel": "low"
+                            }
+                        },
+                        {
+                            "value": "gemini-4-lite",
+                            "name": "Gemini 4 Lite",
+                            "_meta": {"supportsThoughtLevel": false}
+                        }
+                    ]
+                }),
+                thought_select("high", &[("low", "Low"), ("high", "High")]),
+            ],
+            ..SessionSetup::default()
+        };
+        accounts.session_started(profile, &setup, false, Some("1.6.1"));
+        let Some(ObservedAccount::SignedIn { models, .. }) = accounts.observed(profile) else {
+            panic!("expected SignedIn");
+        };
+        assert_eq!(models.len(), 3);
+        match reasoning_descriptor(&models[1]) {
+            Some(ProviderOptionDescriptor::Select {
+                id,
+                current_value,
+                options,
+                ..
+            }) => {
+                assert_eq!(id, "thought_level");
+                assert_eq!(current_value.as_deref(), Some("low"));
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, ["low", "high"]);
+            }
+            other => panic!("carbon meta reasoning: {other:?}"),
+        }
+        assert!(reasoning_descriptor(&models[2]).is_none());
+
+        // Also works when the current model in `config_options` advertises `_meta` thinking levels
+        // without a top-level `thought_level` select (must not be overwritten with `None`).
+        let profile_current_meta = Path::new("/antigravity-current-meta");
+        let setup_current_meta = SessionSetup {
+            config_options: vec![json!({
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    {
+                        "value": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "_meta": {
+                            "reasoningEfforts": [
+                                {"value": "low", "label": "Low"},
+                                {"value": "high", "label": "High"}
+                            ],
+                            "reasoningEffort": "high"
+                        }
+                    }
+                ]
+            })],
+            ..SessionSetup::default()
+        };
+        accounts.session_started(
+            profile_current_meta,
+            &setup_current_meta,
+            false,
+            Some("1.6.1"),
+        );
+        let Some(ObservedAccount::SignedIn { models, .. }) =
+            accounts.observed(profile_current_meta)
+        else {
+            panic!("expected SignedIn");
+        };
+        match reasoning_descriptor(&models[0]) {
+            Some(ProviderOptionDescriptor::Select {
+                id,
+                current_value,
+                options,
+                ..
+            }) => {
+                assert_eq!(id, "thought_level");
+                assert_eq!(current_value.as_deref(), Some("high"));
+                assert_eq!(options.len(), 2);
+            }
+            other => panic!("current model _meta reasoning must be preserved: {other:?}"),
+        }
+
+        // Also works via setup.models (unstable availableModels._meta) without a model config option.
+        let profile_models = Path::new("/antigravity-session-models");
+        let setup_models = SessionSetup {
+            models: Some(ModelState {
+                current_model_id: "m1".into(),
+                available: vec![
+                    (
+                        "m1".into(),
+                        "Model 1".into(),
+                        Some(json!({
+                            "reasoningEfforts": [{"value": "low"}, {"value": "high", "default": true}]
+                        })),
+                    ),
+                    (
+                        "m2".into(),
+                        "Model 2".into(),
+                        Some(json!({"supportsReasoningEffort": false})),
+                    ),
+                ],
+            }),
+            ..SessionSetup::default()
+        };
+        accounts.session_started(profile_models, &setup_models, false, Some("1.6.1"));
+        let Some(ObservedAccount::SignedIn { models, .. }) = accounts.observed(profile_models)
+        else {
+            panic!("expected SignedIn");
+        };
+        match reasoning_descriptor(&models[0]) {
+            Some(ProviderOptionDescriptor::Select {
+                id,
+                current_value,
+                options,
+                ..
+            }) => {
+                assert_eq!(id, "thought_level");
+                assert_eq!(current_value.as_deref(), Some("high"));
+                assert_eq!(options.len(), 2);
+            }
+            other => panic!("m1 meta reasoning: {other:?}"),
+        }
+        assert!(reasoning_descriptor(&models[1]).is_none());
+    }
+
+    #[test]
+    fn live_config_update_learns_unseen_model_while_preserving_known_default() {
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/antigravity-live");
+        let choices = [
+            ("gemini-4-neon", "Gemini 4 Neon"),
+            ("gemini-4-carbon", "Gemini 4 Carbon"),
+        ];
+        let initial = SessionSetup {
+            config_options: vec![
+                model_select("gemini-4-neon", &choices),
+                thought_select("high", &[("low", "Low"), ("high", "High")]),
+            ],
+            ..SessionSetup::default()
+        };
+        accounts.session_started(profile, &initial, false, Some("1.6.0"));
+
+        // Live session changes neon's effort to "low": catalog default must stay "high".
+        accounts.config_options_updated(
+            profile,
+            &[
+                model_select("gemini-4-neon", &choices),
+                thought_select("low", &[("low", "Low"), ("high", "High")]),
+            ],
+        );
+        // Live session switches to previously unseen carbon: carbon learns its thinking selector.
+        accounts.config_options_updated(
+            profile,
+            &[
+                model_select("gemini-4-carbon", &choices),
+                thought_select(
+                    "medium",
+                    &[("low", "Low"), ("medium", "Medium"), ("high", "High")],
+                ),
+            ],
+        );
+
+        let Some(ObservedAccount::SignedIn { models, .. }) = accounts.observed(profile) else {
+            panic!("expected SignedIn");
+        };
+        match reasoning_descriptor(&models[0]) {
+            Some(ProviderOptionDescriptor::Select { current_value, .. }) => {
+                assert_eq!(current_value.as_deref(), Some("high"));
+            }
+            other => panic!("neon default must be preserved: {other:?}"),
+        }
+        match reasoning_descriptor(&models[1]) {
+            Some(ProviderOptionDescriptor::Select {
+                current_value,
+                options,
+                ..
+            }) => {
+                assert_eq!(current_value.as_deref(), Some("medium"));
+                assert_eq!(options.len(), 3);
+            }
+            other => panic!("unseen carbon should learn thinking: {other:?}"),
+        }
     }
 }

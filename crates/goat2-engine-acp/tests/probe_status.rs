@@ -649,6 +649,70 @@ async fn model_discovery_resends_the_original_after_an_unseen_switch() {
     assert_eq!(model_writes(&log), ["mock-fast", "mock-default"]);
 }
 
+/// With `discover_all_model_options: true` (opt-in switch behind `ProbeConfig`, off by default
+/// until host learned-options caching lands), non-default models automatically receive their
+/// per-model `thought_level` options without requiring a pre-populated `discover_models` list,
+/// and the original default model is restored.
+#[tokio::test]
+async fn registry_agent_auto_discovers_per_model_thinking_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log.jsonl");
+    let factory = registry_factory(
+        MOCK,
+        &[],
+        &[
+            ("GOAT_ACP_EMIT_COMMANDS", "1"),
+            ("GOAT_ACP_THOUGHT_LEVEL", "1"),
+            ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
+        ],
+        false,
+    );
+    let result = probe(
+        factory,
+        ProbeConfig {
+            discover_all_model_options: true,
+            ..config(dir.path())
+        },
+    )
+    .await;
+    assert_eq!(
+        descriptor_ids(&result, "mock-default"),
+        ["effort", "_t3/session-mode"]
+    );
+    assert_eq!(
+        descriptor_ids(&result, "mock-fast"),
+        ["_t3/session-mode", "effort"]
+    );
+    let fast = result
+        .models
+        .iter()
+        .find(|m| m.slug == "mock-fast")
+        .unwrap();
+    let effort = fast
+        .capabilities
+        .as_ref()
+        .unwrap()
+        .option_descriptors
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|d| {
+            matches!(
+                d,
+                ProviderOptionDescriptor::Select {
+                    id,
+                    role: Some(goat2_contracts::ProviderOptionRole::Reasoning),
+                    ..
+                } if id == "effort"
+            )
+        });
+    assert!(
+        effort.is_some(),
+        "auto-discovered non-default model must keep Reasoning role: {fast:?}"
+    );
+    assert_eq!(model_writes(&log), ["mock-fast", "mock-default"]);
+}
+
 // ---- Grok -----------------------------------------------------------------------------------
 
 fn cli_config(dir: &Path, binary: &str, env: &[(&str, &str)]) -> ProbeConfig {

@@ -203,7 +203,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", onKey); };
   }, [open]);
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
-  const model = entry?.probe.models.find((m) => m.slug === selection.model);
+  const model = findCatalogModel(entry?.probe.models, selection.model);
   const short = model ? resolveModelShortName(model, entry?.driver) ?? model.name : selection.model;
   const effort = effortLabel(selection, model);
   const speed = speedOf(model);
@@ -475,9 +475,9 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
     buttons[next]?.focus();
     buttons[next]?.scrollIntoView({ block: "nearest" });
   };
-  const current = entries.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model);
+  const current = findCatalogModel(entries.find((e) => e.instanceId === selection.instanceId)?.probe.models, selection.model);
   const pick = (entry: ServerProviderEntry, model: ServerProviderModel) => {
-    if (entry.instanceId === selection.instanceId && model.slug === selection.model) return;
+    if (entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model)) return;
     // A model with a Fast switch goes out with Fast stated, as the chip shows it (v1 withImplicitFastModeDefault).
     onPick(persisted({ instanceId: entry.instanceId, model: model.slug }, model));
   };
@@ -517,7 +517,7 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
                   {s.need && s.entry ? <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
                   <div role="list" aria-label={`${s.title} models`} style={{ display: "flex", flexDirection: "column" }}>
                     {s.rows.map(({ entry, model }) => {
-                      const selected = entry.instanceId === selection.instanceId && model.slug === selection.model;
+                      const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
                       const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
                       const lockedOut = !matchesProviderLock(entry, locked);
                       const blocked = lockedOut || needsYou(entry) !== null;
@@ -645,12 +645,20 @@ function RailButton({ children, label, active, needs, lockedOut = false, descrip
 }
 
 
+function findCatalogModel(
+  models: ReadonlyArray<ServerProviderModel> | undefined,
+  modelId: string,
+): ServerProviderModel | undefined {
+  if (!models) return undefined;
+  return models.find((m) => m.slug === modelId) ?? models.find((m) => m.aliases?.includes(modelId));
+}
+
 /**
  * The selection as it goes out (start_thread, change_thread): a model with a Fast switch states Fast, so what the host
  * stores matches what the chip shows (v1 withImplicitFastModeDefault). Unknown models pass through unchanged.
  */
 export function selectionToSend(selection: Selection, entries: ReadonlyArray<ServerProviderEntry>): Selection {
-  const model = entries.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model);
+  const model = findCatalogModel(entries.find((e) => e.instanceId === selection.instanceId)?.probe.models, selection.model);
   return persisted(selection, model);
 }
 
@@ -689,7 +697,7 @@ export function startableSelection(selection: Selection | null, entries: Readonl
   if (entries === null) return providersRefused !== null && selection ? { ok: true, selection } : { ok: false, reason: modelsLoadingReason };
   if (!selection) return { ok: false, reason: noModelReason };
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
-  if (!entry || !entry.enabled || !entry.probe.models.some((m) => m.slug === selection.model)) {
+  if (!entry || !entry.enabled || !findCatalogModel(entry.probe.models, selection.model)) {
     return { ok: false, reason: `${selection.model} is not available${entry ? ` from ${title(entry)}` : ""} any more. Pick another model.` };
   }
   return { ok: true, selection };

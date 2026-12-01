@@ -81,21 +81,114 @@ struct Profile {
 
 static STATE: Mutex<Option<Profile>> = Mutex::new(None);
 
+struct CatalogModelSpec {
+    value: String,
+    name: String,
+    thought_levels: Option<Vec<(String, String)>>,
+    default_thought: Option<String>,
+    meta: Option<Value>,
+    fail_switch: bool,
+    sign_out_on_switch: bool,
+    hang_switch_fifo: Option<String>,
+    drop_switch_response: bool,
+    gate_switch_ready_fifo: Option<String>,
+    gate_switch_go_fifo: Option<String>,
+}
+
+fn custom_catalog() -> Option<Vec<CatalogModelSpec>> {
+    let raw = env("GOAT_ACP_ANTIGRAVITY_CATALOG_JSON")?;
+    let items = serde_json::from_str::<Vec<Value>>(&raw).ok()?;
+    let mut specs = Vec::new();
+    for item in items {
+        let Some(value) = item.get("value").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(value)
+            .to_owned();
+        let thought_levels = item
+            .get("thought_levels")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|pair| {
+                        let pair = pair.as_array()?;
+                        let v = pair.first()?.as_str()?.to_owned();
+                        let n = pair.get(1).and_then(Value::as_str).unwrap_or(&v).to_owned();
+                        Some((v, n))
+                    })
+                    .collect::<Vec<_>>()
+            });
+        specs.push(CatalogModelSpec {
+            value: value.to_owned(),
+            name,
+            thought_levels,
+            default_thought: item
+                .get("default_thought")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            meta: item.get("meta").cloned().filter(|m| !m.is_null()),
+            fail_switch: item
+                .get("fail_switch")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            sign_out_on_switch: item
+                .get("sign_out_on_switch")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            hang_switch_fifo: item
+                .get("hang_switch_fifo")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            drop_switch_response: item
+                .get("drop_switch_response")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            gate_switch_ready_fifo: item
+                .get("gate_switch_ready_fifo")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            gate_switch_go_fifo: item
+                .get("gate_switch_go_fifo")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        });
+    }
+    (!specs.is_empty()).then_some(specs)
+}
+
 fn with_state<T>(f: impl FnOnce(&mut Profile) -> T) -> T {
     let mut state = STATE.lock().unwrap();
-    let profile = state.get_or_insert_with(|| Profile {
-        model: if antigravity() {
-            "gemini-test-low".into()
-        } else {
-            "fx-default".into()
-        },
-        mode: if antigravity() {
-            env("GOAT_ACP_INITIAL_MODE").unwrap_or_else(|| "default".into())
-        } else {
-            "ask".into()
-        },
-        thought: "high".into(),
-        effort: "high".into(),
+    let profile = state.get_or_insert_with(|| {
+        let catalog = antigravity().then(custom_catalog).flatten();
+        let initial_model = catalog
+            .as_ref()
+            .and_then(|c| c.first())
+            .map(|m| m.value.clone())
+            .unwrap_or_else(|| {
+                if antigravity() {
+                    "gemini-test-low".into()
+                } else {
+                    "fx-default".into()
+                }
+            });
+        let initial_thought = catalog
+            .as_ref()
+            .and_then(|c| c.first())
+            .and_then(|m| m.default_thought.clone())
+            .unwrap_or_else(|| "high".into());
+        Profile {
+            model: initial_model,
+            mode: if antigravity() {
+                env("GOAT_ACP_INITIAL_MODE").unwrap_or_else(|| "default".into())
+            } else {
+                "ask".into()
+            },
+            thought: initial_thought,
+            effort: "high".into(),
+        }
     });
     f(profile)
 }
@@ -109,14 +202,49 @@ fn fx() -> bool {
 }
 
 fn antigravity_config_options() -> Value {
+    let catalog = custom_catalog();
     with_state(|s| {
+        let model_choices: Vec<Value> = if let Some(specs) = &catalog {
+            specs
+                .iter()
+                .map(|m| {
+                    let mut entry = json!({"value": m.value, "name": m.name});
+                    if let Some(meta) = &m.meta {
+                        entry["_meta"] = meta.clone();
+                    }
+                    entry
+                })
+                .collect()
+        } else {
+            vec![
+                json!({"value": "gemini-test-low", "name": "Gemini Test Low"}),
+                json!({"value": "gemini-test-high", "name": "Gemini Test High"}),
+            ]
+        };
         let mut options = vec![
             json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": s.model,
-                   "options": [{"value": "gemini-test-low", "name": "Gemini Test Low"}, {"value": "gemini-test-high", "name": "Gemini Test High"}]}),
+                   "options": model_choices}),
             json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": s.mode,
                    "options": [{"value": "default", "name": "Default"}, {"value": "auto_edit", "name": "Auto edit"}, {"value": "yolo", "name": "YOLO"}]}),
         ];
-        if flag("GOAT_ACP_ANTIGRAVITY_THOUGHT_LEVEL") {
+        if let Some(specs) = &catalog {
+            if let Some(active) = specs.iter().find(|m| m.value == s.model)
+                && let Some(levels) = &active.thought_levels
+            {
+                let level_values: Vec<Value> = levels
+                    .iter()
+                    .map(|(v, n)| json!({"value": v, "name": n}))
+                    .collect();
+                options.push(json!({
+                    "id": "thought_level",
+                    "name": "Thinking Level",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": s.thought,
+                    "options": level_values,
+                }));
+            }
+        } else if flag("GOAT_ACP_ANTIGRAVITY_THOUGHT_LEVEL") {
             let mut levels = vec![
                 json!({"value": "low", "name": "Low"}),
                 json!({"value": "medium", "name": "Medium"}),
@@ -243,6 +371,79 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                if params.get("configId").and_then(Value::as_str) == Some("model")
+                    && let Some(catalog) = custom_catalog()
+                    && let Some(spec) = catalog.iter().find(|m| m.value == value)
+                {
+                    if spec.fail_switch {
+                        agent.error(
+                            id,
+                            -32602,
+                            &format!("Mock Antigravity rejected model {value}."),
+                        );
+                        return true;
+                    }
+                    if spec.sign_out_on_switch {
+                        use std::io::Write;
+                        let mut out = agent.out.lock().unwrap();
+                        let _ = writeln!(
+                            out,
+                            "Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A40111%2F&state=mock-switch"
+                        );
+                        let _ = out.flush();
+                        return true;
+                    }
+                    if let Some(fifo) = &spec.hang_switch_fifo {
+                        use std::io::Write;
+                        let mut pipe = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+                        let _ = writeln!(pipe, "switch");
+                        let _ = pipe.flush();
+                        // Keep the pipe open and never reply until killed.
+                        std::mem::forget(pipe);
+                        return true;
+                    }
+                    if spec.drop_switch_response {
+                        // Silently never answer this request while staying responsive to later ones.
+                        return true;
+                    }
+                    if let (Some(ready_fifo), Some(go_fifo)) = (
+                        spec.gate_switch_ready_fifo.clone(),
+                        spec.gate_switch_go_fifo.clone(),
+                    ) {
+                        let agent = Arc::clone(agent);
+                        let id = id.clone();
+                        let default_thought = spec.default_thought.clone();
+                        std::thread::spawn(move || {
+                            use std::io::Write;
+                            if let Ok(mut ready) =
+                                std::fs::OpenOptions::new().write(true).open(&ready_fifo)
+                            {
+                                let _ = writeln!(ready, "ready");
+                                let _ = ready.flush();
+                            }
+                            let _ = std::fs::read_to_string(&go_fifo);
+                            with_state(|s| {
+                                s.model = value;
+                                if let Some(default_thought) = &default_thought {
+                                    s.thought = default_thought.clone();
+                                }
+                            });
+                            agent.respond(
+                                &id,
+                                json!({"configOptions": antigravity_config_options()}),
+                            );
+                        });
+                        return true;
+                    }
+                    with_state(|s| {
+                        s.model = value;
+                        if let Some(default_thought) = &spec.default_thought {
+                            s.thought = default_thought.clone();
+                        }
+                    });
+                    agent.respond(id, json!({"configOptions": antigravity_config_options()}));
+                    return true;
+                }
                 with_state(|s| match params.get("configId").and_then(Value::as_str) {
                     Some("mode") => s.mode = value,
                     Some("model") => {

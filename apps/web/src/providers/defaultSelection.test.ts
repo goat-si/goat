@@ -38,4 +38,38 @@ describe("startableSelection", () => {
     expect(startableSelection(DEFAULT_SELECTION, null, null)).toEqual({ ok: false, reason: modelsLoadingReason });
     expect(startableSelection(DEFAULT_SELECTION, null, "not_available")).toEqual({ ok: true, selection: DEFAULT_SELECTION });
   });
+  it("resolves catalog model aliases such as antigravity-default", () => {
+    const antigravity = {
+      instanceId: "antigravity",
+      driver: "antigravity",
+      enabled: true,
+      probe: {
+        installed: true,
+        version: "1.6.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-01T00:00:00.000Z",
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            aliases: ["antigravity-default"],
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+          {
+            slug: "gemini-4-carbon",
+            name: "Gemini 4 Carbon",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      },
+    } as unknown as ServerProviderEntry;
+    expect(startableSelection({ instanceId: "antigravity", model: "antigravity-default" }, [antigravity], null)).toEqual({
+      ok: true,
+      selection: { instanceId: "antigravity", model: "antigravity-default" },
+    });
+  });
 });

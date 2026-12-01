@@ -84,6 +84,9 @@ pub struct ProbeConfig {
     /// Models whose options the probe reads by selecting each one in its session (v1
     /// `AcpRegistryModelDiscovery.onProbed` answer), in priority order.
     pub discover_models: Vec<String>,
+    /// When true and `discover_models` is empty, automatically probe every non-default model that
+    /// lacks per-model `_meta` reasoning metadata inside the open probe session (bounded).
+    pub discover_all_model_options: bool,
     /// Antigravity credential settings (v1 `AntigravityAuthConfig`, without the key itself).
     pub antigravity: antigravity::AntigravityProbeSettings,
     /// Names of launch variables the instance marks sensitive (v1 environment variables'
@@ -109,6 +112,7 @@ impl Default for ProbeConfig {
             registry: None,
             registry_version: None,
             discover_models: Vec::new(),
+            discover_all_model_options: false,
             antigravity: antigravity::AntigravityProbeSettings::default(),
             sensitive_env: Vec::new(),
             instance_id: None,

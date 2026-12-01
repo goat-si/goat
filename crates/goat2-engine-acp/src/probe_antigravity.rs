@@ -252,10 +252,12 @@ async fn check_catalog(
     factory: AcpEngineFactory,
     spec: goat2_engine_api::SessionSpec,
     timeout: std::time::Duration,
+    step_timeout: std::time::Duration,
     started: &mut Option<crate::engine::StartedAcp>,
 ) -> Result<(), String> {
-    let run = run_catalog_check(&factory, spec, started);
-    match tokio::time::timeout(timeout, run).await {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let run = run_catalog_check(&factory, spec, timeout, deadline, step_timeout, started);
+    match tokio::time::timeout_at(deadline, run).await {
         Ok(outcome) => outcome,
         Err(_) => {
             // Dropping the run stopped a start in flight (its process group is killed on drop);
@@ -268,10 +270,142 @@ async fn check_catalog(
     }
 }
 
+/// Maximum number of non-default models probed for per-model thinking levels in one catalog check.
+const MAX_CATALOG_MODEL_PROBES: usize = 64;
+/// Bound for each individual `session/set_config_option` model switch during catalog probing.
+const CATALOG_MODEL_PROBE_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Total budget for the per-model thinking-level loop inside one catalog check (further bounded by
+/// remaining check time minus cleanup reserve so slow startup + hung switches never overrun the
+/// outer check deadline).
+const CATALOG_MODEL_PROBE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+/// Bound for restoring the original default model after probing other models.
+const CATALOG_MODEL_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Extra cleanup margin beyond restore and `session/delete` for graceful shutdown.
+const CATALOG_CLEANUP_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Probe each non-default model in the open disposable catalog session via
+/// `session/set_config_option` to record its authoritative `thought_level` options (or explicit
+/// absence) in [crate::agents::antigravity_account::AntigravityAccounts], then restore the
+/// original model before cleanup. Bounded, cancellable on sign-out (ignoring spurious wakes from
+/// other profiles), and tolerant of per-model errors so one bad model never aborts the catalog.
+async fn probe_catalog_model_thinking(
+    factory: &AcpEngineFactory,
+    session: &crate::engine::AcpSession,
+    wake: &tokio::sync::Notify,
+    total_timeout: std::time::Duration,
+    check_deadline: tokio::time::Instant,
+    per_model_timeout: std::time::Duration,
+) {
+    use crate::agents::antigravity_account::{active_model_slug, catalog_model_probe_plan};
+    use crate::flavor::ConfigWrite;
+
+    let Some(accounts) = factory.flavor().antigravity_accounts() else {
+        return;
+    };
+    let profile = factory.flavor().account_profile();
+    let signed_out = || {
+        matches!(
+            factory.flavor().observed_account(),
+            Some(ObservedAccount::SignedOut)
+        )
+    };
+    if signed_out() {
+        return;
+    }
+    let setup = session.session_setup();
+    let Some(plan) = catalog_model_probe_plan(&setup) else {
+        return;
+    };
+    if plan.candidates.is_empty() {
+        return;
+    }
+
+    let now = tokio::time::Instant::now();
+    let reserve = CATALOG_MODEL_RESTORE_TIMEOUT
+        + super::PROBE_SESSION_DELETE_TIMEOUT
+        + CATALOG_CLEANUP_MARGIN;
+    let probe_deadline = if total_timeout > reserve {
+        let remaining_after_reserve = check_deadline
+            .saturating_duration_since(now)
+            .saturating_sub(reserve);
+        now + remaining_after_reserve.min(CATALOG_MODEL_PROBE_TOTAL_TIMEOUT)
+    } else {
+        check_deadline
+    };
+
+    let mut switched = false;
+    for slug in plan.candidates.into_iter().take(MAX_CATALOG_MODEL_PROBES) {
+        let remaining = probe_deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let step_timeout = remaining.min(per_model_timeout);
+        if signed_out() {
+            return;
+        }
+        switched = true;
+        let write = ConfigWrite::new(plan.config_id.clone(), slug.clone());
+        let step = tokio::time::timeout(step_timeout, session.set_config_option(&write));
+        tokio::pin!(step);
+        loop {
+            let signed_out_now = wake.notified();
+            tokio::pin!(signed_out_now);
+            signed_out_now.as_mut().enable();
+            if signed_out() {
+                return;
+            }
+            tokio::select! {
+                biased;
+                () = &mut signed_out_now => {}
+                outcome = &mut step => {
+                    if let Ok(Ok(())) = outcome {
+                        let next_setup = session.session_setup();
+                        if active_model_slug(&next_setup.config_options).as_deref()
+                            == Some(slug.as_str())
+                        {
+                            accounts.observe_catalog_thinking(&profile, &next_setup.config_options);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // Restore the original default model in case the runtime persists the last selected model.
+    if switched
+        && !signed_out()
+        && let Some(original) = plan.original_model
+    {
+        let restore = ConfigWrite::new(plan.config_id, original).resend_current();
+        let step = tokio::time::timeout(
+            CATALOG_MODEL_RESTORE_TIMEOUT,
+            session.set_config_option(&restore),
+        );
+        tokio::pin!(step);
+        loop {
+            let signed_out_now = wake.notified();
+            tokio::pin!(signed_out_now);
+            signed_out_now.as_mut().enable();
+            if signed_out() {
+                return;
+            }
+            tokio::select! {
+                biased;
+                () = &mut signed_out_now => {}
+                _ = &mut step => break,
+            }
+        }
+    }
+}
+
 /// [check_catalog] without its bound; a started session is kept in `started` for the caller.
 async fn run_catalog_check(
     factory: &AcpEngineFactory,
     spec: goat2_engine_api::SessionSpec,
+    total_timeout: std::time::Duration,
+    check_deadline: tokio::time::Instant,
+    per_model_timeout: std::time::Duration,
     started: &mut Option<crate::engine::StartedAcp>,
 ) -> Result<(), String> {
     use goat2_engine_api::EngineSession;
@@ -302,6 +436,15 @@ async fn run_catalog_check(
                 return match outcome {
                     Ok(acp) => {
                         let acp = started.insert(acp);
+                        probe_catalog_model_thinking(
+                            factory,
+                            &acp.session,
+                            &wake,
+                            total_timeout,
+                            check_deadline,
+                            per_model_timeout,
+                        )
+                        .await;
                         let _ = acp
                             .session
                             .delete_session(super::PROBE_SESSION_DELETE_TIMEOUT)
@@ -474,6 +617,28 @@ pub async fn catalog_check_keeping(
     timeout: std::time::Duration,
     kept: &mut Option<crate::engine::StartedAcp>,
 ) -> Result<(), String> {
+    catalog_check_with_step_timeout(
+        factory,
+        config,
+        runtime,
+        timeout,
+        CATALOG_MODEL_PROBE_STEP_TIMEOUT,
+        kept,
+    )
+    .await
+}
+
+/// [catalog_check_keeping] with an explicit per-model probe step timeout (tests pass a shorter
+/// one to exercise single-step timeout recovery deterministically).
+#[doc(hidden)]
+pub async fn catalog_check_with_step_timeout(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    runtime: &Path,
+    timeout: std::time::Duration,
+    step_timeout: std::time::Duration,
+    kept: &mut Option<crate::engine::StartedAcp>,
+) -> Result<(), String> {
     let profile = factory.flavor().account_profile();
     let cwd = profile.join("antigravity-acp").join("catalog-check");
     if profile.as_os_str().is_empty() || std::fs::create_dir_all(&cwd).is_err() {
@@ -482,7 +647,7 @@ pub async fn catalog_check_keeping(
     let mut launch = config.launch.clone().unwrap_or_default();
     launch.binary = Some(runtime.to_path_buf());
     let spec = super::probe_spec(&cwd, Some(launch));
-    check_catalog(factory.clone(), spec, timeout, kept).await
+    check_catalog(factory.clone(), spec, timeout, step_timeout, kept).await
 }
 
 /// Why [runtime_and_command] found no runtime.
@@ -825,7 +990,14 @@ mod tests {
         let spec = super::super::probe_spec(dir.path(), None);
         let started = tokio::time::Instant::now();
         let timeout = std::time::Duration::from_millis(300);
-        let outcome = check_catalog(factory, spec, timeout, &mut None).await;
+        let outcome = check_catalog(
+            factory,
+            spec,
+            timeout,
+            CATALOG_MODEL_PROBE_STEP_TIMEOUT,
+            &mut None,
+        )
+        .await;
         assert_eq!(outcome, Err(REFRESH_TIMED_OUT.to_owned()));
         assert_eq!(started.elapsed(), timeout);
     }

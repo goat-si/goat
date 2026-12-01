@@ -2222,6 +2222,7 @@ impl Shared {
                         })?;
                     if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
                         self.state.lock().expect("state").config_options = options.clone();
+                        self.flavor.config_options_updated(options);
                     }
                 }
                 ModelWrite::SetModel { model_id, meta } => {
@@ -2352,6 +2353,7 @@ impl Shared {
             Ok(response) => {
                 if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
                     self.state.lock().expect("state").config_options = options.clone();
+                    self.flavor.config_options_updated(options);
                 }
                 Ok(())
             }
