@@ -303,3 +303,22 @@ describe("item ids an engine reused in later runs (owner P1 2026-11-30)", () => 
     expect(done.visibleTurnItems.filter((r) => r.item.type === "assistant_message").map((r) => (r.item as { text: string }).text)).toEqual(["answer 1", "answer 2", "answer 3", "answer 4"]);
   });
 });
+
+describe("subagent run time (owner 2026-12-01: no fake 1ms)", () => {
+  const sub = (id: string, startedAt: string, completedAt: string) => ({
+    ...item("t", "r1", id, completedAt, { type: "subagent", origin: "provider_native", driver: "acp", subagentId: id, providerInstanceId: "acp", childThreadId: null, prompt: "task", result: "ok" } as never),
+    status: "completed" as const, startedAt, completedAt, updatedAt: completedAt,
+  });
+  const project = (it: ReturnType<typeof sub>) => projectGoat2Thread({ threadId: "t", lines: [line(1, it.updatedAt, { type: "item.completed", runId: "r1", engineLocator: null, item: it } as never)], streaming: {} });
+  it("drops the start of a finished subagent whose start equals its end, so v1 shows the status alone", () => {
+    const projected = project(sub("a", "2026-12-01T03:49:44.000Z", "2026-12-01T03:49:44.000Z"));
+    expect(projected.undecodable).toEqual([]);
+    const agent = projected.visibleTurnItems.find(({ item }) => item.type === "subagent")!.item as { startedAt: unknown };
+    expect(agent.startedAt).toBeNull();
+  });
+  it("keeps a real start", () => {
+    const projected = project(sub("b", "2026-12-01T03:48:54.000Z", "2026-12-01T03:49:44.000Z"));
+    const agent = projected.visibleTurnItems.find(({ item }) => item.type === "subagent")!.item as { startedAt: unknown };
+    expect(agent.startedAt).not.toBeNull();
+  });
+});

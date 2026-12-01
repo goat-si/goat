@@ -87,6 +87,13 @@ function fromTurnItem(item: TurnItem, lineRunId: string | null = null): Encoded 
     const { outputMeta, ...rest } = item;
     return { ...rest, output: outputMeta, nodeId: null } as unknown as Encoded;
   }
+  // A finished subagent whose start equals its end has no known run time (one event carried both; e.g. an engine
+  // without ItemStarted): give v1 a null start so its row shows the status alone, as GOAT 1 does for an unknown
+  // start (threadExecution.ts subagent status label), never a made-up "1ms" / "1.0s" (owner 2026-12-01).
+  if (item.type === "subagent" && item.status !== "running" && item.status !== "pending" && item.status !== "waiting" && item.startedAt != null
+    && Date.parse(item.startedAt) >= Date.parse(item.completedAt ?? item.updatedAt)) {
+    return { ...item, startedAt: null, nodeId: null } as unknown as Encoded;
+  }
   return { ...item, nodeId: null } as unknown as Encoded;
 }
 

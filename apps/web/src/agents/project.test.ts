@@ -26,6 +26,23 @@ describe('projectAgents', () => {
     expect(project(first, records).counts.needsYou).toBe(1)
     expect(project(first, snapshot([record({ itemId: '' })])).counts.needsYou).toBe(0)
   })
+  it('takes the real run times from the loaded item over the snapshot log times (no "Completed 1ms")', () => {
+    // The native summary's firstAt/lastAt are when the fold logged the agent (1 ms apart); the same item's
+    // startedAt/updatedAt say it ran 03:48:54Z -> 03:49:44Z.
+    const logged = Date.parse('2026-12-01T03:49:44.000Z')
+    const s = state()
+    const done = { ...item('p', 'r', 'i', '2026-12-01T03:49:44.000Z', { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: 'ok' }), status: 'completed' as const, startedAt: '2026-12-01T03:48:54.000Z' }
+    s.threads.p.lines.push({ v: 1, seq: 2, at, type: 'item.completed', runId: 'r', engineLocator: null, item: done })
+    const entry = project(s, snapshot([record({ nativeKey: JSON.stringify(['d', 's']), status: 'completed', lastSeq: 2, firstAt: logged - 1, lastAt: logged })])).entries[0]!
+    expect(entry.updatedAt! - entry.createdAt!).toBe(50_000)
+  })
+  it('shows no duration for a finished agent whose run time is unknown', () => {
+    // Start equal to end (one event carried both) or no start: unknown, never a fake "1ms".
+    expect(project(state(), snapshot([record({ status: 'completed', firstAt: 5, lastAt: 5 })])).entries[0]?.createdAt).toBeNull()
+    expect(project(state(), snapshot([record({ status: 'completed', firstAt: 0, lastAt: 5 })])).entries[0]?.createdAt).toBeNull()
+    expect(project(state(), snapshot([record({ status: 'completed', firstAt: 1, lastAt: 5 })])).entries[0]?.createdAt).toBe(1)
+    expect(project(state(), snapshot([record({ status: 'running', firstAt: 5, lastAt: 5 })])).entries[0]?.createdAt).toBe(5)
+  })
   it('selects latest native sequence and terminal on an exact tie', () => {
     const result = project(state(), snapshot([record({ lastSeq: 3, status: 'failed' }), record({ lastSeq: 2, status: 'running' })]))
     expect(result.entries[0]?.lifecycle).toBe('failed')

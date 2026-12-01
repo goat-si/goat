@@ -22,6 +22,8 @@ const lifecycle = (status: string): AgentLifecycle => {
 }
 const terminal = (status: string) => ['done', 'failed', 'interrupted'].includes(lifecycle(status))
 const keyOf = (driver: string, id: string) => JSON.stringify([driver, id])
+/** Earliest of two start times where 0 means unknown. */
+const earliest = (a: number, b: number) => a > 0 && b > 0 ? Math.min(a, b) : a || b
 type ExtendedChildCounts = { total: number; running: number; needsYou: number; failed: number; done: number }
 function extendedChildCounts(value: { total: number; running: number } | undefined): value is ExtendedChildCounts {
   if (!value) return false
@@ -76,7 +78,10 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       candidates.set(key, { ...old, itemId: old.itemId || record.itemId, firstItemId: old.firstItemId || record.firstItemId,
         ordinal: old.ordinal ?? record.ordinal ?? null, childThreadId: old.childThreadId ?? record.childThreadId,
         title: old.title ?? record.title, task: old.task ?? record.task, provider: old.provider ?? record.provider,
-        model: old.model ?? record.model, summary: old.summary ?? record.summary ?? null })
+        model: old.model ?? record.model, summary: old.summary ?? record.summary ?? null,
+        // The same event seen twice: a native summary carries the fold's log times (often 1 ms apart), the loaded item
+        // its real startedAt/updatedAt. Keep the widest known span so a finished agent never reads "1ms".
+        firstAt: earliest(old.firstAt, record.firstAt), lastAt: Math.max(old.lastAt, record.lastAt) })
       return
     }
     const newer = !old || record.lastSeq > old.lastSeq || (record.lastSeq === old.lastSeq && (record.lastAt > old.lastAt || (record.lastAt === old.lastAt && terminal(record.status) && !terminal(old.status))))
@@ -120,7 +125,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     entries.push({ key: `native:${parentThreadId}:${record.driver}:${record.subagentId}`, origin: 'provider_native', parentThreadId,
       childThreadId: record.childThreadId, itemId: record.itemId || null, runId: record.runId || null, driver: record.driver, subagentId: record.subagentId, title: record.title, task: record.task,
       providerInstanceId: record.provider, model: record.model, effort: null, lifecycle: lifecycle(record.status), needsYou: (!!record.itemId && requestItems.has(record.itemId)) || (!!record.firstItemId && requestItems.has(record.firstItemId)) || requestKeys.has(keyOf(record.driver, record.subagentId)),
-      createdAt: record.firstAt, updatedAt: record.lastAt, summary: record.summary ?? null, canOpen: false, canStop: !!record.runId && ['pending', 'running', 'waiting'].includes(record.status), canOpenDetail: true })
+      createdAt: record.firstAt > 0 && (lifecycle(record.status) === 'running' || record.firstAt < record.lastAt) ? record.firstAt : null, updatedAt: record.lastAt, summary: record.summary ?? null, canOpen: false, canStop: !!record.runId && ['pending', 'running', 'waiting'].includes(record.status), canOpenDetail: true })
   }
   const nativeAgentsDropped = valid && recoveredNative.epoch === epoch ? recoveredNative.truncatedCount : 0
   const nativeEntries = entries.slice(appEntryCount)
