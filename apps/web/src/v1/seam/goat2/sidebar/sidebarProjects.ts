@@ -6,7 +6,7 @@
 // newer project never empties the sidebar.
 import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
-import { OrchestrationProjectShell } from "@goat/contracts";
+import { OrchestrationProjectShell, type ProjectId } from "@goat/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Project as WireProject } from "@goat2/contracts-rs";
@@ -63,6 +63,17 @@ export function scopedProjectKeysOf(groups: ReadonlyArray<SidebarProjectSnapshot
   const chosen = groups.filter((g) => scopeKeys.includes(g.projectKey));
   if (chosen.length === 0) return null;
   return new Set(chosen.flatMap((g) => g.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`)));
+}
+
+/** The physical project IDs a chosen scope covers; undefined = all projects (v1 Sidebar.tsx:972-978). */
+export function scopedProjectIdsOf(
+  groups: ReadonlyArray<SidebarProjectSnapshot>,
+  scopeKeys: ReadonlyArray<string>,
+): ReadonlyArray<ProjectId> | undefined {
+  if (scopeKeys.length === 0) return undefined;
+  const chosen = groups.filter((g) => scopeKeys.includes(g.projectKey));
+  if (chosen.length === 0) return undefined;
+  return chosen.flatMap((g) => g.memberProjectRefs.map((ref) => ref.projectId));
 }
 
 /** The rows' project lookups (v1 Sidebar.tsx:649-658): each project, and the display name of the group it belongs to,

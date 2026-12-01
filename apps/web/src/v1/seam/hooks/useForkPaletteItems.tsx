@@ -1,9 +1,117 @@
 // Seam (G20) for v1 apps/web/src/hooks/useForkPaletteItems.tsx @916b5ccc1b2:
-// Thread forking from CommandPalette is not bridged yet.
-import type { CommandPaletteActionItem } from "../../components/CommandPalette.logic";
+// Wires CommandPalette "Fork thread" / "Fork thread in new worktree" actions to GOAT 2's live `fork_thread` host command.
+import { createElement, useSyncExternalStore } from "react";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { ThreadId, type EnvironmentId } from "@goat/contracts";
+import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../../components/CommandPalette.logic";
+import { GitBranchIcon, GitForkIcon } from "../../components/solar";
+import { toastManager } from "../../components/ui/toast";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
+import { useNavigate } from "../npm/tanstack-react-router";
 
 const EMPTY: ReadonlyArray<CommandPaletteActionItem> = [];
+const SEARCH_TERMS = ["fork", "copy", "duplicate", "branch off", "thread"];
+const NO_SUBSCRIBE = () => () => {};
+const READ_NULL = (): ThreadCard | null => null;
+const READ_FALSE = (): boolean => false;
 
-export function useForkPaletteItems(_activeThread: unknown): ReadonlyArray<CommandPaletteActionItem> {
-  return EMPTY;
+/** "Fork thread" and, where applicable, "Fork thread in new worktree" for the open thread. */
+export function useForkPaletteItems(
+  activeThread: { readonly environmentId: EnvironmentId; readonly id: ThreadId } | null,
+): ReadonlyArray<CommandPaletteActionItem> {
+  const client = useOptionalHostClient();
+  const port = usePalettePort();
+  const navigate = useNavigate();
+
+  const hostCard = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client && activeThread
+      ? () => client.getSnapshot().state.cards[activeThread.id] ?? null
+      : READ_NULL,
+    READ_NULL,
+  );
+  const hostConnected = useSyncExternalStore(
+    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
+    READ_FALSE,
+  );
+
+  if (activeThread === null) return EMPTY;
+  const card = hostCard ?? port?.cards()[activeThread.id] ?? null;
+  if (card === null || card.sideChatOf || card.kind === "bot") return EMPTY;
+
+  const connected = client !== null ? hostConnected : (port?.connected ?? false);
+  const disabled =
+    !connected || client === null
+      ? { disabled: true as const, description: "Not connected to GOAT host." }
+      : {};
+  const inWorktree = Boolean(card.workspace?.worktreePath);
+  const canForkIntoWorktree = Boolean(
+    card.workspace?.branch || card.workspace?.worktreePath || card.projectId !== null,
+  );
+
+  const runFork = async (worktree?: ForkWorktreeOptions) => {
+    if (!client) {
+      toastManager.add({
+        type: "error",
+        title: "Could not fork thread",
+        description: "Not connected to GOAT host.",
+      });
+      return;
+    }
+    const result = await client.command({
+      type: "fork_thread",
+      threadId: card.id,
+      ...(worktree ? { worktree } : {}),
+    });
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title: "Could not fork thread",
+        description: result.error?.message || "Failed to fork thread.",
+      });
+      return;
+    }
+    const forkedId = result.value?.threadId;
+    if (forkedId) {
+      const currentPort = currentPalettePort();
+      if (currentPort) {
+        currentPort.openThread(forkedId);
+      } else {
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(
+            scopeThreadRef(activeThread.environmentId, ThreadId.make(forkedId)),
+          ),
+        });
+      }
+    }
+  };
+
+  const current: CommandPaletteActionItem = {
+    kind: "action",
+    value: "action:fork-thread",
+    title: inWorktree ? "Fork thread in same worktree" : "Fork thread",
+    searchTerms: SEARCH_TERMS,
+    icon: createElement(GitForkIcon, { className: ITEM_ICON_CLASS }),
+    ...disabled,
+    run: () => runFork(),
+  };
+
+  if (!canForkIntoWorktree) return [current];
+  return [
+    current,
+    {
+      kind: "action",
+      value: "action:fork-thread-worktree",
+      title: "Fork thread in new worktree",
+      searchTerms: [...SEARCH_TERMS, "worktree"],
+      icon: createElement(GitBranchIcon, { className: ITEM_ICON_CLASS }),
+      ...disabled,
+      run: () => runFork({ includeUncommitted: true }),
+    },
+  ];
 }

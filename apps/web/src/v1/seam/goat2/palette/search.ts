@@ -371,6 +371,11 @@ export function mergeThreadSearchResults(
   return merged.slice(0, limit);
 }
 
+const hostSearcherCache = new WeakMap<
+  object,
+  { readonly fn: unknown; readonly searcher: HostThreadSearcher }
+>();
+
 /**
  * Runtime detection of a P5-S `searchThreads` RPC on `HostClient` (or an injected test/host adapter).
  * Returns null when the connected client does not expose a search RPC yet, so the palette stays on
@@ -380,7 +385,9 @@ export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher |
   if (!client || typeof client !== "object") return null;
   const candidate = (client as { searchThreads?: unknown }).searchThreads;
   if (typeof candidate !== "function") return null;
-  return async (request, signal) => {
+  const cached = hostSearcherCache.get(client);
+  if (cached && cached.fn === candidate) return cached.searcher;
+  const searcher: HostThreadSearcher = async (request, signal) => {
     const raw = await (candidate as (req: PaletteThreadSearchRequest, sig?: AbortSignal) => Promise<unknown>).call(
       client,
       request,
@@ -413,6 +420,12 @@ export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher |
       ...(result.indexProgress !== undefined ? { indexProgress: result.indexProgress } : {}),
     };
   };
+  hostSearcherCache.set(client, { fn: candidate, searcher });
+  return searcher;
+}
+
+interface InternalRemoteThreadSearchState extends RemoteThreadSearchState {
+  readonly settledProjectId?: string | undefined;
 }
 
 /**
@@ -426,6 +439,7 @@ export function usePaletteRemoteThreadSearch(input: {
   readonly active: boolean;
   readonly connected: boolean;
   readonly searcher: HostThreadSearcher | null;
+  readonly projectId?: string | undefined;
   readonly debounceMs?: number;
 }): RemoteThreadSearchState {
   const {
@@ -433,9 +447,10 @@ export function usePaletteRemoteThreadSearch(input: {
     active,
     connected,
     searcher,
+    projectId,
     debounceMs = DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS,
   } = input;
-  const [state, setState] = useState<RemoteThreadSearchState>(EMPTY_REMOTE_STATE);
+  const [state, setState] = useState<InternalRemoteThreadSearchState>(EMPTY_REMOTE_STATE);
   const requestSeqRef = useRef(0);
   const trimmed = query.trim();
 
@@ -451,6 +466,7 @@ export function usePaletteRemoteThreadSearch(input: {
       setState({
         matches: [],
         settledQuery: trimmed,
+        settledProjectId: projectId,
         loading: false,
         failed: false,
         statusMessage: "Offline — showing local matches.",
@@ -462,10 +478,14 @@ export function usePaletteRemoteThreadSearch(input: {
     const seq = ++requestSeqRef.current;
     const controller = new AbortController();
     setState((prev) => {
-      const related = !prev.failed && isRelatedSearchQuery(prev.settledQuery, trimmed);
+      const related =
+        !prev.failed &&
+        prev.settledProjectId === projectId &&
+        isRelatedSearchQuery(prev.settledQuery, trimmed);
       return {
         matches: related ? prev.matches : [],
         settledQuery: related ? prev.settledQuery : null,
+        settledProjectId: related ? prev.settledProjectId : undefined,
         loading: true,
         failed: false,
         statusMessage: null,
@@ -474,7 +494,10 @@ export function usePaletteRemoteThreadSearch(input: {
     });
 
     const timer = setTimeout(() => {
-      void searcher({ query: trimmed, limit: 20 }, controller.signal)
+      void searcher(
+        { query: trimmed, ...(projectId ? { projectId } : {}), limit: 20 },
+        controller.signal,
+      )
         .then((result) => {
           if (requestSeqRef.current !== seq || controller.signal.aborted) return;
           const indexProgress =
@@ -484,6 +507,7 @@ export function usePaletteRemoteThreadSearch(input: {
           setState({
             matches: result.matches,
             settledQuery: trimmed,
+            settledProjectId: projectId,
             loading: false,
             failed: false,
             statusMessage: indexProgress
@@ -497,6 +521,7 @@ export function usePaletteRemoteThreadSearch(input: {
           setState({
             matches: [],
             settledQuery: trimmed,
+            settledProjectId: projectId,
             loading: false,
             failed: true,
             statusMessage: "Couldn't search thread messages — showing local matches.",
@@ -509,7 +534,7 @@ export function usePaletteRemoteThreadSearch(input: {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [active, connected, debounceMs, trimmed, searcher]);
+  }, [active, connected, debounceMs, projectId, trimmed, searcher]);
 
   // Synchronous render-1 projection so query transitions never flash stale results,
   // stale errors, or a premature empty state before the debounce effect commits.
@@ -526,10 +551,13 @@ export function usePaletteRemoteThreadSearch(input: {
       indexProgress: null,
     };
   }
-  if (state.settledQuery === trimmed && !state.loading) {
+  if (state.settledQuery === trimmed && state.settledProjectId === projectId && !state.loading) {
     return state;
   }
-  const related = !state.failed && isRelatedSearchQuery(state.settledQuery, trimmed);
+  const related =
+    !state.failed &&
+    state.settledProjectId === projectId &&
+    isRelatedSearchQuery(state.settledQuery, trimmed);
   return {
     matches: related ? state.matches : [],
     settledQuery: related ? state.settledQuery : null,

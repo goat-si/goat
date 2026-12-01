@@ -16,8 +16,9 @@
 // - fenced (lane C C5-3: the host stopped writing this thread after a failed log write): a failed run with no pending
 //   request and nothing live, whatever the (possibly stale) status says; the host cannot take an answer for it.
 import * as Schema from "effect/Schema";
-import { OrchestrationV2ThreadShell, ThreadId } from "@goat/contracts";
+import { OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat/contracts";
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 /** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
@@ -143,13 +144,14 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).
     lastVisitedAt: card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt,
+    ...(readLocalThreadOpens(card.id) ? { opens: readLocalThreadOpens(card.id) } : {}),
     deletedAt: null,
   };
 }
 
-// Keyed also by the launcher's title and the lineage root, which the shell reads from other cards (a grandparent that
-// arrives, leaves or is archived changes the root without changing this card or its parent's title).
-const shellCache = new WeakMap<object, { readonly parentTitle: string | undefined; readonly root: string; readonly shell: EnvironmentThreadShell | null }>();
+// Keyed also by the launcher's title, lineage root, and persisted open stats (a grandparent that arrives, leaves or is
+// archived changes the root; a palette pick updates opens without changing the host card object).
+const shellCache = new WeakMap<object, { readonly parentTitle: string | undefined; readonly root: string; readonly opens: OrchestrationV2ThreadOpens | null; readonly shell: EnvironmentThreadShell | null }>();
 /** Per thread: the last decoded shell and the wire shell it came from (as JSON). A card object the WeakMap has not seen
  * (a cards_reset or a cold full sync sends every card again as a new object) reuses its thread's shell when its wire
  * shell is unchanged, so only changed threads go through v1's schema decode (about 13 µs each with presentThreadShell;
@@ -163,13 +165,14 @@ const reported = new Set<string>();
 export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): EnvironmentThreadShell | null {
   const parentTitle = card.parent ? cards[card.parent.threadId]?.title : undefined;
   const root = rootOf(card, cards);
+  const opens = readLocalThreadOpens(card.id);
   const hit = shellCache.get(card);
-  if (hit && hit.parentTitle === parentTitle && hit.root === root) return hit.shell;
+  if (hit && hit.parentTitle === parentTitle && hit.root === root && hit.opens === opens) return hit.shell;
   const wireShell = cardWireShell(card, cards);
   const wire = JSON.stringify(wireShell);
   const same = byId.get(card.id);
   if (same !== undefined && same.wire === wire) {
-    shellCache.set(card, { parentTitle, root, shell: same.shell });
+    shellCache.set(card, { parentTitle, root, opens, shell: same.shell });
     return same.shell;
   }
   const exit = decode(wireShell);
@@ -179,7 +182,7 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
     reported.add(card.id);
     console.error("v1 sidebar: a thread card v1 cannot decode", { threadId: card.id, message: String(exit.cause) });
   }
-  shellCache.set(card, { parentTitle, root, shell });
+  shellCache.set(card, { parentTitle, root, opens, shell });
   byId.delete(card.id);
   byId.set(card.id, { wire, shell });
   if (byId.size > BY_ID_LIMIT) {

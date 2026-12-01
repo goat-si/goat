@@ -13,6 +13,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { cardShell } from "../goat2/sidebar/cardShell";
 import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
 import { usePalettePort } from "../goat2/palette/palettePort";
+import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
 
 export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
   const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
@@ -57,8 +58,14 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
     client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );
+  const opensVersion = useSyncExternalStore(
+    subscribeThreadOpens,
+    readThreadOpensVersion,
+    readThreadOpensVersion,
+  );
   const cards = client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS);
   return useMemo(() => {
+    void opensVersion;
     const out: EnvironmentThreadShell[] = [];
     for (const card of Object.values(cards)) {
       if (card.kind === "bot") continue;
@@ -66,7 +73,7 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
       if (shell !== null) out.push(shell);
     }
     return out;
-  }, [cards]);
+  }, [cards, opensVersion]);
 }
 
 export async function waitForProject(

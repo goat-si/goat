@@ -2,6 +2,7 @@
 // apps/server/src/orchestration-v2/ThreadFind.ts:80-147 @ 916b5ccc1b2.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import type { InlineSkill } from "../../../packages/shared/src/inlineSkills.ts";
 import { searchableMessageSegments, searchablePlanSegments } from "@goat/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@goat/shared/threadSearch";
 import { ThreadFindBar } from "../../../components/chat/ThreadFindBar.tsx";
@@ -10,22 +11,28 @@ import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../../.
 import { stepThreadFindIndex } from "../../../components/chat/threadFind.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 
-export function findProjectedMatches(items: readonly OrchestrationV2ProjectedTurnItem[], query: string, cwd?: string) {
+export function findProjectedMatches(
+  items: readonly OrchestrationV2ProjectedTurnItem[],
+  query: string,
+  cwd?: string,
+  skills?: readonly InlineSkill[],
+) {
   if (!query.trim()) return [];
   const foldedAnswers = new Set(items.flatMap(({ item }) => item.type === "user_input_request" && item.questionAnswer ? [`async-answer:${item.questionAnswer.requestId}`] : []));
   return items.flatMap(({ item }) => {
     if (item.type === "user_message" && foldedAnswers.has(item.messageId)) return [];
     const segments = item.type === "proposed_plan" ? searchablePlanSegments(item.markdown, cwd)
-      : item.type === "user_message" || item.type === "assistant_message" ? searchableMessageSegments({ role: item.type === "user_message" ? "user" : "assistant", text: item.text, streaming: item.type === "assistant_message" && item.streaming, context: item.type === "user_message" ? item.context : undefined }, cwd) ?? [] : [];
+      : item.type === "user_message" || item.type === "assistant_message" ? searchableMessageSegments({ role: item.type === "user_message" ? "user" : "assistant", text: item.text, streaming: item.type === "assistant_message" && item.streaming, context: item.type === "user_message" ? item.context : undefined }, cwd, skills) ?? [] : [];
     const count = segments.reduce((n, text) => n + countThreadSearchOccurrences(text, query), 0);
     const entryId = item.type === "user_message" || item.type === "assistant_message" ? item.messageId : item.id;
     return Array.from({ length: count }, (_, occurrence) => ({ entryId, runId: item.runId, occurrence }));
   });
 }
 
-export function ThreadFind({ enabled, threadKey, items, cwd, hasOlder, loading, pageError, onLoadOlder, connected, children }: {
+export function ThreadFind({ enabled, threadKey, items, cwd, skills, hasOlder, loading, pageError, onLoadOlder, connected, children }: {
   enabled: boolean;
   threadKey: string; items: readonly OrchestrationV2ProjectedTurnItem[]; cwd?: string | undefined;
+  skills?: readonly InlineSkill[] | undefined;
   hasOlder: boolean; loading: boolean; pageError: string | null; onLoadOlder: () => void; connected: boolean; children: ReactNode;
 }) {
   const stored = useThreadFindStore();
@@ -36,17 +43,17 @@ export function ThreadFind({ enabled, threadKey, items, cwd, hasOlder, loading, 
   const [navigationId, setNavigationId] = useState(0);
   useEffect(() => { setSelected(null); }, [stored.focusRequestId, threadKey]);
   useEffect(() => { if (!open) lastAttempt.current = null; }, [open]);
-  const matches = useMemo(() => findProjectedMatches(items, query, cwd), [items, query, cwd]);
+  const matches = useMemo(() => findProjectedMatches(items, query, cwd, skills), [items, query, cwd, skills]);
   const failed = Boolean(pageError) && lastAttempt.current === stored.requestId;
   useEffect(() => { if (open && query.trim() && hasOlder && !loading && connected && !failed) { lastAttempt.current = stored.requestId; onLoadOlder(); } }, [open, query, hasOlder, loading, connected, onLoadOlder, failed, stored.requestId]);
   useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !isImeComposingEvent(e)) { e.preventDefault(); e.stopPropagation(); closeThreadFind(); } }; window.addEventListener("keydown", onKey, true); return () => window.removeEventListener("keydown", onKey, true); }, [open]);
   const index = selected ? Math.max(0, matches.findIndex((match) => match.entryId === selected.entryId && match.occurrence === selected.occurrence)) : initialFindIndex(items, matches, stored.start);
   const error = Boolean(query.trim()) && hasOlder && (failed || !connected);
   const waiting = Boolean(query.trim()) && hasOlder && !error;
-  const step = (delta: number) => { if (waiting || !matches.length) return; setSelected(matches[stepThreadFindIndex(index, matches.length, delta)] ?? null); setNavigationId((n) => n + 1); };
+  const step = (delta: number) => { if (!matches.length) return; setSelected(matches[stepThreadFindIndex(index, matches.length, delta)] ?? null); setNavigationId((n) => n + 1); };
   return <ThreadFindTimelineContext.Provider value={{ findOpen: open, findExpanded: open && !!query.trim(), findQuery: open && query.trim() ? query : "", activeFindMatch: matches[index] ?? null, findNavigationId: navigationId }}>
     {children}
-    <ThreadFindBar open={open} query={query} matchCount={matches.length} counting={waiting} status={error ? "error" : null} onRetry={onLoadOlder} activeIndex={index} navigationId={navigationId} settled={!waiting} focusRequestId={stored.focusRequestId} onQueryChange={(value) => { setThreadFindQuery(threadKey, value, value); setSelected(null); setNavigationId((n) => n + 1); }} onNext={() => step(1)} onPrevious={() => step(-1)} onClose={closeThreadFind} />
+    <ThreadFindBar open={open} query={query} matchCount={matches.length} counting={waiting && matches.length === 0} status={error ? "error" : null} onRetry={onLoadOlder} activeIndex={index} navigationId={navigationId} settled={!waiting || matches.length > 0} focusRequestId={stored.focusRequestId} onQueryChange={(value) => { setThreadFindQuery(threadKey, value, value); setSelected(null); setNavigationId((n) => n + 1); }} onNext={() => step(1)} onPrevious={() => step(-1)} onClose={closeThreadFind} />
   </ThreadFindTimelineContext.Provider>;
 }
 

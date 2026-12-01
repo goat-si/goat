@@ -17,4 +17,31 @@ describe("thread find projection", () => {
     ]);
     expect(findProjectedMatches(projection.visibleTurnItems, "")).toEqual([]);
   });
+
+  it("matches inline skill display names when skills are provided", () => {
+    const lines = [
+      line(1, time, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      line(2, time, {
+        type: "item.completed",
+        runId: "r",
+        engineLocator: null,
+        item: item("t", "r", "u", time, {
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: "m-skill",
+          inputIntent: "steer",
+          text: "Please run $code-review on this PR",
+          attachments: [],
+        }),
+      }),
+    ];
+    const projection = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
+    expect(findProjectedMatches(projection.visibleTurnItems, "Code Review")).toEqual([]);
+    expect(
+      findProjectedMatches(projection.visibleTurnItems, "Code Review", undefined, [
+        { name: "code-review", displayName: "Code Review" },
+      ]),
+    ).toEqual([{ entryId: "m-skill", runId: "r", occurrence: 0 }]);
+  });
 });

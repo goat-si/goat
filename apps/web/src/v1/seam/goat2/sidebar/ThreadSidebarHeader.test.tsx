@@ -9,9 +9,17 @@ import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import { OfflineTransport } from "../../../../host/transport.ts";
 import { setGoat2Navigator, type NavigateOptions } from "../../npm/tanstack-react-router";
+import { closeThreadFind, useThreadFindStore } from "../../../components/chat/threadFindStore.ts";
+import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { ThreadId } from "@goat/contracts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { V1I18n } from "../i18n.tsx";
 import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
-import { clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
+import {
+  clearThreadSidebarScope,
+  clearThreadSidebarSearch,
+  ThreadSidebarHeader,
+} from "./ThreadSidebarHeader.tsx";
 import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -56,6 +64,8 @@ afterEach(() => {
   cleanup?.();
   cleanup = null;
   clearThreadSidebarSearch();
+  clearThreadSidebarScope();
+  closeThreadFind();
   clearPalettePortStateForTests();
   setGoat2Navigator(() => {});
   document.body.innerHTML = "";
@@ -580,6 +590,184 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
       expect(container.querySelector('[role="status"]')?.textContent).toBe("Searching thread messages…");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("invokes openThreadFindOnQuery on both click and Enter for message-matched sidebar results, and forwards project scope to useThreadSearch", async () => {
+    vi.useFakeTimers();
+    try {
+      const project = project__example as unknown as WireProject;
+      const titleCard: ThreadCard = {
+        ...makeSidebarCard("t-title-hit", "Billing invoice retry"),
+        projectId: project.id,
+      };
+      const messageCard: ThreadCard = {
+        ...makeSidebarCard("t-msg-hit", "Release checklist"),
+        projectId: project.id,
+      };
+      const cards: Record<string, ThreadCard> = {
+        [titleCard.id]: titleCard,
+        [messageCard.id]: messageCard,
+      };
+      const opened: string[] = [];
+      const requests: Array<{ query: string; projectId?: string }> = [];
+
+      installPalettePort({
+        browse: async () => ({ error: { message: "unused" } }),
+        openProjectFolder: async () => ({ error: "unused" }),
+        cards: () => cards,
+        openThread: () => {},
+        openNewThread: () => {},
+        openBot: () => {},
+        projectsUnavailable: () => null,
+        connected: true,
+        bots: [],
+        searcher: async (request) => {
+          requests.push({ query: request.query, ...(request.projectId ? { projectId: request.projectId } : {}) });
+          return {
+            matches: [
+              {
+                threadId: messageCard.id,
+                projectId: project.id,
+                title: messageCard.title,
+                source: "assistant_message",
+                snippet: "Verified billing webhook signature in staging",
+                messageId: "msg-billing-99",
+                updatedAt: "2026-11-30T12:05:00.000Z",
+              },
+            ],
+          };
+        },
+      });
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      const noop = () => {};
+      const hostClient = new HostClient(new OfflineTransport(), {
+        outbox: memoryStorage(),
+        cache: null,
+        demo: null,
+      });
+      act(() => {
+        root.render(
+          createElement(
+            V1I18n,
+            null,
+            createElement(HostProvider, {
+              value: {
+                client: hostClient,
+                now: () => new Date("2026-11-30T12:10:00.000Z"),
+                desktop: false,
+                build: null,
+              },
+              children: createElement(
+                "div",
+                null,
+                createElement(ThreadSidebarHeader, {
+                  projects: [project],
+                  onNewThread: noop,
+                  onOpenThread: (id) => opened.push(id),
+                }),
+                createElement(ThreadSidebarList, {
+                  cards,
+                  activeThreadId: null,
+                  providers: null,
+                  projects: [project],
+                  foldOpen: true,
+                  onFoldOpenChange: noop,
+                  snoozedOpen: false,
+                  onSnoozedOpenChange: noop,
+                  onOpenThread: (id) => opened.push(id),
+                  onPin: noop,
+                  onUnpin: noop,
+                  onReorderPinned: async () => true,
+                  onRename: noop,
+                  onSettle: noop,
+                  onUnsettle: noop,
+                  onSnooze: noop,
+                  onUnsnooze: noop,
+                  onSetAutoSettle: noop,
+                  onArchive: noop,
+                  onRegenerateTitle: noop,
+                  onDelete: noop,
+                  onError: noop,
+                  onMarkRead: async () => true,
+                }),
+              ),
+            }),
+          ),
+        );
+      });
+      cleanup = () => {
+        act(() => root.unmount());
+        container.remove();
+      };
+
+      // Scope sidebar to `project` via the project filter menu.
+      const filterBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Filter threads by project"]')!;
+      await act(async () => {
+        filterBtn.click();
+        vi.advanceTimersByTime(20);
+      });
+      const projectItem = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+        el.textContent?.includes(project.title),
+      );
+      expect(projectItem).toBeDefined();
+      await act(async () => {
+        projectItem!.click();
+        vi.advanceTimersByTime(20);
+      });
+
+      const input = container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      const expectedKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(messageCard.id)));
+
+      // 1. Search with project scope active -> searcher receives projectId, clicking message-matched row opens ThreadFind.
+      await act(async () => {
+        valueSetter?.call(input, "billing");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(requests.at(-1)).toEqual({ query: "billing", projectId: project.id });
+      const options = [...container.querySelectorAll<HTMLButtonElement>('#sidebar-thread-search-results [role="option"]')];
+      expect(options).toHaveLength(2);
+
+      // Clicking the message-matched result opens the thread AND opens ThreadFind at msg-billing-99.
+      await act(async () => {
+        options[1]!.click();
+      });
+      expect(opened).toEqual([messageCard.id]);
+      expect(useThreadFindStore.getState().threadKey).toBe(expectedKey);
+      expect(useThreadFindStore.getState().query).toBe("billing");
+      expect(useThreadFindStore.getState().start).toEqual({ entryId: "msg-billing-99", occurrence: 0 });
+
+      // 2. Re-search and select the message-matched result via ArrowDown + Enter -> also opens ThreadFind!
+      closeThreadFind();
+      await act(async () => {
+        valueSetter?.call(input, "billing");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+      expect(opened).toEqual([messageCard.id, messageCard.id]);
+      expect(useThreadFindStore.getState().threadKey).toBe(expectedKey);
+      expect(useThreadFindStore.getState().query).toBe("billing");
+      expect(useThreadFindStore.getState().start).toEqual({ entryId: "msg-billing-99", occurrence: 0 });
     } finally {
       vi.useRealTimers();
     }
