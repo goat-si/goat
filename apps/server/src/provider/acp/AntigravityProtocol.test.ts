@@ -897,6 +897,23 @@ describe("Antigravity tool results", () => {
     expect(diff).toContain("@@ -247,7 +247,7 @@");
     expect(diff).toContain('-export const line250 = "xxxxxxxxxxxxxxxxxxxxxxxx";');
     expect(diff).toContain('+export const line250 = "updated";');
+
+    // Oversized snippet matching rawInput must stay omitted instead of fabricating line-1 hunks.
+    const snippetNormalized = normalizeAntigravitySessionUpdate({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-large-snippet",
+        title: "Running edit_file",
+        kind: "edit",
+        status: "completed",
+        locations: [{ path, line: 500 }],
+        rawInput: { Path: path, Target: oldText, Replacement: newText },
+        content: [{ type: "diff", path, oldText, newText }],
+      },
+    });
+    const snippetCall = normalizeAntigravityToolCall(parseToolUpdate(snippetNormalized).toolCall);
+    expect(acpToolCallDiffPatch(snippetCall.data.content)).toBeUndefined();
   });
 });
 

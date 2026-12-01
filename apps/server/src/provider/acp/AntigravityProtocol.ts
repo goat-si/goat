@@ -558,46 +558,69 @@ function withSentRawInputPaths(sent: unknown, bounded: unknown): unknown {
   return { ...bounded, ...paths };
 }
 
+function isRawInputSnippetMatch(rawInput: unknown, oldText: string, newText: string): boolean {
+  if (!Predicate.isObject(rawInput)) return false;
+  if (rawInput.ReplacementChunks != null || rawInput.replacement_chunks != null) return true;
+  for (const key of ["TargetContent", "target_content", "Target", "target"]) {
+    if (rawInput[key] === oldText) return true;
+  }
+  for (const key of ["ReplacementContent", "replacement_content", "Replacement", "replacement"]) {
+    if (rawInput[key] === newText) return true;
+  }
+  return false;
+}
+
 /**
  * When agy sends full pre/post-edit contents for a file larger than TOOL_TEXT_LIMIT, compute
  * its compact unified hunks before sanitizeToolValue truncates oldText/newText to their tail.
  */
 function compactOversizedAntigravityDiffEntry(
   entry: unknown,
+  rawInput: unknown,
   budget: ToolPayloadBudget,
+  diffInputBudget: { remaining: number },
 ): EffectAcpSchema.ToolCallContent | undefined {
   if (
     !Predicate.isObject(entry) ||
     entry.type !== "diff" ||
+    entry.patch !== undefined ||
     typeof entry.path !== "string" ||
     typeof entry.newText !== "string" ||
-    (entry.oldText !== undefined && entry.oldText !== null && typeof entry.oldText !== "string")
+    typeof entry.oldText !== "string"
   ) {
     return undefined;
   }
-  const oldText = typeof entry.oldText === "string" ? entry.oldText : undefined;
-  if ((oldText?.length ?? 0) <= TOOL_TEXT_LIMIT && entry.newText.length <= TOOL_TEXT_LIMIT) {
+  const oldText = entry.oldText;
+  if (oldText.length <= TOOL_TEXT_LIMIT && entry.newText.length <= TOOL_TEXT_LIMIT) {
     return undefined;
   }
+  const inputBytes = oldText.length + entry.newText.length;
   if (
+    budget.nodes <= 0 ||
     entry.path.length === 0 ||
+    entry.path.length >= budget.text ||
     entry.path.length > TOOL_TEXT_LIMIT ||
+    oldText.length === 0 ||
+    entry.newText.length === 0 ||
+    Math.abs(oldText.length - entry.newText.length) > TOOL_TEXT_LIMIT ||
+    inputBytes > diffInputBudget.remaining ||
     hasTruncatedText(oldText) ||
     hasTruncatedText(entry.newText) ||
-    (oldText?.length ?? 0) + entry.newText.length > OVERSIZED_DIFF_TEXT_LIMIT
+    isRawInputSnippetMatch(rawInput, oldText, entry.newText)
   ) {
     return undefined;
   }
+  diffInputBudget.remaining -= inputBytes;
   const structured = structuredPatch(
-    oldText === undefined ? "/dev/null" : entry.path,
     entry.path,
-    oldText ?? "",
+    entry.path,
+    oldText,
     entry.newText,
     undefined,
     undefined,
     {
       context: 3,
-      maxEditLength: oldText && entry.newText ? OVERSIZED_DIFF_MAX_EDITS : Number.POSITIVE_INFINITY,
+      maxEditLength: OVERSIZED_DIFF_MAX_EDITS,
     },
   );
   if (structured === undefined || structured.hunks.length === 0) return undefined;
@@ -605,18 +628,14 @@ function compactOversizedAntigravityDiffEntry(
   const hunkStart = formatted.search(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m);
   if (hunkStart === -1) return undefined;
   const hunks = formatted.slice(hunkStart);
-  if (
-    hunks.length > TOOL_TEXT_LIMIT ||
-    budget.nodes <= 0 ||
-    entry.path.length + hunks.length > budget.text
-  ) {
+  if (hunks.length > TOOL_TEXT_LIMIT || entry.path.length + hunks.length > budget.text) {
     return undefined;
   }
   budget.nodes -= 1;
   budget.text -= entry.path.length + hunks.length;
   return {
     type: "diff",
-    changes: [{ operation: oldText === undefined ? "add" : "modify", path: entry.path }],
+    changes: [{ operation: "modify", path: entry.path }],
     patch: { format: "git_patch", text: hunks },
   };
 }
@@ -629,8 +648,14 @@ export function normalizeAntigravitySessionUpdate(
     return notification;
   }
   const contentBudget = { nodes: 512, text: 32_000 };
+  const diffInputBudget = { remaining: OVERSIZED_DIFF_TEXT_LIMIT };
   const content = update.content?.flatMap((entry) => {
-    const compacted = compactOversizedAntigravityDiffEntry(entry, contentBudget);
+    const compacted = compactOversizedAntigravityDiffEntry(
+      entry,
+      update.rawInput,
+      contentBudget,
+      diffInputBudget,
+    );
     const decoded =
       compacted ??
       Option.getOrUndefined(decodeToolCallContent(sanitizeToolValue(entry, contentBudget, 0)));
