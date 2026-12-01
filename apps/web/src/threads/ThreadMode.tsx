@@ -21,6 +21,7 @@ import { plannedTooltip } from "../planned/registry.ts";
 import { SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
 import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
@@ -211,6 +212,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   useEffect(() => {
     const onFind = (event: Event) => setUi({ threadId: (event as CustomEvent<string>).detail });
     const onKey = (event: KeyboardEvent) => {
+      if (isImeComposingEvent(event)) return;
       if (selected && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
         openThreadFindForId(selected.id);
@@ -299,7 +301,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       // The TipTap composer's ProseMirror view prevents the default of every Escape typed in it (prosemirror-view
       // captureKeyDown), so a prevented Escape from inside an editor still reaches shift+Esc.
       const editorEscape = event.key === "Escape" && event.target instanceof Element && event.target.closest(".ProseMirror") !== null;
-      if ((event.defaultPrevented && !editorEscape) || event.repeat || event.isComposing) return;
+      if ((event.defaultPrevented && !editorEscape) || event.repeat || isImeComposingEvent(event)) return;
       const key = sideChat.sideChatKey(event);
       if (key === null) return;
       const chats = sideChatsRef.current;

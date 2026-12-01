@@ -43,6 +43,7 @@ import type { RightPanelSurface } from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "~/keybindings";
 import { readLocalApi } from "~/localApi";
+import { isImeComposingEvent } from "../../../ui-state/ime.ts";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -189,12 +190,12 @@ type SurfaceShortcutEvent = Pick<
   KeyboardEvent,
   "altKey" | "ctrlKey" | "defaultPrevented" | "isComposing" | "key" | "metaKey"
 > &
-  Partial<Pick<KeyboardEvent, "code" | "getModifierState">>;
+  Partial<Pick<KeyboardEvent, "code" | "getModifierState" | "keyCode">>;
 
 export function surfaceShortcutActionForKey<
   const Action extends { available: boolean; shortcut: string },
 >(actions: readonly Action[], event: SurfaceShortcutEvent): Action | null {
-  if (event.defaultPrevented || event.isComposing) return null;
+  if (event.defaultPrevented || isImeComposingEvent(event)) return null;
   if (event.metaKey || event.ctrlKey || event.altKey) return null;
   const key = surfaceShortcutKey(event);
   return (
@@ -721,7 +722,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   const handleTabListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (
       event.defaultPrevented ||
-      event.nativeEvent.isComposing ||
+      isImeComposingEvent(event) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey

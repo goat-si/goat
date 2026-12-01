@@ -10,6 +10,7 @@ import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import type { TerminalSummary } from "../../../host/wire.ts";
+import { isImeComposingEvent } from "../../../ui-state/ime.ts";
 import ThreadTerminalDrawer from "../../components/ThreadTerminalDrawer";
 import {
   isTerminalCloseShortcut, isTerminalNewShortcut, isTerminalSplitShortcut, isTerminalSplitVerticalShortcut,
@@ -54,7 +55,7 @@ function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindi
   split: (direction: "horizontal" | "vertical") => void; create: () => void; close: () => void;
 }) {
   const handle = useEffectEvent((event: KeyboardEvent) => {
-    if (event.repeat || event.isComposing || getTerminalFocusOwner() !== owner) return;
+    if (event.repeat || isImeComposingEvent(event) || getTerminalFocusOwner() !== owner) return;
     const options = { context: { terminalOpen: true, terminalFocus: true } };
     if (isTerminalSplitShortcut(event, keybindings, options)) actions.split("horizontal");
     else if (isTerminalSplitVerticalShortcut(event, keybindings, options)) actions.split("vertical");

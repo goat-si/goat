@@ -20,6 +20,7 @@ import { nativeLanguageName, SYSTEM_LANGUAGE } from "@goat/client-runtime/locale
 import { T, useGT } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { isImeComposingEvent } from "../../../ui-state/ime.ts";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -855,7 +856,7 @@ function SnoozeDurationFields(props: {
           <NumberFieldInput
             aria-label="Amount"
             onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
+              if (event.key !== "Enter" || isImeComposingEvent(event)) return;
               const input = event.currentTarget;
               input.blur();
               input.focus();

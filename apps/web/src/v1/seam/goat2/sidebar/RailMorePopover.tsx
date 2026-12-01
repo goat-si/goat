@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Goat2RailDestinationId } from "./railPrefs.ts";
+import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 
 export interface RailMoreBotEntry {
   readonly botId: string;
@@ -109,6 +110,7 @@ export function RailMorePopover({
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposingEvent(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

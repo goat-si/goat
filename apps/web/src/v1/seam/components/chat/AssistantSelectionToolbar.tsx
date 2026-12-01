@@ -23,6 +23,7 @@ import {
 } from "~/lib/selectionActions";
 import { Button } from "../../../components/ui/button";
 import { v1PortalRoot } from "../../base-ui/portalRoot";
+import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 
 export function AssistantSelectionToolbar({
   viewport,
@@ -148,7 +149,7 @@ export function AssistantSelectionToolbar({
     actionsRef.current = actions;
     const handleDocumentKeyDown = (event: KeyboardEvent) => {
       const toolbar = toolbarRef.current;
-      if (!toolbar || event.isComposing || event.keyCode === 229 || event.defaultPrevented) {
+      if (!toolbar || isImeComposingEvent(event) || event.defaultPrevented) {
         return;
       }
       if (
@@ -216,7 +217,7 @@ export function AssistantSelectionToolbar({
       onClick={cite}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+        if (event.key === "Escape" && !isImeComposingEvent(event)) {
           event.preventDefault();
           dismiss();
         }

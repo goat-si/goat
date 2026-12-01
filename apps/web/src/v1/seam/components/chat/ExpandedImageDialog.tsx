@@ -10,6 +10,7 @@ import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts"
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
+import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 
 export interface ExpandedImageDialogProps {
   readonly preview: ExpandedImagePreview | null;
@@ -79,7 +80,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   useEffect(() => {
     if (!preview || !item) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

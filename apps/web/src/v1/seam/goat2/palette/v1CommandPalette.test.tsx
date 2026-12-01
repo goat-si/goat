@@ -575,6 +575,44 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
     expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(1);
   });
 
+  it("keeps Cmd+K blocked while ConfirmDialog is active even when IME isComposing or keyCode 229 is set", async () => {
+    renderPalette();
+    const unsubscribeHost = subscribeConfirmDialogHost(() => {});
+    const pendingConfirm = requestConfirmDialog("Delete this thread?");
+    expect(pendingConfirm).toBeDefined();
+
+    const makeImeCmdK = (options: { isComposing: boolean; keyCode: number; key?: string }) => {
+      const event = new KeyboardEvent("keydown", {
+        key: options.key ?? "k",
+        code: "KeyK",
+        metaKey: true,
+        isComposing: options.isComposing,
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(event, "keyCode", { value: options.keyCode, configurable: true });
+      return event;
+    };
+
+    const composingEvent = makeImeCmdK({ isComposing: true, keyCode: 75 });
+    const keyCode229Event = makeImeCmdK({ isComposing: false, keyCode: 229 });
+    const processKey229Event = makeImeCmdK({ isComposing: false, keyCode: 229, key: "Process" });
+
+    await act(async () => {
+      window.dispatchEvent(composingEvent);
+      window.dispatchEvent(keyCode229Event);
+      window.dispatchEvent(processKey229Event);
+    });
+
+    expect(composingEvent.defaultPrevented).toBe(true);
+    expect(keyCode229Event.defaultPrevented).toBe(true);
+    expect(processKey229Event.defaultPrevented).toBe(true);
+    expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
+
+    unsubscribeHost();
+    await pendingConfirm;
+  });
+
   it("routes Notifications and Machines settings items to live /settings/notifications and /settings/machines", async () => {
     renderPalette();
     await act(async () => {

@@ -11,6 +11,7 @@ import { FAINT, INK, text } from "../providers/ui.tsx";
 import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./SettingsMode.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 export interface SettingsSection { path: string; label: string; icon: ComponentType<{ size?: number }>; live: boolean }
 export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyArray<SettingsSection> }> = [
@@ -46,6 +47,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
   // "/" focuses the search, as the board's key hint says (not while typing elsewhere).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isImeComposingEvent(e)) return;
       const t = e.target as HTMLElement | null;
       if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || t?.closest("input, textarea, [contenteditable=true]")) return;
       e.preventDefault();
@@ -62,7 +64,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
       <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, paddingInline: 10 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
         <input ref={input} aria-label="Search settings" placeholder="Search settings" value={query} onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Escape") { setQuery(""); input.current?.blur(); } if (e.key === "Enter" && groups[0]) onOpen(groups[0].sections[0]!.path); }}
+          onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { setQuery(""); input.current?.blur(); } if (e.key === "Enter" && groups[0]) onOpen(groups[0].sections[0]!.path); }}
           style={{ all: "unset", flex: 1, minWidth: 0, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: INK }} />
         <span aria-hidden="true" style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(11, FAINT), lineHeight: "14px" }}>/</span>
       </label>

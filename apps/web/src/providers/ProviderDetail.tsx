@@ -8,6 +8,7 @@ import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, CLOUD_LATER, DRIVERS } from "./catalogMeta.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
 
@@ -310,7 +311,7 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
         <>
           <input aria-label="Type into the sign-in terminal" type="password" autoComplete="off" value={terminalLine} placeholder="Type, then Send"
             onChange={(ev) => setTerminalLine(ev.target.value)}
-            onKeyDown={(ev) => { if (ev.key === "Enter") { ev.preventDefault(); sendLine(); } }}
+            onKeyDown={(ev) => { if (isImeComposingEvent(ev)) return; if (ev.key === "Enter") { ev.preventDefault(); sendLine(); } }}
             style={{ all: "unset", boxSizing: "border-box", flex: "1 1 0%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
           <Button disabled={act.busy !== null} onClick={sendLine}>Send</Button>
           {cancel}

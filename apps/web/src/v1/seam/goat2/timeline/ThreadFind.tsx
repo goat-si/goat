@@ -8,6 +8,7 @@ import { ThreadFindBar } from "../../../components/chat/ThreadFindBar.tsx";
 import { ThreadFindTimelineContext } from "../../components/chat/ThreadFindProvider.tsx";
 import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../../../components/chat/threadFindStore.ts";
 import { stepThreadFindIndex } from "../../../components/chat/threadFind.ts";
+import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 
 export function findProjectedMatches(items: readonly OrchestrationV2ProjectedTurnItem[], query: string, cwd?: string) {
   if (!query.trim()) return [];
@@ -38,7 +39,7 @@ export function ThreadFind({ enabled, threadKey, items, cwd, hasOlder, loading, 
   const matches = useMemo(() => findProjectedMatches(items, query, cwd), [items, query, cwd]);
   const failed = Boolean(pageError) && lastAttempt.current === stored.requestId;
   useEffect(() => { if (open && query.trim() && hasOlder && !loading && connected && !failed) { lastAttempt.current = stored.requestId; onLoadOlder(); } }, [open, query, hasOlder, loading, connected, onLoadOlder, failed, stored.requestId]);
-  useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); closeThreadFind(); } }; window.addEventListener("keydown", onKey, true); return () => window.removeEventListener("keydown", onKey, true); }, [open]);
+  useEffect(() => { if (!open) return; const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !isImeComposingEvent(e)) { e.preventDefault(); e.stopPropagation(); closeThreadFind(); } }; window.addEventListener("keydown", onKey, true); return () => window.removeEventListener("keydown", onKey, true); }, [open]);
   const index = selected ? Math.max(0, matches.findIndex((match) => match.entryId === selected.entryId && match.occurrence === selected.occurrence)) : initialFindIndex(items, matches, stored.start);
   const error = Boolean(query.trim()) && hasOlder && (failed || !connected);
   const waiting = Boolean(query.trim()) && hasOlder && !error;

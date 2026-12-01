@@ -9,6 +9,7 @@ import { plannedProps } from "../planned/Planned.tsx";
 import { useClient } from "../host/HostProvider.tsx";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { defaultSelection, startableSelection } from "../providers/ModelChip.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 const input = { all: "unset", display: "block", width: "100%", color: "var(--goat2-ink, #111113)", fontFamily: '"Inter", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" } as const;
 const btn = (label: string, onClick: () => void): P.El => ({ role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } });
@@ -38,7 +39,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
     else setError(r.error?.message ?? "The host did not create the bot.");
   };
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") onClose(); }}>
       <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) onClose(); } }}>
         <P.NewBotDialog
           preview={<V1BotFaceAt shape={face.shape} color={face.color} main={false} size={120} place="header" state="idle" />}

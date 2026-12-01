@@ -1,5 +1,6 @@
 // Essential daily keyboard shortcuts for GOAT 2 (matching GOAT v1 DEFAULT_KEYBINDINGS in packages/shared/src/keybindings.ts).
 // Pure resolver + DOM guard helpers so every shortcut and IME/input/modal guard is directly unit-tested.
+import { isImeComposingEvent } from "./ime.ts";
 
 export type DailyShortcutAction =
   | { readonly type: "open_command_palette" }
@@ -72,7 +73,7 @@ export function resolveDailyShortcut(
 ): DailyShortcutAction | null {
   if (event.defaultPrevented || event.repeat) return null;
   // Never fire during IME composition (CJK / dead keys).
-  if (event.isComposing || event.keyCode === 229) return null;
+  if (isImeComposingEvent(event)) return null;
   if (ctx.inKeybindingCapture) return null;
 
   const key = event.key.toLowerCase();

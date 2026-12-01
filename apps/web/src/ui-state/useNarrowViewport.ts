@@ -3,6 +3,7 @@
 // desktop `ui.sidebarOpen` preference. Toggling the sidebar while narrow opens it as an overlay drawer dismissed
 // by Escape, backdrop click, or toggling again; widening back >= 768px restores desktop `ui.sidebarOpen`.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { isImeComposingEvent } from "./ime.ts";
 
 export const NARROW_VIEWPORT_QUERY = "(max-width: 767px)";
 
@@ -54,7 +55,7 @@ export function useResponsiveSidebar(
   useEffect(() => {
     if (!isNarrow || !overlayOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
