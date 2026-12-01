@@ -456,6 +456,11 @@ impl ScreenPause {
     pub fn is_paused(&self) -> bool {
         self.paused_at.is_some()
     }
+
+    /// When the pause began (the person's event, wall ms), while it holds.
+    pub fn paused_at(&self) -> Option<i64> {
+        self.paused_at
+    }
 }
 
 /// The gate before any app input: paused first (a person outranks every lease), then leases.

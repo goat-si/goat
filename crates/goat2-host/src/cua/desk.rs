@@ -47,6 +47,20 @@ pub fn request_id(thread: &ThreadId, run: &RunId, app: &str) -> RequestId {
     ))
 }
 
+/// The "Paused, you used the screen" request's id: one per thread, run and pause (the pause's
+/// start, wall ms). The cua_ prefix makes the actor close it with its run like an approval.
+pub fn resume_request_id(thread: &ThreadId, run: &RunId, paused_at: i64) -> RequestId {
+    RequestId::new(format!(
+        "cua_{}",
+        crate::util::stable_id(&[
+            thread.as_str(),
+            "cua.screen_resume",
+            run.as_str(),
+            &paused_at.to_string()
+        ])
+    ))
+}
+
 fn attempt_id(base: &RequestId, attempt: u32) -> RequestId {
     if attempt == 0 {
         base.clone()
@@ -72,6 +86,59 @@ pub fn answer_of(outcome: &RequestOutcome) -> Option<AppAnswer> {
 }
 
 impl HostDesk {
+    /// Opens the request `base` (or its next attempt after one closed undecided) in the thread's
+    /// active run, once.
+    async fn open(
+        &self,
+        thread: &ThreadId,
+        run: &RunId,
+        base: &RequestId,
+        summary: String,
+        context: String,
+    ) -> Result<(), ()> {
+        let base = base.clone();
+        let id = match self.state(thread, &base).await? {
+            RequestState::Open | RequestState::Decided(_) => return Ok(()),
+            RequestState::None | RequestState::Closed => attempt_id(&base, 0),
+            RequestState::ClosedAt(n) => attempt_id(&base, n + 1),
+        };
+        let host = self.host().ok_or(())?;
+        // Only for the thread's active run (E2 P3): a request opened after the run ended would
+        // outlive it. Engine calls come from screen cells, which run under the thread's run
+        // fence, and finish_run takes that fence before closing the run's desk requests, so the
+        // run cannot end between this check and the append on that path; the fence is not taken
+        // here (the cell holds it).
+        if host
+            .runtime_of(thread)
+            .and_then(|rt| rt.active_run)
+            .as_ref()
+            != Some(run)
+        {
+            return Err(());
+        }
+        let opened = RequestOpened {
+            opened_at: None,
+            request_id: id,
+            run_id: Some(run.clone()),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary,
+            context: Some(context),
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Engine),
+            expires_at: None,
+            secret: None,
+            handoff: None,
+        };
+        host.append(thread, vec![LogEvent::RequestOpened(opened)])
+            .map(|_| ())
+            .map_err(|e| {
+                tracing::warn!(target: "goat2_host::cua::desk", "app approval request not opened: {e}");
+            })
+    }
+
     fn host(&self) -> Option<Host> {
         let inner = self.host.get()?.upgrade()?;
         Some(Host { inner })
@@ -148,49 +215,16 @@ enum RequestState {
 #[async_trait]
 impl ApprovalDesk for HostDesk {
     async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()> {
-        let base = request_id(thread, run, app);
-        let id = match self.state(thread, &base).await? {
-            RequestState::Open | RequestState::Decided(_) => return Ok(()),
-            RequestState::None | RequestState::Closed => attempt_id(&base, 0),
-            RequestState::ClosedAt(n) => attempt_id(&base, n + 1),
-        };
-        let host = self.host().ok_or(())?;
-        // Only for the thread's active run (E2 P3): a request opened after the run ended would
-        // outlive it. Engine calls come from screen cells, which run under the thread's run
-        // fence, and finish_run takes that fence before closing the run's desk requests, so the
-        // run cannot end between this check and the append on that path; the fence is not taken
-        // here (the cell holds it).
-        if host
-            .runtime_of(thread)
-            .and_then(|rt| rt.active_run)
-            .as_ref()
-            != Some(run)
-        {
-            return Err(());
-        }
-        let opened = RequestOpened {
-            opened_at: None,
-            request_id: id,
-            run_id: Some(run.clone()),
-            item_id: None,
-            kind: RequestKind::Approval,
-            summary: format!("Allow GOAT to use {app}?"),
-            context: Some(format!(
+        self.open(
+            thread,
+            run,
+            &request_id(thread, run, app),
+            format!("Allow GOAT to use {app}?"),
+            format!(
                 "GOAT's computer use wants to read and control {app} for this conversation. Approve: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run. Nothing is sent to {app} until you answer."
-            )),
-            options: None,
-            recommended: None,
-            item: None,
-            origin: Some(RequestOrigin::Engine),
-            expires_at: None,
-            secret: None,
-            handoff: None,
-        };
-        host.append(thread, vec![LogEvent::RequestOpened(opened)])
-            .map(|_| ())
-            .map_err(|e| {
-                tracing::warn!(target: "goat2_host::cua::desk", "app approval request not opened: {e}");
-            })
+            ),
+        )
+        .await
     }
 
     async fn answer(&self, thread: &ThreadId, run: &RunId, app: &str) -> Option<AppAnswer> {
@@ -199,11 +233,53 @@ impl ApprovalDesk for HostDesk {
             _ => None,
         }
     }
+
+    /// Stop or the run's end: the thread has no active run (a host that is gone counts as none).
+    async fn run_active(&self, thread: &ThreadId) -> bool {
+        self.host()
+            .and_then(|host| host.runtime_of(thread))
+            .and_then(|rt| rt.active_run)
+            .is_some()
+    }
+
+    async fn ask_resume(&self, thread: &ThreadId, run: &RunId, paused_at: i64) -> Result<(), ()> {
+        self.open(
+            thread,
+            run,
+            &resume_request_id(thread, run, paused_at),
+            "Paused, you used the screen".to_owned(),
+            "GOAT's computer use stopped sending input to apps when you used the mouse or keyboard. Approve to resume it (for every conversation using the screen); Decline keeps it paused.".to_owned(),
+        )
+        .await
+    }
+
+    /// Resume is the person's Approve (or Always allow) on that request; Decline keeps the pause.
+    async fn resumed(&self, thread: &ThreadId, run: &RunId, paused_at: i64) -> bool {
+        matches!(
+            self.state(thread, &resume_request_id(thread, run, paused_at))
+                .await,
+            Ok(RequestState::Decided(
+                AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
+            ))
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_resume_request_per_thread_run_and_pause() {
+        let t = ThreadId::new("t");
+        let r = RunId::new("r");
+        let id = resume_request_id(&t, &r, 1_000);
+        assert!(is_desk_request(&id), "closed with its run like an approval");
+        assert_eq!(id, resume_request_id(&t, &r, 1_000));
+        assert_ne!(id, resume_request_id(&t, &r, 2_000));
+        assert_ne!(id, resume_request_id(&t, &RunId::new("r2"), 1_000));
+        assert_ne!(id, request_id(&t, &r, "1000"));
+    }
 
     #[test]
     fn one_request_per_thread_run_and_app() {

@@ -11,11 +11,12 @@
 //!   and invoke_menu (v1 prepareDesktopInput / validateMenuInput, withoutWindowWatch and
 //!   applyDesktopPointerArgs, then the driver's own outcome, as v1 runInputAlone without verify).
 //! - launch_app (v1 makeLaunch; bind: true answers the opened window's binding).
-//! - Refused for now: select_text, verify_state, hover (no
-//!   move_cursor in the pinned driver), list_menu_bar_extras (the manifest excludes it, owner
-//!   ruling).
+//! - verify_state is the same read as get_window_state (v1 DesktopTargetHost.ts:635);
+//!   select_text goes through the input gates to the driver's select_text (v1 makeSelectText).
+//! - Refused: hover (v1 has no desktop hover; tabs only) and list_menu_bar_extras (the manifest
+//!   excludes it, owner ruling).
 //! - screenshot: an AppImage beside the value, never while secure input is on (checked by the
-//!   host before and after the capture).
+//!   host every 5 ms through the capture).
 //! - Approvals: an app with no answer gets one person-only needs-you approval (cua::desk;
 //!   Approve = Allow once, Always allow this session = Always allow, Decline = Deny) through
 //!   [ApprovalDesk] and the call is refused app_needs_approval, nothing sent; the next call reads
@@ -42,7 +43,7 @@ use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_obser
 use super::desktop::target_points::apply_desktop_pointer_args;
 use super::desktop::windows::{listing_proves_absent, match_bind_window};
 use super::driver::{CuaDriver, DriverLaunch, EnvelopeReply};
-use super::leases::{AppLeases, Refusal, ScreenPause, admit, need_for};
+use super::leases::{APP_LEASE_IDLE_MS, AppLeases, AppNeed, Refusal, ScreenPause, admit, need_for};
 use super::manifest::{AdmittedApp, app_key, capability_manifest};
 use super::screen_error::{ScreenRunError, fail};
 use crate::screen::app_port::{
@@ -57,6 +58,24 @@ pub trait ApprovalDesk: Send + Sync {
     async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()>;
     /// The person's answer to that request, once they gave one.
     async fn answer(&self, thread: &ThreadId, run: &RunId, app: &str) -> Option<AppAnswer>;
+    /// Open the person-only "Paused, you used the screen" request for the pause that began at
+    /// `paused_at` (wall ms) in `thread`'s `run`, once.
+    async fn ask_resume(
+        &self,
+        _thread: &ThreadId,
+        _run: &RunId,
+        _paused_at: i64,
+    ) -> Result<(), ()> {
+        Err(())
+    }
+    /// Whether a person resumed that pause from the request.
+    async fn resumed(&self, _thread: &ThreadId, _run: &RunId, _paused_at: i64) -> bool {
+        false
+    }
+    /// Whether `thread` has an active run (its computer use holds leases only while it runs).
+    async fn run_active(&self, _thread: &ThreadId) -> bool {
+        true
+    }
 }
 
 /// How long a readiness answer is reused (the probe starts a driver).
@@ -69,7 +88,11 @@ struct Inner {
     admitted: BTreeSet<String>,
     approvals: AppApprovals,
     leases: AppLeases,
-    pause: ScreenPause,
+    /// The human-input monitor, started with the first admitted input.
+    monitor: Option<super::human_input::InputMonitor>,
+    /// The Resume requests opened for the current pause (its start, and each thread's run):
+    /// a person's Resume on any of them lifts the pause for every conversation (5d review P2).
+    resume_cards: Vec<(i64, ThreadId, RunId)>,
     /// bind_app's answers: (thread, pid, window) -> (app id, bundle id).
     bindings: HashMap<(ThreadId, u64, u64), (String, Option<String>)>,
     /// Bound windows by (thread, targetRef id).
@@ -84,6 +107,12 @@ pub struct CuaAppEngine {
     desk: Arc<dyn ApprovalDesk>,
     inner: tokio::sync::Mutex<Inner>,
     ready: std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>,
+    /// The host-wide screen pause, outside [Inner] so the human-input monitor judges events
+    /// while an app call holds the engine.
+    pause: Arc<std::sync::Mutex<ScreenPause>>,
+    /// Events are judged until this wall ms: the lease idle window after the last admitted
+    /// input, so a person using the Mac with no agent at work never pauses anything.
+    active_until: Arc<std::sync::atomic::AtomicI64>,
 }
 
 fn now_ms() -> i64 {
@@ -267,6 +296,22 @@ impl SecureWatch {
     }
 }
 
+/// One agent input call's span in the screen pause, ended when dropped.
+struct CallSpan {
+    pause: Arc<std::sync::Mutex<ScreenPause>>,
+    owner: String,
+    call: String,
+}
+
+impl Drop for CallSpan {
+    fn drop(&mut self) {
+        self.pause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .agent_input_ended(&self.owner, &self.call, now_ms());
+    }
+}
+
 impl Drop for SecureWatch {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
@@ -386,13 +431,16 @@ impl CuaAppEngine {
                 admitted: BTreeSet::new(),
                 approvals: AppApprovals::default(),
                 leases: AppLeases::default(),
-                pause: ScreenPause::default(),
+                monitor: None,
+                resume_cards: Vec::new(),
                 bindings: HashMap::new(),
                 bound: HashMap::new(),
                 observations: HashMap::new(),
                 epoch: 0,
             }),
             ready: std::sync::Mutex::new(None),
+            pause: Arc::default(),
+            active_until: Arc::default(),
         }
     }
 
@@ -980,30 +1028,7 @@ impl CuaAppEngine {
         self.driver(inner, Some(&bundle_id), ctx.deadline).await?;
         let need = need_for("launch_app", args, Some(&bundle_id));
         let now = now_ms();
-        match admit(&inner.pause, &inner.leases, &ctx.thread, &need, now) {
-            Ok(()) => {}
-            Err(Refusal::Paused) => {
-                return Err(not_sent(
-                    "screen_paused",
-                    "Paused: a person used the screen.",
-                    "Wait until the person resumes computer use, then observe and call again.",
-                ));
-            }
-            Err(Refusal::Busy(_)) => {
-                return Err(not_sent(
-                    "app_busy",
-                    "Another conversation is using the screen.",
-                    "Wait for it to finish, then call again.",
-                ));
-            }
-            Err(Refusal::Invalid) => {
-                return Err(not_sent(
-                    "invalid_target",
-                    "The launch's target is not valid.",
-                    "Check the arguments and call again.",
-                ));
-            }
-        }
+        self.gate(inner, ctx, &need, now).await?;
         inner.leases.record_use(&ctx.thread, &need, now);
         let via = LaunchVia {
             driver: inner.driver.as_ref().expect("started above"),
@@ -1101,7 +1126,140 @@ impl CuaAppEngine {
     /// The pause and lease gate, then one input to the driver (v1 boundRequest for an input):
     /// the lease is recorded, the agent's own input is announced to the screen pause, and a
     /// driver error after dispatch keeps its possible effect.
-    async fn send_input(
+    /// The host-wide screen pause (poison-tolerant: a panicked holder leaves a usable state).
+    fn pause(&self) -> std::sync::MutexGuard<'_, ScreenPause> {
+        self.pause.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The gate before any app input (v1 admit, with GOAT 2's pause): while a person's input
+    /// holds the pause, the call is refused screen_paused, nothing sent, and the thread's run
+    /// gets one person-only "Paused, you used the screen" request; the person's Resume there
+    /// lifts the pause for every thread. Then another thread's lease refuses app_busy. An
+    /// admitted input opens the judging window and starts the human-input monitor.
+    async fn gate(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        need: &AppNeed,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let paused = || {
+            not_sent(
+                "screen_paused",
+                "Paused: a person used the screen.",
+                "Wait until the person resumes computer use, then observe and call again.",
+            )
+        };
+        let paused_at = self.pause().paused_at();
+        if let Some(at) = paused_at {
+            inner.resume_cards.retain(|(card_at, _, _)| *card_at == at);
+            let mut cards = inner.resume_cards.clone();
+            if !cards
+                .iter()
+                .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
+            {
+                cards.push((at, ctx.thread.clone(), ctx.run_id.clone()));
+            }
+            let mut resumed = false;
+            for (_, thread, run) in &cards {
+                if self.desk.resumed(thread, run, at).await {
+                    resumed = true;
+                    break;
+                }
+            }
+            if resumed {
+                self.pause().resume(now_ms());
+                inner.resume_cards.clear();
+            } else {
+                if self
+                    .desk
+                    .ask_resume(&ctx.thread, &ctx.run_id, at)
+                    .await
+                    .is_ok()
+                    && !inner
+                        .resume_cards
+                        .iter()
+                        .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
+                {
+                    inner
+                        .resume_cards
+                        .push((at, ctx.thread.clone(), ctx.run_id.clone()));
+                }
+                return Err(paused());
+            }
+        }
+        let mut verdict = {
+            let pause = self.pause();
+            admit(&pause, &inner.leases, &ctx.thread, need, now)
+        };
+        // Stop (v1 ComputerUseLeases releases on stop and turn end): a lease whose holder has no
+        // active run any more is released, its open spans end, and the call is judged again.
+        while let Err(Refusal::Busy(busy)) = &verdict {
+            if self.desk.run_active(&busy.holder).await {
+                break;
+            }
+            let holder = busy.holder.clone();
+            inner.leases.release_thread(&holder);
+            self.pause().owner_ended(holder.as_str(), now_ms());
+            verdict = {
+                let pause = self.pause();
+                admit(&pause, &inner.leases, &ctx.thread, need, now)
+            };
+        }
+        match verdict {
+            Ok(()) => {}
+            Err(Refusal::Paused) => {
+                let paused_at = self.pause().paused_at();
+                if let Some(at) = paused_at {
+                    let _ = self.desk.ask_resume(&ctx.thread, &ctx.run_id, at).await;
+                }
+                return Err(paused());
+            }
+            Err(Refusal::Busy(_)) => {
+                return Err(if *need == AppNeed::Every {
+                    not_sent(
+                        "app_busy",
+                        "Another conversation is using the screen.",
+                        "Wait for it to finish, then call again.",
+                    )
+                } else {
+                    not_sent(
+                        "app_busy",
+                        "Another conversation is using this app.",
+                        "Wait for it to finish, or work in another app.",
+                    )
+                });
+            }
+            Err(Refusal::Invalid) => {
+                return Err(not_sent(
+                    "invalid_target",
+                    "The input's target is not valid.",
+                    "Observe the window again and use its current references.",
+                ));
+            }
+        }
+        self.active_until.fetch_max(
+            now.saturating_add(APP_LEASE_IDLE_MS),
+            std::sync::atomic::Ordering::AcqRel,
+        );
+        if inner.monitor.is_none() {
+            let (pause, active) = (self.pause.clone(), self.active_until.clone());
+            inner.monitor = super::human_input::InputMonitor::start(move |at, kind| {
+                let now = now_ms();
+                if now > active.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                let mut pause = pause.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = pause.human_input(now, &[(at, Some(kind))]);
+            });
+            if inner.monitor.is_none() {
+                tracing::warn!(target: "goat2_host::cua", "human-input monitor did not start");
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_input_raw(
         &self,
         inner: &mut Inner,
         ctx: &AppCallCtx,
@@ -1112,37 +1270,20 @@ impl CuaAppEngine {
     ) -> Result<Value, AppError> {
         let need = need_for(tool, &forwarded, Some(app));
         let now = now_ms();
-        match admit(&inner.pause, &inner.leases, &ctx.thread, &need, now) {
-            Ok(()) => {}
-            Err(Refusal::Paused) => {
-                return Err(not_sent(
-                    "screen_paused",
-                    "Paused: a person used the screen.",
-                    "Wait until the person resumes computer use, then observe and call again.",
-                ));
-            }
-            Err(Refusal::Busy(_)) => {
-                return Err(not_sent(
-                    "app_busy",
-                    "Another conversation is using this app.",
-                    "Wait for it to finish, or work in another app.",
-                ));
-            }
-            Err(Refusal::Invalid) => {
-                return Err(not_sent(
-                    "invalid_target",
-                    "The input's target is not valid.",
-                    "Observe the window again and use its current references.",
-                ));
-            }
-        }
+        self.gate(inner, ctx, &need, now).await?;
         inner.leases.record_use(&ctx.thread, &need, now);
         let owner = ctx.thread.as_str().to_owned();
         let call_key = format!("{}:{}", ctx.cell_id, ctx.call_id);
         let kinds = super::input_log::input_kinds(tool, &forwarded);
-        inner
-            .pause
+        self.pause()
             .agent_input_started(&owner, &call_key, now, &kinds);
+        // Ends the call's span however the call ends: answered, or its future dropped (Stop,
+        // the cell's deadline), so an open span never covers a person's input afterwards.
+        let span = CallSpan {
+            pause: self.pause.clone(),
+            owner,
+            call: call_key,
+        };
         if let Some(bound) = inner.bound.get_mut(key) {
             // v1: points stay stale from a restart; an input makes them stale otherwise.
             bound
@@ -1155,14 +1296,93 @@ impl CuaAppEngine {
         let reply = driver
             .call_envelope(tool, forwarded.clone(), ctx.deadline)
             .await;
-        inner.pause.agent_input_ended(&owner, &call_key, now_ms());
+        drop(span);
         if let Some(bound) = inner.bound.get_mut(key) {
             bound.input_driven_at = Some(now_ms());
         }
-        if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
+        Ok(reply.envelope)
+    }
+
+    /// An input through the gates; the driver's error (v1 driverError) becomes the AppError.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_input(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        key: &(ThreadId, String),
+        tool: &'static str,
+        forwarded: Value,
+        app: &str,
+    ) -> Result<Value, AppError> {
+        let envelope = self
+            .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app)
+            .await?;
+        if let Some(error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
             return Err(app_error(&error));
         }
-        Ok(reply.envelope)
+        Ok(envelope)
+    }
+
+    /// v1 makeSelectText (DesktopSelectionExtras.ts): the selection's arguments built from the
+    /// bound window's references, the same approval, pause and lease gates as an input, and the
+    /// driver's own select_text; a driver without the tool is refused unsupported, nothing sent.
+    async fn select_text(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+    ) -> Result<AppReply, AppError> {
+        let app = {
+            let bound = Self::bound_window(inner, ctx)?;
+            bound
+                .bundle_id
+                .clone()
+                .unwrap_or_else(|| bound.app_id.clone())
+        };
+        self.approved(inner, ctx, &app).await?;
+        self.driver(inner, Some(&app), ctx.deadline).await?;
+        let key = Self::bound_key(ctx).expect("bound above");
+        let empty = Map::new();
+        let args_map = args.as_object().unwrap_or(&empty);
+        let observations = inner.observations.entry(ctx.thread.clone()).or_default();
+        let resolve = |el: &Map<String, Value>, b: &BoundWindow| {
+            let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            let element = super::desktop::observations::ElementRef {
+                id: text("id"),
+                target_id: text("targetId"),
+                observation_id: text("observationId"),
+                surface_generation: el.get("surfaceGeneration").and_then(Value::as_u64)?,
+            };
+            if element.target_id != b.target_id || element.surface_generation != b.epoch {
+                return None;
+            }
+            observations
+                .index
+                .resolve_element(&element)
+                .map(str::to_owned)
+        };
+        let bound = inner.bound.get(&key).expect("bound above");
+        let forwarded =
+            super::desktop::selection_extras::select_text_args(args_map, bound, resolve)
+                .map_err(|e| app_error(&e))?;
+        let forwarded = Value::Object(forwarded);
+        let envelope = self
+            .send_input_raw(inner, ctx, &key, "select_text", forwarded.clone(), &app)
+            .await?;
+        if super::desktop::selection_extras::tool_unavailable(&envelope, "select_text", &forwarded)
+        {
+            return Err(not_sent(
+                "unsupported",
+                super::desktop::selection_extras::SELECT_TEXT_UNSUPPORTED,
+                "Use setValue(target, value) to replace the field's whole value.",
+            ));
+        }
+        if let Some(error) =
+            super::desktop::selection_extras::driver_failure(&envelope, "select_text", &forwarded)
+        {
+            return Err(app_error(&error));
+        }
+        Ok(input_reply("select_text", &envelope, None))
     }
 }
 
@@ -1283,9 +1503,10 @@ impl AppEngine for CuaAppEngine {
                 self.list(inner, &ctx, method, &args).await
             }
             AppMethod::BindApp => self.bind(inner, &ctx, &args).await,
-            AppMethod::GetWindowState | AppMethod::GetAccessibilityTree => {
-                self.observe(inner, &ctx, &args, false).await
-            }
+            // v1 DesktopTargetHost.ts:635: verify_state is the same read as get_window_state.
+            AppMethod::GetWindowState
+            | AppMethod::GetAccessibilityTree
+            | AppMethod::VerifyState => self.observe(inner, &ctx, &args, false).await,
             AppMethod::Screenshot => self.observe(inner, &ctx, &args, true).await,
             AppMethod::EndForeground => Ok(AppReply {
                 value: json!({"ended": true}),
@@ -1304,11 +1525,7 @@ impl AppEngine for CuaAppEngine {
             )),
             AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
-            AppMethod::SelectText | AppMethod::VerifyState => Err(not_sent(
-                "unsupported",
-                "This app method is not available in this build yet.",
-                "Use observe and the basic inputs (click, type, press) instead.",
-            )),
+            AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
             other => match input_tool(other) {
                 Some(tool) => self.input(inner, &ctx, tool, &args).await,
                 None => Err(not_sent(
@@ -1404,6 +1621,12 @@ mod tests {
     struct Desk {
         asked: std::sync::Mutex<Vec<String>>,
         answer: std::sync::Mutex<Option<AppAnswer>>,
+        resume_asked: std::sync::Mutex<Vec<i64>>,
+        resumed: std::sync::atomic::AtomicBool,
+        /// Threads whose run has ended (Stop).
+        stopped: std::sync::Mutex<HashSet<String>>,
+        /// The one thread whose Resume request a person approved.
+        resumed_on: std::sync::Mutex<Option<String>>,
     }
 
     #[async_trait]
@@ -1415,6 +1638,163 @@ mod tests {
         async fn answer(&self, _: &ThreadId, _: &RunId, _: &str) -> Option<AppAnswer> {
             *self.answer.lock().unwrap()
         }
+        async fn ask_resume(&self, _: &ThreadId, _: &RunId, paused_at: i64) -> Result<(), ()> {
+            self.resume_asked.lock().unwrap().push(paused_at);
+            Ok(())
+        }
+        async fn resumed(&self, thread: &ThreadId, _: &RunId, _: i64) -> bool {
+            self.resumed.load(std::sync::atomic::Ordering::SeqCst)
+                || self.resumed_on.lock().unwrap().as_deref() == Some(thread.as_str())
+        }
+        async fn run_active(&self, thread: &ThreadId) -> bool {
+            !self.stopped.lock().unwrap().contains(thread.as_str())
+        }
+    }
+
+    /// Stop: another thread's lease holds the app (app_busy, nothing sent) while its run is
+    /// active; once that run has ended the lease is released and the call is admitted.
+    #[tokio::test]
+    async fn a_stopped_threads_lease_no_longer_holds_the_app() {
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let need = AppNeed::App {
+            pid: 42,
+            window_id: 7,
+            app: Some("com.apple.TextEdit".into()),
+        };
+        let now = now_ms();
+        let mut inner = engine.inner.lock().await;
+        inner
+            .leases
+            .record_use(&ThreadId::new("thread-b"), &need, now);
+        let error = engine
+            .gate(&mut inner, &ctx(None, None), &need, now)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "app_busy");
+        assert!(error.nothing_sent());
+        desk.stopped.lock().unwrap().insert("thread-b".into());
+        engine
+            .gate(&mut inner, &ctx(None, None), &need, now)
+            .await
+            .unwrap();
+        assert!(
+            inner
+                .leases
+                .holders(&ThreadId::new("thread-a"), now)
+                .is_empty()
+        );
+    }
+
+    /// A person's input pauses every app input (screen_paused, nothing sent) and opens one
+    /// Resume request for the thread's run; the person's Resume there lifts the pause.
+    #[tokio::test]
+    async fn a_persons_input_pauses_until_they_resume() {
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let need = AppNeed::App {
+            pid: 42,
+            window_id: 7,
+            app: Some("com.apple.TextEdit".into()),
+        };
+        let now = now_ms();
+        {
+            let mut inner = engine.inner.lock().await;
+            engine
+                .gate(&mut inner, &ctx(None, None), &need, now)
+                .await
+                .unwrap();
+        }
+        // Inside the judging window: an event no agent call covers is a person's.
+        let judged = engine.pause().human_input(
+            now_ms(),
+            &[(now_ms(), Some(super::super::input_log::InputKind::Pointer))],
+        );
+        assert_eq!(judged, super::super::leases::HumanInput::Paused);
+        let paused_at = engine.pause().paused_at().expect("paused");
+        for _ in 0..2 {
+            let mut inner = engine.inner.lock().await;
+            let error = engine
+                .gate(&mut inner, &ctx(None, None), &need, now_ms())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), "screen_paused");
+            assert!(error.nothing_sent());
+        }
+        assert_eq!(
+            *desk.resume_asked.lock().unwrap(),
+            vec![paused_at, paused_at]
+        );
+        desk.resumed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut inner = engine.inner.lock().await;
+        engine
+            .gate(&mut inner, &ctx(None, None), &need, now_ms())
+            .await
+            .unwrap();
+        assert!(!engine.pause().is_paused());
+    }
+
+    /// A Resume approved on one conversation's request lifts the pause for another's call.
+    #[tokio::test]
+    async fn a_resume_on_any_conversation_lifts_the_pause_for_all() {
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let now = now_ms();
+        {
+            let mut inner = engine.inner.lock().await;
+            engine
+                .gate(&mut inner, &ctx(None, None), &AppNeed::None, now)
+                .await
+                .unwrap();
+        }
+        engine.pause().human_input(
+            now_ms(),
+            &[(now_ms(), Some(super::super::input_log::InputKind::Keyboard))],
+        );
+        assert!(engine.pause().is_paused());
+        let mut other = ctx(None, None);
+        other.thread = ThreadId::new("thread-b");
+        other.run_id = RunId::new("run-b");
+        let mut inner = engine.inner.lock().await;
+        let error = engine
+            .gate(&mut inner, &ctx(None, None), &AppNeed::None, now_ms())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "screen_paused");
+        *desk.resumed_on.lock().unwrap() = Some("thread-a".into());
+        engine
+            .gate(&mut inner, &other, &AppNeed::None, now_ms())
+            .await
+            .unwrap();
+        assert!(!engine.pause().is_paused());
+    }
+
+    /// Events are judged only in the lease idle window after an admitted input: before any
+    /// input the monitor is not even started, and the window is set by the gate.
+    #[tokio::test]
+    async fn the_judging_window_opens_with_an_admitted_input() {
+        let engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
+        assert_eq!(
+            engine
+                .active_until
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert!(engine.inner.lock().await.monitor.is_none());
+        let now = now_ms();
+        let mut inner = engine.inner.lock().await;
+        engine
+            .gate(&mut inner, &ctx(None, None), &AppNeed::None, now)
+            .await
+            .unwrap();
+        assert_eq!(
+            engine
+                .active_until
+                .load(std::sync::atomic::Ordering::SeqCst),
+            now + APP_LEASE_IDLE_MS
+        );
+        assert!(inner.monitor.is_some());
     }
 
     fn ctx(binding: Option<AppBinding>, target: Option<Value>) -> AppCallCtx {
@@ -1487,12 +1867,7 @@ mod tests {
     #[tokio::test]
     async fn methods_this_build_does_not_send_are_refused_as_not_sent() {
         let engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
-        for method in [
-            AppMethod::ListMenuBarExtras,
-            AppMethod::Hover,
-            AppMethod::SelectText,
-            AppMethod::VerifyState,
-        ] {
+        for method in [AppMethod::ListMenuBarExtras, AppMethod::Hover] {
             let error = engine
                 .call(bound_ctx(), method, json!({}))
                 .await
@@ -1510,7 +1885,12 @@ mod tests {
     #[tokio::test]
     async fn a_target_the_engine_never_bound_is_stale() {
         let engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
-        for method in [AppMethod::GetWindowState, AppMethod::Click] {
+        for method in [
+            AppMethod::GetWindowState,
+            AppMethod::Click,
+            AppMethod::SelectText,
+            AppMethod::VerifyState,
+        ] {
             let error = engine
                 .call(bound_ctx(), method, json!({"x": 1, "y": 1}))
                 .await
@@ -1614,29 +1994,72 @@ mod tests {
         };
         let list_apps = || engine.call(ctx(None, None), AppMethod::ListApps, json!({}));
         let before = textedit_pids(&list_apps().await.expect("list_apps").value);
+        // A document of its own, so the new instance opens a document window (with nothing to
+        // restore, TextEdit opens an open panel instead).
+        let doc = state.path().join("goat-engine-live.txt");
+        std::fs::write(&doc, "before").unwrap();
         std::process::Command::new("open")
             .args(["-n", "-a", "TextEdit"])
+            .arg(&doc)
             .status()
             .unwrap();
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        // The process this test opened (TextEdit lists under its localized name; other
-        // instances are left alone).
-        let pid = *textedit_pids(&list_apps().await.expect("list_apps").value)
-            .difference(&before)
-            .next()
-            .expect("the TextEdit this test opened");
-        let windows = engine
-            .call(ctx(None, None), AppMethod::ListWindows, json!({}))
-            .await
-            .expect("list_windows");
-        let window_id = windows.value["windows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|w| w["pid"].as_u64() == Some(pid) && w["layer"] == 0)
-            .and_then(|w| w["window_id"].as_u64())
-            .expect("a window of the TextEdit this test opened");
-        let result = async {
+        // Bounded wait (10 s) for the process this test opened and its window (TextEdit lists
+        // under its localized name; other instances are left alone).
+        let started = std::time::Instant::now();
+        let (pid, window_id) = loop {
+            if started.elapsed() > Duration::from_secs(10) {
+                // Leave no instance behind on this path either.
+                for pid in
+                    textedit_pids(&list_apps().await.expect("list_apps").value).difference(&before)
+                {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .status();
+                }
+                panic!("the TextEdit this test opened never showed a window");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let Some(pid) = textedit_pids(&list_apps().await.expect("list_apps").value)
+                .difference(&before)
+                .next()
+                .copied()
+            else {
+                continue;
+            };
+            let windows = engine
+                .call(ctx(None, None), AppMethod::ListWindows, json!({}))
+                .await
+                .expect("list_windows");
+            if let Some(window_id) = windows.value["windows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|w| {
+                    // The document window, once it is on screen (a placeholder with empty
+                    // bounds comes first).
+                    w["pid"].as_u64() == Some(pid)
+                        && w["layer"] == 0
+                        && w["is_on_screen"] == true
+                        && w["bounds"]["width"]
+                            .as_f64()
+                            .is_some_and(|width| width > 0.0)
+                })
+                .and_then(|w| w["window_id"].as_u64())
+            {
+                break (pid, window_id);
+            }
+        };
+        /// Kills the instance this test opened however the test ends (a panic included).
+        struct KillOnDrop(u64);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", &self.0.to_string()])
+                    .status();
+            }
+        }
+        let _kill = KillOnDrop(pid);
+        async {
             let bound = engine
                 .call(
                     ctx(None, None),
@@ -1666,13 +2089,32 @@ mod tests {
                 .expect("type_text");
             eprintln!("typed: {} ({:?})", typed.value, typed.effect);
             assert_ne!(typed.effect, Effect::NotSent, "{:?}", typed.value);
+            // verify_state is the same read as get_window_state (v1).
+            let verified = engine
+                .call(at(4), AppMethod::VerifyState, json!({}))
+                .await
+                .expect("verify_state");
+            assert!(verified.value["observationId"].is_string(), "{}", verified.value);
+            // select_text on the text area of that read (v1 makeSelectText).
+            let area = verified.value["elements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|e| e["role"] == "AXTextArea")
+                .unwrap_or_else(|| panic!("a text area in {}", verified.value));
+            let element_ref = area["ref"].clone();
+            let selected = engine
+                .call(
+                    at(5),
+                    AppMethod::SelectText,
+                    json!({"elementRef": element_ref, "text": "GOAT engine"}),
+                )
+                .await
+                .expect("select_text");
+            eprintln!("select_text: {} ({:?})", selected.value, selected.effect);
+            assert_ne!(selected.effect, Effect::NotSent, "{:?}", selected.value);
         }
         .await;
-        // Close only the instance this test opened (its unsaved document included).
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status();
-        result
     }
 
     /// A screenshot through the engine: the picture travels beside the value as an AppImage
