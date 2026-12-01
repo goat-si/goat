@@ -125,6 +125,14 @@ function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Enc
       title: turns > 0 ? `handed off ${turns} turn${turns === 1 ? "" : "s"}` : null,
     } as unknown as Encoded;
   }
+  if (item.type === "thread_created") {
+    return {
+      ...item,
+      nodeId: null,
+      targetProviderInstanceId: item.targetProviderInstanceId.trim() || "unknown",
+      targetModel: item.targetModel.trim() || "default",
+    } as unknown as Encoded;
+  }
   return { ...item, nodeId: null } as unknown as Encoded;
 }
 

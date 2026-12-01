@@ -3040,6 +3040,41 @@ impl Store {
         Ok(Some(self.with_counts(slot.card.clone())))
     }
 
+    /// Backfill `launched_by` onto a legacy top-level thread card whose `parent` and `launched_by`
+    /// are both absent. Persists to `card.json` and the SQLite card index and emits
+    /// `CardUpdate::Changed` without mutating the thread log (keeping log sequence numbers and
+    /// fold replay deterministic). Returns `Ok(Some(card))` when updated, or `Ok(None)` when the
+    /// thread is missing or already has `parent` or `launched_by`.
+    pub fn backfill_launched_by(
+        &self,
+        id: &ThreadId,
+        launched_by: LaunchLineage,
+    ) -> Result<Option<ThreadCard>> {
+        let Some(slot) = self.slot(id) else {
+            return Ok(None);
+        };
+        let mut slot = lock(&slot);
+        if slot.is_deleted() {
+            return Ok(None);
+        }
+        self.ensure_ready(&mut slot)?;
+        if slot.card.parent.is_some() || slot.card.launched_by.is_some() {
+            return Ok(None);
+        }
+        self.sync_log(&mut slot)?;
+        slot.card.launched_by = Some(launched_by);
+        {
+            let slot = &mut *slot;
+            lock(&self.shared).put(&mut slot.card, &slot.fold, true);
+        }
+        if let Err(e) = self.write_cache(&mut slot) {
+            slot.stale = true;
+            slot.cache_error = Some(e.to_string());
+            return Err(e);
+        }
+        Ok(Some(self.with_counts(slot.card.clone())))
+    }
+
     /// The fold of one thread (queued / held inputs, active run, open requests), caught up like
     /// `card`.
     pub fn fold(&self, id: &ThreadId) -> Result<Option<Fold>> {

@@ -32,11 +32,14 @@ pub const MESH_MIN_PROTOCOL: u32 = 1;
 
 /// What this host can serve a peer (an open set; a peer reads a missing flag as not supported).
 pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
+/// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
+pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
-pub const MESH_CAPABILITIES: [&str; 4] = [
+pub const MESH_CAPABILITIES: [&str; 5] = [
     "cards",
     "host_status",
     MESH_CAP_REMOTE_DISPATCH,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_MEMORY_SYNC,
 ];
 

@@ -11,7 +11,7 @@ import type { HostClient } from "../../../host/client.ts";
 import { getActiveHostClient, useHostSelector, useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
-import { cardShell, type Goat2SidebarCard } from "../goat2/sidebar/cardShell";
+import { cardEnvironmentId, cardShell, type Goat2SidebarCard } from "../goat2/sidebar/cardShell";
 import { InThreadSidebar } from "../goat2/sidebar/inThreadSidebar";
 import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
 import { readThreadOpensVersion, subscribeThreadOpens } from "./threadOpens";
@@ -26,9 +26,16 @@ function stringArrayEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): b
   return true;
 }
 
+function matchesRefEnvironment(ref: ScopedThreadRef, card: ThreadCard): boolean {
+  return ref.environmentId === GOAT2_ENVIRONMENT_ID || cardEnvironmentId(card) === ref.environmentId;
+}
+
 export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
   const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
-  return useMemo(() => Object.keys(cards).map((id) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(id))), [cards]);
+  return useMemo(
+    () => Object.values(cards).map((card) => scopeThreadRef(cardEnvironmentId(card), ThreadId.make(card.id))),
+    [cards],
+  );
 }
 
 /** Checks only the given scoped thread keys against HostState.cards (`O(candidateKeys.length)` instead of scanning
@@ -40,7 +47,8 @@ export function useExistingServerThreadKeys(candidateKeys: ReadonlyArray<string>
     const existing: string[] = [];
     for (const key of candidateKeys) {
       const ref = parseScopedThreadKey(key);
-      if (ref && ref.environmentId === GOAT2_ENVIRONMENT_ID && cards[ref.threadId] !== undefined) {
+      const card = ref ? cards[ref.threadId] : undefined;
+      if (ref && card !== undefined && matchesRefEnvironment(ref, card)) {
         existing.push(key);
       }
     }
@@ -133,12 +141,11 @@ export function useServerConfigs(): ReadonlyMap<
 // P3-R: command rows stream their output (seam state/orchestration.ts over the host's live command output and get_turn_item).
 const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: { commandOutputStreaming: true } }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 
-function localLauncherIdOf(card: ThreadCard): string | null {
+function launcherIdOf(card: ThreadCard): string | null {
   if (card.parent !== null) return null;
   const launcher = card.launchedBy;
   if (launcher == null) return null;
-  const envId = typeof launcher.environmentId === "string" && launcher.environmentId.trim().length > 0 ? launcher.environmentId : null;
-  return envId === null ? launcher.threadId : null;
+  return typeof launcher.threadId === "string" && launcher.threadId.trim().length > 0 ? launcher.threadId : null;
 }
 
 function rootIdOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): string {
@@ -164,7 +171,7 @@ function lookupCardsFor(card: ThreadCard, cards: Readonly<Record<string, ThreadC
     out[next.id] = next;
     at = next;
   }
-  const launcherId = localLauncherIdOf(card);
+  const launcherId = launcherIdOf(card);
   if (launcherId !== null) {
     const launcher = cards[launcherId];
     if (launcher) out[launcher.id] = launcher;
@@ -176,6 +183,8 @@ interface QuietCardKey {
   readonly id: string;
   readonly kind: string;
   readonly title: string;
+  readonly machineNodeId: string | undefined;
+  readonly machineName: string | undefined;
   readonly botId: string | null;
   readonly projectId: string | null;
   readonly status: string;
@@ -206,7 +215,8 @@ interface QuietCardKey {
   readonly launcherVia: string | null | undefined;
   readonly launcherWorkKind: string | null | undefined;
   readonly launcherRunId: string | null | undefined;
-  readonly localLauncherTitle: string | undefined;
+  readonly launcherCardTitle: string | undefined;
+  readonly launcherCardMachineNodeId: string | null | undefined;
   readonly root: string;
   readonly engineProviderInstanceId: string;
   readonly engineModelInstanceId: string;
@@ -217,11 +227,14 @@ interface QuietCardKey {
 
 function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadCard>>): QuietCardKey {
   const launcher = card.parent === null ? card.launchedBy : undefined;
-  const launcherId = localLauncherIdOf(card);
+  const launcherId = launcherIdOf(card);
+  const launcherCard = launcherId !== null ? cards[launcherId] : undefined;
   return {
     id: card.id,
     kind: card.kind,
     title: card.title,
+    machineNodeId: card.machine?.nodeId,
+    machineName: card.machine?.name,
     botId: card.botId,
     projectId: card.projectId,
     status: card.status,
@@ -252,7 +265,8 @@ function quietCardKeyOf(card: ThreadCard, cards: Readonly<Record<string, ThreadC
     launcherVia: launcher?.via,
     launcherWorkKind: launcher?.workKind,
     launcherRunId: launcher?.runId,
-    localLauncherTitle: launcherId !== null ? cards[launcherId]?.title : undefined,
+    launcherCardTitle: launcherCard?.title,
+    launcherCardMachineNodeId: launcherCard ? (launcherCard.machine?.nodeId ?? null) : undefined,
     root: rootIdOf(card, cards),
     engineProviderInstanceId: card.engine.providerInstanceId,
     engineModelInstanceId: card.engine.modelSelection.instanceId,
@@ -267,6 +281,8 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
     a.id === b.id &&
     a.kind === b.kind &&
     a.title === b.title &&
+    a.machineNodeId === b.machineNodeId &&
+    a.machineName === b.machineName &&
     a.botId === b.botId &&
     a.projectId === b.projectId &&
     a.status === b.status &&
@@ -297,7 +313,8 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
     a.launcherVia === b.launcherVia &&
     a.launcherWorkKind === b.launcherWorkKind &&
     a.launcherRunId === b.launcherRunId &&
-    a.localLauncherTitle === b.localLauncherTitle &&
+    a.launcherCardTitle === b.launcherCardTitle &&
+    a.launcherCardMachineNodeId === b.launcherCardMachineNodeId &&
     a.root === b.root &&
     a.engineProviderInstanceId === b.engineProviderInstanceId &&
     a.engineModelInstanceId === b.engineModelInstanceId &&
@@ -311,60 +328,82 @@ function quietKeyEqual(a: QuietCardKey, b: QuietCardKey): boolean {
 // thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).
 export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   const inSidebar = useContext(InThreadSidebar);
-  const threadId = inSidebar || ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID ? null : ref.threadId;
-  // Only this thread's card, its parent chain, and its local launcher (for root / launcher title):
+  const activeRef = inSidebar ? null : ref;
+  // Only this thread's card, its parent chain, and its launcher card (for root / launcher env + title):
   // other cards' frames do not re-render the caller.
   const lookup = useHostSelector((snapshot) => {
-    if (threadId === null) return null;
-    const card = snapshot.state.cards[threadId];
-    return card ? lookupCardsFor(card, snapshot.state.cards) : null;
+    if (activeRef === null) return null;
+    const card = snapshot.state.cards[activeRef.threadId];
+    if (!card || !matchesRefEnvironment(activeRef, card)) return null;
+    return lookupCardsFor(card, snapshot.state.cards);
   });
-  if (!lookup || threadId === null) return null;
-  const card = lookup[threadId];
+  if (!lookup || activeRef === null) return null;
+  const card = lookup[activeRef.threadId];
   return card ? cardShell(card, lookup) : null;
 }
 
 const READ_NULL_SHELL = () => null;
 
 // Quiet thread shell selector for TurnThreadCards and other timeline/details consumers:
-// compares only quiet card fields (plus local launcher title & lineage root) so noisy streaming/timestamp/cursor
+// compares only quiet card fields (plus launcher card title/machine & lineage root) so noisy streaming/timestamp/cursor
 // updates (updatedAt, appliedSeq, cardSeq, contextUsage, children, openAsks, openResends) do not re-render callers.
 export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   const client = useOptionalHostClient();
-  const threadId = client !== null && ref !== null && ref.environmentId === GOAT2_ENVIRONMENT_ID ? ref.threadId : null;
+  const activeRef = client !== null ? ref : null;
   const cacheRef = useRef<{
     readonly client: HostClient | null;
+    readonly environmentId: EnvironmentId | null;
     readonly threadId: string | null;
     readonly key: QuietCardKey | null;
     readonly shell: EnvironmentThreadShell | null;
   } | null>(null);
 
-  const subscribe = client !== null && threadId !== null ? client.subscribe : NO_SUBSCRIBE;
+  const subscribe = client !== null && activeRef !== null ? client.subscribe : NO_SUBSCRIBE;
 
   const getSnapshot = (): EnvironmentThreadShell | null => {
-    if (client === null || threadId === null) {
-      if (cacheRef.current !== null && cacheRef.current.client === client && cacheRef.current.threadId === null && cacheRef.current.shell === null) {
+    if (client === null || activeRef === null) {
+      if (
+        cacheRef.current !== null &&
+        cacheRef.current.client === client &&
+        cacheRef.current.environmentId === null &&
+        cacheRef.current.threadId === null &&
+        cacheRef.current.shell === null
+      ) {
         return null;
       }
-      cacheRef.current = { client, threadId: null, key: null, shell: null };
+      cacheRef.current = { client, environmentId: null, threadId: null, key: null, shell: null };
       return null;
     }
+    const { environmentId, threadId } = activeRef;
     const cards = client.getSnapshot().state.cards;
     const card = cards[threadId];
-    if (!card) {
-      if (cacheRef.current !== null && cacheRef.current.client === client && cacheRef.current.threadId === threadId && cacheRef.current.key === null) {
+    if (!card || !matchesRefEnvironment(activeRef, card)) {
+      if (
+        cacheRef.current !== null &&
+        cacheRef.current.client === client &&
+        cacheRef.current.environmentId === environmentId &&
+        cacheRef.current.threadId === threadId &&
+        cacheRef.current.key === null
+      ) {
         return cacheRef.current.shell;
       }
-      cacheRef.current = { client, threadId, key: null, shell: null };
+      cacheRef.current = { client, environmentId, threadId, key: null, shell: null };
       return null;
     }
     const key = quietCardKeyOf(card, cards);
     const prev = cacheRef.current;
-    if (prev !== null && prev.client === client && prev.threadId === threadId && prev.key !== null && quietKeyEqual(prev.key, key)) {
+    if (
+      prev !== null &&
+      prev.client === client &&
+      prev.environmentId === environmentId &&
+      prev.threadId === threadId &&
+      prev.key !== null &&
+      quietKeyEqual(prev.key, key)
+    ) {
       return prev.shell;
     }
     const shell = cardShell(card, lookupCardsFor(card, cards));
-    cacheRef.current = { client, threadId, key, shell };
+    cacheRef.current = { client, environmentId, threadId, key, shell };
     return shell;
   };
 
@@ -372,11 +411,10 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
 }
 
 export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
-  if (ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
   const cards = getActiveHostClient()?.getSnapshot().state.cards ?? currentPalettePort()?.cards();
   if (!cards) return null;
   const card = cards[ref.threadId];
-  if (!card) return null;
+  if (!card || !matchesRefEnvironment(ref, card)) return null;
   return cardShell(card, cards);
 }
 

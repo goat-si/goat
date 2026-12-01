@@ -198,6 +198,27 @@
             "full-access"
           ]
         },
+        "role": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "research",
+            "review",
+            "design",
+            "test",
+            "general"
+          ]
+        },
+        "continueFrom": {
+          "type": "string"
+        },
+        "isolation": {
+          "type": "string",
+          "enum": [
+            "shared",
+            "worktree"
+          ]
+        },
         "mode": {
           "type": "string",
           "enum": [
@@ -210,6 +231,22 @@
         },
         "clientRequestId": {
           "type": "string"
+        },
+        "machine": {
+          "type": "object",
+          "properties": {
+            "nodeId": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "nodeId",
+            "name"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

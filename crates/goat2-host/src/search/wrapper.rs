@@ -261,6 +261,14 @@ impl ThreadStore for SearchingStore {
         self.inner.latest_run_started(id)
     }
 
+    fn backfill_launched_by(
+        &self,
+        id: &ThreadId,
+        launched_by: goat2_contracts::LaunchLineage,
+    ) -> StoreResult<Option<ThreadCard>> {
+        self.inner.backfill_launched_by(id, launched_by)
+    }
+
     fn flush(&self) -> StoreResult<()> {
         self.inner.flush()
     }

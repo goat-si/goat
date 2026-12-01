@@ -9,11 +9,14 @@ import { HostClient } from "../../../host/client.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../host/transport.ts";
-import type { HostFrame } from "../../../host/wire.ts";
+import type { HostFrame, LogLine } from "../../../host/wire.ts";
+import { item, line } from "../../../host/fakeHost.ts";
 import { TurnThreadCardsRow } from "../../components/chat/TurnThreadCards.tsx";
 import { TimelineRowCtx, type TimelineRowSharedState } from "../../components/chat/timelineRowContext.ts";
-import type { MessagesTimelineRow } from "../../components/chat/MessagesTimeline.logic.ts";
+import { deriveMessagesTimelineRows, type MessagesTimelineRow } from "../../components/chat/MessagesTimeline.logic.ts";
+import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
+import { projectGoat2Thread } from "../goat2/timeline/projectThread.ts";
 import { readThreadShell, useQuietThreadShell } from "./entities.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -365,5 +368,211 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
     // After HostProvider unmounts, active client is cleared.
     act(() => root.unmount());
     expect(readThreadShell(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card.id)))).toBeNull();
+  });
+
+  it("projects a thread_created log item through attachTurnThreadCards into clickable TurnThreadCardsRow buttons backed by useQuietThreadShell", () => {
+    const launchedCard = makeCard("t-launched-e2e", "Launched Probe E2E", {
+      status: "idle",
+      latestAnswerExcerpt: "E2E probe finished cleanly.",
+      launchedBy: {
+        kind: "launch",
+        threadId: "t-parent",
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: "Parent",
+        via: "thread_launch",
+      },
+    });
+    const remoteLaunchedCard = makeCard("t-remote-e2e", "Remote Studio Probe", {
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      status: "running",
+      latestAnswerExcerpt: "",
+      launchedBy: {
+        kind: "launch",
+        threadId: "t-parent",
+        environmentId: "node-a",
+        environmentLabel: "Laptop",
+        threadTitle: "Parent",
+        via: "thread_launch",
+      },
+    });
+    const at = (s: number) => new Date(Date.parse("2026-12-01T12:00:00.000Z") + s * 1000).toISOString();
+    const lines: LogLine[] = [
+      line(1, at(1), {
+        type: "input.accepted",
+        inputId: "in-1",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "Launch probes",
+        clientRequestId: "cr-1",
+      }),
+      line(2, at(2), { type: "run.started", runId: "r1", inputIds: ["in-1"], generation: 1, engineRef: null }),
+      line(3, at(3), {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: item("t-parent", "r1", "tc-local", at(3), {
+          type: "thread_created",
+          targetThreadId: launchedCard.id,
+          targetRunId: null,
+          targetProviderInstanceId: "codex",
+          targetModel: "gpt-6",
+        } as never),
+      }),
+      line(4, at(4), {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: item("t-parent", "r1", "tc-remote", at(4), {
+          type: "thread_created",
+          targetThreadId: remoteLaunchedCard.id,
+          targetRunId: null,
+          targetProviderInstanceId: "codex",
+          targetModel: "",
+        } as never),
+      }),
+      line(5, at(5), {
+        type: "item.completed",
+        runId: "r1",
+        engineLocator: null,
+        item: item("t-parent", "r1", "a1", at(5), {
+          type: "assistant_message",
+          messageId: "m-a1",
+          text: "Launched both probes.",
+          streaming: false,
+        } as never),
+      }),
+      line(6, at(6), { type: "run.finished", runId: "r1", outcome: "completed" }),
+    ];
+
+    const projected = projectGoat2Thread({ threadId: "t-parent", lines, streaming: {} });
+    expect(projected.undecodable).toEqual([]);
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: projected.visibleTurnItems,
+      optimisticMessages: [],
+    });
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: entries,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      expandedRunIds: new Set(),
+    });
+    const cardsRow = rows.find(
+      (r): r is Extract<MessagesTimelineRow, { kind: "thread-cards" }> => r.kind === "thread-cards",
+    );
+    expect(cardsRow).toBeDefined();
+    expect(cardsRow?.targets.map((t) => t.threadId)).toEqual([launchedCard.id, remoteLaunchedCard.id]);
+
+    const { client } = createManualHost([launchedCard, remoteLaunchedCard]);
+    const onOpenThread = vi.fn();
+    const ctx = {
+      activeThreadEnvironmentId: GOAT2_ENVIRONMENT_ID,
+      onOpenThread,
+    } as unknown as TimelineRowSharedState;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+      cleanup = null;
+    };
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement(
+            TimelineRowCtx.Provider,
+            { value: ctx },
+            createElement(TurnThreadCardsRow, { row: cardsRow! }),
+          ),
+        ),
+      );
+    });
+
+    expect(container.textContent).not.toContain("Not available in this app");
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]!.textContent).toContain("Launched Probe E2E");
+    expect(buttons[0]!.textContent).toContain("Done");
+    expect(buttons[0]!.textContent).toContain("E2E probe finished cleanly.");
+    expect(buttons[1]!.textContent).toContain("Remote Studio Probe");
+    expect(buttons[1]!.textContent).toContain("Working");
+    expect(buttons[1]!.textContent).toContain("Started in this turn");
+
+    act(() => buttons[1]!.click());
+    expect(onOpenThread).toHaveBeenCalledWith(remoteLaunchedCard.id);
+  });
+
+  it("supports remote card environmentIds in useQuietThreadShell and readThreadShell while rejecting mismatched environments", async () => {
+    const remoteCard = makeCard("t-remote-env", "Remote Thread", {
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      status: "running",
+    });
+    const { client, emit } = createManualHost([remoteCard]);
+    const cardsSubId = client.getSnapshot().state.cardsSubId!;
+    const matchingRef = scopeThreadRef(EnvironmentId.make("peer-b"), ThreadId.make(remoteCard.id));
+    const mismatchedRef = scopeThreadRef(EnvironmentId.make("peer-c"), ThreadId.make(remoteCard.id));
+    let seenMatch: string | null = null;
+    let seenMismatch: string | null = null;
+
+    function Probe() {
+      const match = useQuietThreadShell(matchingRef);
+      const mismatch = useQuietThreadShell(mismatchedRef);
+      seenMatch = match ? `${match.environmentId}:${match.title}` : null;
+      seenMismatch = mismatch ? `${mismatch.environmentId}:${mismatch.title}` : null;
+      return createElement("div", null, seenMatch ?? "none");
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      client.close();
+      container.remove();
+      cleanup = null;
+    };
+
+    act(() => {
+      root.render(
+        createElement(
+          HostProvider,
+          { value: { client, now: () => new Date(), desktop: false, build: null } },
+          createElement(Probe),
+        ),
+      );
+    });
+
+    expect(seenMatch).toBe("peer-b:Remote Thread");
+    expect(seenMismatch).toBeNull();
+    expect(readThreadShell(matchingRef)?.environmentId).toBe("peer-b");
+    expect(readThreadShell(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(remoteCard.id)))?.environmentId).toBe(
+      "peer-b",
+    );
+    expect(readThreadShell(mismatchedRef)).toBeNull();
+
+    // Machine changes from peer-b to peer-c -> peer-b ref becomes null, peer-c ref resolves!
+    await act(async () => {
+      const published = nextPublish(client);
+      emit({
+        type: "card_changed",
+        subId: cardsSubId,
+        card: {
+          ...remoteCard,
+          machine: { nodeId: "peer-c", name: "Mac Mini" },
+          cardSeq: 2,
+        },
+      });
+      await published;
+    });
+
+    expect(seenMatch).toBeNull();
+    expect(seenMismatch).toBe("peer-c:Remote Thread");
   });
 });

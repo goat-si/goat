@@ -687,4 +687,59 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(collapseHeader?.textContent).toContain("Launched (8)");
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(0);
   });
+
+  it("includes remote launched threads in Launched ▾ and never puts a parent subagent into Launched even if launchedBy is set", () => {
+    const currentCard = makeCard("t-root", { title: "Local orchestrator" });
+    const remoteLaunched = makeCard("t-remote-launched", {
+      title: "Studio launched lane",
+      parent: null,
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      launchedBy: { threadId: "t-root", environmentId: "node-a", kind: "launch", via: "thread_launch" },
+      status: "running",
+      activeRunId: "run-remote",
+    });
+    const subagentWithLauncher = makeCard("t-sub-both", {
+      title: "Subagent with launchedBy",
+      kind: "worker",
+      parent: { threadId: "t-root", byItemId: "item-sub" },
+      launchedBy: { threadId: "t-root", kind: "launch", via: "thread_launch" },
+      latestRunOutcome: "completed",
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenThread = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(V1AgentsDetailsSection, {
+          threadId: "t-root",
+          card: currentCard,
+          cards: {
+            "t-root": currentCard,
+            "t-remote-launched": remoteLaunched,
+            "t-sub-both": subagentWithLauncher,
+          },
+          onOpenThread,
+          onClose,
+        }),
+      );
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const launchedGroup = container.querySelector('[data-lineage-launched-group=""]');
+    expect(launchedGroup).not.toBeNull();
+    expect(launchedGroup?.querySelectorAll("li")).toHaveLength(1);
+    expect(launchedGroup?.querySelector('[aria-label="Open launched thread: Studio launched lane"]')).not.toBeNull();
+    expect(launchedGroup?.querySelector('[aria-label="Open launched thread: Subagent with launchedBy"]')).toBeNull();
+
+    // The subagent stays in Previous agents (count = 1).
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
+    expect(toggleBtn?.textContent).toBe("1");
+  });
 });

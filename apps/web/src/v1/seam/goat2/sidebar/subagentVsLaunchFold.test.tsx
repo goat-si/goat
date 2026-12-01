@@ -360,4 +360,119 @@ describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
     expect(container.textContent).not.toContain("Delegated Worker");
     expect(container.textContent).not.toContain("Child launched by subagent");
   });
+
+  it("folds remote thread.launch child under its local launcher in SidebarLaunchGroup, shows remote machine label, and highlights when active", () => {
+    const localLauncher = makeCard("t-local", "Local Coordinator", 0, {
+      status: "idle",
+      latestAnswerExcerpt: "Launched on Mac Studio.",
+    });
+    const remoteLaunched = makeCard("t-remote-probe", "Remote Studio Probe", 1, {
+      kind: "user",
+      parent: null,
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      status: "running",
+      latestAnswerExcerpt: "",
+      launchedBy: {
+        kind: "launch",
+        threadId: localLauncher.id,
+        environmentId: "node-a",
+        environmentLabel: "Laptop",
+        threadTitle: localLauncher.title,
+        via: "thread_launch",
+      },
+    });
+    const localSubagent = makeCard("t-local-sub", "Local Task Subagent", 2, {
+      kind: "worker",
+      parent: { threadId: localLauncher.id },
+      status: "running",
+      launchedBy: {
+        kind: "launch",
+        threadId: localLauncher.id,
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: localLauncher.title,
+        via: "delegate_task",
+      },
+    });
+    const cards: Record<string, Goat2SidebarCard> = {
+      [localLauncher.id]: localLauncher,
+      [remoteLaunched.id]: remoteLaunched,
+      [localSubagent.id]: localSubagent,
+    };
+
+    const localShell = cardShell(localLauncher, cards)!;
+    const remoteShell = cardShell(remoteLaunched, cards)!;
+    const subagentShell = cardShell(localSubagent, cards)!;
+    expect(remoteShell.environmentId).toBe("peer-b");
+    expect(subagentShell.lineage.relationshipToParent).toBe("subagent");
+    expect(subagentShell.source.launchedBy).toBeUndefined();
+
+    const localKey = `${localShell.environmentId}:${localLauncher.id}`;
+    const remoteKey = `${remoteShell.environmentId}:${remoteLaunched.id}`;
+
+    // Verify fold places ONLY remoteLaunched under localLauncher (never localSubagent).
+    const fold = foldLaunchedThreadsByFamily({
+      visible: [localShell, remoteShell],
+      all: [localShell, remoteShell, subagentShell],
+      now: "2026-12-01T12:05:00.000Z",
+      unseen: (t: EnvironmentThreadShell) =>
+        resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2,
+    });
+    expect(fold.roots.map((t) => t.id)).toEqual([localLauncher.id]);
+    expect(fold.folded.map((t) => t.id)).toEqual([remoteLaunched.id]);
+    expect(fold.childrenByParentKey.get(localKey)?.map((t) => t.id)).toEqual([remoteLaunched.id]);
+
+    // Selecting the remote child auto-reveals its SidebarLaunchGroup and marks the remote row active.
+    const { container } = renderSidebar({ cards, activeThreadId: remoteLaunched.id });
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
+    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([localKey, remoteKey]);
+    expect(container.textContent).toContain("Local Coordinator");
+    expect(container.textContent).toContain("Remote Studio Probe");
+    expect(container.querySelector('[title="Mac Studio"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Local Task Subagent");
+    const activeRemoteRow = container.querySelector<HTMLElement>(`[data-sidebar-row="${remoteKey}"]`);
+    expect(activeRemoteRow?.getAttribute("aria-current")).toBe("page");
+    const localLauncherRow = container.querySelector<HTMLElement>(`[data-sidebar-row="${localKey}"]`);
+    expect(localLauncherRow?.getAttribute("aria-current")).toBeNull();
+  });
+
+  it("folds remote peer-c thread.launch child under its remote peer-b launcher in ThreadSidebarList", () => {
+    const remoteB = makeCard("t-peer-b", "Studio Orchestrator", 0, {
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      status: "idle",
+      latestAnswerExcerpt: "Launched on Mini.",
+    });
+    const remoteC = makeCard("t-peer-c", "Mini Worker Thread", 1, {
+      machine: { nodeId: "peer-c", name: "Mac Mini" },
+      status: "running",
+      launchedBy: {
+        kind: "launch",
+        threadId: remoteB.id,
+        environmentId: "peer-b",
+        environmentLabel: "Mac Studio",
+        threadTitle: remoteB.title,
+        via: "thread_launch",
+      },
+    });
+    const cards: Record<string, Goat2SidebarCard> = {
+      [remoteB.id]: remoteB,
+      [remoteC.id]: remoteC,
+    };
+
+    const { container } = renderSidebar({ cards, activeThreadId: remoteB.id });
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-sidebar-row]:not([data-sidebar-row^="shelf:"])')];
+    expect(rows.map((el) => el.getAttribute("data-sidebar-row"))).toEqual([`peer-b:${remoteB.id}`]);
+    expect(container.textContent).toContain("Studio Orchestrator");
+    expect(container.querySelector('[title="Mac Studio"]')).not.toBeNull();
+    expect(container.textContent).toContain("1 thread");
+    expect(container.textContent).not.toContain("Mini Worker Thread");
+
+    const toggle = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("1 thread"),
+    );
+    expect(toggle).toBeDefined();
+    act(() => toggle!.click());
+    expect(container.textContent).toContain("Mini Worker Thread");
+    expect(container.querySelector('[title="Mac Mini"]')).not.toBeNull();
+  });
 });

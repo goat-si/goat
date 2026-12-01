@@ -3,7 +3,8 @@ import { isSideChatThread } from "@goat/contracts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
 import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
-import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardEnvironmentId, cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
@@ -252,5 +253,154 @@ describe("cardShell working duration (lane C activeRunStartedAt, goat2 cfd4cba)"
     const base = Object.values(all)[0]!;
     const running = { ...base, id: "x-run2", status: "running", needsYou: null, updatedAt: "2026-11-30T09:05:00.000Z" };
     expect(resolveThreadWorkingStartedAt(cardShell(running, all)!)).toBeNull();
+  });
+});
+
+describe("cardShell machine environment mapping, cache invalidation, and cross-machine launchedBy resolution", () => {
+  it("maps card.machine.nodeId to shell.environmentId and invalidates both byId and shellCache when machine changes", () => {
+    const all = cards();
+    const base = Object.values(all).find((c) => c.kind === "user")!;
+    const localCard: Goat2SidebarCard = { ...base, id: "x-env-flip", machine: undefined };
+    expect(cardEnvironmentId(localCard)).toBe(GOAT2_ENVIRONMENT_ID);
+    const localShell = cardShell(localCard, { ...all, [localCard.id]: localCard })!;
+    expect(localShell.environmentId).toBe(GOAT2_ENVIRONMENT_ID);
+
+    // Same wire content, new object with machine set -> byId MUST invalidate and produce peer-b environmentId.
+    const remoteCardB: Goat2SidebarCard = {
+      ...localCard,
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+    };
+    expect(cardEnvironmentId(remoteCardB)).toBe("peer-b");
+    const remoteShellB = cardShell(remoteCardB, { ...all, [remoteCardB.id]: remoteCardB })!;
+    expect(remoteShellB).not.toBe(localShell);
+    expect(remoteShellB.environmentId).toBe("peer-b");
+
+    // Machine changes from peer-b to peer-c with identical wire content -> must invalidate again.
+    const remoteCardC: Goat2SidebarCard = {
+      ...localCard,
+      machine: { nodeId: "peer-c", name: "Mac Mini" },
+    };
+    const remoteShellC = cardShell(remoteCardC, { ...all, [remoteCardC.id]: remoteCardC })!;
+    expect(remoteShellC).not.toBe(remoteShellB);
+    expect(remoteShellC.environmentId).toBe("peer-c");
+  });
+
+  it("resolves local->remote, remote->same-remote, and remote->other-remote launchedBy and invalidates when launcher arrives or renames", () => {
+    const all = cards();
+    const base = Object.values(all).find((c) => c.kind === "user")!;
+
+    // 1. Local launcher (machine == null) -> remote launched child on peer-b (launchedBy.environmentId = this host's node-a).
+    const localLauncher: Goat2SidebarCard = {
+      ...base,
+      id: "x-local-launcher",
+      kind: "user",
+      title: "Local Coordinator",
+      parent: null,
+      machine: undefined,
+      pinnedAt: undefined,
+    };
+    const remoteLaunchedByLocal: Goat2SidebarCard = {
+      ...base,
+      id: "x-remote-from-local",
+      kind: "user",
+      title: "Remote Worker",
+      parent: null,
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      pinnedAt: undefined,
+      launchedBy: {
+        kind: "launch",
+        threadId: localLauncher.id,
+        environmentId: "node-a",
+        environmentLabel: "Laptop",
+        threadTitle: "Stale Local Title",
+        via: "thread_launch",
+      },
+    };
+
+    // Before local launcher arrives in cards: preserves raw "node-a" and stored threadTitle.
+    const beforeLauncher = cardShell(remoteLaunchedByLocal, { [remoteLaunchedByLocal.id]: remoteLaunchedByLocal })!;
+    expect(beforeLauncher.environmentId).toBe("peer-b");
+    expect(beforeLauncher.source.launchedBy?.environmentId).toBe("node-a");
+    expect(beforeLauncher.source.launchedBy?.threadTitle).toBe("Stale Local Title");
+
+    // Once local launcher arrives (same remote card object!): shellCache invalidates and maps environmentId -> GOAT2_ENVIRONMENT_ID.
+    const afterLauncher = cardShell(remoteLaunchedByLocal, {
+      [localLauncher.id]: localLauncher,
+      [remoteLaunchedByLocal.id]: remoteLaunchedByLocal,
+    })!;
+    expect(afterLauncher).not.toBe(beforeLauncher);
+    expect(afterLauncher.environmentId).toBe("peer-b");
+    expect(afterLauncher.source.launchedBy?.environmentId).toBe(GOAT2_ENVIRONMENT_ID);
+    expect(afterLauncher.source.launchedBy?.threadTitle).toBe("Local Coordinator");
+
+    // Renaming local launcher updates remote child's shell too.
+    const renamedLocal = { ...localLauncher, title: "Local Coordinator v2" };
+    const afterRename = cardShell(remoteLaunchedByLocal, {
+      [renamedLocal.id]: renamedLocal,
+      [remoteLaunchedByLocal.id]: remoteLaunchedByLocal,
+    })!;
+    expect(afterRename).not.toBe(afterLauncher);
+    expect(afterRename.source.launchedBy?.threadTitle).toBe("Local Coordinator v2");
+
+    // 2. Remote peer-b -> Remote peer-b (launchedBy.environmentId = null).
+    const remoteLauncherB: Goat2SidebarCard = {
+      ...base,
+      id: "x-remote-launcher-b",
+      kind: "user",
+      title: "Studio Orchestrator",
+      parent: null,
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      pinnedAt: undefined,
+    };
+    const remoteChildSameHost: Goat2SidebarCard = {
+      ...base,
+      id: "x-remote-child-b",
+      kind: "user",
+      title: "Studio Child",
+      parent: null,
+      machine: { nodeId: "peer-b", name: "Mac Studio" },
+      pinnedAt: undefined,
+      launchedBy: {
+        kind: "launch",
+        threadId: remoteLauncherB.id,
+        environmentId: null,
+        environmentLabel: null,
+        threadTitle: "Stale Studio Title",
+        via: "thread_launch",
+      },
+    };
+    const sameRemoteShell = cardShell(remoteChildSameHost, {
+      [remoteLauncherB.id]: remoteLauncherB,
+      [remoteChildSameHost.id]: remoteChildSameHost,
+    })!;
+    expect(sameRemoteShell.environmentId).toBe("peer-b");
+    expect(sameRemoteShell.source.launchedBy?.environmentId).toBeNull();
+    expect(sameRemoteShell.source.launchedBy?.threadTitle).toBe("Studio Orchestrator");
+
+    // 3. Remote peer-b -> Remote peer-c (launchedBy.environmentId = "peer-b").
+    const remoteChildC: Goat2SidebarCard = {
+      ...base,
+      id: "x-remote-child-c",
+      kind: "user",
+      title: "Mini Child",
+      parent: null,
+      machine: { nodeId: "peer-c", name: "Mac Mini" },
+      pinnedAt: undefined,
+      launchedBy: {
+        kind: "launch",
+        threadId: remoteLauncherB.id,
+        environmentId: "peer-b",
+        environmentLabel: "Mac Studio",
+        threadTitle: "Stale Studio Title",
+        via: "thread_launch",
+      },
+    };
+    const crossRemoteShell = cardShell(remoteChildC, {
+      [remoteLauncherB.id]: remoteLauncherB,
+      [remoteChildC.id]: remoteChildC,
+    })!;
+    expect(crossRemoteShell.environmentId).toBe("peer-c");
+    expect(crossRemoteShell.source.launchedBy?.environmentId).toBe("peer-b");
+    expect(crossRemoteShell.source.launchedBy?.threadTitle).toBe("Studio Orchestrator");
   });
 });

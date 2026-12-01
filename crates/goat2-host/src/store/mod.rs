@@ -198,6 +198,16 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// Run id of the latest `run.started` line (`None` when the thread never ran).
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>>;
+    /// Backfill `launched_by` onto a legacy top-level thread card whose `parent` and `launched_by`
+    /// are both absent. Persists to `card.json` and the card index and emits `CardUpdate::Changed`
+    /// without touching log sequence numbers.
+    fn backfill_launched_by(
+        &self,
+        _id: &ThreadId,
+        _launched_by: goat2_contracts::LaunchLineage,
+    ) -> StoreResult<Option<ThreadCard>> {
+        Ok(None)
+    }
     /// Write batched in-run card updates (called on a timer).
     fn flush(&self) -> StoreResult<()>;
 }
@@ -529,6 +539,16 @@ impl ThreadStore for LaneAStore {
             LogEvent::RunStarted(started) => Some(started.run_id.clone()),
             _ => None,
         })
+    }
+
+    fn backfill_launched_by(
+        &self,
+        id: &ThreadId,
+        launched_by: goat2_contracts::LaunchLineage,
+    ) -> StoreResult<Option<ThreadCard>> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().expect("write");
+        self.store.backfill_launched_by(id, launched_by)
     }
 
     fn flush(&self) -> StoreResult<()> {

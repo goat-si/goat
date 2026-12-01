@@ -1801,9 +1801,17 @@ fn registry_schema_fields_match_structs() {
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
             "thread.organize" => fields::<goat2_contracts::ThreadOrganizeInput>(e),
             "thread.start" => {
-                // runtimeMode is left out of the wire when absent (C5-41).
+                // Absent-only optional fields are omitted on the wire when None (C5-41).
                 let mut full = e.clone();
-                full["examples"][0]["args"]["runtimeMode"] = json!("auto");
+                let args = full["examples"][0]["args"].as_object_mut().unwrap();
+                args.insert("runtimeMode".into(), json!("auto"));
+                args.insert("role".into(), json!("review"));
+                args.insert("continueFrom".into(), json!("thr_prev"));
+                args.insert("isolation".into(), json!("worktree"));
+                args.insert(
+                    "machine".into(),
+                    json!({"nodeId": "peer-a", "name": "Peer A"}),
+                );
                 fields::<api::ThreadStartMcpInput>(&full);
             }
             "thread.launch" => fields::<api::ThreadLaunchArgs>(e),

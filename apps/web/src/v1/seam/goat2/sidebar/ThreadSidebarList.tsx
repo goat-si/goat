@@ -39,7 +39,7 @@ import { environmentProjectsOf, rowProjectOf, scopedProjectIdsOf, scopedProjectK
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardEnvironmentId, cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { foldLaunchedThreadsByFamily, shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
@@ -149,13 +149,14 @@ const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null => {
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new Map<string, EnvironmentProject>();
 function projectOf(card: Goat2SidebarCard): EnvironmentProject {
+  const envId = cardEnvironmentId(card);
   const folder = projectFolderOf(card) || "goat2";
-  const cacheKey = folder + "\n" + card.engine.cwd;
+  const cacheKey = envId + "\n" + folder + "\n" + card.engine.cwd;
   const hit = projectCache.get(cacheKey);
   if (hit) return hit;
   const project = {
     ...decodeProject({ id: folder, title: folder, workspaceRoot: card.engine.cwd || "/", defaultModelSelection: null, scripts: [], createdAt: card.updatedAt, updatedAt: card.updatedAt }),
-    environmentId: GOAT2_ENVIRONMENT_ID,
+    environmentId: envId,
   };
   projectCache.set(cacheKey, project);
   return project;
@@ -281,7 +282,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: ++sidebarCommits });
   }, [cards]);
   const routeOwnerId = openedChild?.ownerId ?? activeThreadId;
-  const activeKey = routeOwnerId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, routeOwnerId as never)) : null;
+  const activeKey = routeOwnerId ? scopedThreadKey(scopeThreadRef(cardEnvironmentId(cards[routeOwnerId] ?? {}), routeOwnerId as never)) : null;
   const openChildShell = openedChild ? cardShell(openedChild.child, cards) : null;
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
   // (v1 isInSidebarProjectScope). Search combines v1's title matches with live host message matches (Sidebar.tsx:972-978, 1095-1140).
@@ -698,7 +699,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         readOpensPullRequestsInRightPanel={returnFalse}
         jumpLabel={null}
         currentEnvironmentId={GOAT2_ENVIRONMENT_ID}
-        environmentLabel={null}
+        environmentLabel={card.machine?.name ?? null}
         environmentHueClassName=""
         environmentMachine="server"
         {...rowProject(thread, card)}
@@ -848,7 +849,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         isSettled={thread.pinnedAt == null && ownRank(thread) === null}
         thread={thread}
         {...rowProject(thread, card)}
-        environmentLabel={null}
+        environmentLabel={card.machine?.name ?? null}
         environmentMachine="server"
         providerEntryByInstanceId={providerEntries}
         isHighlighted={searchHighlightedIndex === index}

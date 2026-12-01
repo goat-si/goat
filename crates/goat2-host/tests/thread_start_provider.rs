@@ -382,32 +382,55 @@ async fn retries_report_the_childs_engine_and_unserved_fields_are_refused() {
         refusal(w.host.thread_start(&me, with_model("  ")).await).0,
         "invalid_params"
     );
-    let unserved: [(serde_json::Value, &str); 4] = [
-        (serde_json::json!({"task": "x", "role": "review"}), "role"),
-        (
-            serde_json::json!({"task": "x", "continueFrom": "thr_x"}),
-            "continueFrom",
-        ),
-        (
-            serde_json::json!({"task": "x", "isolation": "worktree"}),
-            "isolation 'worktree'",
-        ),
-        (
-            serde_json::json!({"task": "x", "machine": {"nodeId": "remote", "name": "Remote"}}),
-            "machine",
-        ),
-    ];
-    for (args, field) in unserved {
-        let input: ThreadStartMcpInput = serde_json::from_value(args).unwrap();
-        assert_eq!(
-            refusal(w.host.thread_start(&me, input).await),
-            (
-                "invalid_params".to_owned(),
-                format!("{field} is not available on this host yet.")
-            )
-        );
-    }
+    // continueFrom requires role='review'; unknown continueFrom and unreachable remote machine are
+    // refused cleanly before creating a child.
+    let no_role_continue: ThreadStartMcpInput =
+        serde_json::from_value(serde_json::json!({"task": "x", "continueFrom": "thr_x"})).unwrap();
+    assert_eq!(
+        refusal(w.host.thread_start(&me, no_role_continue).await).0,
+        "invalid_params"
+    );
+    let missing_continue: ThreadStartMcpInput = serde_json::from_value(
+        serde_json::json!({"task": "x", "role": "review", "continueFrom": "thr_x"}),
+    )
+    .unwrap();
+    assert_eq!(
+        refusal(w.host.thread_start(&me, missing_continue).await).0,
+        "thread_not_found"
+    );
+    let unreachable_machine: ThreadStartMcpInput = serde_json::from_value(
+        serde_json::json!({"task": "x", "machine": {"nodeId": "remote", "name": "Remote"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        refusal(w.host.thread_start(&me, unreachable_machine).await).0,
+        "peer_unreachable"
+    );
     assert_eq!(w.host.store().cards().len(), before, "no child was created");
+    // role prefixes the child prompt (GOAT 1 parity) and isolation:'worktree' binds a worktree.
+    let review_worktree: ThreadStartMcpInput = serde_json::from_value(
+        serde_json::json!({"task": "review diff", "role": "review", "isolation": "worktree"}),
+    )
+    .unwrap();
+    let review_res = w.host.thread_start(&me, review_worktree).await;
+    let review_tid = child_of(&review_res);
+    let review_child = w.host.store().card(&review_tid).unwrap();
+    assert_eq!(
+        review_child.workspace.as_ref().map(|w| &w.mode),
+        Some(&goat2_contracts::ThreadEnvMode::Worktree)
+    );
+    let review_lines = w.host.store().read_after(&review_tid, 0).unwrap();
+    let review_prompt = review_lines
+        .iter()
+        .find_map(|l| match &l.event {
+            goat2_contracts::LogEvent::InputAccepted(i) => Some(i.text.as_str()),
+            _ => None,
+        })
+        .expect("child should have received its first input");
+    assert_eq!(
+        review_prompt,
+        "Act as the review sub-agent for this task.\n\nreview diff"
+    );
     // A Claude child has no options: the answer leaves them out (absent-only, C5-41).
     let keyed = ThreadStartMcpInput {
         target: target(Some("claudeAgent"), None),

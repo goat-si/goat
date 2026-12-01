@@ -5230,9 +5230,16 @@ impl Actor {
             last_answer = std::mem::take(&mut rt.last_answer);
             rt.notified.clear();
         });
-        let Some(parent) = self.parent.clone() else {
+        let parent = self.parent.clone();
+        if parent.is_none() && !self.host.has_live_waiter(&self.id) {
+            if let Some(run_id) = run_id.as_ref() {
+                self.host
+                    .inner
+                    .remote_dispatch
+                    .record_local_run_wait_delivered(&self.id, run_id, false);
+            }
             return;
-        };
+        }
         let mut summary = last_answer;
         if let Some((outcome, text)) = report {
             summary = match outcome {
@@ -5271,14 +5278,27 @@ impl Actor {
             summary: clamp_bytes(&summary, CHILD_SUMMARY_MAX_BYTES),
             cursor,
         };
-        // The parent records the result first, then releases waiters (child_result).
-        self.host.send(
-            &parent,
-            Msg::ChildResult {
-                outcome,
-                delivered_in_wait: false,
-            },
-        );
+        if let Some(parent) = parent {
+            // The parent records the result first, then releases waiters (child_result).
+            self.host.send(
+                &parent,
+                Msg::ChildResult {
+                    outcome,
+                    delivered_in_wait: false,
+                },
+            );
+        } else {
+            // Launched top-level thread (`parent: None`): wake live `thread.wait` callers directly
+            // and record whether a waiter received the outcome so the local completion watcher does
+            // not emit a duplicate wake input (owner rule 2026-11-28).
+            let delivered = self.host.deliver_to_waiters(&outcome);
+            if let Some(run_id) = outcome.child_run_id.as_ref() {
+                self.host
+                    .inner
+                    .remote_dispatch
+                    .record_local_run_wait_delivered(&self.id, run_id, delivered);
+            }
+        }
     }
 
     /// Parent side: record `child.reported` first, then wake with an input (PRD runtime.md).

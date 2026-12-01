@@ -94,6 +94,11 @@
           "type": "string",
           "enum": ["approval-required", "auto-accept-edits", "auto", "full-access"]
         },
+        "role": {
+          "type": "string",
+          "enum": ["implementation", "research", "review", "design", "test", "general"]
+        },
+        "continueFrom": { "type": "string" },
         "isolation": {
           "type": "string",
           "enum": ["shared", "worktree"]
@@ -103,7 +108,16 @@
           "enum": ["async", "wait"]
         },
         "timeoutMs": { "type": "integer" },
-        "clientRequestId": { "type": "string" }
+        "clientRequestId": { "type": "string" },
+        "machine": {
+          "type": "object",
+          "properties": {
+            "nodeId": { "type": "string" },
+            "name": { "type": "string" }
+          },
+          "required": ["nodeId", "name"],
+          "additionalProperties": false
+        }
       },
       "required": ["task"],
       "additionalProperties": false

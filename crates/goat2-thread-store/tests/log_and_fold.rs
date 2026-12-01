@@ -750,3 +750,102 @@ fn launched_by_folds_and_survives_index_rebuild_replay_and_compaction() {
     assert_eq!(compacted_card.launched_by.as_ref(), Some(&expected));
     assert_eq!(compacted_card.parent, None);
 }
+
+#[test]
+fn backfill_launched_by_persists_emits_card_update_and_skips_children_and_existing() {
+    use goat2_thread_store::{CardUpdate, Store, StoreOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = StoreOptions::default();
+    let (store, _) = Store::open(dir.path(), opts.clone()).unwrap();
+
+    let legacy_id = tid("legacy_top");
+    let legacy_card = store
+        .create_thread(Some(legacy_id.clone()), created("Legacy Top", "/repo"))
+        .unwrap();
+    assert_eq!(legacy_card.launched_by, None);
+    let seq_before = legacy_card.applied_seq;
+
+    let child_id = tid("worker_child");
+    store
+        .create_thread(
+            Some(child_id.clone()),
+            child_created("Worker Child", "legacy_top"),
+        )
+        .unwrap();
+
+    let existing_id = tid("already_set");
+    let original_lineage = LaunchLineage {
+        kind: LaunchLineageKind::Launch,
+        thread_id: ProjectText::parse("thr_original").unwrap(),
+        environment_id: None,
+        environment_label: None,
+        thread_title: Some("Original".into()),
+        via: Some(LaunchLineageVia::ThreadLaunch),
+        work_kind: None,
+        run_id: None,
+    };
+    let mut existing_created = created("Already Set", "/repo");
+    existing_created.launched_by = Some(original_lineage.clone());
+    store
+        .create_thread(Some(existing_id.clone()), existing_created)
+        .unwrap();
+
+    let (_initial, rx) = store.subscribe_cards(None);
+
+    let backfilled = LaunchLineage {
+        kind: LaunchLineageKind::Launch,
+        thread_id: ProjectText::parse("thr_launcher").unwrap(),
+        environment_id: Some(ProjectText::parse("peer-origin").unwrap()),
+        environment_label: Some("Origin Mac".into()),
+        thread_title: Some("Launcher".into()),
+        via: Some(LaunchLineageVia::ThreadLaunch),
+        work_kind: None,
+        run_id: None,
+    };
+
+    // 1. Legacy top-level card gets backfilled, emits CardUpdate::Changed, keeps applied_seq.
+    let updated = store
+        .backfill_launched_by(&legacy_id, backfilled.clone())
+        .unwrap()
+        .expect("legacy card should be backfilled");
+    assert_eq!(updated.launched_by.as_ref(), Some(&backfilled));
+    assert_eq!(updated.applied_seq, seq_before);
+    assert!(updated.card_seq > legacy_card.card_seq);
+    match rx.try_recv().expect("expected CardUpdate::Changed") {
+        CardUpdate::Changed(card) => {
+            assert_eq!(card.id, legacy_id);
+            assert_eq!(card.launched_by.as_ref(), Some(&backfilled));
+            assert_eq!(card.card_seq, updated.card_seq);
+        }
+        other => panic!("expected CardUpdate::Changed, got {other:?}"),
+    }
+
+    // 2. Worker child (`parent: Some`) is skipped.
+    assert_eq!(
+        store
+            .backfill_launched_by(&child_id, backfilled.clone())
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.card(&child_id).unwrap().unwrap().launched_by, None);
+
+    // 3. Thread with existing `launched_by` is skipped and retains original lineage.
+    assert_eq!(
+        store
+            .backfill_launched_by(&existing_id, backfilled.clone())
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.card(&existing_id).unwrap().unwrap().launched_by,
+        Some(original_lineage)
+    );
+
+    // 4. Persists across Store close & reopen (both cards.sqlite and card.json).
+    drop(store);
+    let (reopened, _) = Store::open(dir.path(), opts).unwrap();
+    let persisted = reopened.card(&legacy_id).unwrap().unwrap();
+    assert_eq!(persisted.launched_by.as_ref(), Some(&backfilled));
+    assert_eq!(persisted.applied_seq, seq_before);
+}

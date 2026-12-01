@@ -779,6 +779,10 @@ pub struct TaskCreateArgs {
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
     #[serde(default)]
+    pub role: Option<goat2_contracts::ThreadStartMcpRole>,
+    #[serde(default)]
+    pub continue_from: Option<goat2_contracts::ProjectText>,
+    #[serde(default)]
     pub isolation: Option<goat2_contracts::ThreadStartMcpIsolation>,
     #[serde(default)]
     pub mode: Option<goat2_contracts::StartMode>,
@@ -786,6 +790,8 @@ pub struct TaskCreateArgs {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    #[serde(default)]
+    pub machine: Option<goat2_contracts::MachineRef>,
 }
 
 /// Status kind for `origin.report` (v1 `RemoteReportKind`).

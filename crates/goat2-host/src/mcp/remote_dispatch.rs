@@ -24,14 +24,15 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::limits::{BLOB_THRESHOLD_BYTES, CARD_TITLE_MAX_CHARS};
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    EngineConfig, HostFrame, InputMode, InputSource, LaunchLineage, LaunchLineageKind,
-    LaunchLineageVia, LogEvent, ModelSelection, ProjectId, ProjectText, ProviderOptionSelection,
-    RunId, RunOutcome, RuntimeMode, StartMode, ThreadCard, ThreadId, ThreadKind,
-    ThreadStartMcpIsolation, ThreadStartMcpOptions, ThreadStatus, TurnItemBody, WorkspaceStrategy,
+    EngineConfig, GitRefName, HostFrame, InputMode, InputSource, ItemCompleted, ItemId,
+    LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, ModelSelection,
+    ProjectId, ProjectText, ProviderOptionSelection, RunId, RunOutcome, RuntimeMode, StartMode,
+    ThreadCard, ThreadId, ThreadKind, ThreadStartMcpIsolation, ThreadStartMcpOptions, ThreadStatus,
+    TurnItem, TurnItemBody, TurnItemStatus, WorkspaceStrategy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -47,7 +48,9 @@ use crate::core::commands::{NewThread, ask, create_thread, start_runtime_mode};
 use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
-use crate::ws::peer::{MESH_CAP_REMOTE_DISPATCH, PEER_RPC_PATH, Peer, PeerIo};
+use crate::ws::peer::{
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, PEER_RPC_PATH, Peer, PeerIo,
+};
 
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
 pub const MAX_ORIGIN_REPORT_SUMMARY_UTF16: usize = 4_000;
@@ -216,6 +219,19 @@ pub fn precheck_task_create(caller: &Caller, args: &TaskCreateArgs) -> Result<()
             false,
         ));
     }
+    if let (Some(host_str), Some(machine)) = (
+        args.host.as_deref().or(target_host).map(str::trim),
+        args.machine.as_ref(),
+    ) && host_str != machine.node_id
+        && host_str != machine.name
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "Conflicting host and machine values",
+            false,
+        ));
+    }
     Ok(())
 }
 
@@ -345,6 +361,10 @@ pub enum PeerRpcBody {
         report_delivery: ReportDeliveryMode,
         #[serde(default)]
         client_request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_thread_title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launched_by: Option<LaunchLineage>,
     },
     SendThread {
         caller_thread_id: ThreadId,
@@ -642,6 +662,8 @@ pub struct RemoteOriginBinding {
     pub origin_peer_node_id: String,
     pub origin_peer_name: String,
     pub origin_thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_thread_title: Option<String>,
     pub correlation_id: String,
     pub notify_on_completion: bool,
     pub report_delivery: ReportDeliveryMode,
@@ -711,6 +733,10 @@ struct DispatchState {
     persisted: PersistedState,
     watchers: HashMap<ThreadId, AbortHandle>,
     in_flight_launches: HashMap<String, (String, watch::Receiver<Option<SurfaceResult>>)>,
+    /// Tracks whether a local launched thread's finished run was already delivered to a live
+    /// `thread.wait` caller so `deliver_local_run_completion` skips a duplicate wake input.
+    local_run_wait_delivered: HashMap<(ThreadId, RunId), bool>,
+    local_run_wait_resolvers: HashMap<(ThreadId, RunId), Vec<oneshot::Sender<bool>>>,
 }
 
 /// Host-owned coordinator for Pen 2 remote dispatch, scope bindings, and origin report routing.
@@ -737,6 +763,8 @@ impl RemoteDispatchService {
                 persisted,
                 watchers: HashMap::new(),
                 in_flight_launches: HashMap::new(),
+                local_run_wait_delivered: HashMap::new(),
+                local_run_wait_resolvers: HashMap::new(),
             }),
         })
     }
@@ -772,34 +800,161 @@ impl RemoteDispatchService {
             .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
     }
 
-    /// Re-attach completion watchers for persisted remote/local launches after host startup (P1-5).
+    /// Record whether `after_run` delivered `(thread_id, run_id)` to a live `thread.wait` caller
+    /// and wake any local completion watcher waiting on that decision.
+    pub(crate) fn record_local_run_wait_delivered(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        delivered: bool,
+    ) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let key = (thread_id.clone(), run_id.clone());
+        if guard.local_run_wait_delivered.len() >= 1024 {
+            guard.local_run_wait_delivered.clear();
+        }
+        guard
+            .local_run_wait_delivered
+            .insert(key.clone(), delivered);
+        if let Some(waiters) = guard.local_run_wait_resolvers.remove(&key) {
+            for tx in waiters {
+                let _ = tx.send(delivered);
+            }
+        }
+    }
+
+    /// Determine whether `(thread_id, run_id)` was delivered to a live `thread.wait` caller.
+    /// Race-free regardless of whether `actor::after_run` or `deliver_local_run_completion` runs
+    /// first: if `after_run` has already recorded its outcome we return immediately; otherwise if a
+    /// live waiter exists we await `after_run`'s resolution before deciding whether to emit a wake.
+    async fn was_local_run_wait_delivered(
+        &self,
+        host: &Host,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) -> bool {
+        let rx = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let key = (thread_id.clone(), run_id.clone());
+            if let Some(delivered) = guard.local_run_wait_delivered.remove(&key) {
+                return delivered;
+            }
+            if !host.has_live_waiter(thread_id) {
+                return false;
+            }
+            let (tx, rx) = oneshot::channel();
+            guard
+                .local_run_wait_resolvers
+                .entry(key)
+                .or_default()
+                .push(tx);
+            rx
+        };
+        let delivered = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let key = (thread_id.clone(), run_id.clone());
+        guard.local_run_wait_delivered.remove(&key);
+        guard.local_run_wait_resolvers.remove(&key);
+        delivered
+    }
+
+    /// Re-attach completion watchers for persisted remote/local launches after host startup (P1-5)
+    /// and backfill `launched_by` onto legacy top-level cards missing it.
+    ///
+    /// Note: Backfilled `launched_by` is persisted in the card cache (`card.json` + SQLite index)
+    /// without mutating `goat.jsonl` so log sequence numbers stay deterministic; if the card cache
+    /// is ever rebuilt from logs, startup re-applies the backfill from the unpruned persisted
+    /// `origin_bindings` and `local_launches` ledgers.
     pub fn restore_watchers(&self, host: &Host) {
         let (remote_bindings, local_bindings) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let remotes: Vec<RemoteOriginBinding> = guard
-                .persisted
-                .origin_bindings
-                .values()
-                .filter(|b| b.notify_on_completion && b.report_delivery == ReportDeliveryMode::Wake)
-                .cloned()
-                .collect();
-            let locals: Vec<LocalLaunchBinding> = guard
-                .persisted
-                .local_launches
-                .values()
-                .filter(|b| b.notify_on_completion && b.report_delivery == ReportDeliveryMode::Wake)
-                .cloned()
-                .collect();
+            let remotes: Vec<RemoteOriginBinding> =
+                guard.persisted.origin_bindings.values().cloned().collect();
+            let locals: Vec<LocalLaunchBinding> =
+                guard.persisted.local_launches.values().cloned().collect();
             (remotes, locals)
         };
         for binding in remote_bindings {
-            if host.inner.store.card(&binding.thread_id).is_some() {
+            let Some(card) = host.inner.store.card(&binding.thread_id) else {
+                continue;
+            };
+            if card.parent.is_none()
+                && card.launched_by.is_none()
+                && let Ok(thread_id) = ProjectText::parse(binding.origin_thread_id.as_str())
+            {
+                let lineage = LaunchLineage {
+                    kind: LaunchLineageKind::Launch,
+                    thread_id,
+                    environment_id: ProjectText::parse(&binding.origin_peer_node_id).ok(),
+                    environment_label: (!binding.origin_peer_name.is_empty())
+                        .then(|| binding.origin_peer_name.clone()),
+                    thread_title: binding
+                        .origin_thread_title
+                        .as_deref()
+                        .and_then(normalized_launcher_title),
+                    via: Some(match binding.work_kind {
+                        RemoteWorkKind::Launch => LaunchLineageVia::ThreadLaunch,
+                        RemoteWorkKind::Task => LaunchLineageVia::DelegateTask,
+                    }),
+                    work_kind: None,
+                    run_id: None,
+                };
+                if let Err(e) = host
+                    .inner
+                    .store
+                    .backfill_launched_by(&binding.thread_id, lineage)
+                {
+                    tracing::warn!(
+                        thread = %binding.thread_id,
+                        error = %e,
+                        "failed to backfill remote launched_by"
+                    );
+                }
+            }
+            if binding.notify_on_completion && binding.report_delivery == ReportDeliveryMode::Wake {
                 spawn_remote_completion_watcher(host.clone(), binding);
             }
         }
         for binding in local_bindings {
-            if host.inner.store.card(&binding.thread_id).is_some()
-                && host.inner.store.card(&binding.launcher_thread_id).is_some()
+            let Some(card) = host.inner.store.card(&binding.thread_id) else {
+                continue;
+            };
+            let launcher_card = host.inner.store.card(&binding.launcher_thread_id);
+            if card.parent.is_none()
+                && card.launched_by.is_none()
+                && let Ok(thread_id) = ProjectText::parse(binding.launcher_thread_id.as_str())
+            {
+                let lineage = LaunchLineage {
+                    kind: LaunchLineageKind::Launch,
+                    thread_id,
+                    environment_id: None,
+                    environment_label: None,
+                    thread_title: launcher_card
+                        .as_ref()
+                        .and_then(|c| normalized_launcher_title(&c.title)),
+                    via: Some(LaunchLineageVia::ThreadLaunch),
+                    work_kind: None,
+                    run_id: None,
+                };
+                if let Err(e) = host
+                    .inner
+                    .store
+                    .backfill_launched_by(&binding.thread_id, lineage)
+                {
+                    tracing::warn!(
+                        thread = %binding.thread_id,
+                        error = %e,
+                        "failed to backfill local launched_by"
+                    );
+                }
+            }
+            if binding.notify_on_completion
+                && binding.report_delivery == ReportDeliveryMode::Wake
+                && launcher_card.is_some()
             {
                 spawn_local_completion_watcher(
                     host.clone(),
@@ -869,6 +1024,7 @@ struct PeerRpcClient {
     socket: WebSocketStream<PeerIo>,
     peer_node_id: String,
     peer_name: String,
+    supports_lineage: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -968,10 +1124,17 @@ async fn open_and_handshake_peer_rpc(
         ));
     }
 
+    let supports_lineage = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_REMOTE_DISPATCH_LINEAGE);
+
     Ok(PeerRpcClient {
         socket,
         peer_node_id,
         peer_name,
+        supports_lineage,
         deadline,
     })
 }
@@ -1130,9 +1293,70 @@ pub fn resolve_target_host(
     Ok(Some(trimmed.to_owned()))
 }
 
+/// Returns `None` when `machine` names this local host (`node_id`), or `Some(machine.node_id)`
+/// when targeting a remote peer. Matching strictly on `node_id` avoids silently misrouting a
+/// remote peer whose display `name` happens to equal this host's name.
+pub fn resolve_target_machine(host: &Host, machine: &MachineRef) -> Option<String> {
+    if let Some(me) = crate::api::WsHost::this_machine(host)
+        && me.node_id == machine.node_id
+    {
+        return None;
+    }
+    Some(machine.node_id.clone())
+}
+
 fn normalized_launcher_title(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| clamp_chars(trimmed, CARD_TITLE_MAX_CHARS))
+}
+
+fn emit_thread_created_item(
+    host: &Host,
+    caller: &Caller,
+    target_thread_id: &ThreadId,
+    target_title: &str,
+    target_run_id: Option<RunId>,
+    target_selection: &ModelSelection,
+    correlation_id: &str,
+) {
+    let now = now_rfc3339();
+    let item = TurnItem {
+        id: ItemId::new(format!("launch:{correlation_id}")),
+        thread_id: caller.thread_id.clone(),
+        run_id: Some(caller.run_id.clone()),
+        provider_thread_id: None,
+        provider_turn_id: None,
+        native_item_ref: None,
+        parent_item_id: None,
+        ordinal: 0,
+        status: TurnItemStatus::Completed,
+        title: normalized_launcher_title(target_title),
+        started_at: Some(now.clone()),
+        completed_at: Some(now.clone()),
+        updated_at: now,
+        body: TurnItemBody::ThreadCreated {
+            target_thread_id: target_thread_id.clone(),
+            target_run_id,
+            target_provider_instance_id: target_selection.instance_id.clone(),
+            target_model: target_selection.model.clone(),
+        },
+    };
+    if let Err(e) = host.append(
+        &caller.thread_id,
+        vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: caller.run_id.clone(),
+            item,
+            engine_locator: None,
+            blob: None,
+        }))],
+    ) {
+        tracing::warn!(
+            thread = %caller.thread_id,
+            target = %target_thread_id,
+            error = %e,
+            "failed to append thread_created timeline item"
+        );
+    }
 }
 
 // ------------------------------------------------------------------ MCP Handlers (Caller / Local)
@@ -1354,6 +1578,16 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
     }
 
+    emit_thread_created_item(
+        host,
+        caller,
+        &card.id,
+        &card.title,
+        run_id.clone(),
+        &selection,
+        &correlation_id,
+    );
+
     let local_host = crate::api::WsHost::this_machine(host).map(|m| m.name);
     let mut out = json!({
         "threadId": card.id,
@@ -1373,24 +1607,30 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 }
 
 /// `task.create` MCP handler: local tasks delegate to `thread.start`, remote `target.host` / `host`
-/// tasks route over Pen 2 peer RPC.
+/// / `machine` tasks route over Pen 2 peer RPC.
 pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
     if let Err(err) = precheck_task_create(caller, &args) {
         return err;
     }
     let target_host = args.target.as_ref().and_then(|t| t.host.as_deref());
     let requested_host = args.host.as_deref().or(target_host);
-    let remote_host = match resolve_target_host(host, requested_host) {
-        Ok(h) => h,
-        Err(e) => return e,
+    let remote_host = if requested_host.is_some() {
+        match resolve_target_host(host, requested_host) {
+            Ok(h) => h,
+            Err(e) => return e,
+        }
+    } else if let Some(machine) = &args.machine {
+        resolve_target_machine(host, machine)
+    } else {
+        None
     };
 
     if let Some(peer_host) = remote_host {
-        if args.isolation == Some(ThreadStartMcpIsolation::Worktree) {
+        if args.continue_from.is_some() {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
                 "invalid_params",
-                "isolation 'worktree' is not available for remote task.create yet; use thread.launch with workspaceStrategy",
+                "continueFrom cannot target a remote host",
                 false,
             );
         }
@@ -1474,9 +1714,19 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         } else {
             None
         };
+        let workspace_strategy = match args.isolation {
+            Some(ThreadStartMcpIsolation::Worktree) => Some(WorkspaceStrategy::Worktree {
+                base_ref: GitRefName::parse("HEAD").expect("HEAD is a valid git ref"),
+                branch: None,
+                start_from_origin: Some(false),
+                submodules: None,
+            }),
+            Some(ThreadStartMcpIsolation::Shared) | None => None,
+        };
         let title = args
             .title
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
+        let remote_task = crate::core::mcp_ops::task_with_role_prefix(&args.task, args.role);
         return launch_on_remote_peer(
             host,
             caller,
@@ -1489,8 +1739,8 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             None,
             model_selection,
             args.runtime_mode,
-            None,
-            Some(args.task),
+            workspace_strategy,
+            Some(remote_task),
             true,
             ReportDeliveryMode::Wake,
             args.client_request_id,
@@ -1511,13 +1761,13 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         model: args.model,
         target,
         runtime_mode: args.runtime_mode,
-        role: None,
-        continue_from: None,
+        role: args.role,
+        continue_from: args.continue_from,
         isolation: args.isolation,
         mode: args.mode.or(Some(StartMode::Async)),
         timeout_ms: args.timeout_ms,
         client_request_id: args.client_request_id,
-        machine: None,
+        machine: args.machine,
     };
     crate::api::McpHost::thread_start(host, caller, input).await
 }
@@ -1596,6 +1846,38 @@ async fn launch_on_remote_peer(
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
     }
 
+    // Only send `callerThreadTitle` and `launchedBy` when the peer explicitly advertises
+    // `remote_dispatch.lineage/1`: older `remote_dispatch/1` peers decode `PeerRpcBody` with
+    // `deny_unknown_fields` and would otherwise reject the frame.
+    let (caller_thread_title, outbound_launched_by) = if client.supports_lineage {
+        let title = normalized_launcher_title(&caller_card.title);
+        let this_machine = crate::api::WsHost::this_machine(host);
+        let launched = ProjectText::parse(caller.thread_id.as_str())
+            .ok()
+            .map(|thread_id| LaunchLineage {
+                kind: LaunchLineageKind::Launch,
+                thread_id,
+                environment_id: this_machine
+                    .as_ref()
+                    .and_then(|m| ProjectText::parse(&m.node_id).ok()),
+                environment_label: this_machine
+                    .as_ref()
+                    .map(|m| m.name.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                thread_title: title.clone(),
+                via: Some(match work_kind {
+                    RemoteWorkKind::Launch => LaunchLineageVia::ThreadLaunch,
+                    RemoteWorkKind::Task => LaunchLineageVia::DelegateTask,
+                }),
+                work_kind: None,
+                run_id: None,
+            });
+        (title, launched)
+    } else {
+        (None, None)
+    };
+    let target_title = title.clone();
     let body = PeerRpcBody::LaunchThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode: caller_card.engine.runtime_mode.clone(),
@@ -1613,6 +1895,8 @@ async fn launch_on_remote_peer(
         notify_on_completion,
         report_delivery,
         client_request_id,
+        caller_thread_title,
+        launched_by: outbound_launched_by,
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
@@ -1639,6 +1923,10 @@ async fn launch_on_remote_peer(
         .get("threadId")
         .and_then(Value::as_str)
         .map(ThreadId::new);
+    let deduplicated = value
+        .get("deduplicated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // Use the correlationId returned by Peer B (which may be the original one on an idempotent
     // replay!) so our dispatched ledger matches Peer B's binding.
     let final_correlation_id = value
@@ -1661,11 +1949,11 @@ async fn launch_on_remote_peer(
         guard.persisted.dispatched.insert(
             final_correlation_id.clone(),
             DispatchedThread {
-                correlation_id: final_correlation_id,
+                correlation_id: final_correlation_id.clone(),
                 origin_thread_id: caller.thread_id.clone(),
                 remote_peer_node_id: peer_node_id.clone(),
                 remote_peer_name: peer_name.clone(),
-                remote_thread_id,
+                remote_thread_id: remote_thread_id.clone(),
                 work_kind,
                 notify_on_completion,
                 report_delivery,
@@ -1673,6 +1961,25 @@ async fn launch_on_remote_peer(
             },
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
+    }
+    if work_kind == RemoteWorkKind::Launch
+        && !deduplicated
+        && let Some(target_tid) = remote_thread_id.as_ref()
+    {
+        let target_run_id = value.get("runId").and_then(Value::as_str).map(RunId::new);
+        let target_selection = value
+            .get("modelSelection")
+            .and_then(|v| serde_json::from_value::<ModelSelection>(v.clone()).ok())
+            .unwrap_or_else(|| caller_card.engine.model_selection.clone());
+        emit_thread_created_item(
+            host,
+            caller,
+            target_tid,
+            &target_title,
+            target_run_id,
+            &target_selection,
+            &final_correlation_id,
+        );
     }
     if let Some(obj) = value.as_object_mut() {
         obj.insert("host".to_owned(), json!(peer_name));
@@ -1791,7 +2098,10 @@ pub async fn thread_status(host: &Host, caller: &Caller, args: ThreadStatusArgs)
     let is_launched = host
         .inner
         .remote_dispatch
-        .is_local_launch_of(&caller.thread_id, &card.id);
+        .is_local_launch_of(&caller.thread_id, &card.id)
+        || card.launched_by.as_ref().is_some_and(|l| {
+            l.environment_id.is_none() && l.thread_id.as_str() == caller.thread_id.as_str()
+        });
     if !is_self && !is_child && !is_launched {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
@@ -2073,6 +2383,8 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
             notify_on_completion,
             report_delivery,
             client_request_id,
+            caller_thread_title,
+            launched_by,
         } => {
             handle_remote_launch(
                 host,
@@ -2093,6 +2405,8 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
                 notify_on_completion,
                 report_delivery,
                 client_request_id,
+                caller_thread_title,
+                launched_by,
             )
             .await
         }
@@ -2172,6 +2486,8 @@ async fn handle_remote_launch(
     notify_on_completion: bool,
     report_delivery: ReportDeliveryMode,
     client_request_id: Option<String>,
+    caller_thread_title: Option<String>,
+    incoming_launched_by: Option<LaunchLineage>,
 ) -> SurfaceResult {
     let title = title.trim().to_owned();
     if title.is_empty() || title.chars().count() > 200 {
@@ -2342,6 +2658,8 @@ async fn handle_remote_launch(
                     notify_on_completion,
                     report_delivery,
                     client_request_id,
+                    caller_thread_title,
+                    incoming_launched_by,
                     Some(&key_bg),
                     &fp_bg,
                 )
@@ -2392,6 +2710,8 @@ async fn handle_remote_launch(
         notify_on_completion,
         report_delivery,
         client_request_id,
+        caller_thread_title,
+        incoming_launched_by,
         None,
         &fingerprint,
     )
@@ -2418,6 +2738,8 @@ async fn execute_remote_launch(
     notify_on_completion: bool,
     report_delivery: ReportDeliveryMode,
     client_request_id: Option<String>,
+    caller_thread_title: Option<String>,
+    incoming_launched_by: Option<LaunchLineage>,
     dedupe_key: Option<&str>,
     fingerprint: &str,
 ) -> SurfaceResult {
@@ -2463,27 +2785,49 @@ async fn execute_remote_launch(
         RemoteWorkKind::Launch => ThreadKind::User,
     };
 
+    let origin_peer_env_id = match ProjectText::parse(&peer.node_id) {
+        Ok(id) => id,
+        Err(_) => {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "invalid_peer_identity",
+                "Authenticated peer node id is not a valid environment id",
+                false,
+            );
+        }
+    };
     let origin_peer_name = if peer.name.is_empty() {
         peer.node_id.clone()
     } else {
         peer.name.clone()
     };
+    let origin_thread_title = caller_thread_title
+        .as_deref()
+        .and_then(normalized_launcher_title)
+        .or_else(|| {
+            incoming_launched_by
+                .as_ref()
+                .and_then(|l| l.thread_title.as_deref())
+                .and_then(normalized_launcher_title)
+        });
+    let derived_via = match work_kind {
+        RemoteWorkKind::Launch => LaunchLineageVia::ThreadLaunch,
+        RemoteWorkKind::Task => LaunchLineageVia::DelegateTask,
+    };
     let launched_by = ProjectText::parse(caller_thread_id.as_str())
         .ok()
         .map(|thread_id| LaunchLineage {
+            // SECURITY: Always bind kind, thread_id, via, and environment_id/label to the
+            // RPC work_kind and Pen-authenticated peer identity; accept only title and run_id
+            // from payload metadata.
             kind: LaunchLineageKind::Launch,
             thread_id,
-            environment_id: ProjectText::parse(&peer.node_id).ok(),
+            environment_id: Some(origin_peer_env_id),
             environment_label: (!origin_peer_name.is_empty()).then(|| origin_peer_name.clone()),
-            // Keep remote_dispatch/1 LaunchThread wire shape unchanged so mixed-version peers
-            // with deny_unknown_fields never reject frames; remote cards display environment_label.
-            thread_title: None,
-            via: Some(match work_kind {
-                RemoteWorkKind::Launch => LaunchLineageVia::ThreadLaunch,
-                RemoteWorkKind::Task => LaunchLineageVia::DelegateTask,
-            }),
+            thread_title: origin_thread_title.clone(),
+            via: Some(derived_via),
             work_kind: None,
-            run_id: None,
+            run_id: incoming_launched_by.as_ref().and_then(|l| l.run_id.clone()),
         });
 
     let card = match create_thread(
@@ -2531,6 +2875,7 @@ async fn execute_remote_launch(
         origin_peer_node_id: peer.node_id.clone(),
         origin_peer_name,
         origin_thread_id: caller_thread_id.clone(),
+        origin_thread_title,
         correlation_id: correlation_id.clone(),
         notify_on_completion,
         report_delivery,
@@ -3231,6 +3576,16 @@ async fn deliver_local_run_completion(
     correlation_id: &str,
     finished: &goat2_contracts::RunFinished,
 ) {
+    // Owner rule (2026-11-28): if a live `thread.wait` already received this run's outcome,
+    // skip emitting a duplicate completion wake input to the launcher.
+    if host
+        .inner
+        .remote_dispatch
+        .was_local_run_wait_delivered(host, thread_id, &finished.run_id)
+        .await
+    {
+        return;
+    }
     let status = match finished.outcome {
         RunOutcome::Completed => OriginReportStatus::Completed,
         _ => OriginReportStatus::Failed,

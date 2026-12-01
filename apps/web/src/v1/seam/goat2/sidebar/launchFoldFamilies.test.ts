@@ -139,6 +139,73 @@ it("folds thread.launch children under their visible launcher with approval lift
   expect(fold.liftByKey.get(parentKey)).toBe("approval");
 });
 
+it("folds local->remote and remote->remote launches identically to v1's foldLaunchedThreads", () => {
+  const base = Object.values(demoWorld().threads).find((t) => t.card.kind === "user")!.card as unknown as Goat2SidebarCard;
+  const localRoot: Goat2SidebarCard = {
+    ...base,
+    id: "p-local",
+    kind: "user",
+    botId: null,
+    title: "Local Root",
+    parent: null,
+    machine: undefined,
+    status: "idle",
+    needsYou: null,
+    pinnedAt: undefined,
+  };
+  const remoteB: Goat2SidebarCard = {
+    ...base,
+    id: "r-peer-b",
+    kind: "user",
+    botId: null,
+    title: "Remote Peer B",
+    parent: null,
+    machine: { nodeId: "peer-b", name: "Mac Studio" },
+    launchedBy: {
+      kind: "launch",
+      threadId: localRoot.id,
+      environmentId: "node-a",
+      environmentLabel: "Laptop",
+      threadTitle: localRoot.title,
+      via: "thread_launch",
+    },
+    status: "running",
+    needsYou: null,
+    pinnedAt: undefined,
+  };
+  const remoteC: Goat2SidebarCard = {
+    ...base,
+    id: "r-peer-c",
+    kind: "user",
+    botId: null,
+    title: "Remote Peer C",
+    parent: null,
+    machine: { nodeId: "peer-c", name: "Mac Mini" },
+    launchedBy: {
+      kind: "launch",
+      threadId: remoteB.id,
+      environmentId: "peer-b",
+      environmentLabel: "Mac Studio",
+      threadTitle: remoteB.title,
+      via: "thread_launch",
+    },
+    status: "needs_you",
+    needsYou: { kind: "question", summary: "Which target?" },
+    pinnedAt: undefined,
+  };
+  const cards = { [localRoot.id]: localRoot, [remoteB.id]: remoteB, [remoteC.id]: remoteC };
+  const shells = [localRoot, remoteB, remoteC].map((c) => cardShell(c, cards)!);
+  const now = "2026-11-30T12:00:00.000Z";
+  const unseen = (t: EnvironmentThreadShell) =>
+    resolveThreadPriorityRank({ thread: t, wokeAt: null, hasChildAttention: false }) === 2;
+  const full = foldLaunchedThreads({ visible: shells, all: shells, now, unseen });
+  const family = foldLaunchedThreadsByFamily({ visible: shells, all: shells, now, unseen });
+  expect(shape(family)).toEqual(shape(full));
+  expect(family.roots.map((t) => t.id)).toEqual(["p-local"]);
+  expect(family.folded.map((t) => t.id)).toEqual(["r-peer-b", "r-peer-c"]);
+  expect(family.liftByKey.get(`${shells[0]!.environmentId}:p-local`)).toBe("input");
+});
+
 function makeChildShells(
   specs: ReadonlyArray<{
     readonly id: string;

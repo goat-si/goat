@@ -71,7 +71,7 @@ function readLaunchedBy(card: ThreadCard): CardLaunchedBy | null {
 // GOAT 1 1:1 (launchFold.ts:74-95, threadLaunchState.ts:55-85): only a top-level thread whose launchedBy names this
 // thread is "Launched"; a child with card.parent is a task.create subagent and counts under the agents rows instead.
 function isLaunchedThreadOf(candidate: ThreadCard, parentThreadId: string): boolean {
-  if (candidate.id === parentThreadId || candidate.archivedAt !== null) return false;
+  if (candidate.id === parentThreadId || candidate.archivedAt !== null || candidate.parent !== null) return false;
   const launchedBy = readLaunchedBy(candidate);
   if (launchedBy === null) return false;
   return (

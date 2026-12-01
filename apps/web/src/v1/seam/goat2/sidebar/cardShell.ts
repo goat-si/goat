@@ -23,7 +23,7 @@
 // - fenced (lane C C5-3: the host stopped writing this thread after a failed log write): a failed run with no pending
 //   request and nothing live, whatever the (possibly stale) status says; the host cannot take an answer for it.
 import * as Schema from "effect/Schema";
-import { OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat/contracts";
+import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat/contracts";
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { readLocalThreadOpens } from "../../state/threadOpens.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -33,6 +33,7 @@ export interface Goat2SidebarCard {
   readonly id: string;
   readonly kind: string;
   readonly title: string;
+  readonly machine?: { readonly nodeId: string; readonly name: string } | null | undefined;
   readonly botId?: string | null | undefined;
   readonly fenced?: unknown;
   /** P5-W: a failed preparation shows the thread as a failed run. */
@@ -86,6 +87,12 @@ function nonEmptyTrimmed(value: string | null | undefined): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
+/** The v1 environment id for a card: its forwarding machine's nodeId when remote, else this host's local environment id. */
+export function cardEnvironmentId(card: Pick<Goat2SidebarCard, "machine">): EnvironmentId {
+  const nodeId = nonEmptyTrimmed(card.machine?.nodeId);
+  return nodeId !== null ? EnvironmentId.make(nodeId) : GOAT2_ENVIRONMENT_ID;
+}
+
 export function projectFolderOf(card: Pick<Goat2SidebarCard, "projectId" | "engine">): string {
   return card.projectId ?? card.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
 }
@@ -102,25 +109,53 @@ function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2Side
   return at.id;
 }
 
+interface ResolvedLauncher {
+  readonly environmentId: string | null;
+  readonly threadTitle: string | undefined;
+}
+
+function resolveLauncher(
+  card: Goat2SidebarCard,
+  cards: Readonly<Record<string, Goat2SidebarCard>>,
+): ResolvedLauncher | null {
+  // Subagents (card.parent !== null) never emit launchedBy.
+  if (card.parent !== null) return null;
+  const launcher = card.launchedBy;
+  if (launcher == null) return null;
+  // Guard against unknown future launcher kinds or empty thread IDs so v1 schema decode never fails on a card.
+  if (!LAUNCHER_KINDS.has(launcher.kind) || nonEmptyTrimmed(launcher.threadId) === null) return null;
+  const rawEnvId = nonEmptyTrimmed(launcher.environmentId);
+  const cardEnvId = cardEnvironmentId(card);
+  const launcherCard = cards[launcher.threadId];
+  if (rawEnvId === null) {
+    const sameEnvCard = launcherCard && cardEnvironmentId(launcherCard) === cardEnvId ? launcherCard : undefined;
+    return { environmentId: null, threadTitle: sameEnvCard?.title };
+  }
+  // Cross-environment launch: if the launcher card lives in this host's local cards (`machine == null`),
+  // its shell uses GOAT2_ENVIRONMENT_ID rather than this machine's mesh nodeId, so map to GOAT2_ENVIRONMENT_ID
+  // so v1's launch fold matches `scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, launcher.threadId))`.
+  if (launcherCard && cardEnvironmentId(launcherCard) === GOAT2_ENVIRONMENT_ID) {
+    return { environmentId: GOAT2_ENVIRONMENT_ID, threadTitle: launcherCard.title };
+  }
+  const matchingRemoteCard =
+    launcherCard && cardEnvironmentId(launcherCard) === rawEnvId ? launcherCard : undefined;
+  return { environmentId: rawEnvId, threadTitle: matchingRemoteCard?.title };
+}
+
 function wireLaunchedBy(
   card: Goat2SidebarCard,
   cards: Readonly<Record<string, Goat2SidebarCard>>,
 ): Record<string, unknown> | undefined {
-  // Subagents (card.parent !== null) never emit launchedBy.
-  if (card.parent !== null) return undefined;
-  const launcher = card.launchedBy;
-  if (launcher == null) return undefined;
-  // Guard against unknown future launcher kinds or empty thread IDs so v1 schema decode never fails on a card.
-  if (!LAUNCHER_KINDS.has(launcher.kind) || nonEmptyTrimmed(launcher.threadId) === null) return undefined;
-  const envId = nonEmptyTrimmed(launcher.environmentId);
-  const localLauncherTitle = envId === null ? cards[launcher.threadId]?.title : undefined;
+  const resolved = resolveLauncher(card, cards);
+  if (resolved === null) return undefined;
+  const launcher = card.launchedBy!;
   const runId = nonEmptyTrimmed(launcher.runId);
   return {
     kind: launcher.kind,
     threadId: launcher.threadId,
-    environmentId: envId,
+    environmentId: resolved.environmentId,
     environmentLabel: launcher.environmentLabel ?? null,
-    threadTitle: localLauncherTitle ?? launcher.threadTitle ?? null,
+    threadTitle: resolved.threadTitle ?? launcher.threadTitle ?? null,
     ...(typeof launcher.via === "string" && LAUNCHER_VIAS.has(launcher.via) ? { via: launcher.via } : {}),
     ...(typeof launcher.workKind === "string" && LAUNCHER_WORK_KINDS.has(launcher.workKind) ? { workKind: launcher.workKind } : {}),
     ...(runId !== null ? { runId } : {}),
@@ -214,46 +249,65 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
   };
 }
 
-// Keyed also by the local launcher's live title, lineage root, and persisted open stats (a grandparent that arrives,
-// leaves or is archived changes the root; renaming a local launcher updates launchedBy.threadTitle; a palette pick
-// updates opens without changing the host card object).
-const shellCache = new WeakMap<object, { readonly launcherTitle: string | undefined; readonly root: string; readonly opens: OrchestrationV2ThreadOpens | null; readonly shell: EnvironmentThreadShell | null }>();
-/** Per thread: the last decoded shell and the wire shell it came from (as JSON). A card object the WeakMap has not seen
- * (a cards_reset or a cold full sync sends every card again as a new object) reuses its thread's shell when its wire
- * shell is unchanged, so only changed threads go through v1's schema decode (about 13 µs each with presentThreadShell;
- * 10,000 threads made a reset ~140 ms, mesh-30). Bounded: the oldest half goes past BY_ID_LIMIT threads. */
-const byId = new Map<string, { readonly wire: string; readonly shell: EnvironmentThreadShell | null }>();
+// Keyed also by the card's environmentId, resolved launcher environmentId & live title, lineage root, and persisted
+// open stats (a grandparent or launcher card that arrives/leaves/renames, or a machine change, invalidates the cache).
+const shellCache = new WeakMap<
+  object,
+  {
+    readonly envId: EnvironmentId;
+    readonly launcherEnvId: string | null | undefined;
+    readonly launcherTitle: string | undefined;
+    readonly root: string;
+    readonly opens: OrchestrationV2ThreadOpens | null;
+    readonly shell: EnvironmentThreadShell | null;
+  }
+>();
+/** Per thread: the last decoded shell, its environmentId, and the wire shell it came from (as JSON). A card object the
+ * WeakMap has not seen (a cards_reset or a cold full sync sends every card again as a new object) reuses its thread's
+ * shell when its environmentId and wire shell are unchanged, so only changed threads go through v1's schema decode
+ * (about 13 µs each with presentThreadShell; 10,000 threads made a reset ~140 ms, mesh-30). Bounded: the oldest half
+ * goes past BY_ID_LIMIT threads. */
+const byId = new Map<string, { readonly envId: EnvironmentId; readonly wire: string; readonly shell: EnvironmentThreadShell | null }>();
 const BY_ID_LIMIT = 40_000;
 const reported = new Set<string>();
 
 /** The v1 shell for a card, or null (logged once) when v1 cannot decode it. Cached per card object, and per thread by
- * the exact wire shell v1's schema would decode. */
+ * its environmentId and the exact wire shell v1's schema would decode. */
 export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): EnvironmentThreadShell | null {
-  const launcherTitle =
-    card.parent === null && card.launchedBy != null && nonEmptyTrimmed(card.launchedBy.environmentId) === null
-      ? cards[card.launchedBy.threadId]?.title
-      : undefined;
+  const envId = cardEnvironmentId(card);
+  const resolved = resolveLauncher(card, cards);
+  const launcherEnvId = resolved?.environmentId;
+  const launcherTitle = resolved?.threadTitle;
   const root = rootOf(card, cards);
   const opens = readLocalThreadOpens(card.id);
   const hit = shellCache.get(card);
-  if (hit && hit.launcherTitle === launcherTitle && hit.root === root && hit.opens === opens) return hit.shell;
+  if (
+    hit &&
+    hit.envId === envId &&
+    hit.launcherEnvId === launcherEnvId &&
+    hit.launcherTitle === launcherTitle &&
+    hit.root === root &&
+    hit.opens === opens
+  ) {
+    return hit.shell;
+  }
   const wireShell = cardWireShell(card, cards);
   const wire = JSON.stringify(wireShell);
   const same = byId.get(card.id);
-  if (same !== undefined && same.wire === wire) {
-    shellCache.set(card, { launcherTitle, root, opens, shell: same.shell });
+  if (same !== undefined && same.envId === envId && same.wire === wire) {
+    shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, shell: same.shell });
     return same.shell;
   }
   const exit = decode(wireShell);
   let shell: EnvironmentThreadShell | null = null;
-  if (exit._tag === "Success") shell = presentThreadShell(GOAT2_ENVIRONMENT_ID, exit.value);
+  if (exit._tag === "Success") shell = presentThreadShell(envId, exit.value);
   else if (!reported.has(card.id)) {
     reported.add(card.id);
     console.error("v1 sidebar: a thread card v1 cannot decode", { threadId: card.id, message: String(exit.cause) });
   }
-  shellCache.set(card, { launcherTitle, root, opens, shell });
+  shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, shell });
   byId.delete(card.id);
-  byId.set(card.id, { wire, shell });
+  byId.set(card.id, { envId, wire, shell });
   if (byId.size > BY_ID_LIMIT) {
     let drop = byId.size - BY_ID_LIMIT / 2;
     for (const id of byId.keys()) {
