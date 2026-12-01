@@ -3691,11 +3691,62 @@ async fn get_turn_item(
         }
         _ => {}
     }
+    // G25 2C (C5-40): a native subagent's run as its running session can read it (the child's
+    // transcript). Reply-only: never appended, never sent live. Read outside every host lock and
+    // bounded in time; anything that fails leaves the reply as the log has it.
+    let mut subagent_activity = None;
+    if matches!(item.body, TurnItemBody::Subagent { .. }) {
+        let session = host
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions")
+            .get(thread)
+            .map(|(_, session)| Arc::clone(session));
+        if let Some(session) = session
+            && let Ok(Ok(Some(detail))) = tokio::time::timeout(
+                SUBAGENT_DETAIL_TIMEOUT,
+                session.read_subagent_detail(item.id.as_str()),
+            )
+            .await
+            && let TurnItemBody::Subagent {
+                result,
+                model,
+                duration_ms,
+                ..
+            } = &mut item.body
+        {
+            if result.is_none() {
+                *result = detail.result.map(|mut text| {
+                    bound_detail(&mut text);
+                    text
+                });
+            }
+            if model.is_none() {
+                // The contract's one-line name rule, so a bad driver value cannot fail the reply.
+                *model = detail.model.filter(|m| {
+                    !m.trim().is_empty()
+                        && m.encode_utf16().count() <= 200
+                        && !m
+                            .chars()
+                            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                });
+            }
+            if duration_ms.is_none() {
+                *duration_ms = detail.duration_ms;
+            }
+            subagent_activity = Some(detail.activity);
+        }
+    }
     Ok(CommandValue {
         turn_item: Some(item),
+        subagent_activity,
         ..Default::default()
     })
 }
+
+/// How long get_turn_item waits for a subagent transcript read.
+const SUBAGENT_DETAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::CommandError {
     use crate::providers::ProviderRefusal as R;

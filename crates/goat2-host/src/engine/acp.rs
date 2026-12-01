@@ -1758,6 +1758,12 @@ impl EngineSession for OnLaunch {
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
         self.session.read_item(locator).await
     }
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        self.session.read_subagent_detail(item_id).await
+    }
     fn group_rss_bytes(&self) -> Option<u64> {
         self.session.group_rss_bytes()
     }

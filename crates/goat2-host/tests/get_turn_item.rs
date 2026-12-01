@@ -628,3 +628,89 @@ async fn a_run_addressed_read_asks_the_engine_with_that_runs_locator() {
         assert_eq!((input.as_str(), out.as_str()), expected, "{run:?}");
     }
 }
+
+/// G25 2C (C5-40): a native subagent's run comes from its running session as reply-only
+/// activity; the item keeps the log's identity, and missing result/model/duration are filled.
+/// Without a session or a reader the reply is the log's item and carries no activity.
+#[tokio::test]
+async fn a_subagent_item_carries_its_runs_activity_from_the_live_session() {
+    let f = Fixture::new().await;
+    let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
+        "type": "subagent", "subagentId": "task-1", "origin": "provider_native", "driver": "antigravity",
+        "providerInstanceId": "antigravity", "childThreadId": null, "childSessionId": "1bd56ad6-8454-440f-8cd8-e7a90e0bc654",
+        "prompt": "find the failing test", "result": null
+    }))
+    .unwrap();
+    f.append(f.item("turn-1:subagent:task-1", logged), None);
+    // No session yet: the log's item, no activity.
+    let before = f.get("turn-1:subagent:task-1").await.unwrap();
+    assert!(before.subagent_activity.is_none());
+    f.host
+        .command(ClientFrame::SendInput {
+            req_id: "go".into(),
+            client_request_id: "go".into(),
+            thread_id: f.thread.clone(),
+            text: "go".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let activity: goat2_contracts::SubagentActivity = serde_json::from_value(serde_json::json!({
+        "steps": [{"kind": "input", "text": "find the failing test"},
+                  {"kind": "model", "model": "gemini-4-neon-high", "text": "The failing test is a.", "tools": ["run_command"]}],
+        "truncated": false
+    }))
+    .unwrap();
+    f.fake.set_subagent_detail(
+        "turn-1:subagent:task-1",
+        goat2_engine_api::SubagentDetail {
+            activity: activity.clone(),
+            result: Some("The failing test is a.".into()),
+            model: Some("gemini-4-neon-high".into()),
+            duration_ms: Some(119_000),
+        },
+    );
+    let mut got = None;
+    for n in 0..100 {
+        let value = f
+            .get_keyed("turn-1:subagent:task-1", &format!("k{n}"))
+            .await
+            .unwrap();
+        if value.subagent_activity.is_some() {
+            got = Some(value);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let got = got.expect("activity read through the live session");
+    assert_eq!(got.subagent_activity, Some(activity));
+    let item = got.turn_item.unwrap();
+    assert_eq!(item.id.as_str(), "turn-1:subagent:task-1");
+    assert!(matches!(item.body,
+        TurnItemBody::Subagent { result: Some(result), model: Some(model), duration_ms: Some(119_000), child_session_id: Some(_), .. }
+            if result == "The failing test is a." && model == "gemini-4-neon-high"));
+    // The read wrote nothing: no file under the host's data folder holds the activity.
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    files(f._dir.path(), &mut all);
+    for path in all {
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains("subagentActivity") && !text.contains("run_command"),
+            "{} holds the reply-only activity",
+            path.display()
+        );
+    }
+}

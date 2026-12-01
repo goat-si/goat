@@ -160,6 +160,8 @@ struct Shared {
     held_turn_started: HashMap<ThreadId, Vec<(mpsc::UnboundedSender<EngineEvent>, EngineEvent)>>,
     /// What read_item answers per (turn id, item id); unset = Unsupported, as most engines.
     read_items: HashMap<(String, String), TurnItem>,
+    /// What read_subagent_detail answers, by item id (G25 2C).
+    subagent_details: HashMap<String, goat2_engine_api::SubagentDetail>,
     held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
@@ -283,6 +285,15 @@ impl FakeEngine {
             .expect("fake")
             .read_items
             .insert((turn_id.to_string(), item_id.to_string()), item);
+    }
+
+    /// Let read_subagent_detail answer this subagent item's run (G25 2C).
+    pub fn set_subagent_detail(&self, item_id: &str, detail: goat2_engine_api::SubagentDetail) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .subagent_details
+            .insert(item_id.to_string(), detail);
     }
 
     /// Report these capability flags instead of Codex's.
@@ -1369,6 +1380,20 @@ impl EngineSession for FakeSession {
             ))
             .cloned()
             .ok_or_else(|| EngineError::Unsupported("read_item".into()))
+    }
+
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        Ok(self
+            .engine
+            .shared
+            .lock()
+            .expect("fake")
+            .subagent_details
+            .get(item_id)
+            .cloned())
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {

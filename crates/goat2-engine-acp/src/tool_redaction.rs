@@ -63,7 +63,9 @@ impl ToolRedaction {
         self
     }
 
-    fn replace_all(&self, text: &str) -> String {
+    /// `text` with the session's own secrets (its GOAT MCP token, the instance home and extra
+    /// secrets) replaced. The shared ruleset is the caller's (goat2_secret_redaction).
+    pub fn replace_all(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
         'scan: while !rest.is_empty() {

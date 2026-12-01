@@ -574,6 +574,19 @@ impl std::fmt::Debug for EngineHandle {
     }
 }
 
+/// G25 2C: one native subagent's run as its driver read it (EngineSession::read_subagent_detail).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubagentDetail {
+    /// The child's steps (reply-only, C5-40).
+    pub activity: goat2_contracts::SubagentActivity,
+    /// The child's final answer, redacted.
+    pub result: Option<String>,
+    /// The child's model (the contract's one-line name rule).
+    pub model: Option<String>,
+    /// First to last step.
+    pub duration_ms: Option<u64>,
+}
+
 /// Starts engine processes. One process per thread.
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
@@ -959,6 +972,19 @@ pub trait EngineSession: Send + Sync {
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
         let _ = locator;
         Err(EngineError::Unsupported("read_item".into()))
+    }
+    /// G25 2C: what the engine can read about the run of native subagent item `item_id` (its
+    /// child's transcript), for get_turn_item. Ok(None): nothing to read (not a subagent of this
+    /// session, no transcript, an engine without the reader). Bounded and redacted by the driver;
+    /// never logged or sent live (C5-40 `CommandValue.subagentActivity`). Default Ok(None).
+    /// Item ids are run-unique: an ACP subagent's is "<turn id>:subagent:<native task id>", and
+    /// its turn id carries a per-launch nonce; a driver answers only from its current session.
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<SubagentDetail>, EngineError> {
+        let _ = item_id;
+        Ok(None)
     }
     /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
     /// carried a `run_id` (the host always fills it) and that ran, before that turn's first

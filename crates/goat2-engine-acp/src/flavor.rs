@@ -909,6 +909,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn account_profile(&self) -> PathBuf {
         PathBuf::new()
     }
+    /// The transcript the agent wrote for its native subagent's child session `child` (G25 2C),
+    /// when this agent keeps one where GOAT can read it, with `scrub` (the session's own secrets)
+    /// applied to every text before it is cut. None: no transcript.
+    fn subagent_transcript(
+        &self,
+        _child: &str,
+        _scrub: crate::agents::antigravity_transcript::Scrub<'_>,
+    ) -> Option<crate::agents::antigravity_transcript::SubagentTranscript> {
+        None
+    }
 }
 
 /// What sessions showed about a provider account (v1 Antigravity's session-fed draft).

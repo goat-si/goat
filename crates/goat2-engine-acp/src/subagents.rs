@@ -150,10 +150,27 @@ pub struct SubagentTracker {
     child_states: HashMap<String, (TurnItemStatus, Option<String>)>,
     /// Delegations seen before their Agent/Task tool: tool id -> child session.
     delegations: HashMap<String, String>,
+    /// Finished subagents' item ids and child sessions, newest last (G25 2C): the child's
+    /// transcript stays readable after the subagent itself is dropped. At most
+    /// [MAX_FINISHED_CHILDREN].
+    finished_children: std::collections::VecDeque<(String, String)>,
 }
+
+/// Finished subagents whose child session a session keeps for transcript reads.
+pub const MAX_FINISHED_CHILDREN: usize = 256;
 
 fn nonempty(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The contract's rule for a subagent's one-line names (C5-40 `valid_name`): nonblank, at most
+/// `max` UTF-16 units, no control or line-separator characters.
+fn contract_name(value: &str, max: usize) -> bool {
+    !value.trim().is_empty()
+        && value.encode_utf16().count() <= max
+        && !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
 fn is_generic_child_tool_label(label: &str) -> bool {
@@ -423,9 +440,47 @@ impl SubagentTracker {
     /// `context.subagents` belongs to one turn and its carryover is replaced, round 7 part 3.5).
     /// Only called with no turn running.
     fn prune(&mut self) {
-        self.subagents.retain(|s| {
-            !(is_terminal(s.status.clone()) && (s.written == Some(s.status.clone()) || s.quiet))
-        });
+        let mut kept = Vec::with_capacity(self.subagents.len());
+        for s in std::mem::take(&mut self.subagents) {
+            let done =
+                is_terminal(s.status.clone()) && (s.written == Some(s.status.clone()) || s.quiet);
+            if !done {
+                kept.push(s);
+                continue;
+            }
+            if let Some(child) = s.child_session_id.clone() {
+                let item = Self::item_id_of(&s);
+                self.finished_children.retain(|(id, _)| *id != item);
+                if self.finished_children.len() >= MAX_FINISHED_CHILDREN {
+                    self.finished_children.pop_front();
+                }
+                self.finished_children.push_back((item, child));
+            }
+        }
+        self.subagents = kept;
+    }
+
+    fn item_id_of(subagent: &Subagent) -> String {
+        format!(
+            "{}:subagent:{}",
+            subagent.owner_turn_id, subagent.native_task_id
+        )
+    }
+
+    /// The child session of the subagent item `item_id` (running or finished), as this session saw
+    /// it: never taken from a stored item (G25 2C).
+    pub fn child_session_of_item(&self, item_id: &str) -> Option<String> {
+        self.subagents
+            .iter()
+            .find(|s| Self::item_id_of(s) == item_id)
+            .and_then(|s| s.child_session_id.clone())
+            .or_else(|| {
+                self.finished_children
+                    .iter()
+                    .rev()
+                    .find(|(id, _)| id == item_id)
+                    .map(|(_, child)| child.clone())
+            })
     }
 
     /// Bind a child session; replays what it sent before (v1 :1957-1991). Returns any stashed
@@ -581,10 +636,7 @@ impl SubagentTracker {
                 .or_else(|| nonempty(&subagent.assistant_text))
         };
         TurnItem {
-            id: ItemId::new(format!(
-                "{}:subagent:{}",
-                subagent.owner_turn_id, subagent.native_task_id
-            )),
+            id: ItemId::new(Self::item_id_of(subagent)),
             thread_id: self.thread_id.clone().unwrap_or_else(|| ThreadId::new("")),
             run_id: None,
             provider_thread_id: Some(self.session_id.clone()),
@@ -609,9 +661,16 @@ impl SubagentTracker {
                 driver: self.driver.clone(),
                 provider_instance_id: self.provider_instance_id.clone(),
                 child_thread_id: None,
-                child_session_id: None,
-                model: None,
-                duration_ms: None,
+                // G25 2C (C5-40): the agent's own child session and the child's model, when they
+                // fit the contract's one-line bounds; a finished run's length.
+                child_session_id: subagent
+                    .child_session_id
+                    .clone()
+                    .filter(|id| contract_name(id, 256)),
+                model: subagent.model.clone().filter(|m| contract_name(m, 200)),
+                duration_ms: completed
+                    .then(|| u64::try_from(now - subagent.started_ms).ok())
+                    .flatten(),
                 prompt: subagent.prompt.clone(),
                 progress,
                 result: subagent.result.clone(),
@@ -1134,6 +1193,19 @@ mod tests {
         assert_eq!(written[0].0, "turn-1");
         assert_eq!(written[0].1.status, TurnItemStatus::Completed);
         assert_eq!(result_of(&written[0].1).as_deref(), Some("found 2 bugs"));
+        // G25 2C: the item carries the agent's child session and the run's length, and the
+        // session can name the child for a transcript read (child id never taken from the item).
+        assert!(
+            matches!(&written[0].1.body, TurnItemBody::Subagent { child_session_id: Some(child), duration_ms: Some(_), .. } if child == "child-s"),
+            "{:?}",
+            written[0].1.body
+        );
+        assert_eq!(
+            tracker
+                .child_session_of_item(written[0].1.id.as_str())
+                .as_deref(),
+            Some("child-s")
+        );
         // The tool's own completion repeats the same status: nothing new is written.
         let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "status": "completed"});
         assert_eq!(
@@ -1141,6 +1213,13 @@ mod tests {
             ToolRoute::Handled
         );
         assert_eq!(subagent_items(&out).len(), 1);
+        // Pruned once written: the finished child stays nameable for its transcript.
+        assert_eq!(
+            tracker
+                .child_session_of_item("turn-1:subagent:toolu_1")
+                .as_deref(),
+            Some("child-s")
+        );
 
         // On ACP v1 the same call is an ordinary tool (v1 adapter.ts:465-468).
         let mut v1 = SubagentTracker::default();
