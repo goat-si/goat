@@ -217,7 +217,7 @@ pub async fn host_remove_worktree(
             &host.inner.worktree_snapshots,
             &input,
             None,
-            move || {
+            async move || {
                 if let Some(reason) = holder_now(host, &path) {
                     return Some(reason);
                 }
@@ -231,8 +231,15 @@ pub async fn host_remove_worktree(
                         removal: None,
                         unknown: Some(PENDING.into()),
                     };
-                    if let Err(e) = record_receipt(&p.data_dir, receipt) {
-                        return Some(format!("its removal could not be recorded ({e})"));
+                    let dir = p.data_dir.clone();
+                    let written =
+                        tokio::task::spawn_blocking(move || record_receipt(&dir, receipt)).await;
+                    match written {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            return Some(format!("its removal could not be recorded ({e})"));
+                        }
+                        Err(e) => return Some(format!("its removal could not be recorded ({e})")),
                     }
                 }
                 None
@@ -601,7 +608,9 @@ pub async fn host_remove_worktree_keyed(
     result
 }
 
-/// Drops `key`'s receipt (a refusal before the move: nothing happened).
+/// Drops `key`'s receipt (a refusal before the move: nothing happened). If this fails (only
+/// logged), the pending receipt stays and a same-key retry answers unknown_outcome although nothing
+/// moved: the safe side; the person retries with a new key (cc-03 P3).
 pub fn forget_receipt(data_dir: &Path, key: &str) -> Result<(), String> {
     let _g = RECEIPTS.lock().unwrap();
     let file = receipts_file(data_dir);

@@ -717,6 +717,10 @@ async fn run_setup(
     let Some(script) = goat_json_setup_script(worktree) else {
         return Ok(());
     };
+    // The setup script uses the checkout: a cleanup removing it holds it exclusively (lane E P2 on
+    // the removal ordering), so the script never runs in a folder that is being moved.
+    let hold = super::lease::try_share(worktree)
+        .map_err(|reason| fail(log, PreparationFailureReason::Add, true, reason.to_string()))?;
     log.note(&format!(
         "Running setup script \"{}\": {}",
         script.name, script.command
@@ -732,6 +736,8 @@ async fn run_setup(
             worktree.to_path_buf(),
         );
         tokio::spawn(async move {
+            // Held for as long as the script runs.
+            let _hold = hold;
             match run_setup_script(&shell, &script, &root, &wt, on_line).await {
                 Ok(done) if done.exit_code == Some(0) => {}
                 Ok(done) => {
@@ -744,6 +750,7 @@ async fn run_setup(
         });
         return Ok(());
     }
+    let _hold = hold;
     match run_setup_script(shell, &script, project_root, worktree, on_line).await {
         Ok(done) if done.exit_code == Some(0) => {
             log.note("Setup script exited with 0.");

@@ -5115,7 +5115,7 @@ mod removal_tests {
             &f.store,
             &removal(&f, &wt),
             Some(&complete()),
-            || None,
+            async || None,
         )
         .await;
         let RemovalOutcome::Removed {
@@ -5159,15 +5159,15 @@ mod removal_tests {
             "",
             Some(0),
         );
-        let reason = kept(remove(&f.git, &f.store, &input, Some(&held), || None).await);
+        let reason = kept(remove(&f.git, &f.store, &input, Some(&held), async || None).await);
         assert_eq!(reason, "a process is using this worktree (pid 4242)");
         // lsof incomplete while it has changes.
         let unknown = OpenHandles::default();
-        let reason = kept(remove(&f.git, &f.store, &input, Some(&unknown), || None).await);
+        let reason = kept(remove(&f.git, &f.store, &input, Some(&unknown), async || None).await);
         assert_eq!(reason, "couldn't check which processes use this worktree");
         // Something started between the checks and the move.
         let reason = kept(
-            remove(&f.git, &f.store, &input, Some(&complete()), || {
+            remove(&f.git, &f.store, &input, Some(&complete()), async || {
                 Some("thread t1 started".into())
             })
             .await,
@@ -5175,7 +5175,7 @@ mod removal_tests {
         assert_eq!(reason, "thread t1 started");
         // Its workspace lease is held (a turn is starting in it).
         let lease = crate::worktree::lease::try_lease(&wt).unwrap();
-        let reason = kept(remove(&f.git, &f.store, &input, Some(&complete()), || None).await);
+        let reason = kept(remove(&f.git, &f.store, &input, Some(&complete()), async || None).await);
         assert_eq!(reason, "worktree is in use");
         drop(lease);
         // Locked by someone.
@@ -5189,7 +5189,7 @@ mod removal_tests {
                 &wt.to_string_lossy(),
             ],
         );
-        let reason = kept(remove(&f.git, &f.store, &input, Some(&complete()), || None).await);
+        let reason = kept(remove(&f.git, &f.store, &input, Some(&complete()), async || None).await);
         assert_eq!(reason, "the worktree is locked");
         sh(&f.root, &["worktree", "unlock", &wt.to_string_lossy()]);
 
@@ -5205,7 +5205,7 @@ mod removal_tests {
             &f.store,
             &removal(&f, &clean),
             Some(&unknown),
-            || None,
+            async || None,
         )
         .await;
         assert!(
@@ -5266,7 +5266,7 @@ mod removal_tests {
             other => panic!("{other:?}"),
         };
         let main = removal(&f, &f.root);
-        let reason = kept(remove(&f.git, &f.store, &main, Some(&complete()), || None).await);
+        let reason = kept(remove(&f.git, &f.store, &main, Some(&complete()), async || None).await);
         assert_eq!(reason, "it is not a linked worktree's top folder");
         assert!(
             f.root.join(".git").is_dir(),
@@ -5277,7 +5277,7 @@ mod removal_tests {
         std::fs::create_dir_all(wt.join("sub")).unwrap();
         std::fs::write(wt.join("sub").join("f.txt"), "x\n").unwrap();
         let sub = removal(&f, &wt.join("sub"));
-        let reason = kept(remove(&f.git, &f.store, &sub, Some(&complete()), || None).await);
+        let reason = kept(remove(&f.git, &f.store, &sub, Some(&complete()), async || None).await);
         assert_eq!(reason, "it is not a linked worktree's top folder");
 
         let link = f.data.join("link-to-wt");
@@ -5288,7 +5288,7 @@ mod removal_tests {
                 &f.store,
                 &removal(&f, &link),
                 Some(&complete()),
-                || None,
+                async || None,
             )
             .await,
         );
@@ -5311,7 +5311,7 @@ mod removal_tests {
                 &f.store,
                 &removal(&f, &wt),
                 Some(&complete()),
-                || None,
+                async || None,
             )
             .await,
         );
@@ -5336,7 +5336,7 @@ mod removal_tests {
             &f.store,
             &removal(&f, &wt),
             Some(&complete()),
-            || None,
+            async || None,
         )
         .await;
         assert!(matches!(out, RemovalOutcome::Removed { .. }), "{out:?}");
@@ -5356,7 +5356,7 @@ mod removal_tests {
             &f.store,
             &removal(&f, &wt),
             Some(&complete()),
-            || None,
+            async || None,
         )
         .await;
         assert_eq!(
@@ -5372,7 +5372,7 @@ mod removal_tests {
             &f.store,
             &removal(&f, &wt),
             Some(&complete()),
-            || {
+            async || {
                 assert_eq!(
                     crate::worktree::lease::try_share(&wt).unwrap_err(),
                     crate::worktree::lease::BEING_CLEANED_UP

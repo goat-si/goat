@@ -772,6 +772,11 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             let started = Instant::now();
             let label = format!("{msg:?}");
             actor.handle(msg).await;
+            // A start that did not become a run (an engine start error, an unstarted run) lets its
+            // workspace hold go here, whatever path set the phase back (lane E P3).
+            if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {
+                actor.workspace_hold = None;
+            }
             // A deleted thread's actor stays (refusing everything) until the host has deleted the
             // store thread and forgotten it, so no command can find a closed mailbox while the card
             // still exists and spawn a replacement; then it ends once no engine start is still to

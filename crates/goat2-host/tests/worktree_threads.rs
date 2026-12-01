@@ -1834,3 +1834,56 @@ async fn a_removal_cut_off_after_its_pending_receipt_replays_unknown() {
     assert_eq!(e.reason, "unknown_outcome", "{e:?}");
     assert!(wt.join("draft.txt").exists(), "nothing ran again");
 }
+
+// lane E P2 on the removal ordering: a preparation's setup script holds the checkout shared, so it
+// never runs in a folder a cleanup is removing (refused, with Retry), and runs once it is free.
+#[tokio::test]
+async fn a_preparation_waits_while_a_cleanup_holds_its_checkout() {
+    use goat2_host::worktree::git::Git;
+    use goat2_host::worktree::prepare::{CreatedCheckout, prepare_with};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let path = data.join("worktrees").join("project").join("held-1");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "goat/held",
+            path.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let mut req = prepare_request(&root, &data);
+    req.planned_branch = Some("goat/held".into());
+    req.resume = Some(CreatedCheckout {
+        path: path.to_string_lossy().into_owned(),
+        branch: "goat/held".into(),
+    });
+    let cleanup = goat2_host::worktree::lease::try_lease(&path).unwrap();
+    let refused = prepare_with(&Git::default(), &req, &|_| Ok(()))
+        .await
+        .expect_err("refused while the cleanup holds the checkout");
+    assert!(refused.can_retry);
+    assert!(
+        refused.error.contains("being cleaned up"),
+        "{}",
+        refused.error
+    );
+    assert!(
+        !path.join(".setup-done").exists(),
+        "the setup script did not run"
+    );
+    drop(cleanup);
+    prepare_with(&Git::default(), &req, &|_| Ok(()))
+        .await
+        .expect("prepared once the checkout is free");
+    assert_eq!(
+        std::fs::read_to_string(path.join(".setup-done")).unwrap(),
+        "prepared\n"
+    );
+}

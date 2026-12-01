@@ -436,7 +436,7 @@ pub async fn remove(
     store: &SnapshotStore,
     input: &RemovalInput,
     handles: Option<&OpenHandles>,
-    still_free: impl FnOnce() -> Option<String>,
+    still_free: impl AsyncFnOnce() -> Option<String>,
 ) -> RemovalOutcome {
     let (prepared, moved) = {
         let Some(_lease) = super::lease::try_lease(&input.worktree_path) else {
@@ -448,7 +448,7 @@ pub async fn remove(
             Ok(p) => p,
             Err(outcome) => return outcome,
         };
-        if let Some(reason) = still_free() {
+        if let Some(reason) = still_free().await {
             return RemovalOutcome::Kept { reason };
         }
         match move_aside(input) {
