@@ -39,6 +39,8 @@ it.effect("held startup pulls do no git work; release pulls the eligible checkou
               return {
                 isRepo: true,
                 hasOriginRemote: true,
+                hasPrimaryRemote: true,
+                defaultBranch: "dev",
                 isDefaultBranch: true,
                 branch: "dev",
                 upstreamRef: "origin/dev",
@@ -51,11 +53,16 @@ it.effect("held startup pulls do no git work; release pulls the eligible checkou
           statusDetailsLocal: () =>
             Effect.succeed({
               isRepo: true,
+              hasOriginRemote: true,
+              isDefaultBranch: true,
               branch: "dev",
+              upstreamRef: "origin/dev",
               hasWorkingTreeChanges: false,
               workingTree: { files: [], insertions: 0, deletions: 0 },
+              hasUpstream: true,
               aheadCount: 0,
               behindCount: 1,
+              aheadOfDefaultCount: 0,
             }),
           pullCurrentBranch: () =>
             Effect.sync(() => {
