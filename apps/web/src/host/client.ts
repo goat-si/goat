@@ -1195,6 +1195,10 @@ export class HostClient {
   updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch): Promise<CommandResult> {
     return this.command({ type: "update_settings", storageCleanup });
   }
+  /** Update one or more host settings fields via `update_settings` (e.g. `computerUseEnabled`). */
+  updateSettings(patch: Omit<CommandBody<"update_settings">, "type">, clientRequestId?: string): Promise<CommandResult> {
+    return this.command({ type: "update_settings", ...patch }, clientRequestId);
+  }
 
   /** The host's projects; the latest feed is replayed to a new watcher. */
   watchProjects(cb: (feed: ProjectsFeed) => void): () => void {

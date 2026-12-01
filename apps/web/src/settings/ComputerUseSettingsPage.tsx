@@ -1,12 +1,12 @@
-// Dedicated Settings > Computer use page (Lane C):
+// Dedicated Settings > Computer use page:
 // Reuses GOAT 1's proven Computer Use connection/onboarding UX (ComputerUseSettings.tsx,
-// ComputerUsePanel.tsx, CuaGrantSteps.tsx, CuaSetupDialog.logic.ts @ 916b5ccc1b2) while
-// surfacing GOAT 2 helper-sharing diagnostics, live permission/lease status, and C5-47 Allowed Apps.
-import { useEffect, useState, type CSSProperties } from "react";
-import type { ThreadId } from "@goat2/contracts-rs";
+// ComputerUsePanel.tsx, CuaGrantSteps.tsx, CuaSetupDialog.logic.ts @ 916b5ccc1b2) wired 1:1 to
+// GOAT 2's landed HostSettings.computerUseEnabled, ComputerUsePermissions helper metadata
+// (562d6fb8fc6), and C5-47 Allowed Apps.
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import type { HostSettings, ThreadId } from "@goat2/contracts-rs";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import {
-  DEFAULT_COMPUTER_USE_TOGGLE,
   cuaTroubleshootingTips,
   cuaWaitingHint,
   deriveComputerUseHelperStatus,
@@ -15,7 +15,6 @@ import {
   nonMacPlatformGuidance,
   resolveComputerUsePlatform,
   type ComputerUseHealthTone,
-  type ComputerUseToggleCapability,
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
@@ -26,6 +25,7 @@ import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 export { SETTINGS_COMPUTER_USE_PATH };
 
 type PermissionPane = "accessibility" | "screen-recording";
+type SettingsFeedStatus = "loading" | "live" | "unavailable";
 
 const CARD_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface, #FFFFFF)",
@@ -119,21 +119,29 @@ function grantDisplay(value: ComputerUsePermissions["accessibility"] | undefined
   return { label: "Not checked yet", tone: "muted" };
 }
 
+function initialSettingsStatus(client: ReturnType<typeof useClient>): SettingsFeedStatus {
+  const snap = client.getSnapshot();
+  if (snap.connection === "closed") return "unavailable";
+  if (snap.connection === "connecting" && snap.everConnected) return "unavailable";
+  return "loading";
+}
+
 export interface ComputerUseSettingsMainProps {
   readonly onOpenPermissions?: () => void;
   readonly onOpenThread?: (threadId: ThreadId) => void;
-  /** Optional host toggle capability override for future toggle-capable hosts & tests. */
-  readonly toggleCapability?: ComputerUseToggleCapability;
-  readonly onToggleEnabled?: (next: boolean) => Promise<string | null>;
 }
 
 export function ComputerUseSettingsMain({
   onOpenPermissions,
   onOpenThread,
-  toggleCapability = DEFAULT_COMPUTER_USE_TOGGLE,
-  onToggleEnabled,
 }: ComputerUseSettingsMainProps = {}) {
   const client = useClient();
+  const [hostSettings, setHostSettings] = useState<HostSettings | null>(null);
+  const [settingsStatus, setSettingsStatus] = useState<SettingsFeedStatus>(() => initialSettingsStatus(client));
+  const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
+  const [toggleSaving, setToggleSaving] = useState(false);
+  const [toggleError, setToggleError] = useState<string | null>(null);
+
   const [permissionsCapability, setPermissionsCapability] = useState<boolean | null>(null);
   const [permissions, setPermissions] = useState<ComputerUsePermissions | null>(null);
   const [checkingNow, setCheckingNow] = useState(false);
@@ -141,20 +149,87 @@ export function ComputerUseSettingsMain({
   const [openedGuidePane, setOpenedGuidePane] = useState<PermissionPane | null>(null);
   const [troubleshootingOpen, setTroubleshootingOpen] = useState(false);
   const [revealError, setRevealError] = useState<string | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const [enabledLocal, setEnabledLocal] = useState(toggleCapability.enabled);
-  const [toggleSaving, setToggleSaving] = useState(false);
-  const [toggleError, setToggleError] = useState<string | null>(null);
+  const mountedClientRef = useRef(client);
+  mountedClientRef.current = client;
+  const saveSeqRef = useRef(0);
+  const permissionsCapabilityRef = useRef(permissionsCapability);
+  permissionsCapabilityRef.current = permissionsCapability;
+  const copiedTimerRef = useRef<number | null>(null);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Keeps local toggle state synchronized when external capability prop changes.
+  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient settings, connection, and permissions capability feeds.
   useEffect(() => {
-    setEnabledLocal(toggleCapability.enabled);
-  }, [toggleCapability.enabled]);
+    saveSeqRef.current += 1;
+    setHostSettings(null);
+    setPendingEnabled(null);
+    setToggleSaving(false);
+    setToggleError(null);
+    setSettingsStatus(initialSettingsStatus(client));
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient host_status.computerUsePermissions capability feed.
-  useEffect(() => client.watchPermissionsCapability(setPermissionsCapability), [client]);
+    let active = true;
+    let refused = false;
+    let latest: HostSettings | null = null;
+    let inWatchInit = true;
+
+    const syncStatus = () => {
+      if (!active) return;
+      const snap = client.getSnapshot();
+      if (snap.connection !== "open") {
+        refused = false;
+        latest = null;
+        if (snap.connection === "closed") {
+          setSettingsStatus("unavailable");
+        } else {
+          setSettingsStatus(snap.everConnected ? "unavailable" : "loading");
+        }
+        return;
+      }
+      if (refused) {
+        setSettingsStatus("unavailable");
+        return;
+      }
+      setSettingsStatus(latest !== null ? "live" : "loading");
+    };
+
+    const stopSettings = client.watchSettings((next) => {
+      if (!active) return;
+      if (next !== null) {
+        if (inWatchInit && client.getSnapshot().connection !== "open") {
+          latest = null;
+        } else {
+          refused = false;
+          latest = next;
+          setHostSettings(next);
+          setToggleError(null);
+        }
+      } else if (!inWatchInit) {
+        refused = true;
+        latest = null;
+        setHostSettings(null);
+      }
+      syncStatus();
+    });
+    inWatchInit = false;
+
+    const stopConn = client.subscribe(syncStatus);
+    const stopCapability = client.watchPermissionsCapability(setPermissionsCapability);
+    syncStatus();
+
+    return () => {
+      active = false;
+      saveSeqRef.current += 1;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+      stopCapability();
+      stopConn();
+      stopSettings();
+    };
+  }, [client]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Polls host computer-use permissions only while mounted, visible, and focused.
   useEffect(() => {
@@ -199,43 +274,89 @@ export function ComputerUseSettingsMain({
   const isLocalMacDesktop = desktopBridge?.platform === "darwin";
   const platform = resolveComputerUsePlatform(desktopBridge?.platform, permissions?.platform);
   const isMac = platform === "macos";
-  const helper = deriveComputerUseHelperStatus(permissions, { capability: permissionsCapability });
+
+  const canToggle = settingsStatus === "live";
+  const serverEnabled = hostSettings?.computerUseEnabled ?? permissions?.enabled ?? true;
+  const effectiveEnabled = pendingEnabled ?? serverEnabled;
+
+  const helper = deriveComputerUseHelperStatus(permissions, {
+    capability: permissionsCapability,
+    enabled: effectiveEnabled,
+  });
   const checkedAtLabel = formatCheckedAt(helper.checkedAt);
   const canRevealInFinder =
-    isLocalMacDesktop && isMac && typeof desktopBridge?.revealInFinder === "function" && isSafeRevealPath(helper.bundlePath);
+    isLocalMacDesktop &&
+    isMac &&
+    typeof desktopBridge?.revealInFinder === "function" &&
+    isSafeRevealPath(helper.showInFinderPath);
   const canOpenGuide = isLocalMacDesktop && typeof desktopBridge?.openPermissionGuide === "function";
   const canOpenSettings = isLocalMacDesktop && typeof desktopBridge?.openSystemSettings === "function";
-  const toggleSupported = toggleCapability.supported && typeof onToggleEnabled === "function";
-  const effectiveEnabled = toggleSupported ? enabledLocal : toggleCapability.enabled;
+  const canCopyPath =
+    helper.showInFinderPath !== null &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.writeText === "function";
 
   const handleToggle = (next: boolean) => {
-    if (!toggleSupported || !onToggleEnabled || toggleSaving) return;
+    if (!canToggle || toggleSaving) return;
+    const seq = saveSeqRef.current + 1;
+    saveSeqRef.current = seq;
     setToggleError(null);
+    setPendingEnabled(next);
     setToggleSaving(true);
-    void onToggleEnabled(next)
-      .then((failure) => {
-        if (failure === null) {
-          setEnabledLocal(next);
+    void client
+      .updateSettings({ computerUseEnabled: next })
+      .then((result) => {
+        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        if (result.ok) {
+          setHostSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
+          setPendingEnabled(null);
+          if (permissionsCapabilityRef.current === true) {
+            setReloadNonce((n) => n + 1);
+          }
         } else {
-          setToggleError(failure);
+          setPendingEnabled(null);
+          setToggleError(result.error?.message || "Could not save computer-use setting.");
         }
       })
       .catch((err: unknown) => {
+        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
+        setPendingEnabled(null);
         setToggleError(err instanceof Error ? err.message : "Could not save computer-use setting.");
       })
       .finally(() => {
+        if (mountedClientRef.current !== client || saveSeqRef.current !== seq) return;
         setToggleSaving(false);
       });
   };
 
   const handleRevealHelper = () => {
     const reveal = desktopBridge?.revealInFinder;
-    const targetPath = helper.bundlePath;
+    const targetPath = helper.showInFinderPath;
     if (!reveal || !isSafeRevealPath(targetPath)) return;
     setRevealError(null);
     void reveal(targetPath).catch((err: unknown) => {
       setRevealError(err instanceof Error ? err.message : "Could not reveal helper in Finder.");
     });
+  };
+
+  const handleCopyPath = () => {
+    const targetPath = helper.showInFinderPath;
+    const writeText = typeof navigator !== "undefined" ? navigator.clipboard?.writeText : undefined;
+    if (!targetPath || !writeText) return;
+    setRevealError(null);
+    void writeText
+      .call(navigator.clipboard, targetPath)
+      .then(() => {
+        setCopiedPath(true);
+        if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = window.setTimeout(() => {
+          setCopiedPath(false);
+          copiedTimerRef.current = null;
+        }, 2000);
+      })
+      .catch((err: unknown) => {
+        setRevealError(err instanceof Error ? err.message : "Could not copy path to clipboard.");
+      });
   };
 
   const handleOpenGuide = (pane: PermissionPane) => {
@@ -273,6 +394,9 @@ export function ComputerUseSettingsMain({
     isHelperApp: helper.isHelperApp,
     source: helper.source,
   });
+  const revealPathDiffersFromHelper =
+    helper.showInFinderPath !== null && helper.showInFinderPath !== helper.helperPath;
+  const diagnosticRole = permissions?.state === "driver_unavailable" ? "alert" : "status";
 
   return (
     <div
@@ -316,38 +440,40 @@ export function ComputerUseSettingsMain({
           ) : null}
         </header>
 
-        {/* Enable Computer Use toggle card */}
+        {/* Enable Computer Use master toggle card */}
         <section aria-label="Enable Computer Use" data-cua-toggle-card="" style={CARD_STYLE}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                 <span style={text(14, INK, 600)}>Enable Computer Use</span>
-                {!toggleSupported ? (
-                  <span
-                    style={{
-                      backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)",
-                      borderRadius: 999,
-                      padding: "1px 8px",
-                      ...text(11, "var(--goat2-accent-blue, #0169CC)", 600),
-                    }}
-                  >
-                    Enabled by default
-                  </span>
+                {!effectiveEnabled ? <StatusPill label="Disabled" tone="muted" /> : null}
+                {toggleSaving ? (
+                  <StatusPill label="Saving…" tone="muted" />
+                ) : settingsStatus === "loading" ? (
+                  <StatusPill label="Loading…" tone="muted" />
+                ) : settingsStatus === "unavailable" ? (
+                  <StatusPill label="Host offline" tone="muted" />
                 ) : null}
               </div>
               <p style={{ ...text(12, MUTED), margin: 0 }}>
-                Let agents observe windows and interact with desktop apps you approve on this host.
+                {effectiveEnabled
+                  ? "Let agents observe windows and interact with desktop apps you approve on this host."
+                  : "Computer use is turned off on this host. Agent requests to inspect or control desktop apps fail closed without touching apps."}
               </p>
             </div>
             <Toggle
               label="Enable Computer Use"
               on={effectiveEnabled}
-              disabled={!toggleSupported || toggleSaving}
+              disabled={!canToggle || toggleSaving}
               onChange={handleToggle}
             />
           </div>
-          {!toggleSupported && toggleCapability.reason ? (
-            <p style={{ ...text(12, FAINT), margin: 0 }}>{toggleCapability.reason}</p>
+          {!canToggle ? (
+            <p style={{ ...text(12, FAINT), margin: 0 }}>
+              {settingsStatus === "loading"
+                ? "Waiting for host settings before changing this switch."
+                : "Connect to the GOAT host to change this setting."}
+            </p>
           ) : null}
           {toggleError ? (
             <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
@@ -365,33 +491,47 @@ export function ComputerUseSettingsMain({
                 <span
                   data-cua-helper-source={helper.source}
                   style={{
-                    backgroundColor:
-                      helper.source === "shared_nightly" || helper.source === "shared_goat"
-                        ? "var(--goat2-banner-info-bg, #F4F7FE)"
-                        : "var(--goat2-surface-muted, #F3F3F3)",
+                    backgroundColor: helper.isSharedGoat1
+                      ? "var(--goat2-banner-info-bg, #F4F7FE)"
+                      : "var(--goat2-surface-muted, #F3F3F3)",
                     border: "1px solid var(--goat2-border, #ECECEC)",
                     borderRadius: 999,
                     padding: "2px 9px",
                     ...text(
                       11,
-                      helper.source === "shared_nightly" || helper.source === "shared_goat"
-                        ? "var(--goat2-accent-blue, #0169CC)"
-                        : INK,
+                      helper.isSharedGoat1 ? "var(--goat2-accent-blue, #0169CC)" : INK,
                       600,
                     ),
                   }}
                 >
                   {helper.sourceBadge}
                 </span>
+                {helper.isSharedGoat1 ? (
+                  <span
+                    data-cua-zero-regrant=""
+                    style={{
+                      backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)",
+                      border: "1px solid var(--goat2-border, #ECECEC)",
+                      borderRadius: 999,
+                      padding: "2px 9px",
+                      ...text(11, "var(--goat2-status-ready, #1F9D55)", 600),
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    Zero re-grant
+                  </span>
+                ) : null}
                 <StatusPill label={helper.healthLabel} tone={helper.healthTone} />
               </div>
               <p style={{ ...text(12, MUTED), margin: 0 }}>
                 {helper.name
-                  ? `Active helper: ${helper.name}`
+                  ? helper.isSharedGoat1
+                    ? `Active helper: ${helper.name} — reusing signed GOAT 1 helper grants without re-granting.`
+                    : `Active helper: ${helper.name}`
                   : "Waiting for host helper diagnostics."}
               </p>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
               {permissionsCapability === true ? (
                 <button
                   type="button"
@@ -400,6 +540,16 @@ export function ComputerUseSettingsMain({
                   style={{ ...SECONDARY_BUTTON, opacity: checkingNow ? 0.6 : 1 }}
                 >
                   {checkingNow ? "Checking…" : "Check again"}
+                </button>
+              ) : null}
+              {canCopyPath ? (
+                <button
+                  type="button"
+                  data-helper-copy-path=""
+                  onClick={handleCopyPath}
+                  style={SECONDARY_BUTTON}
+                >
+                  {copiedPath ? "Copied" : "Copy path"}
                 </button>
               ) : null}
               <button
@@ -422,7 +572,7 @@ export function ComputerUseSettingsMain({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "minmax(110px, auto) 1fr",
+              gridTemplateColumns: "minmax(115px, auto) 1fr",
               rowGap: 6,
               columnGap: 14,
               borderTop: `1px solid ${LINE}`,
@@ -434,24 +584,65 @@ export function ComputerUseSettingsMain({
               {helper.bundleId ?? "Not reported yet"}
             </span>
 
-            <span style={text(12, FAINT)}>Version</span>
-            <span style={text(12, INK)}>{helper.version ?? "Not reported by host"}</span>
-
-            {helper.bundlePath ? (
+            {helper.helperPath ? (
               <>
-                <span style={text(12, FAINT)}>Location</span>
-                <span style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>
-                  {helper.bundlePath}
+                <span style={text(12, FAINT)}>Helper path</span>
+                <span
+                  data-cua-helper-path=""
+                  style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}
+                >
+                  {helper.helperPath}
                 </span>
               </>
             ) : null}
 
-            <span style={text(12, FAINT)}>Diagnostics</span>
+            {revealPathDiffersFromHelper ? (
+              <>
+                <span style={text(12, FAINT)}>{helper.helperPath ? "Finder path" : "App path"}</span>
+                <span
+                  data-cua-finder-path=""
+                  style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}
+                >
+                  {helper.showInFinderPath}
+                </span>
+              </>
+            ) : null}
+
+            <span style={text(12, FAINT)}>Status</span>
             <span style={text(12, MUTED)}>
-              {helper.leaseSummary ?? "No active control lease"}
+              {helper.statusSummary}
               {checkedAtLabel ? ` · Last checked ${checkedAtLabel}` : ""}
             </span>
           </div>
+
+          {helper.diagnosticReason ? (
+            <div
+              role={diagnosticRole}
+              data-cua-diagnostic-banner=""
+              style={{
+                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                border: "1px solid var(--goat2-border-strong, #DADADA)",
+                borderRadius: 8,
+                padding: "9px 12px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 3,
+              }}
+            >
+              <span
+                style={text(
+                  12,
+                  permissions?.state === "driver_unavailable"
+                    ? "var(--goat2-danger, #D83A3A)"
+                    : "var(--goat2-status-warn, #C27A0E)",
+                  600,
+                )}
+              >
+                Helper diagnostic
+              </span>
+              <span style={text(12, INK)}>{helper.diagnosticReason}</span>
+            </div>
+          ) : null}
 
           {!canRevealInFinder ? (
             <p style={{ ...text(11, FAINT), margin: 0 }}>
@@ -459,7 +650,7 @@ export function ComputerUseSettingsMain({
                 ? "Show in Finder is available in the GOAT 2 desktop app on macOS."
                 : typeof desktopBridge?.revealInFinder !== "function"
                   ? "Show in Finder is available in the GOAT 2 desktop app."
-                  : "Show in Finder activates once the host reports the helper app path."}
+                  : "Show in Finder activates once the host reports a valid helper or app path."}
             </p>
           ) : null}
           {revealError ? (
@@ -478,6 +669,31 @@ export function ComputerUseSettingsMain({
                 Allow both permissions for {granteeLabel} in System Settings → Privacy &amp; Security.
               </p>
             </div>
+
+            {helper.needsRestart ? (
+              <div
+                role="status"
+                data-cua-restart-banner=""
+                style={{
+                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                  border: "1px solid var(--goat2-status-warn, #C27A0E)",
+                  borderRadius: 8,
+                  padding: "10px 12px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                }}
+              >
+                <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 600)}>
+                  Restart required to apply permissions
+                </span>
+                <span style={text(12, INK)}>
+                  Direct app mode is active without a separate helper. After turning on Screen &amp; System Audio
+                  Recording for {granteeLabel}, quit and reopen {granteeLabel} so macOS applies the grant, then
+                  click Check again.
+                </span>
+              </div>
+            ) : null}
 
             {permissionsError ? (
               <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
@@ -614,15 +830,15 @@ export function ComputerUseSettingsMain({
                     ))}
                   </ul>
                   <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                    {helper.bundlePath ? (
+                    {helper.showInFinderPath ? (
                       <p style={{ ...text(12, MUTED), margin: 0 }}>
                         GOAT 2 is checking the copy at{" "}
-                        <code style={{ overflowWrap: "anywhere" }}>{helper.bundlePath}</code>.
+                        <code style={{ overflowWrap: "anywhere" }}>{helper.showInFinderPath}</code>.
                       </p>
                     ) : null}
                     {helper.bundleId ? (
                       <p style={{ ...text(12, MUTED), margin: 0 }}>
-                        {helper.bundlePath ? "Its bundle ID is" : "GOAT 2 is checking the app with bundle ID"}{" "}
+                        {helper.showInFinderPath ? "Its bundle ID is" : "GOAT 2 is checking the app with bundle ID"}{" "}
                         <code>{helper.bundleId}</code>.
                       </p>
                     ) : null}

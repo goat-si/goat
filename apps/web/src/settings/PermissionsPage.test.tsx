@@ -174,4 +174,47 @@ describe("permissions", () => {
     el.remove();
   });
 
+  it("validates additive CUA helper fields and renders disabled, restart, and diagnostic notes", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const bad of [
+      { ...validPermissions, enabled: null },
+      { ...validPermissions, helperSource: 123 },
+      { ...validPermissions, helperPath: null },
+      { ...validPermissions, showInFinderPath: false },
+      { ...validPermissions, needsRestart: "yes" },
+      { ...validPermissions, diagnosticReason: null },
+    ]) {
+      expect(
+        await readComputerUsePermissions(
+          true,
+          vi.fn().mockResolvedValue({ ok: true, value: { computerUsePermissions: bad } }),
+        ),
+      ).toBeNull();
+    }
+    expect(log).toHaveBeenCalledTimes(6);
+
+    command.mockReset();
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockResolvedValue({
+      ok: true,
+      value: {
+        computerUsePermissions: {
+          ...validPermissions,
+          enabled: false,
+          needsRestart: true,
+          diagnosticReason: "Helper fell back to direct app mode",
+          grantee: { name: "GOAT 2 (Dev)", bundleId: "si.goat.goat2.dev" },
+        },
+      },
+    });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin" } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+    await act(async () => root.render(<PermissionsSettingsMain />));
+    expect(el.querySelector('[data-permissions-disabled=""]')?.textContent).toContain("turned off");
+    expect(el.querySelector('[data-permissions-restart=""]')?.textContent).toContain("quit and reopen GOAT 2 (Dev)");
+    expect(el.querySelector('[data-permissions-diagnostic=""]')?.textContent).toContain("Helper fell back to direct app mode");
+    await act(async () => root.unmount()); el.remove();
+  });
+
 });

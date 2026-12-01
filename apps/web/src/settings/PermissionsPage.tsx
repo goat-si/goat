@@ -79,6 +79,9 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
         <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>Open Computer use</button>
       </div>}
       {error && <p role="alert" style={text(13, MUTED)}>{error}</p>}
+      {grants?.enabled === false && <p data-permissions-disabled="" style={text(13, MUTED)}>Computer use is turned off on this host. Re-enable it in Settings › Computer use.</p>}
+      {grants?.needsRestart === true && <p role="status" data-permissions-restart="" style={text(13, "var(--goat2-status-warn, #C27A0E)")}>Restart required: quit and reopen {grants.grantee?.name ?? "GOAT 2"} so macOS applies newly granted Screen Recording permissions.</p>}
+      {grants?.diagnosticReason?.trim() && <p role="status" data-permissions-diagnostic="" style={text(12, MUTED)}>Helper diagnostic: {grants.diagnosticReason.trim()}</p>}
       {grants?.nextStep?.trim() && <p style={text(13, MUTED)}>{grants.nextStep}</p>}
       {rows.map(({ pane, title, description }) => {
         const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel(notification) : null;

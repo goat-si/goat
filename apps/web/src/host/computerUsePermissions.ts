@@ -1,11 +1,12 @@
 // GOAT 1 CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2: refresh only while visible and mounted.
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
-import type { ComputerUsePermissions } from "@goat2/contracts-rs";
+import type { ComputerUseHelperSource, ComputerUsePermissions } from "@goat2/contracts-rs";
 
-// Lane C's generated contract (C5-38, goat2 80285478915). Its enums are open, so the reply is still checked
-// field by field below: a malformed or newer host never reads as granted.
-export type { ComputerUsePermissions };
+// Lane C's generated contract (C5-38, goat2 80285478915) plus CUA helper additive fields (562d6fb8fc6).
+// Its enums are open, so the reply is still checked field by field below: a malformed or newer host
+// never reads as granted, and optional additive fields reject null or mismatched wire types.
+export type { ComputerUseHelperSource, ComputerUsePermissions };
 
 type Command = (body: CommandBody) => Promise<CommandResult>;
 /** Sent only while host_status.computerUsePermissions is true (P3-U's host handler sets it). */
@@ -26,6 +27,12 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
     : !pane(value.panes.accessibility) ? "panes.accessibility"
     : !pane(value.panes.screenRecording) ? "panes.screenRecording"
     : value.grantee !== undefined && (!record(value.grantee) || typeof value.grantee.name !== "string" || typeof value.grantee.bundleId !== "string") ? "grantee"
+    : value.enabled !== undefined && typeof value.enabled !== "boolean" ? "enabled"
+    : value.helperSource !== undefined && typeof value.helperSource !== "string" ? "helperSource"
+    : value.helperPath !== undefined && typeof value.helperPath !== "string" ? "helperPath"
+    : value.showInFinderPath !== undefined && typeof value.showInFinderPath !== "string" ? "showInFinderPath"
+    : value.needsRestart !== undefined && typeof value.needsRestart !== "boolean" ? "needsRestart"
+    : value.diagnosticReason !== undefined && typeof value.diagnosticReason !== "string" ? "diagnosticReason"
     : typeof value.checkedAt !== "number" || !Number.isSafeInteger(value.checkedAt) || value.checkedAt < 0 ? "checkedAt" : null;
   if (field) {
     console.error(`Invalid computer-use permissions response: ${field}`, result.reqId ? { reqId: result.reqId } : undefined);

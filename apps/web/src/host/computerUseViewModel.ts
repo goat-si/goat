@@ -1,16 +1,18 @@
-// Typed view models and additive upgrade parsers for Settings > Computer use.
-// Strictly consumes `@goat2/contracts-rs` `ComputerUsePermissions` today (zero unknown outgoing wire fields)
-// and gracefully upgrades when additive helper-status fields arrive from Lane B.
+// Typed view models for Settings > Computer use, wired 1:1 to `@goat2/contracts-rs`
+// `ComputerUsePermissions` and `ComputerUseHelperSource` (562d6fb8fc6).
 // Troubleshooting and platform guidance lifted/adapted from GOAT 1:
 //   - apps/web/src/components/settings/CuaSetupDialog.logic.ts:144-194 @ 916b5ccc1b2
 //   - apps/web/src/components/settings/CuaGrantSteps.tsx:249-299 @ 916b5ccc1b2
-import type { ComputerUsePermissions } from "@goat2/contracts-rs";
+import type {
+  ComputerUseHelperSource as ContractComputerUseHelperSource,
+  ComputerUsePermissions,
+} from "@goat2/contracts-rs";
 
 export type ComputerUsePlatformKind = "macos" | "linux" | "windows" | "unknown";
 
 export type ComputerUseHelperSource =
-  | "shared_nightly"
-  | "shared_goat"
+  | "shared_goat1_nightly"
+  | "shared_goat1"
   | "installed"
   | "bundled"
   | "app"
@@ -21,36 +23,24 @@ export type ComputerUseHealthTone = "ready" | "warn" | "danger" | "muted";
 export interface ComputerUseHelperStatusView {
   readonly source: ComputerUseHelperSource;
   readonly sourceBadge: string;
+  readonly isSharedGoat1: boolean;
   readonly name: string | null;
   readonly bundleId: string | null;
-  readonly bundlePath: string | null;
-  readonly version: string | null;
+  readonly helperPath: string | null;
+  readonly showInFinderPath: string | null;
+  readonly enabled: boolean | null;
+  readonly needsRestart: boolean;
+  readonly diagnosticReason: string | null;
   readonly healthLabel: string;
   readonly healthTone: ComputerUseHealthTone;
-  readonly leaseSummary: string | null;
+  readonly statusSummary: string;
   readonly checkedAt: number | null;
   readonly isHelperApp: boolean;
 }
 
-export interface ComputerUseToggleCapability {
-  readonly supported: boolean;
-  readonly enabled: boolean;
-  readonly reason: string | null;
-}
-
-export const DEFAULT_COMPUTER_USE_TOGGLE: ComputerUseToggleCapability = {
-  supported: false,
-  enabled: true,
-  reason: "Enabled by default on this host. Turning computer use off requires host toggle support not yet advertised by this build.",
-};
-
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function readTrimmedString(value: unknown): string | null {
+function readTrimmedString(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (trimmed.length === 0 || CONTROL_CHAR_PATTERN.test(trimmed)) return null;
@@ -82,41 +72,47 @@ export function resolveComputerUsePlatform(
   return "unknown";
 }
 
-function classifySourceFromAdditive(
-  rawSource: string | null,
-  sharedWith: string | null,
-): { source: ComputerUseHelperSource; badge: string } | null {
-  if (sharedWith) {
-    const lowerShared = sharedWith.toLowerCase();
-    const source: ComputerUseHelperSource = lowerShared.includes("nightly")
-      ? "shared_nightly"
-      : "shared_goat";
-    return { source, badge: `Shared with ${sharedWith}` };
+function classifySourceFromContract(
+  rawSource: ContractComputerUseHelperSource | undefined,
+): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean; isSharedGoat1: boolean } | null {
+  switch (rawSource) {
+    case "shared_goat1_nightly":
+      return {
+        source: "shared_goat1_nightly",
+        badge: "Shared with GOAT 1 (Nightly)",
+        isHelperApp: true,
+        isSharedGoat1: true,
+      };
+    case "shared_goat1":
+      return {
+        source: "shared_goat1",
+        badge: "Shared with GOAT 1",
+        isHelperApp: true,
+        isSharedGoat1: true,
+      };
+    case "installed":
+      return {
+        source: "installed",
+        badge: "Installed helper",
+        isHelperApp: true,
+        isSharedGoat1: false,
+      };
+    case "bundled":
+      return {
+        source: "bundled",
+        badge: "Bundled helper",
+        isHelperApp: true,
+        isSharedGoat1: false,
+      };
+    default:
+      return null;
   }
-  if (!rawSource) return null;
-  const normalized = rawSource.toLowerCase().replace(/[\s-]+/g, "_");
-  if (normalized === "shared_nightly" || normalized === "shared_goat_nightly" || normalized === "nightly_shared") {
-    return { source: "shared_nightly", badge: "Shared with GOAT (Nightly)" };
-  }
-  if (normalized === "shared" || normalized === "shared_goat" || normalized === "shared_v1") {
-    return { source: "shared_goat", badge: "Shared with GOAT" };
-  }
-  if (normalized === "installed" || normalized === "installed_helper") {
-    return { source: "installed", badge: "Installed helper" };
-  }
-  if (normalized === "bundled" || normalized === "bundled_helper" || normalized === "embedded") {
-    return { source: "bundled", badge: "Bundled helper" };
-  }
-  if (normalized === "app" || normalized === "host_app" || normalized === "direct") {
-    return { source: "app", badge: "Host app" };
-  }
-  return null;
 }
 
 function classifySourceFromGrantee(
   name: string | null,
   bundleId: string | null,
-): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean } {
+): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean; isSharedGoat1: boolean } {
   const lowerId = bundleId?.toLowerCase() ?? "";
   const lowerName = name?.toLowerCase() ?? "";
   const isHelperApp =
@@ -126,56 +122,40 @@ function classifySourceFromGrantee(
     lowerName.includes("helper");
 
   if (!bundleId && !name) {
-    return { source: "unknown", badge: "Helper not detected", isHelperApp: false };
+    return { source: "unknown", badge: "Helper not detected", isHelperApp: false, isSharedGoat1: false };
   }
-  if (isHelperApp && (lowerId.includes("nightly") || lowerName.includes("nightly"))) {
-    return { source: "shared_nightly", badge: "Shared with GOAT (Nightly)", isHelperApp: true };
+  if (lowerId === "si.goat.desktop.nightly.computer-use") {
+    return {
+      source: "shared_goat1_nightly",
+      badge: "Shared with GOAT 1 (Nightly)",
+      isHelperApp: true,
+      isSharedGoat1: true,
+    };
   }
-  if (isHelperApp && lowerId.startsWith("si.goat.desktop")) {
-    return { source: "shared_goat", badge: "Shared with GOAT", isHelperApp: true };
+  if (lowerId === "si.goat.desktop.computer-use") {
+    return {
+      source: "shared_goat1",
+      badge: "Shared with GOAT 1",
+      isHelperApp: true,
+      isSharedGoat1: true,
+    };
   }
   if (isHelperApp && lowerId.includes(".dev.")) {
-    return { source: "bundled", badge: "Bundled helper", isHelperApp: true };
+    return { source: "bundled", badge: "Bundled helper", isHelperApp: true, isSharedGoat1: false };
   }
   if (isHelperApp) {
-    return { source: "installed", badge: "Installed helper", isHelperApp: true };
+    return { source: "installed", badge: "Installed helper", isHelperApp: true, isSharedGoat1: false };
   }
-  return { source: "app", badge: "Host app", isHelperApp: false };
-}
-
-function parseLeaseSummary(rawLease: unknown): string | null {
-  if (!isRecord(rawLease)) return null;
-  if (rawLease.active === false) return "No active control lease";
-  if (rawLease.active === true) {
-    const app = readTrimmedString(rawLease.app) ?? readTrimmedString(rawLease.targetApp);
-    const holder = readTrimmedString(rawLease.holder) ?? readTrimmedString(rawLease.threadTitle);
-    const parts = ["Active lease"];
-    if (app) parts.push(`app: ${app}`);
-    if (holder) parts.push(holder);
-    return parts.join(" · ");
-  }
-  return readTrimmedString(rawLease.summary);
+  return { source: "app", badge: "Host app", isHelperApp: false, isSharedGoat1: false };
 }
 
 function deriveHealth(
   permissions: ComputerUsePermissions | null,
   capability: boolean | null | undefined,
-  additiveHealth: string | null,
+  effectiveEnabled: boolean | null,
 ): { label: string; tone: ComputerUseHealthTone } {
-  if (additiveHealth) {
-    const lower = additiveHealth.toLowerCase();
-    if (lower === "healthy" || lower === "ready" || lower === "running") {
-      return { label: lower === "running" ? "Running" : "Healthy", tone: "ready" };
-    }
-    if (lower === "idle") {
-      return { label: "Ready (idle)", tone: "ready" };
-    }
-    if (lower === "degraded" || lower === "permission_missing") {
-      return { label: "Needs permissions", tone: "warn" };
-    }
-    if (lower === "unusable" || lower === "unavailable" || lower === "error") {
-      return { label: "Unavailable", tone: "danger" };
-    }
+  if (effectiveEnabled === false) {
+    return { label: "Disabled", tone: "muted" };
   }
   if (capability === false) {
     return { label: "Not reported by host", tone: "muted" };
@@ -197,87 +177,96 @@ function deriveHealth(
   }
 }
 
+function deriveStatusSummary(input: {
+  readonly permissions: ComputerUsePermissions | null;
+  readonly effectiveEnabled: boolean | null;
+  readonly isSharedGoat1: boolean;
+  readonly needsRestart: boolean;
+}): string {
+  if (input.effectiveEnabled === false) {
+    return "Computer use is turned off on this host";
+  }
+  if (input.needsRestart) {
+    return "Restart required after granting Screen Recording";
+  }
+  if (input.permissions?.state === "ready") {
+    return input.isSharedGoat1
+      ? "Permissions verified via shared GOAT 1 helper (no re-grant needed)"
+      : "Permissions verified; ready for agent turns";
+  }
+  if (input.permissions?.state === "permission_missing") {
+    return "Waiting for macOS permission grants";
+  }
+  if (input.permissions?.state === "identity_unverified") {
+    return "App identity could not be verified";
+  }
+  if (input.permissions?.state === "driver_unavailable") {
+    return "Computer use driver unavailable";
+  }
+  return "Waiting for host permissions check";
+}
+
 /**
- * Builds the Helper App Status Card view model from `ComputerUsePermissions`.
- * Works with today's `@goat2/contracts-rs` fields and upgrades gracefully if Lane B adds
- * additive helper metadata (`helper`, `helperSource`, `sharedWith`, `bundlePath`, `version`, `health`, `lease`).
+ * Builds the Helper App Status Card view model strictly from `@goat2/contracts-rs` `ComputerUsePermissions`.
  */
 export function deriveComputerUseHelperStatus(
   permissions: ComputerUsePermissions | null,
-  options?: { readonly capability?: boolean | null },
+  options?: {
+    readonly capability?: boolean | null;
+    /** Authoritative master toggle override (from HostSettings.computerUseEnabled) when available. */
+    readonly enabled?: boolean | null;
+  },
 ): ComputerUseHelperStatusView {
-  const raw: Record<string, unknown> | null = isRecord(permissions)
-    ? (permissions as unknown as Record<string, unknown>)
-    : null;
-  const rawHelper = raw && isRecord(raw.helper) ? raw.helper : null;
-  const rawGrantee = raw && isRecord(raw.grantee) ? raw.grantee : null;
+  const name = readTrimmedString(permissions?.grantee?.name);
+  const bundleId = readTrimmedString(permissions?.grantee?.bundleId);
 
-  const name =
-    readTrimmedString(rawHelper?.name) ??
-    readTrimmedString(permissions?.grantee?.name) ??
-    null;
-  const bundleId =
-    readTrimmedString(rawHelper?.bundleId) ??
-    readTrimmedString(permissions?.grantee?.bundleId) ??
-    null;
-  const candidatePath =
-    readTrimmedString(rawHelper?.bundlePath) ??
-    readTrimmedString(rawHelper?.path) ??
-    readTrimmedString(rawGrantee?.bundlePath) ??
-    readTrimmedString(raw?.helperPath) ??
-    readTrimmedString(raw?.bundlePath) ??
-    null;
-  const bundlePath = isSafeRevealPath(candidatePath) ? candidatePath : null;
-  const version =
-    readTrimmedString(rawHelper?.version) ??
-    readTrimmedString(raw?.helperVersion) ??
-    null;
-  const additiveHealth =
-    readTrimmedString(rawHelper?.health) ??
-    readTrimmedString(rawHelper?.status) ??
-    readTrimmedString(raw?.helperHealth) ??
-    null;
-  const additiveSource =
-    readTrimmedString(rawHelper?.source) ??
-    readTrimmedString(rawHelper?.origin) ??
-    readTrimmedString(rawHelper?.kind) ??
-    readTrimmedString(raw?.helperSource) ??
-    null;
-  const sharedWith =
-    readTrimmedString(rawHelper?.sharedWith) ??
-    readTrimmedString(raw?.sharedWith) ??
-    null;
-  const leaseSummary =
-    parseLeaseSummary(rawHelper?.lease ?? raw?.activeLease ?? raw?.lease) ??
-    (permissions?.state === "ready" ? "Permissions verified; ready for agent turns" : null);
+  const rawHelperPath = readTrimmedString(permissions?.helperPath);
+  const helperPath = isSafeRevealPath(rawHelperPath) ? rawHelperPath : null;
 
+  const rawShowInFinderPath = readTrimmedString(permissions?.showInFinderPath);
+  const showInFinderPath = isSafeRevealPath(rawShowInFinderPath)
+    ? rawShowInFinderPath
+    : helperPath;
+
+  const permissionsEnabled = typeof permissions?.enabled === "boolean" ? permissions.enabled : null;
+  const effectiveEnabled =
+    typeof options?.enabled === "boolean" ? options.enabled : permissionsEnabled;
+  const needsRestart = permissions?.needsRestart === true;
+  const diagnosticReason = readTrimmedString(permissions?.diagnosticReason);
+
+  const fromContract = classifySourceFromContract(permissions?.helperSource);
   const fromGrantee = classifySourceFromGrantee(name, bundleId);
-  const fromAdditive = classifySourceFromAdditive(additiveSource, sharedWith);
-  const source = fromAdditive ? fromAdditive.source : fromGrantee.source;
-  const sourceBadge = fromAdditive
-    ? fromAdditive.badge
+  const source = fromContract ? fromContract.source : fromGrantee.source;
+  const sourceBadge = fromContract
+    ? fromContract.badge
     : permissions === null && options?.capability !== false
       ? "Checking helper…"
       : fromGrantee.badge;
-  const isHelperApp =
-    source === "shared_nightly" ||
-    source === "shared_goat" ||
-    source === "installed" ||
-    source === "bundled" ||
-    fromGrantee.isHelperApp;
+  const isSharedGoat1 = fromContract ? fromContract.isSharedGoat1 : fromGrantee.isSharedGoat1;
+  const isHelperApp = fromContract ? fromContract.isHelperApp : helperPath !== null || fromGrantee.isHelperApp;
 
-  const health = deriveHealth(permissions, options?.capability, additiveHealth);
+  const health = deriveHealth(permissions, options?.capability, effectiveEnabled);
+  const statusSummary = deriveStatusSummary({
+    permissions,
+    effectiveEnabled,
+    isSharedGoat1,
+    needsRestart,
+  });
 
   return {
     source,
     sourceBadge,
+    isSharedGoat1,
     name,
     bundleId,
-    bundlePath,
-    version,
+    helperPath,
+    showInFinderPath,
+    enabled: permissionsEnabled,
+    needsRestart,
+    diagnosticReason,
     healthLabel: health.label,
     healthTone: health.tone,
-    leaseSummary,
+    statusSummary,
     checkedAt: permissions?.checkedAt ?? null,
     isHelperApp,
   };
@@ -295,11 +284,13 @@ export function cuaTroubleshootingTips(input: {
 }): readonly string[] {
   const { name, bundleId, isHelperApp, source } = input;
   const sharedHint =
-    source === "shared_nightly"
-      ? ` GOAT 2 is sharing ${name} with GOAT (Nightly); make sure that exact copy is toggled on.`
-      : isHelperApp
-        ? ` GOAT, GOAT Nightly, and GOAT 2 (Dev) can each list their own ${name}, and only the copy checked below counts.`
-        : "";
+    source === "shared_goat1_nightly"
+      ? ` GOAT 2 is sharing ${name} with GOAT 1 (Nightly); make sure that exact copy is toggled on.`
+      : source === "shared_goat1"
+        ? ` GOAT 2 is sharing ${name} with GOAT 1; make sure that exact copy is toggled on.`
+        : isHelperApp
+          ? ` GOAT, GOAT Nightly, and GOAT 2 (Dev) can each list their own ${name}, and only the copy checked below counts.`
+          : "";
 
   const tips: string[] = [
     `${name} is already on in the list but still shows Not allowed: macOS lists each copy as its own row under the same name, so the switch that is on may belong to another copy.${sharedHint} Try toggling the switch off and back on, or verify the path below.`,

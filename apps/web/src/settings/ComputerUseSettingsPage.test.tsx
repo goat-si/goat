@@ -121,8 +121,13 @@ describe("Settings > Computer use", () => {
     expect(onOpenComputerUse).toHaveBeenCalledTimes(1);
   });
 
-  it("renders Shared with GOAT (Nightly) helper status, version/health, and invokes Show in Finder", async () => {
+  it("renders shared GOAT 1 helperSource with zero-regrant badge, helperPath, showInFinderPath, Copy path, and Show in Finder", async () => {
     const revealInFinder = vi.fn().mockResolvedValue(undefined);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
     Object.defineProperty(window, "goat2Desktop", {
       configurable: true,
       value: {
@@ -132,30 +137,37 @@ describe("Settings > Computer use", () => {
         revealInFinder,
       },
     });
-    const helperPath = "/Users/test/Library/Application Support/GOAT Nightly/computer-use-helper/GOAT Computer Use.app";
-    const permissionsWithAdditive = {
+    const helperPath =
+      "/Users/test/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app";
+    const permissions: ComputerUsePermissions = {
       ...BASE_PERMISSIONS,
-      helper: {
-        source: "shared_nightly",
-        sharedWith: "GOAT (Nightly)",
-        version: "0.69.0-goat.1",
-        bundlePath: helperPath,
-        health: "healthy",
-        lease: { active: true, app: "Safari", holder: "Investigate UI bug" },
-      },
-    } as ComputerUsePermissions;
+      enabled: true,
+      helperSource: "shared_goat1_nightly",
+      helperPath,
+      showInFinderPath: helperPath,
+      needsRestart: false,
+    };
 
-    const { client, fake } = makeFakeClient((f) => f.enableComputerUsePermissionsScene(permissionsWithAdditive));
+    const { client, fake } = makeFakeClient((f) => f.enableComputerUsePermissionsScene(permissions));
     const { container } = await renderWithHost(client, <ComputerUseSettingsMain />);
 
-    expect(container.textContent).toContain("Shared with GOAT (Nightly)");
+    expect(container.querySelector('[data-cua-helper-source="shared_goat1_nightly"]')?.textContent).toBe(
+      "Shared with GOAT 1 (Nightly)",
+    );
+    expect(container.querySelector('[data-cua-zero-regrant=""]')?.textContent).toBe("Zero re-grant");
     expect(container.textContent).toContain("GOAT Computer Use");
     expect(container.textContent).toContain("si.goat.desktop.nightly.computer-use");
-    expect(container.textContent).toContain("0.69.0-goat.1");
-    expect(container.textContent).toContain("Healthy");
-    expect(container.textContent).toContain("Active lease");
-    expect(container.textContent).toContain("Safari");
-    expect(container.textContent).toContain(helperPath);
+    expect(container.querySelector('[data-cua-helper-path=""]')?.textContent).toBe(helperPath);
+    expect(container.querySelector('[data-cua-restart-banner=""]')).toBeNull();
+    expect(container.querySelector('[data-cua-diagnostic-banner=""]')).toBeNull();
+
+    const copyBtn = container.querySelector<HTMLButtonElement>('button[data-helper-copy-path=""]');
+    expect(copyBtn).not.toBeNull();
+    await act(async () => {
+      copyBtn!.click();
+    });
+    expect(writeText).toHaveBeenCalledWith(helperPath);
+    expect(copyBtn?.textContent).toBe("Copied");
 
     const finderBtn = container.querySelector<HTMLButtonElement>('button[data-helper-reveal=""]');
     expect(finderBtn).not.toBeNull();
@@ -172,23 +184,103 @@ describe("Settings > Computer use", () => {
     });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Finder unavailable");
 
-    // Strictly no unknown outgoing wire frames were emitted.
+    // Passive read never emits update_settings.
     expect(fake.received.some((f) => f.type === "update_settings")).toBe(false);
   });
 
-  it("classifies installed and bundled helper states from origin/goat2 contracts and gates Show in Finder safely", async () => {
+  it("renders direct-app showInFinderPath, needsRestart banner, and diagnosticReason cleanly", async () => {
+    const revealInFinder = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: {
+        platform: "darwin",
+        openSystemSettings: vi.fn().mockResolvedValue(true),
+        openPermissionGuide: vi.fn().mockResolvedValue(true),
+        revealInFinder,
+      },
+    });
+    const appPath = "/Applications/GOAT 2 (Dev).app";
+    const diagnostic =
+      "Shared GOAT 1 helper signature mismatch; fell back to direct app mode after installer rollback.";
+    const { client } = makeFakeClient((f) =>
+      f.updateComputerUsePermissionsScene({
+        state: "permission_missing",
+        accessibility: "granted",
+        screenRecording: "missing",
+        grantee: { name: "GOAT 2 (Dev)", bundleId: "si.goat.goat2.dev" },
+        showInFinderPath: appPath,
+        needsRestart: true,
+        diagnosticReason: diagnostic,
+        nextStep:
+          "Open System Settings > Privacy & Security > Screen & System Audio Recording and turn on GOAT 2 (Dev).",
+      }),
+    );
+
+    const { container } = await renderWithHost(client, <ComputerUseSettingsMain />);
+
+    expect(container.querySelector('[data-cua-helper-source="app"]')?.textContent).toBe("Host app");
+    expect(container.querySelector('[data-cua-zero-regrant=""]')).toBeNull();
+    expect(container.querySelector('[data-cua-helper-path=""]')).toBeNull();
+    expect(container.querySelector('[data-cua-finder-path=""]')?.textContent).toBe(appPath);
+
+    const restartBanner = container.querySelector('[data-cua-restart-banner=""]');
+    expect(restartBanner).not.toBeNull();
+    expect(restartBanner?.textContent).toContain("Restart required to apply permissions");
+    expect(restartBanner?.textContent).toContain("quit and reopen GOAT 2 (Dev)");
+
+    const diagBanner = container.querySelector('[data-cua-diagnostic-banner=""]');
+    expect(diagBanner).not.toBeNull();
+    expect(diagBanner?.textContent).toContain("Helper diagnostic");
+    expect(diagBanner?.textContent).toContain(diagnostic);
+
+    const finderBtn = container.querySelector<HTMLButtonElement>('button[data-helper-reveal=""]');
+    expect(finderBtn?.disabled).toBe(false);
+    await act(async () => {
+      finderBtn!.click();
+    });
+    expect(revealInFinder).toHaveBeenCalledWith(appPath);
+  });
+
+  it("classifies all contract helperSource literals cleanly and gates Show in Finder safely", async () => {
+    const sharedStable = deriveComputerUseHelperStatus({
+      ...BASE_PERMISSIONS,
+      helperSource: "shared_goat1",
+      helperPath: "/Users/test/.goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app",
+    });
+    expect(sharedStable.source).toBe("shared_goat1");
+    expect(sharedStable.sourceBadge).toBe("Shared with GOAT 1");
+    expect(sharedStable.isSharedGoat1).toBe(true);
+    expect(sharedStable.showInFinderPath).toBe(
+      "/Users/test/.goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app",
+    );
+
     const installedView = deriveComputerUseHelperStatus({
       ...BASE_PERMISSIONS,
+      helperSource: "installed",
       grantee: { name: "GOAT 2 Computer Use", bundleId: "si.goat.goat2.computer-use" },
     });
+    expect(installedView.source).toBe("installed");
     expect(installedView.sourceBadge).toBe("Installed helper");
-    expect(installedView.bundlePath).toBeNull();
+    expect(installedView.isSharedGoat1).toBe(false);
+    expect(installedView.helperPath).toBeNull();
+    expect(installedView.showInFinderPath).toBeNull();
 
     const bundledView = deriveComputerUseHelperStatus({
       ...BASE_PERMISSIONS,
+      helperSource: "bundled",
       grantee: { name: "GOAT 2 Computer Use (Dev)", bundleId: "si.goat.goat2.dev.computer-use" },
     });
+    expect(bundledView.source).toBe("bundled");
     expect(bundledView.sourceBadge).toBe("Bundled helper");
+    expect(bundledView.isSharedGoat1).toBe(false);
+
+    // Fallback when helperSource is absent must not misclassify GOAT 2 Nightly helper as GOAT 1 shared.
+    const goat2NightlyFallback = deriveComputerUseHelperStatus({
+      ...BASE_PERMISSIONS,
+      grantee: { name: "GOAT 2 Computer Use (Nightly)", bundleId: "si.goat.goat2.nightly.computer-use" },
+    });
+    expect(goat2NightlyFallback.source).toBe("installed");
+    expect(goat2NightlyFallback.isSharedGoat1).toBe(false);
 
     expect(isSafeRevealPath("/Applications/GOAT Computer Use.app")).toBe(true);
     expect(isSafeRevealPath("relative/path")).toBe(false);
@@ -196,7 +288,7 @@ describe("Settings > Computer use", () => {
     expect(isSafeRevealPath("-flag")).toBe(false);
     expect(isSafeRevealPath("/Applications/../etc/passwd")).toBe(false);
 
-    // Without helper path or desktop bridge, Show in Finder is disabled and never calls revealInFinder.
+    // Without helper/finder path, Show in Finder is disabled and never calls revealInFinder.
     const revealInFinder = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(window, "goat2Desktop", {
       configurable: true,
@@ -205,6 +297,7 @@ describe("Settings > Computer use", () => {
     const { client } = makeFakeClient((f) =>
       f.enableComputerUsePermissionsScene({
         ...BASE_PERMISSIONS,
+        helperSource: "installed",
         grantee: { name: "GOAT 2 Computer Use", bundleId: "si.goat.goat2.computer-use" },
       }),
     );
@@ -275,41 +368,113 @@ describe("Settings > Computer use", () => {
     expect(container.textContent).toContain("toggling the switch off and back on");
   });
 
-  it("defaults Enable Computer Use toggle to ON with honest capability gating and supports toggle handler when advertised", async () => {
+  it("toggles live computerUseEnabled ON -> OFF -> ON via updateSettings and reflects disabled state", async () => {
     Object.defineProperty(window, "goat2Desktop", {
       configurable: true,
       value: { platform: "darwin" },
     });
-    const { client, fake } = makeFakeClient((f) => f.enableComputerUsePermissionsScene(BASE_PERMISSIONS));
+    const { client, fake } = makeFakeClient((f) =>
+      f.enableComputerUsePermissionsScene({
+        ...BASE_PERMISSIONS,
+        enabled: true,
+        helperSource: "shared_goat1_nightly",
+      }),
+    );
+    const updateSpy = vi.spyOn(client, "updateSettings");
 
-    // Default: host does not advertise toggle command yet -> toggle stays ON & disabled with honest explanation.
-    const view1 = await renderWithHost(client, <ComputerUseSettingsMain />);
+    const { container } = await renderWithHost(client, <ComputerUseSettingsMain />, true, 40);
 
-    const toggle1 = view1.container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Enable Computer Use"]');
-    expect(toggle1).not.toBeNull();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Enable Computer Use"]',
+    );
+    expect(toggle).not.toBeNull();
+    expect(toggle?.disabled).toBe(false);
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    expect(container.querySelector('[data-cua-helper-card=""]')?.textContent).toContain("Ready");
+
+    // ON -> OFF
+    await act(async () => {
+      toggle!.click();
+    });
+    await flush(30);
+
+    expect(updateSpy).toHaveBeenNthCalledWith(1, { computerUseEnabled: false });
+    expect(fake.received).toContainEqual(
+      expect.objectContaining({ type: "update_settings", computerUseEnabled: false }),
+    );
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    expect(container.querySelector('[data-cua-toggle-card=""]')?.textContent).toContain("Disabled");
+    expect(container.querySelector('[data-cua-toggle-card=""]')?.textContent).toContain("fail closed");
+    expect(container.querySelector('[data-cua-helper-card=""]')?.textContent).toContain("Disabled");
+
+    // OFF -> ON
+    await act(async () => {
+      toggle!.click();
+    });
+    await flush(30);
+
+    expect(updateSpy).toHaveBeenNthCalledWith(2, { computerUseEnabled: true });
+    expect(fake.received).toContainEqual(
+      expect.objectContaining({ type: "update_settings", computerUseEnabled: true }),
+    );
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    expect(container.querySelector('[data-cua-helper-card=""]')?.textContent).toContain("Ready");
+  });
+
+  it("rolls back optimistic toggle on updateSettings failure and reflects permissions.enabled=false when settings feed is refused", async () => {
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "darwin" },
+    });
+
+    // 1. Rollback + alert when updateSettings fails.
+    const failing = makeFakeClient((f) =>
+      f.enableComputerUsePermissionsScene({ ...BASE_PERMISSIONS, enabled: true }),
+    );
+    vi.spyOn(failing.client, "updateSettings").mockResolvedValueOnce({
+      type: "command_result",
+      reqId: "r-fail",
+      ok: false,
+      error: { code: "permission_denied", reason: "not_allowed", message: "Settings write denied.", retryable: false },
+    });
+    const view1 = await renderWithHost(failing.client, <ComputerUseSettingsMain />, true, 40);
+    const toggle1 = view1.container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Enable Computer Use"]',
+    );
     expect(toggle1?.getAttribute("aria-checked")).toBe("true");
-    expect(toggle1?.disabled).toBe(true);
-    expect(view1.container.textContent).toContain("Enabled by default");
-    expect(fake.received.some((f) => f.type === "update_settings")).toBe(false);
-
-    // When toggle capability IS provided, toggle is interactive and reflects enabled/disabled state.
-    const onToggle = vi.fn().mockResolvedValue(null);
-    const view2 = await renderWithHost(
-      client,
-      <ComputerUseSettingsMain
-        toggleCapability={{ supported: true, enabled: true, reason: null }}
-        onToggleEnabled={onToggle}
-      />,
+    await act(async () => {
+      toggle1!.click();
+    });
+    await flush(20);
+    expect(toggle1?.getAttribute("aria-checked")).toBe("true");
+    expect(view1.container.querySelector('[data-cua-toggle-card=""] [role="alert"]')?.textContent).toContain(
+      "Settings write denied.",
     );
 
-    const toggle2 = view2.container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Enable Computer Use"]');
-    expect(toggle2?.disabled).toBe(false);
-    expect(toggle2?.getAttribute("aria-checked")).toBe("true");
-    await act(async () => {
-      toggle2!.click();
+    // 2. When subscribe_settings is refused, toggle is read-only and still reflects permissions.enabled=false.
+    const refusedHost = makeFakeClient((f) => {
+      f.enableComputerUsePermissionsScene({ ...BASE_PERMISSIONS, enabled: false });
+      const origSend = f.send.bind(f);
+      f.send = (frame) => {
+        if (frame.type === "subscribe_settings") {
+          (f as unknown as { emit: (ev: unknown) => void }).emit({
+            type: "error",
+            subId: frame.subId,
+            code: "not_available",
+            message: "Settings unavailable",
+          });
+          return;
+        }
+        origSend(frame);
+      };
     });
-    expect(onToggle).toHaveBeenCalledWith(false);
+    const view2 = await renderWithHost(refusedHost.client, <ComputerUseSettingsMain />, true, 40);
+    const toggle2 = view2.container.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Enable Computer Use"]',
+    );
+    expect(toggle2?.disabled).toBe(true);
     expect(toggle2?.getAttribute("aria-checked")).toBe("false");
+    expect(view2.container.querySelector('[data-cua-helper-card=""]')?.textContent).toContain("Disabled");
   });
 
   it("renders graceful non-macOS state on Linux and Windows without macOS TCC buttons", async () => {
@@ -321,7 +486,9 @@ describe("Settings > Computer use", () => {
     const linuxView = await renderWithHost(linuxHost.client, <ComputerUseSettingsMain />);
 
     expect(linuxView.container.textContent).toContain("Linux desktop session");
-    expect(linuxView.container.textContent).toContain("macOS Accessibility and Screen Recording permissions are not required");
+    expect(linuxView.container.textContent).toContain(
+      "macOS Accessibility and Screen Recording permissions are not required",
+    );
     expect(linuxView.container.querySelector('button[aria-label^="Open guide"]')).toBeNull();
     expect(linuxView.container.querySelector('button[aria-label^="Open System Settings"]')).toBeNull();
 
@@ -393,7 +560,6 @@ describe("Settings > Computer use", () => {
     fake.send = (frame) => {
       originalSend(frame);
       if (frame.type === "subscribe_cards") {
-        // Emit a remote card directly through the cards stream without a local thread record.
         (fake as unknown as { emit: (f: unknown) => void }).emit({
           type: "card_changed",
           subId: frame.subId,
@@ -481,14 +647,13 @@ describe("Settings > Computer use", () => {
       configurable: true,
       value: { platform: "darwin", revealInFinder },
     });
-    const linuxHostPerms = {
+    const linuxHostPerms: ComputerUsePermissions = {
       ...BASE_PERMISSIONS,
       platform: "linux",
-      helper: {
-        source: "installed",
-        bundlePath: "/opt/goat/computer-use",
-      },
-    } as ComputerUsePermissions;
+      helperSource: "installed",
+      helperPath: "/opt/goat/computer-use",
+      showInFinderPath: "/opt/goat/computer-use",
+    };
 
     const { client } = makeFakeClient((f) => f.enableComputerUsePermissionsScene(linuxHostPerms));
     const { container } = await renderWithHost(client, <ComputerUseSettingsMain />);

@@ -183,6 +183,7 @@ export class FakeHost implements Transport {
     snoozeLimitedThreads: false,
     autoResumeLimitedThreads: false,
     keepAwakeWhileAgentsWork: true,
+    computerUseEnabled: true,
   };
   /** In-memory secret store for FakeHost external MCP servers (never emitted on settings frames). */
   private mcpSecrets = new Map<string, string>();
@@ -295,7 +296,41 @@ export class FakeHost implements Transport {
   private computerUsePermissionsFixture: ComputerUsePermissions | null = null;
   enableComputerUsePermissionsScene(permissions: ComputerUsePermissions) {
     this.computerUsePermissionsFixture = permissions;
+    if (permissions.enabled !== undefined && this.settings.computerUseEnabled !== permissions.enabled) {
+      this.settings = { ...this.settings, computerUseEnabled: permissions.enabled };
+      for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+    }
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Merges additive CUA helper fields (`helperSource`, `helperPath`, `showInFinderPath`, `needsRestart`, `diagnosticReason`, `enabled`) into the active fixture. */
+  updateComputerUsePermissionsScene(patch: Partial<ComputerUsePermissions>) {
+    const base: ComputerUsePermissions = this.computerUsePermissionsFixture ?? {
+      platform: "macos",
+      state: "ready",
+      accessibility: "granted",
+      screenRecording: "granted",
+      nextStep: null,
+      panes: {
+        accessibility: {
+          url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+          name: "Accessibility",
+        },
+        screenRecording: {
+          url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+          name: "Screen Recording",
+        },
+      },
+      checkedAt: Date.now(),
+      enabled: this.settings.computerUseEnabled ?? true,
+    };
+    this.enableComputerUsePermissionsScene({ ...base, ...patch });
+  }
+  setComputerUseEnabled(enabled: boolean) {
+    this.settings = { ...this.settings, computerUseEnabled: enabled };
+    if (this.computerUsePermissionsFixture !== null) {
+      this.computerUsePermissionsFixture = { ...this.computerUsePermissionsFixture, enabled };
+    }
+    for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
   }
   disableComputerUsePermissionsScene() {
     this.computerUsePermissionsFixture = null;
@@ -1359,6 +1394,15 @@ export class FakeHost implements Transport {
         if (frame.snoozeLimitedThreads !== undefined) this.settings = { ...this.settings, snoozeLimitedThreads: frame.snoozeLimitedThreads };
         if (frame.autoResumeLimitedThreads !== undefined) this.settings = { ...this.settings, autoResumeLimitedThreads: frame.autoResumeLimitedThreads };
         if (frame.keepAwakeWhileAgentsWork !== undefined) this.settings = { ...this.settings, keepAwakeWhileAgentsWork: frame.keepAwakeWhileAgentsWork };
+        if (frame.computerUseEnabled !== undefined) {
+          this.settings = { ...this.settings, computerUseEnabled: frame.computerUseEnabled };
+          if (this.computerUsePermissionsFixture !== null) {
+            this.computerUsePermissionsFixture = {
+              ...this.computerUsePermissionsFixture,
+              enabled: frame.computerUseEnabled,
+            };
+          }
+        }
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});
       }
