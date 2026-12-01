@@ -41,6 +41,168 @@ fn line(seq: u64, event: LogEvent) -> LogLine {
     }
 }
 
+/// `agent` with the item's own start and end times (absent when None).
+fn timed(item_id: &str, sub: &str, started: Option<&str>, completed: Option<&str>) -> LogEvent {
+    let LogEvent::ItemCompleted(mut e) = agent("r1", item_id, sub, "completed", "task") else {
+        unreachable!()
+    };
+    e.item.started_at = started.map(str::to_owned);
+    e.item.completed_at = completed.map(str::to_owned);
+    LogEvent::ItemCompleted(e)
+}
+
+/// Owner trace @ cdeaca649fe: a native subagent's item is logged once, when it ends, so the
+/// line's time alone made every one read "Completed in 1ms". firstAt comes from the item's
+/// startedAt and lastAt from its completedAt; the line's time when one is absent or not RFC 3339,
+/// and a start is never after its end.
+#[test]
+fn native_agent_times_come_from_the_items_own_start_and_end() {
+    let (mut card, mut f) = fold::initial(
+        &tid("t"),
+        &created("t", "/w"),
+        &Epoch::new("e"),
+        1,
+        "2026-11-30T00:00:00Z",
+    );
+    let at_line = "2026-11-30T00:00:00Z";
+    for (seq, event) in [
+        (2, input("i1", "x")),
+        (3, started("r1", &["i1"])),
+        // Both times sent.
+        (
+            4,
+            timed(
+                "it1",
+                "both",
+                Some("2026-11-29T23:58:00Z"),
+                Some("2026-11-29T23:59:30.5Z"),
+            ),
+        ),
+        // Neither: the line's time for both, as before.
+        (5, timed("it2", "none", None, None)),
+        // A start that is not a timestamp, an end that is.
+        (
+            6,
+            timed(
+                "it3",
+                "badstart",
+                Some("yesterday"),
+                Some("2026-11-29T23:59:00Z"),
+            ),
+        ),
+        // A start after its end.
+        (
+            7,
+            timed(
+                "it4",
+                "late",
+                Some("2026-11-29T23:59:50Z"),
+                Some("2026-11-29T23:59:10Z"),
+            ),
+        ),
+        // Only a start: it ends at the line.
+        (
+            8,
+            timed("it5", "open", Some("2026-11-29T23:00:00+09:00"), None),
+        ),
+    ] {
+        fold::apply(&mut card, &mut f, &line(seq, event));
+    }
+    let times = |f: &Fold, sub: &str| {
+        let a = f
+            .native_agents
+            .iter()
+            .find(|a| a.subagent_id == sub)
+            .unwrap();
+        (a.first_at.clone(), a.last_at.clone())
+    };
+    assert_eq!(
+        times(&f, "both"),
+        (
+            "2026-11-29T23:58:00Z".into(),
+            "2026-11-29T23:59:30.5Z".into()
+        )
+    );
+    assert_eq!(times(&f, "none"), (at_line.into(), at_line.into()));
+    assert_eq!(
+        times(&f, "badstart"),
+        ("2026-11-29T23:59:00Z".into(), "2026-11-29T23:59:00Z".into())
+    );
+    assert_eq!(
+        times(&f, "late"),
+        ("2026-11-29T23:59:10Z".into(), "2026-11-29T23:59:10Z".into())
+    );
+    assert_eq!(
+        times(&f, "open"),
+        ("2026-11-29T23:00:00+09:00".into(), at_line.into())
+    );
+    // A later item for an entry moves only lastAt, to its own end, never before firstAt.
+    fold::apply(
+        &mut card,
+        &mut f,
+        &line(
+            9,
+            timed(
+                "it6",
+                "both",
+                Some("2026-11-30T01:00:00Z"),
+                Some("2026-11-30T01:00:05Z"),
+            ),
+        ),
+    );
+    assert_eq!(
+        times(&f, "both"),
+        ("2026-11-29T23:58:00Z".into(), "2026-11-30T01:00:05Z".into())
+    );
+    fold::apply(
+        &mut card,
+        &mut f,
+        &line(10, timed("it7", "both", None, Some("2026-11-29T00:00:00Z"))),
+    );
+    assert_eq!(
+        times(&f, "both"),
+        ("2026-11-29T23:58:00Z".into(), "2026-11-29T23:58:00Z".into())
+    );
+    // The kept history is valid contract JSON (firstAt and lastAt are checked on read).
+    let back: Fold = serde_json::from_value(serde_json::to_value(&f).unwrap()).unwrap();
+    assert_eq!(back, f);
+}
+
+#[test]
+fn native_agent_times_survive_the_store_and_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("t", "/w"))
+        .unwrap();
+    store
+        .append(
+            &t,
+            vec![
+                input("i1", "x"),
+                started("r1", &["i1"]),
+                accepted("r1"),
+                timed(
+                    "it1",
+                    "a1",
+                    Some("2026-11-29T23:58:00Z"),
+                    Some("2026-11-29T23:59:30Z"),
+                ),
+            ],
+        )
+        .unwrap();
+    let (agents, _, _) = native(&store, "t");
+    assert_eq!(agents[0].first_at, "2026-11-29T23:58:00Z");
+    assert_eq!(agents[0].last_at, "2026-11-29T23:59:30Z");
+    let (_, replayed) = replay(dir.path(), "t");
+    assert_eq!(replayed, store.fold(&t).unwrap().unwrap());
+    drop(store);
+    let (store, _) = open(dir.path());
+    let (agents, _, _) = native(&store, "t");
+    assert_eq!(agents[0].first_at, "2026-11-29T23:58:00Z");
+}
+
 #[test]
 fn native_agents_follow_their_items_and_survive_restart_from_card_json_or_the_log() {
     let dir = tempfile::tempdir().unwrap();

@@ -140,6 +140,11 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
     let item_id = Some(&e.item.id)
         .filter(|id| !id.as_str().is_empty() && id.as_str().encode_utf16().count() <= 256)
         .cloned();
+    // The subagent's own times when the engine sent them (a native subagent's item is logged once,
+    // when it ends, so the line's time alone gave "Completed in 1ms"): lastAt from the item's
+    // completedAt, firstAt from its startedAt; the line's time when one is absent or not RFC 3339,
+    // and never a start after the end.
+    let ended = valid_at(e.item.completed_at.as_deref()).unwrap_or(&line.at);
     if let Some(entry) = fold
         .native_agents
         .iter_mut()
@@ -151,11 +156,12 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         entry.task = task;
         entry.child_thread_id = child_thread_id.clone();
         entry.last_seq = line.seq;
-        entry.last_at = line.at.clone();
+        entry.last_at = not_before(&entry.first_at, ended).to_owned();
         entry.item_id = item_id;
         entry.item_ordinal = Some(e.item.ordinal);
         return;
     }
+    let started = valid_at(e.item.started_at.as_deref()).map_or(ended, |s| not_after(s, ended));
     fold.native_agents.push(NativeAgentSummary {
         driver,
         subagent_id: subagent_id.clone(),
@@ -170,8 +176,8 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         child_thread_id: child_thread_id.clone(),
         first_seq: line.seq,
         last_seq: line.seq,
-        first_at: line.at.clone(),
-        last_at: line.at.clone(),
+        first_at: started.to_owned(),
+        last_at: ended.to_owned(),
     });
     while fold.native_agents.len() > NATIVE_AGENTS_MAX {
         let oldest = fold
@@ -237,6 +243,27 @@ fn ensure_resend(fold: &mut Fold, run: &RunId, at: &str) -> usize {
 
 fn timestamp(value: &str) -> Option<time::OffsetDateTime> {
     time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok()
+}
+
+/// An engine-sent time the contract can carry (RFC 3339, as IsoDateTime checks), else None.
+fn valid_at(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| goat2_contracts::serde_util::is_rfc3339(v) && timestamp(v).is_some())
+}
+
+/// `at`, or `end` when `at` is later than it.
+fn not_after<'a>(at: &'a str, end: &'a str) -> &'a str {
+    match (timestamp(at), timestamp(end)) {
+        (Some(a), Some(e)) if a > e => end,
+        _ => at,
+    }
+}
+
+/// `at`, or `start` when `at` is earlier than it.
+fn not_before<'a>(start: &'a str, at: &'a str) -> &'a str {
+    match (timestamp(start), timestamp(at)) {
+        (Some(s), Some(a)) if a < s => start,
+        _ => at,
+    }
 }
 
 fn record_activity(card: &mut ThreadCard, at: &str) {
