@@ -17,8 +17,12 @@ export function PullRequestToolbar(props: { readonly onRequestVisibility?: () =>
   const filters = usePullRequestFilterMenu();
   const workspace = useWorkspaceTabs()!;
   const { dispatch, getScrollOffset, recordScrollOffset, isTabActive } = workspace;
-  const homeFocused = useNavigationState((state) => state.routes[state.index]?.name === "Home");
-  const listFocused = homeFocused && workspace.state.selectedTab === "pullRequests";
+  const homeFocused = useNavigationState(
+    (state) =>
+      state.routes[state.index]?.name === "Home" ||
+      state.routes[state.index]?.name === "PullRequests",
+  );
+  const listFocused = homeFocused && isTabActive("pullRequests");
   const { onRequestVisibility } = props;
   const tab = workspace.state.tabs.pullRequests;
   const input = useRef<TextInputInstance>(null);

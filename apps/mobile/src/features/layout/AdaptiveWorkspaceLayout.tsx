@@ -157,7 +157,10 @@ function AdaptiveWorkspaceLayoutContent(
   const androidSettingsOpen = useAndroidWorkspaceRoot()?.settingsOpen ?? false;
   const safeAreaInsets = useSafeAreaInsets();
   const workspacePage =
-    Platform.OS === "android" && (androidSettingsOpen || workspace?.state.selectedTab === "usage");
+    Platform.OS === "android" &&
+    (androidSettingsOpen ||
+      workspace?.state.selectedTab === "inbox" ||
+      workspace?.state.selectedTab === "library");
   const navigation = useNavigation();
   const activeRoleOwner = useRef<symbol | null>(null);
   const [primarySidebarPreferredVisible, setPrimarySidebarPreferredVisible] = useState(true);
@@ -852,10 +855,18 @@ function AdaptiveWorkspaceLayoutContent(
               )}
             >
               <AndroidWorkspaceSidebar
+                bots={
+                  <MobileBotList
+                    showSegments={false}
+                    visible={
+                      panes.primarySidebarVisible && workspace?.state.selectedTab === "bots"
+                    }
+                  />
+                }
                 onRequestVisibility={revealPrimarySidebar}
                 selectedPullRequestKey={props.selectedPullRequestKey ?? null}
               >
-                {botHome.mode === "bot" ? (
+                {workspace === null && botHome.mode === "bot" ? (
                   <MobileBotList visible={panes.primarySidebarVisible} />
                 ) : (
                   <AndroidHomeFabLayout sidebar onStartNewTask={handleStartNewTask}>

@@ -19,11 +19,12 @@ import { WorkspaceDock } from "./WorkspaceDock";
 import { WorkspaceSearchField } from "./WorkspaceSearchField";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { WORKSPACE_TOOLBAR, type WorkspaceTab } from "./workspace-tabs-state";
-import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 
 const TABS: ReadonlyArray<{ id: WorkspaceTab; label: string; icon: AppSymbolName }> = [
-  { id: "threads", label: "Threads", icon: "text.bubble" },
-  { id: "pullRequests", label: "PRs", icon: PullRequestGlyph.pullRequest },
+  { id: "bots", label: "Bots", icon: "sparkles" },
+  { id: "threads", label: "Threads", icon: "text.alignleft" },
+  { id: "inbox", label: "Inbox", icon: "tray" },
+  { id: "library", label: "Library", icon: "square.grid.2x2" },
 ];
 
 function ToolbarButton(props: {
@@ -62,7 +63,7 @@ export function WorkspaceToolbar(props: {
   const focusSearch = useCallback(() => {
     if (!workspace) return false;
     const tab = workspace.state.selectedTab;
-    if (tab !== "threads" && tab !== "pullRequests") return false;
+    if (tab !== "threads" && tab !== "bots" && tab !== "library") return false;
     workspace.dispatch({ type: "scroll", tab, offset: workspace.getScrollOffset(tab) });
     workspace.dispatch({ type: "search" });
     setFocusRequest((request) => request + 1);

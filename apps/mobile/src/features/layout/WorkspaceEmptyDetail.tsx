@@ -8,13 +8,13 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import type { WorkspaceTab } from "../workspace/workspace-tabs-state";
 
 export function WorkspaceEmptyDetail(props: {
-  readonly tab?: WorkspaceTab | "settings";
+  readonly tab?: WorkspaceTab | "settings" | "pullRequests";
   readonly onStartNewTask?: () => void;
   readonly onAddConnection?: () => void;
 }) {
   const pullRequests = props.tab === "pullRequests";
   const settings = props.tab === "settings";
-  if (props.tab === "usage") return <View className="flex-1 bg-screen" />;
+  if (props.tab === "inbox" || props.tab === "library") return <View className="flex-1 bg-screen" />;
   return (
     <View
       className={

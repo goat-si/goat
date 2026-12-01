@@ -246,7 +246,7 @@ function WorkspaceColumns(
   // The cover detail rail needs room for thread tools above the fixed tabs.
   // The unfolded Duo keeps compose in its detail bar.
   const detailCompose =
-    deviceType === "duo-unfolded" && selectedTab !== "pullRequests" && !settingsOpen
+    deviceType === "duo-unfolded" && !settingsOpen
       ? openNewTask
       : undefined;
   const activeDetailKey = props.detail.at(-1)?.key;
@@ -328,10 +328,10 @@ function WorkspaceColumns(
         if (workspace.some((route) => route.name !== "Home" && route.name !== "Settings")) return;
         const tab = workspace.some((route) => route.name === "Settings")
           ? "settings"
-          : (["threads", "pullRequests", "usage"] as const).find((candidate) =>
+          : (["bots", "threads", "inbox", "library"] as const).find((candidate) =>
               workspaceTabs?.isTabActive(candidate),
             );
-        openWorkspaceTab(tab ?? "threads", { columns: true });
+        openWorkspaceTab(tab ?? "bots", { columns: true });
       }}
       preferredDisplayMode={
         sidebarByOrientation

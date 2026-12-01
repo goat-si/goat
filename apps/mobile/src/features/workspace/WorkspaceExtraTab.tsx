@@ -1,14 +1,21 @@
-import { type NavigationTab } from "./navigation-tab-order";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { UsageRouteScreen } from "../usage/UsageRouteScreen";
+import { InboxTabScreen } from "./InboxTabScreen";
+import { LibraryTabScreen } from "./LibraryTabScreen";
+import { type NavigationTab } from "./navigation-tab-order";
 
-export function WorkspaceExtraTab(_props: {
-  tab: Exclude<NavigationTab, "threads" | "pullRequests">;
+export function WorkspaceExtraTab(props: {
+  readonly tab: Exclude<NavigationTab, "bots" | "threads">;
+  readonly onOpenAccountMenu?: () => void;
 }) {
+  const openMenu = props.onOpenAccountMenu ?? (() => {});
   return (
     <>
       <NativeStackScreenOptions options={{ headerSearchBarOptions: undefined }} />
-      <UsageRouteScreen workspace />
+      {props.tab === "inbox" ? (
+        <InboxTabScreen onOpenAccountMenu={openMenu} />
+      ) : (
+        <LibraryTabScreen onOpenAccountMenu={openMenu} />
+      )}
     </>
   );
 }

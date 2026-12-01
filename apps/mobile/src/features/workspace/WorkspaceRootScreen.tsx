@@ -1,10 +1,11 @@
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
-import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
 import { SettingsRouteScreen } from "../settings/SettingsRouteScreen";
 import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
+import { requireOptionalNativeModule } from "expo";
+import * as Linking from "expo-linking";
 import { useNavigation } from "@react-navigation/native";
-import { use, useCallback, useMemo } from "react";
+import { use, useCallback, useEffect, useMemo, useState } from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -26,7 +27,19 @@ import { HomeRouteScreen } from "../home/HomeRouteScreen";
 import { dispatchHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { WorkspaceConnectionTitle } from "../home/WorkspaceConnectionTitle";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
-import { PullRequestsScreen } from "../pull-requests/PullRequestsScreen";
+import {
+  isMobilePreviewDemoAllowed,
+  parseDemoDeepLink,
+  parseDemoSceneSpec,
+  setMobilePreviewDemoState,
+  useMobilePreviewDemoState,
+} from "../showcase/mobilePreviewDemo";
+import { AccountAvatarButton, AccountMenuPopover } from "./AccountMenuPopover";
+import { BotsTabScreen } from "./BotsTabScreen";
+import { InboxTabScreen } from "./InboxTabScreen";
+import { LibraryTabScreen } from "./LibraryTabScreen";
+import { ThreadsTabDemoView } from "./ThreadsTabDemoView";
+import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
 import {
   WorkspaceTabsContext,
   WorkspaceTabsProvider,
@@ -75,6 +88,8 @@ function WorkspaceRootTitle(props: {
 function WorkspaceRootContent() {
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const demo = useMobilePreviewDemoState();
   const { width: windowWidth } = useWindowDimensions();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   const primaryColumn = use(NativePrimaryColumnContext);
@@ -97,7 +112,55 @@ function WorkspaceRootContent() {
   const bottomBarInset = useDuoBottomBarInset();
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
   const workspace = useWorkspaceTabs()!;
-  const { state } = workspace;
+  const { state, dispatch } = workspace;
+
+  // Dev/showcase deep-link and file-trigger controller (goat-dev://demo?... or Library/Caches/GoatShowcaseScene)
+  useEffect(() => {
+    if (!isMobilePreviewDemoAllowed()) return;
+    const applyParsed = (parsed: ReturnType<typeof parseDemoDeepLink>) => {
+      if (!parsed) return;
+      if (parsed.reset) {
+        setMobilePreviewDemoState(null);
+        return;
+      }
+      setMobilePreviewDemoState({
+        empty: parsed.empty ?? false,
+        accountMenuOpen: parsed.accountMenuOpen ?? false,
+        ...(parsed.librarySegment ? { librarySegment: parsed.librarySegment } : {}),
+      });
+      if (parsed.tab) {
+        dispatch({ type: "select", tab: parsed.tab });
+      }
+    };
+    const applyUrl = (url: string | null) => {
+      if (url) applyParsed(parseDemoDeepLink(url));
+    };
+    void Linking.getInitialURL().then(applyUrl);
+    const sub = Linking.addEventListener("url", (event) => applyUrl(event.url));
+
+    const nativeControls = requireOptionalNativeModule<{
+      getShowcaseScene?: () => string | null;
+    }>("GoatNativeControls");
+    let lastSceneSpec = "";
+    const pollScene = () => {
+      const raw = nativeControls?.getShowcaseScene?.()?.trim() ?? "";
+      if (!raw || raw === lastSceneSpec) return;
+      const parsed = parseDemoSceneSpec(raw);
+      if (!parsed) return;
+      lastSceneSpec = raw;
+      applyParsed(parsed);
+    };
+    pollScene();
+    const timer = setInterval(pollScene, 300);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, [dispatch]);
+
+  const openAccountMenu = useCallback(() => setAccountMenuOpen(true), []);
+  const closeAccountMenu = useCallback(() => setAccountMenuOpen(false), []);
+
   const renderHeaderTitle = useCallback(
     () => (
       <WorkspaceRootTitle
@@ -107,11 +170,31 @@ function WorkspaceRootContent() {
     ),
     [width, navigation],
   );
+  const renderAccountHeaderLeft = useCallback(
+    () => <AccountAvatarButton label={demo.enabled ? demo.accountName : "G"} onPress={openAccountMenu} />,
+    [demo.accountName, demo.enabled, openAccountMenu],
+  );
   // Settings is a workspace tab too; its list takes the place of the selected tab's.
   const settingsOpen = workspace.settingsOpen;
   const tab = state.tabs[settingsOpen ? "settings" : state.selectedTab];
-  const bottomClearance =
-    sidebarPicker || (layout.primarySidebarOverlaysContent && state.selectedTab === "usage")
+  // iPhone uses the Muse floating dock on both tabs and Settings (tabs-only on Settings so users can leave Settings).
+  // iPad keeps WorkspaceSidebarTabs in WorkspaceNativeTabs, and Duo keeps its dedicated bottom bar.
+  const usesMuseDock =
+    !layout.usesSplitView && !isDuoDevice(deviceType) && deviceType !== "pad";
+  const usesCustomHeader =
+    !settingsOpen &&
+    !sidebarNavigation &&
+    (state.selectedTab === "bots" ||
+      state.selectedTab === "inbox" ||
+      state.selectedTab === "library" ||
+      (state.selectedTab === "threads" && demo.enabled));
+  const bottomClearance = usesMuseDock
+    ? museDockBottomClearance({
+        bottomInset: insets.bottom,
+        showsComposer:
+          !settingsOpen && (state.selectedTab === "bots" || state.selectedTab === "threads"),
+      })
+    : sidebarPicker
       ? workspaceDockBottomClearance({
           bottomInset: Math.max(insets.bottom, bottomBarInset ?? 0),
           keyboardHeight,
@@ -154,6 +237,8 @@ function WorkspaceRootContent() {
               width,
               sidebarNavigation,
               enabled.length,
+              usesCustomHeader,
+              demo.enabled,
             ]}
             options={{
               title: settingsOpen
@@ -161,7 +246,7 @@ function WorkspaceRootContent() {
                 : enabled.length
                   ? TAB_TITLES[state.selectedTab]
                   : "Navigation",
-              headerShown: true,
+              headerShown: !usesCustomHeader,
               headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
               headerStyle: NATIVE_LIQUID_GLASS_SUPPORTED
                 ? { backgroundColor: "transparent" }
@@ -170,11 +255,11 @@ function WorkspaceRootContent() {
               ...(enabled.length === 0
                 ? { headerSearchBarOptions: undefined, unstable_headerRightItems: () => [] }
                 : {}),
-              unstable_headerLeftItems: () => [],
-              // Beside a detail column the tab bar names the tab and the detail header the page,
-              // so the sidebar keeps the brand.
+              headerLeft: !settingsOpen && !usesCustomHeader ? renderAccountHeaderLeft : undefined,
+              unstable_headerLeftItems:
+                settingsOpen || usesCustomHeader ? () => [] : undefined,
               headerTitle:
-                sidebarNavigation || (!settingsOpen && state.selectedTab !== "usage")
+                !usesCustomHeader && (sidebarNavigation || !settingsOpen)
                   ? renderHeaderTitle
                   : undefined,
             }}
@@ -184,11 +269,10 @@ function WorkspaceRootContent() {
             title="GOAT"
             titleContent={renderHeaderTitle()}
             actions={[
-              ...(state.selectedTab === "threads" || state.selectedTab === "pullRequests"
+              ...(state.selectedTab === "threads"
                 ? [
                     {
-                      accessibilityLabel:
-                        state.selectedTab === "threads" ? "Search threads" : "Search pull requests",
+                      accessibilityLabel: "Search threads",
                       icon: "magnifyingglass" as const,
                       onPress: () => {
                         dispatchHardwareKeyboardCommand("focusSearch");
@@ -197,43 +281,55 @@ function WorkspaceRootContent() {
                   ]
                 : []),
               {
-                accessibilityLabel: "Settings",
-                icon: "gearshape",
-                onPress: () => selectTab("settings"),
+                accessibilityLabel: "Account menu",
+                icon: "person.crop.circle",
+                onPress: openAccountMenu,
               },
             ]}
           />
         )}
         <SafeAreaInsetsContext
           value={
-            sidebarPicker ? { ...insets, top: 0 } : compactTabs ? { ...insets, bottom: 0 } : insets
+            sidebarPicker
+              ? { ...insets, top: 0 }
+              : compactTabs && !usesMuseDock
+                ? { ...insets, bottom: 0 }
+                : insets
           }
         >
           {settingsOpen ? (
             <SettingsRouteScreen />
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
+          ) : state.selectedTab === "bots" ? (
+            <BotsTabScreen onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
           ) : state.selectedTab === "threads" ? (
-            <HomeRouteScreen />
-          ) : state.selectedTab === "pullRequests" ? (
-            <PullRequestsScreen />
+            demo.enabled ? (
+              <ThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
+            ) : (
+              <HomeRouteScreen />
+            )
+          ) : state.selectedTab === "inbox" ? (
+            <InboxTabScreen onOpenAccountMenu={openAccountMenu} />
           ) : (
-            <WorkspaceExtraTab tab={state.selectedTab} />
+            <LibraryTabScreen onOpenAccountMenu={openAccountMenu} />
           )}
         </SafeAreaInsetsContext>
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
           <WorkspaceSidebarTabs />
         ) : null}
-        {/* Android's Settings list carries its own search in its app bar. */}
+        {usesMuseDock ? <WorkspaceMuseDock onNewTask={startNewTask} /> : null}
+        <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
+        {/* Native iOS toolbar/search applies to Threads & Settings when not using a custom header. */}
         {enabled.length === 0 && !settingsOpen ? null : (
             settingsOpen
               ? Platform.OS === "ios"
-              : state.selectedTab === "threads" || state.selectedTab === "pullRequests"
+              : state.selectedTab === "threads" && !demo.enabled
           ) ? (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
-        ) : (
+        ) : !usesCustomHeader ? (
           <WorkspaceSectionToolbar onNewTask={startNewTask} showCompose={false} />
-        )}
+        ) : null}
       </View>
     </WorkspaceTabsContext>
   );

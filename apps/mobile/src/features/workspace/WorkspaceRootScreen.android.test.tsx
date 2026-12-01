@@ -46,36 +46,25 @@ vi.mock("./WorkspaceTabsContext", async () => {
   };
 });
 vi.mock("./navigation-tabs", () => ({
-  useEnabledNavigationTabs: () => ["threads", "pullRequests", "usage"],
+  useEnabledNavigationTabs: () => ["bots", "threads", "inbox", "library"],
 }));
+vi.mock("./AccountMenuPopover", () => ({ AccountMenuPopover: () => null }));
+vi.mock("./BotsTabScreen", () => ({ BotsTabScreen: () => null }));
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
 vi.mock("./WorkspaceExtraTab", () => ({ WorkspaceExtraTab: () => null }));
 vi.mock("./WorkspaceTabPanes", () => ({ WorkspaceTabPanes: () => null }));
 vi.mock("./AndroidWorkspaceNavigation", () => ({ AndroidWorkspaceNavigation: () => null }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
-vi.mock("../../components/ui/AndroidScreenHeader", () => ({ AndroidScreenHeader: () => null }));
-vi.mock("../../components/ui/EmptyState", () => ({ EmptyState: () => null }));
-vi.mock("../../components/ui/ScreenContent", () => ({
-  ScreenContent: ({ children }: { children?: ReactNode }) => children,
-}));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ fabClearance: 64 }),
 }));
 vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
-vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({
-  useMobileGoatBotModeWithOfflineSummary: () => ({ mode: "thread" }),
-}));
-vi.mock("../pull-requests/PullRequestFilterMenuContext", () => ({
-  PullRequestFilterMenuProvider: ({ children }: { children?: ReactNode }) => children,
-}));
-vi.mock("../pull-requests/PullRequestsScreen", () => ({ PullRequestsScreen: () => null }));
-vi.mock("../pull-requests/PullRequestToolbar.android", () => ({ PullRequestToolbar: () => null }));
 
 import { WorkspaceRootScreen } from "./WorkspaceRootScreen.android";
 
 function selected(tab: WorkspaceTab, search = false) {
   const state = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "select", tab });
-  return search ? workspaceTabsReducer(state, { type: "search", tab: "pullRequests" }) : state;
+  return search ? workspaceTabsReducer(state, { type: "search", tab }) : state;
 }
 
 /** Android calls the newest listener first and stops at the first that handles Back. */
@@ -93,21 +82,21 @@ async function renderRoot(state: WorkspaceTabsState) {
   return { [Symbol.dispose]: () => act(() => root.unmount()) };
 }
 
-it.each(["pullRequests", "usage"] as const)(
-  "Back from the %s tab returns to Threads instead of leaving the app",
+it.each(["threads", "inbox", "library"] as const)(
+  "Back from the %s tab returns to Bots instead of leaving the app",
   async (tab) => {
     using _root = await renderRoot(selected(tab));
     expect(pressBack()).toBe(true);
-    expect(mocks.selected).toEqual(["threads"]);
+    expect(mocks.selected).toEqual(["bots"]);
   },
 );
 
-it("leaves Back to Threads itself and to an open search", async () => {
+it("leaves Back to Bots itself and to an open search", async () => {
   {
-    using _root = await renderRoot(selected("threads"));
+    using _root = await renderRoot(selected("bots"));
     expect(pressBack()).toBe(false);
   }
-  using _root = await renderRoot(selected("pullRequests", true));
+  using _root = await renderRoot(selected("threads", true));
   expect(pressBack()).toBe(false);
   expect(mocks.selected).toEqual([]);
 });

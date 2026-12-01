@@ -50,30 +50,31 @@ describe("Duo list clearance", () => {
 });
 
 describe("workspace root navigation", () => {
-  it("pairs Settings, chats and pull requests with a detail column, and keeps Usage one page", () => {
-    expect(workspaceUsesColumns("usage")).toBe(false);
-    expect(workspaceUsesColumns("usage", true)).toBe(true);
+  it("pairs Settings, bots and threads with a detail column, and keeps Inbox/Library single-page", () => {
+    expect(workspaceUsesColumns("inbox")).toBe(false);
+    expect(workspaceUsesColumns("library")).toBe(false);
+    expect(workspaceUsesColumns("library", true)).toBe(true);
     expect(workspaceUsesColumns("threads")).toBe(true);
-    expect(workspaceUsesColumns("pullRequests")).toBe(true);
+    expect(workspaceUsesColumns("bots")).toBe(true);
   });
 
   it("keeps the registered defaults while customization is unavailable", () => {
-    expect(resolveWorkspaceTabOrder(undefined)).toEqual(["threads", "pullRequests", "usage"]);
+    expect(resolveWorkspaceTabOrder(undefined)).toEqual(["bots", "threads", "inbox", "library"]);
     expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual(
       resolveWorkspaceTabOrder(undefined),
     );
   });
 
   it("retains separate queries and positions across tabs, and cancels only the current search", () => {
-    let state = initialWorkspaceTabsState();
+    let state = initialWorkspaceTabsState("threads");
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 640 });
     state = workspaceTabsReducer(state, { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "keyboard" });
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 160 });
     state = workspaceTabsReducer(state, { type: "expand" });
-    state = workspaceTabsReducer(state, { type: "select", tab: "pullRequests" });
-    expect(state.tabs.pullRequests.query).toBe("");
-    state = workspaceTabsReducer(state, { type: "scroll", tab: "pullRequests", offset: 240 });
+    state = workspaceTabsReducer(state, { type: "select", tab: "bots" });
+    expect(state.tabs.bots.query).toBe("");
+    state = workspaceTabsReducer(state, { type: "scroll", tab: "bots", offset: 240 });
     state = workspaceTabsReducer(state, { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "navigation" });
     state = workspaceTabsReducer(state, { type: "select", tab: "threads" });
@@ -88,7 +89,7 @@ describe("workspace root navigation", () => {
       scrollOffset: 640,
       searchMode: "resting",
     });
-    expect(state.tabs.pullRequests).toMatchObject({
+    expect(state.tabs.bots).toMatchObject({
       query: "navigation",
       scrollOffset: 240,
       searchMode: "active",
@@ -96,7 +97,7 @@ describe("workspace root navigation", () => {
   });
 
   it("clear keeps search active without losing the position cancel restores", () => {
-    let state = initialWorkspaceTabsState();
+    let state = initialWorkspaceTabsState("threads");
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 500 });
     state = workspaceTabsReducer(state, { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "diff" });
@@ -112,7 +113,7 @@ describe("workspace root navigation", () => {
   });
 
   it("keeps the Settings search apart from the tab Settings opened over", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), {
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), {
       type: "query",
       query: "diff",
       tab: "threads",
@@ -126,7 +127,7 @@ describe("workspace root navigation", () => {
   });
 
   it("applying an empty-query view resets the position that search cancellation restores", () => {
-    let state = initialWorkspaceTabsState();
+    let state = initialWorkspaceTabsState("threads");
     state = workspaceTabsReducer(state, { type: "scroll", tab: "pullRequests", offset: 640 });
     state = workspaceTabsReducer(state, { type: "search", tab: "pullRequests" });
     state = workspaceTabsReducer(state, { type: "query", tab: "pullRequests", query: "old query" });
@@ -141,23 +142,23 @@ describe("workspace root navigation", () => {
   });
 
   it("a late native blur cannot reopen a cancelled search", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     state = workspaceTabsReducer(state, { type: "cancel" });
     expect(workspaceTabsReducer(state, { type: "expand" })).toBe(state);
   });
 
   it("a blur from the previous native tab cannot open search in the selected tab", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "keyboard" });
-    state = workspaceTabsReducer(state, { type: "select", tab: "pullRequests" });
+    state = workspaceTabsReducer(state, { type: "select", tab: "bots" });
     state = workspaceTabsReducer(state, { type: "expand", tab: "threads" });
     expect(state.tabs.threads).toMatchObject({ query: "keyboard", searchMode: "expanded" });
-    expect(state.tabs.pullRequests.searchMode).toBe("resting");
-    expect(workspaceTabsReducer(state, { type: "select", tab: "pullRequests" })).toBe(state);
+    expect(state.tabs.bots.searchMode).toBe("resting");
+    expect(workspaceTabsReducer(state, { type: "select", tab: "bots" })).toBe(state);
   });
 
   it("keeps an empty search closed after iOS closes it with only a blur", () => {
-    const opened = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    const opened = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     const closed = workspaceTabsReducer(opened, { type: "expand" });
     const filtered = workspaceTabsReducer(closed, { type: "query", query: "skia" });
 
@@ -165,16 +166,16 @@ describe("workspace root navigation", () => {
     expect(shouldRestoreNativeSearch(closed.tabs.threads, true)).toBe(true);
     expect(shouldRestoreNativeSearch(filtered.tabs.threads, false)).toBe(true);
     expect(shouldRestoreNativeSearch(opened.tabs.threads, false)).toBe(true);
-    expect(shouldRestoreNativeSearch(initialWorkspaceTabsState().tabs.threads, true)).toBe(false);
+    expect(shouldRestoreNativeSearch(initialWorkspaceTabsState("threads").tabs.threads, true)).toBe(false);
   });
 
-  it("returns from Usage without losing list state", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), {
+  it("returns from Inbox without losing list state", () => {
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), {
       type: "query",
       query: "retained",
       tab: "threads",
     });
-    for (const tab of ["usage"] as const) {
+    for (const tab of ["inbox"] as const) {
       state = workspaceTabsReducer(state, { type: "select", tab });
       expect(state.selectedTab).toBe(tab);
       expect(workspaceTabsReducer(state, { type: "search" })).toBe(state);
@@ -183,10 +184,10 @@ describe("workspace root navigation", () => {
     expect(state.tabs.threads.query).toBe("retained");
   });
   it("opens Settings on native reselection instead of selecting its overflow section", () => {
-    const order = ["threads", "pullRequests", "usage"] as const;
+    const order = ["bots", "threads", "inbox", "library"] as const;
     expect(workspaceTabForNativeSlot(order, "settings")).toBe("settings");
-    expect(workspaceTabForNativeSlot(order, "first")).toBe("threads");
-    expect(workspaceTabForNativeSlot(order, "third")).toBe("usage");
+    expect(workspaceTabForNativeSlot(order, "first")).toBe("bots");
+    expect(workspaceTabForNativeSlot(order, "third")).toBe("inbox");
     expect(workspaceTabForNativeSlot(order, "removed")).toBeNull();
   });
 });

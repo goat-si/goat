@@ -58,6 +58,7 @@ import { ThreadListToolbar } from "../home/ThreadListToolbar";
 import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
 import { useFabScroll } from "../home/FabScrollContext";
 import { SidebarFilterButton } from "./sidebar-filter-button";
+import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { createSidebarHeaderItems } from "./sidebar-native-header-items";
 import { SidebarNavigationShell } from "./sidebar-navigation-shell";
 import { DecisionInboxRow } from "../decisions/DecisionInboxRow";
@@ -152,6 +153,7 @@ function ThreadNavigationSidebarPane(
   const { themeVariables: materialTheme } = useAppearancePreferences();
   const drawerColor = materialTheme["--color-drawer"];
 
+  const workspace = useWorkspaceTabs();
   const insets = useSafeAreaInsets();
   const { fabClearance } = useAndroidControlSizing();
   const projects = useProjects();
@@ -941,7 +943,7 @@ function ThreadNavigationSidebarPane(
               <SidebarHeaderActions onOpenSettings={props.onOpenSettings} />
             </View>
           </View>
-          <MobileHomeModeSegments />
+          {workspace === null ? <MobileHomeModeSegments /> : null}
           <View className="mx-4 mt-[9px] h-[38px] flex-row items-center gap-1.5 rounded-xl bg-sidebar-search pr-2.5 pl-[11px]">
             <SymbolView
               name="magnifyingglass"

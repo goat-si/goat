@@ -51,9 +51,10 @@ export function HomeRouteScreen() {
   const headerWidth = nativePrimaryColumn ? (columnMetrics?.width ?? windowWidth) : windowWidth;
   const { layout, panes, primarySidebarSearchQuery, setPrimarySidebarSearchQuery, startNewTask } =
     useAdaptiveWorkspaceLayout();
+  const workspace = useWorkspaceTabs();
   const botHome = useMobileGoatBotModeButton();
   const botModel = useMobileGoatBotModelMenu();
-  const compactBot = !layout.usesSplitView && botHome.mode === "bot";
+  const compactBot = workspace === null && !layout.usesSplitView && botHome.mode === "bot";
   const selectDetail = useSelectWorkspaceDetail();
   const projects = useProjects();
   // Streaming turns rewrite thread shells many times a second. While a Thread
@@ -74,7 +75,6 @@ export function HomeRouteScreen() {
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
   const selectTab = useSelectWorkspaceTab();
-  const workspace = useWorkspaceTabs();
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const searchQuery =
     Platform.OS === "android"
@@ -190,6 +190,7 @@ export function HomeRouteScreen() {
     : null;
 
   if (layout.usesSplitView && !nativePrimaryColumn) {
+    const legacyBotSplit = workspace === null && botHome.mode === "bot";
     return (
       <>
         <NativeStackScreenOptions
@@ -197,8 +198,8 @@ export function HomeRouteScreen() {
             Platform.OS === "android"
               ? { headerShown: false }
               : {
-                  title: botHome.mode === "bot" ? "GOAT Bot" : "",
-                  headerTitle: botHome.mode === "bot" ? "GOAT Bot" : "",
+                  title: legacyBotSplit ? "GOAT Bot" : "",
+                  headerTitle: legacyBotSplit ? "GOAT Bot" : "",
                   unstable_headerLeftItems: () => [],
                   headerSearchBarOptions: undefined,
                   unstable_headerRightItems: () => [],
@@ -213,7 +214,7 @@ export function HomeRouteScreen() {
               icon="doc.text"
               onPress={() => navigation.navigate("Notes")}
             />
-            {botHome.mode === "bot" && botModel ? (
+            {legacyBotSplit && botModel ? (
               <Toolbar.Menu
                 title={botModel.label}
                 accessibilityLabel={botModel.accessibilityLabel}
@@ -240,9 +241,9 @@ export function HomeRouteScreen() {
         ) : null}
         {Platform.OS === "android" ? (
           <AndroidScreenHeader
-            title={botHome.mode === "bot" ? "GOAT Bot" : "Threads"}
+            title={legacyBotSplit ? "GOAT Bot" : "Threads"}
             trailing={
-              botHome.mode === "bot" && botModel ? (
+              legacyBotSplit && botModel ? (
                 <GoatBotModelAndroidMenu menu={botModel} />
               ) : null
             }
@@ -281,7 +282,7 @@ export function HomeRouteScreen() {
       onStartNewTask={startNewTask}
     />
   );
-  if (botHome.mode === "bot" && (!layout.usesSplitView || nativePrimaryColumn))
+  if (botHome.mode === "bot" && workspace === null && (!layout.usesSplitView || nativePrimaryColumn))
     return (
       <>
         {workspace !== null && Platform.OS === "ios" ? null : (

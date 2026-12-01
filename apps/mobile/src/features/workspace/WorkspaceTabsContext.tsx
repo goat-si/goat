@@ -23,7 +23,7 @@ import {
 export const WorkspaceTabsContext = createContext<{
   readonly state: WorkspaceTabsState;
   readonly dispatch: Dispatch<WorkspaceTabsAction>;
-  readonly isTabActive: (tab: WorkspaceTab) => boolean;
+  readonly isTabActive: (tab: WorkspaceSearchTab) => boolean;
   readonly bottomClearance: number;
   /** The window's bottom safe area, which the workspace zeroes for content under floating tabs. */
   readonly bottomSafeArea?: number;
@@ -54,8 +54,15 @@ export function WorkspaceTabsProvider(props: {
   useLayoutEffect(() => {
     activeTab.current = state.selectedTab;
   }, [state.selectedTab]);
-  const isTabActive = useCallback((tab: WorkspaceTab) => activeTab.current === tab, []);
-  const scrollOffsets = useRef({ threads: 0, pullRequests: 0, usage: 0, settings: 0 });
+  const isTabActive = useCallback((tab: WorkspaceSearchTab) => activeTab.current === tab, []);
+  const scrollOffsets = useRef<Record<WorkspaceSearchTab, number>>({
+    bots: 0,
+    threads: 0,
+    inbox: 0,
+    library: 0,
+    pullRequests: 0,
+    settings: 0,
+  });
   const getScrollOffset = useCallback((tab: WorkspaceSearchTab) => scrollOffsets.current[tab], []);
   const recordScrollOffset = useCallback((tab: WorkspaceSearchTab, offset: number) => {
     scrollOffsets.current[tab] = offset;

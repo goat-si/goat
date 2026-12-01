@@ -187,7 +187,7 @@ function detailRoute(
 
 export function workspaceTabPage(
   state: { readonly routes: readonly RouteLike[] },
-  tab: WorkspaceTab | "settings",
+  tab: WorkspaceTab | "settings" | "pullRequests",
   selections: WorkspaceSelections,
   options: {
     readonly columns: boolean;
@@ -195,7 +195,7 @@ export function workspaceTabPage(
     readonly seedPullRequest?: (identity: Omit<PullRequestSelection, "key">) => object;
   },
 ) {
-  if (!options.columns || tab === "usage") return undefined;
+  if (!options.columns || tab === "inbox" || tab === "library" || tab === "bots") return undefined;
   if (tab === "settings") {
     const page = rememberedSettingsPage(selections);
     const route = settingsNavigationState(
@@ -225,7 +225,7 @@ export function workspaceTabNavigationState<
   State extends { readonly routes: readonly RouteLike[] },
 >(
   state: State,
-  tab: WorkspaceTab | "settings",
+  tab: WorkspaceTab | "settings" | "pullRequests",
   selections: WorkspaceSelections,
   options: {
     readonly columns: boolean;

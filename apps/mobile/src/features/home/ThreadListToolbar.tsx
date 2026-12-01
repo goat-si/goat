@@ -134,7 +134,7 @@ export function ThreadListToolbar(props: {
           </>
         }
       />
-      <MobileHomeModeSegments />
+      {workspace === null ? <MobileHomeModeSegments /> : null}
     </View>
   );
 }

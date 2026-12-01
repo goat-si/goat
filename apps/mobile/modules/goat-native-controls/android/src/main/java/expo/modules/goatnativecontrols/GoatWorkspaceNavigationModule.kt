@@ -127,8 +127,8 @@ class GoatWorkspaceNavigationView(
   private val onTabSelected by EventDispatcher()
   private val onNewThread by EventDispatcher()
   private val onOverlayChange by EventDispatcher()
-  var tabs by mutableStateOf(listOf("threads", "pullRequests", "usage", "settings"))
-  var selectedTab by mutableStateOf("threads")
+  var tabs by mutableStateOf(listOf("bots", "threads", "inbox", "library", "settings"))
+  var selectedTab by mutableStateOf("bots")
   var rail by mutableStateOf(false)
   var dark by mutableStateOf(false)
   var textScale by mutableStateOf(1f)
@@ -391,7 +391,10 @@ class GoatWorkspaceNavigationView(
   }
 
   private fun tabTitle(tab: String) = when (tab) {
-    "threads" -> "Chats"
+    "bots" -> "Bots"
+    "threads" -> "Threads"
+    "inbox" -> "Inbox"
+    "library" -> "Library"
     "pullRequests" -> "Pulls"
     "usage" -> "Usage"
     else -> "Settings"
@@ -403,7 +406,10 @@ class GoatWorkspaceNavigationView(
   @Composable
   private fun tabIconPainter(tab: String) = painterResource(
     when (tab) {
+      "bots" -> R.drawable.goat_chats
       "threads" -> R.drawable.goat_chats
+      "inbox" -> R.drawable.goat_usage
+      "library" -> R.drawable.goat_pull_requests
       "pullRequests" -> R.drawable.goat_pull_requests
       "usage" -> R.drawable.goat_usage
       else -> R.drawable.goat_settings

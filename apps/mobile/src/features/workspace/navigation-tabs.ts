@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { useMemo } from "react";
-import { Platform } from "react-native";
 import {
   NAVIGATION_TAB_LABELS,
   navigationCustomizationAvailable,
@@ -11,18 +10,17 @@ import {
 } from "./navigation-tab-order";
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { resolveWorkspaceTabOrder } from "./workspace-tabs-state";
 
-export const WORKSPACE_TAB_LABELS = {
+export const WORKSPACE_TAB_LABELS: Readonly<Record<NavigationTab, string>> = {
   ...NAVIGATION_TAB_LABELS,
-  ...(Platform.OS === "ios" ? { threads: "Chats", pullRequests: "PRs" } : {}),
 };
 
 export const NAVIGATION_TAB_ICONS = {
-  threads: "text.bubble",
-  pullRequests: PullRequestGlyph.pullRequest,
-  usage: "chart.bar.xaxis",
+  bots: "sparkles",
+  threads: "text.alignleft",
+  inbox: "tray",
+  library: "square.grid.2x2",
 } as const satisfies Readonly<Record<NavigationTab, AppSymbolName>>;
 
 export function useNavigationTabOrder() {

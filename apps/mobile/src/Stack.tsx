@@ -29,6 +29,7 @@ import { getCompactBrandHeaderOptions } from "./components/CompactBrandTitle";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/workspace/WorkspaceRootScreen";
 import { AndroidWorkspaceTabsProvider } from "./features/workspace/AndroidWorkspaceTabsProvider";
+import { PullRequestsRouteScreen } from "./features/pull-requests/PullRequestsRouteScreen";
 import {
   PullRequestRouteScreen,
   PullRequestFileRouteScreen,
@@ -679,6 +680,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: DecisionsRouteScreen,
       linking: "decisions",
       options: { ...SOLID_HEADER_OPTIONS, title: "Decisions" },
+    }),
+    PullRequests: createNativeStackScreen({
+      screen: PullRequestsRouteScreen,
+      linking: "pull-requests",
+      options: { ...GLASS_HEADER_OPTIONS, title: "Pull requests" },
     }),
     PullRequest: createNativeStackScreen({
       screen: PullRequestRouteScreen,

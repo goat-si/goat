@@ -4,14 +4,14 @@ import { useResolveClassNames } from "uniwind";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import { WORKSPACE_TOOLBAR, type WorkspaceTab } from "./workspace-tabs-state";
+import { WORKSPACE_TOOLBAR, type WorkspaceSearchTab } from "./workspace-tabs-state";
 
 export function WorkspaceSearchField({
   ref,
   ...props
 }: {
   readonly ref?: Ref<TextInputInstance>;
-  readonly tab: WorkspaceTab;
+  readonly tab: WorkspaceSearchTab;
   readonly query: string;
   readonly onChangeQuery: (query: string) => void;
   readonly onFocus: () => void;
@@ -20,7 +20,14 @@ export function WorkspaceSearchField({
 }) {
   const inputStyle = useResolveClassNames("text-foreground font-sans text-base");
   const placeholderStyle = useResolveClassNames("text-foreground-muted");
-  const label = props.tab === "pullRequests" ? "Search pull requests" : "Search threads";
+  const label =
+    props.tab === "pullRequests"
+      ? "Search pull requests"
+      : props.tab === "bots"
+        ? "Search bots"
+        : props.tab === "library"
+          ? "Search library"
+          : "Search threads";
   return (
     <GlassSurface
       className="min-w-0 flex-1"

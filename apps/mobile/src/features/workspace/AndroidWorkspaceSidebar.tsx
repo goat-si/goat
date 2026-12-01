@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 export function AndroidWorkspaceSidebar(props: {
+  readonly bots?: ReactNode;
   readonly children: ReactNode;
   readonly onRequestVisibility: () => void;
   readonly selectedPullRequestKey: string | null;

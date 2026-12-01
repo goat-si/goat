@@ -1,7 +1,7 @@
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import * as Dialog from "../../components/ui/Dialog";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   executeAtomQuery,
   settlePromise,
@@ -31,6 +31,7 @@ export function usePullRequestListActions(
     entry: EnvironmentPullRequestListEntry,
     patch: Partial<EnvironmentPullRequestListEntry>,
   ) => void,
+  options?: { readonly pushed?: boolean },
 ) {
   const registry = use(RegistryContext);
   const navigation = useNavigation();
@@ -81,10 +82,15 @@ export function usePullRequestListActions(
         )
           throw new Error(`Review requests aren't available for this ${terminology.singular}.`);
         if (Platform.OS === "android") {
-          selectDetail(
-            { name: "PullRequest", params: params(entry) },
-            { name: "PullRequestReviewers", params: params(entry) },
-          );
+          if (options?.pushed) {
+            navigation.dispatch(StackActions.push("PullRequest", params(entry)));
+            navigation.navigate("PullRequestReviewers", params(entry));
+          } else {
+            selectDetail(
+              { name: "PullRequest", params: params(entry) },
+              { name: "PullRequestReviewers", params: params(entry) },
+            );
+          }
         } else navigation.navigate("PullRequestReviewers", params(entry));
         return;
       }
@@ -117,7 +123,11 @@ export function usePullRequestListActions(
   };
   const select = (entry: EnvironmentPullRequestListEntry, action: string) => {
     if (action === "open") {
-      selectDetail({ name: "PullRequest", params: params(entry) });
+      if (options?.pushed) {
+        navigation.dispatch(StackActions.push("PullRequest", params(entry)));
+      } else {
+        selectDetail({ name: "PullRequest", params: params(entry) });
+      }
       return;
     }
     if (action === "request-review") {

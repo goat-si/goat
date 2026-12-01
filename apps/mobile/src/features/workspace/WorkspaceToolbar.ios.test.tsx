@@ -88,7 +88,9 @@ function Harness(props: {
   readonly stateRef: Ref<WorkspaceTabsState>;
 }) {
   const [state, dispatch] = useReducer(workspaceTabsReducer, null, () => {
-    let next = workspaceTabsReducer(initialWorkspaceTabsState(), {
+    const initialTab =
+      props.tab === "settings" || props.tab === "pullRequests" ? "threads" : props.tab;
+    let next = workspaceTabsReducer(initialWorkspaceTabsState(initialTab), {
       type: "search",
       tab: props.tab,
     });

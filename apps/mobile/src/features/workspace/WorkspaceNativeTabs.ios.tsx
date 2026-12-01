@@ -42,8 +42,6 @@ type SlotWorkspace = NonNullable<ReturnType<typeof useWorkspaceTabs>>;
 type TabDestination = WorkspaceTab | "settings";
 type RenderTab = (workspace: SlotWorkspace, prewarming: boolean) => ReactNode;
 
-const PULL_REQUEST_ICON = require("../../../assets/icons/pull-request.png");
-
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
   readonly destination: TabDestination;
@@ -232,12 +230,10 @@ export function WorkspaceNativeTabs(props: {
               ios={{
                 icon: settings
                   ? { type: "sfSymbol", name: "gearshape" }
-                  : tab === "pullRequests"
-                    ? { type: "templateSource", templateSource: PULL_REQUEST_ICON }
-                    : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
+                  : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
                 selectedIcon:
-                  !settings && tab === "threads"
-                    ? { type: "sfSymbol", name: "text.bubble.fill" }
+                  !settings && tab === "inbox"
+                    ? { type: "sfSymbol", name: "tray.fill" }
                     : undefined,
                 overrideScrollViewContentInsetAdjustmentBehavior: false,
               }}
@@ -247,7 +243,7 @@ export function WorkspaceNativeTabs(props: {
                 destination={destination}
                 identity={identity}
                 active={slot === selectedScreenKey}
-                prewarm={prewarm && layout.usesSplitView && destination !== "usage"}
+                prewarm={prewarm && layout.usesSplitView && destination !== "library" && destination !== "inbox"}
                 ready={ready}
                 setReady={setReady}
               >
@@ -258,9 +254,9 @@ export function WorkspaceNativeTabs(props: {
         })}
       </Tabs.Host>
       {(deviceType === "pad" ||
-        compactTabs ||
         (layout.primarySidebarOverlaysContent &&
           !workspaceUsesColumns(selectedTab, workspace.settingsOpen))) &&
+      !compactTabs &&
       !props.hidden ? (
         <View
           pointerEvents="box-none"

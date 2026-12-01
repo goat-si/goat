@@ -39,7 +39,7 @@ const state = {
 const navigation = { getState: () => state, dispatch: vi.fn(), emit: vi.fn() };
 const homeDescriptor = { route: home, navigation, options: {}, render: () => <span>Home</span> };
 const descriptors = { home: homeDescriptor };
-const tabs = ["threads", "pullRequests", "usage"] as const;
+const tabs = ["bots", "threads", "inbox", "library"] as const;
 
 vi.mock("@react-navigation/native", () => ({
   createNavigatorFactory: (Navigator: unknown) => () => ({ Navigator }),
@@ -136,7 +136,7 @@ vi.mock("../workspace/useSystemWorkspaceTabBar", () => ({
   useSystemWorkspaceTabBar: () => true,
 }));
 vi.mock("../workspace/navigation-tabs", () => ({
-  WORKSPACE_TAB_LABELS: { threads: "Threads", pullRequests: "Pulls", usage: "Usage" },
+  WORKSPACE_TAB_LABELS: { bots: "Bots", threads: "Threads", inbox: "Inbox", library: "Library" },
   NAVIGATION_TAB_ICONS: {},
   useNavigationTabOrder: () => tabs,
   useHiddenNavigationTabs: () => harness.disabled,
@@ -282,7 +282,7 @@ it("keeps the last requested tab when two unready tabs are tapped in succession"
 
   screen.commitNativeFrame();
   expect(screen.request?.selectedScreenKey).toBe("third");
-  expect(harness.selectTab.mock.calls).toEqual([["pullRequests"], ["usage"]]);
+  expect(harness.selectTab.mock.calls).toEqual([["threads"], ["inbox"]]);
 });
 
 it("keeps the active destination when disabling and re-enabling a tab reassigns its slot", () => {
@@ -293,11 +293,11 @@ it("keeps the active destination when disabling and re-enabling a tab reassigns 
   screen.commitNativeFrame();
   expect(screen.request?.selectedScreenKey).toBe("third");
 
-  harness.disabled = ["pullRequests"];
+  harness.disabled = ["threads"];
   screen.render();
   screen.commitNativeFrame();
   expect(screen.request?.selectedScreenKey).toBe("second");
-  expect(screen.slot("third")).toBeNull();
+  expect(screen.slot("fourth")).toBeNull();
 
   harness.disabled = [];
   screen.render();
@@ -323,5 +323,5 @@ it("ignores stale native acknowledgements after a newer tab is selected", () => 
   screen.receiveSelection("second", 4, "user");
 
   expect(screen.request).toEqual({ selectedScreenKey: "third", baseProvenance: 5 });
-  expect(harness.selectTab.mock.calls).toEqual([["usage"]]);
+  expect(harness.selectTab.mock.calls).toEqual([["inbox"]]);
 });

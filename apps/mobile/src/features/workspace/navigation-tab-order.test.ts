@@ -23,8 +23,8 @@ describe("navigation tab order", () => {
 
   it("fills missing sections and drops removed placeholders, duplicates, and Settings", () => {
     expect(
-      resolveNavigationTabOrder(["usage", "home", "issues", "settings", "usage", null]),
-    ).toEqual(["usage", "threads", "pullRequests"]);
+      resolveNavigationTabOrder(["library", "home", "usage", "pullRequests", "settings", "library", null]),
+    ).toEqual(["library", "bots", "threads", "inbox"]);
     expect(resolveNavigationTabOrder()).toEqual(NAVIGATION_TAB_ORDER);
   });
 
@@ -44,15 +44,15 @@ describe("navigation tab order", () => {
     expect(visibleNavigationTabs()).toEqual(NAVIGATION_TAB_ORDER);
     expect(overflowNavigationTabs()).toEqual([]);
     expect(selectedNavigationTab(undefined, "threads", true)).toBe("settings");
-    expect(selectedNavigationTab(undefined, "usage", false)).toBe("usage");
-    expect(selectedNavigationTab(undefined, "usage", false, [], 2)).toBe("settings");
+    expect(selectedNavigationTab(undefined, "library", false)).toBe("library");
+    expect(selectedNavigationTab(undefined, "library", false, [], 2)).toBe("settings");
   });
 
   it("removes hidden sections from navigation and restores their saved positions", () => {
-    const order = moveNavigationTab(undefined, "usage", 0);
-    const hidden = toggleNavigationTabVisibility([], "usage");
-    expect(enabledNavigationTabs(order, hidden)).toEqual(["threads", "pullRequests"]);
-    expect(toggleNavigationTabVisibility(hidden, "usage")).toEqual([]);
+    const order = moveNavigationTab(undefined, "library", 0);
+    const hidden = toggleNavigationTabVisibility([], "library");
+    expect(enabledNavigationTabs(order, hidden)).toEqual(["bots", "threads", "inbox"]);
+    expect(toggleNavigationTabVisibility(hidden, "library")).toEqual([]);
     expect(visibleNavigationTabs(order, [], 5)).toEqual(order);
     expect(enabledNavigationTabs(undefined, ["home", "issues", "settings"])).toEqual(
       NAVIGATION_TAB_ORDER,
@@ -60,8 +60,8 @@ describe("navigation tab order", () => {
   });
 
   it("falls back when the selected section is hidden, including when all are hidden", () => {
-    expect(resolveSelectedNavigationTab(undefined, ["threads"], "threads")).toBe("pullRequests");
-    expect(resolveSelectedNavigationTab(undefined, ["threads"], "usage")).toBe("usage");
+    expect(resolveSelectedNavigationTab(undefined, ["bots"], "bots")).toBe("threads");
+    expect(resolveSelectedNavigationTab(undefined, ["bots"], "library")).toBe("library");
     expect(
       resolveSelectedNavigationTab(undefined, NAVIGATION_TAB_ORDER, "threads"),
     ).toBeUndefined();

@@ -12,13 +12,13 @@ export function resolveWorkspaceTabOrder(saved: readonly unknown[] | undefined) 
 }
 
 export type WorkspaceTab = NavigationTab;
-/** Lists with their own search: the searchable tabs and the Settings list. */
-export type WorkspaceSearchTab = WorkspaceTab | "settings";
+/** Lists with their own search: the searchable tabs, Settings, and pushed Pull requests. */
+export type WorkspaceSearchTab = WorkspaceTab | "settings" | "pullRequests";
 export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
-/** Settings, Chats and pull requests pair a list with a detail column; Usage is one page. */
+/** Settings, Bots and Threads pair a list with a detail column; Inbox and Library are single pages. */
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
-  return settingsOpen || tab === "threads" || tab === "pullRequests";
+  return settingsOpen || tab === "threads" || tab === "bots";
 }
 
 export interface WorkspaceTabState {
@@ -40,19 +40,23 @@ function emptyTab(): WorkspaceTabState {
 
 /** The list a workspace page belongs to. */
 export function workspaceTabOf(routeName: string | undefined): WorkspaceTab {
-  return routeName === "PullRequest" ? "pullRequests" : "threads";
+  if (routeName === "GoatBot") return "bots";
+  if (routeName === "Decisions") return "inbox";
+  return "threads";
 }
 
 export function initialWorkspaceTabsState(
-  selectedTab: WorkspaceTab = "threads",
+  selectedTab: WorkspaceTab = "bots",
 ): WorkspaceTabsState {
   return {
     selectedTab,
     selectionRevision: 0,
     tabs: {
+      bots: emptyTab(),
       threads: emptyTab(),
+      inbox: emptyTab(),
+      library: emptyTab(),
       pullRequests: emptyTab(),
-      usage: emptyTab(),
       settings: emptyTab(),
     },
   };
@@ -79,7 +83,14 @@ export function workspaceTabsReducer(
           selectionRevision: state.selectionRevision + 1,
         };
   const tab = action.tab ?? state.selectedTab;
-  if (tab !== "threads" && tab !== "pullRequests" && tab !== "settings") return state;
+  if (
+    tab !== "threads" &&
+    tab !== "bots" &&
+    tab !== "library" &&
+    tab !== "pullRequests" &&
+    tab !== "settings"
+  )
+    return state;
   const current = state.tabs[tab];
   let next: WorkspaceTabState;
   switch (action.type) {
@@ -134,6 +145,14 @@ export function workspaceDockBottomClearance(input: {
   readonly keyboardHeight: number;
 }) {
   return COMPACT_WORKSPACE_DOCK_HEIGHT + Math.max(input.bottomInset, input.keyboardHeight) + 16;
+}
+
+/** Clearance height for lists scrolling above the Muse floating bottom card. */
+export function museDockBottomClearance(input: {
+  readonly bottomInset: number;
+  readonly showsComposer: boolean;
+}) {
+  return Math.max(input.bottomInset, 12) + (input.showsComposer ? 124 : 74) + 12;
 }
 
 export function workspaceSearchBottomClearance(input: {

@@ -240,17 +240,17 @@ describe("Android Settings tab", () => {
     const previous = legacyHistory();
     const usage = apply(openTab(previous, "settings"), StackActions.push("SettingsUsage"));
     expect(selectedTab(usage, "threads")).toBe("settings");
-    const list = openTab(usage, "pullRequests");
+    const list = openTab(usage, "bots");
     expect(names(list)).toEqual(["Home"]);
     expect(list.routes[0]?.key).toBe(previous.routes[0]?.key);
-    expect(selectedTab(list, "pullRequests")).toBe("pullRequests");
+    expect(selectedTab(list, "bots")).toBe("bots");
   });
 
-  it("leaves a settings page opened from the Usage tab in that tab", () => {
+  it("leaves a settings page opened from the Library tab in that tab", () => {
     const account = apply(
       router.getInitialState(options),
       StackActions.push("SettingsUsageAccount"),
     );
-    expect(selectedTab(account, "usage")).toBe("usage");
+    expect(selectedTab(account, "library")).toBe("library");
   });
 });

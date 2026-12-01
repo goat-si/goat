@@ -6,7 +6,7 @@ import {
 } from "@goat/client-runtime/pull-request-query";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { use, useCallback, useMemo, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -84,6 +84,7 @@ function PullRequestListErrors(props: { readonly messages: readonly string[] }) 
 export function PullRequestsScreen(
   props: {
     readonly sidebar?: boolean;
+    readonly pushed?: boolean;
     readonly selectedPullRequestKey?: string | null;
   } = {},
 ) {
@@ -123,9 +124,13 @@ export function PullRequestsScreen(
         host: item.host,
         initialSummary: item,
       };
+      if (props.pushed) {
+        navigation.dispatch(StackActions.push("PullRequest", params));
+        return;
+      }
       selectDetail({ name: "PullRequest", params });
     },
-    [selectDetail],
+    [navigation, props.pushed, selectDetail],
   );
   const allProjects = useProjects();
   const savedControls = listControls.controlsFor(environmentId);
@@ -166,6 +171,7 @@ export function PullRequestsScreen(
   const { actions, select, busyKey } = usePullRequestListActions(
     connectedTargets.map((target) => target.environmentId),
     result.updateEntry,
+    { pushed: props.pushed },
   );
   const sidebar = props.sidebar === true || primaryColumn !== null;
   const selectedKey = props.selectedPullRequestKey ?? primaryColumn?.selectedPullRequestKey;

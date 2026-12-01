@@ -222,6 +222,8 @@ const reactTests = [
   "src/features/threads/git/GitBranchesSheet.pagination.test.tsx",
   "src/features/threads/git/GitConfirmSheet.test.tsx",
   "src/features/voice-input/useVoiceInputController.test.tsx",
+  "src/features/workspace/WorkspaceMuseDock.test.tsx",
+  "src/features/pull-requests/PullRequestsRouteScreen.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
