@@ -8,6 +8,7 @@ pub mod approvals;
 pub mod attachments;
 pub mod auth;
 pub mod capabilities;
+pub mod context;
 pub mod contract;
 pub mod detail;
 pub mod engine;

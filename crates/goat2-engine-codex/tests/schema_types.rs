@@ -60,6 +60,15 @@ fn every_outbound_request_type_is_schema_valid() {
         ),
         as_request(
             methods::TURN_START,
+            goat2_engine_codex::protocol::client::TurnStartParams {
+                additional_context: goat2_engine_codex::context::additional_context(
+                    "## GOAT rules\n\nBe careful.",
+                ),
+                ..turn_start_params("t", vec![UserInput::text("hi")], None, None, None)
+            },
+        ),
+        as_request(
+            methods::TURN_START,
             turn_start_params(
                 "t",
                 vec![
