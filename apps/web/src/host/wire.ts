@@ -28,3 +28,6 @@ export type TerminalFrame = FrameOf<HostFrame, "terminal_output" | "terminal_exi
 export const TERMINAL_INPUT_OVERFLOW = ": input dropped: the terminal core is not keeping up; type or paste it again";
 export type LogType = LogLine["type"];
 export type LineOf<T extends LogType> = Extract<LogLine, { type: T }>;
+
+// C5-37 storage cleanup (lane C contract; P5-W serves it).
+export type { StorageCleanupReport, StorageCleanupSettingsPatch } from "@goat2/contracts-rs";

@@ -2,6 +2,7 @@
 // browser prototype, marked "Demo" in the UI). It speaks the same frames as goat2-host
 // (crates/goat2-contracts subscribe.rs) and implements the commands per structure/30_wire.md. It never
 // pretends an engine ran: a demo run answers that no engine is connected.
+import type { StorageCleanupReport } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, isKnownTurnItem } from "@goat2/contracts-rs";
 import type { AttachmentUploadRequest, ChatAttachment, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
@@ -33,6 +34,7 @@ export interface FakeThread {
 }
 export interface FakeWorld {
   epoch: string;
+  cleanupPreview?: { requiresConfirmation: boolean };
   bots: BotProfile[];
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
@@ -128,6 +130,10 @@ function cascadeStamp(at: string): string {
 }
 
 export class FakeHost implements Transport {
+  /** The worktree-cleanup scenes serve C5-37 storage cleanup with a preview; every other scene refuses it (not_available). */
+  private cleanupServed = false;
+  private cleanupSubs = new Set<string>();
+  private cleanupReport: StorageCleanupReport | null = null;
   state: ConnectionState = "connecting";
   /** E2E-only injected directory replies; absent entries retain the demo's unavailable response. */
   browseDirectories: Record<string, import("@goat2/contracts-rs").DirectoryBrowse> = {};
@@ -199,6 +205,11 @@ export class FakeHost implements Transport {
     if (world.globalSkillsDir !== undefined) this.globalSkillsDir = world.globalSkillsDir;
     if (world.globalSkills !== undefined) this.globalSkills = world.globalSkills.map((s) => ({ ...s }));
     this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...opts };
+    if (world.cleanupPreview) {
+      this.cleanupServed = true;
+      const now = this.opts.now();
+      this.cleanupReport = { trigger: "automatic", startedAt: now, finishedAt: now, entries: [], counts: { removed: 0, kept: 0, failed: 0 }, omittedCount: 0, bytesFreed: 0, worktreePreview: { id: "preview-demo", plannedCount: 3, startedAt: now, seenAt: null, activatesAt: null, requiresConfirmation: world.cleanupPreview.requiresConfirmation } };
+    }
     if (this.opts.connect === "open") setTimeout(() => this.setState("open"), 0);
     if (typeof window !== "undefined") (window as unknown as { __goat2FakeHost?: FakeHost }).__goat2FakeHost = this; // e2e reaches the demo host
   }
@@ -343,7 +354,7 @@ export class FakeHost implements Transport {
   }
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.terminals.resetConnection();
+    this.cleanupSubs.clear(); this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.phoneSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -380,6 +391,15 @@ export class FakeHost implements Transport {
   }
   private deliver(f: HostFrame) {
     if (!this.closed && this.state === "open") for (const cb of this.frameCbs) cb(f);
+  }
+  private emitCleanup(subId: string) {
+    this.emit({ type: "storage_cleanup_report", subId, ...(this.cleanupReport ? { report: this.cleanupReport } : {}) });
+  }
+  private clearCleanupPreview() {
+    if (!this.cleanupReport?.worktreePreview) return;
+    const { worktreePreview: _preview, ...report } = this.cleanupReport;
+    this.cleanupReport = report;
+    for (const subId of this.cleanupSubs) this.emitCleanup(subId);
   }
   private schedule(run: () => void) {
     if (this.opts.latency > 0) setTimeout(run, this.opts.latency); else queueMicrotask(run);
@@ -419,6 +439,7 @@ export class FakeHost implements Transport {
         return;
       }
       case "unsubscribe":
+        this.cleanupSubs.delete(frame.subId);
         this.cardSubs.delete(frame.subId);
         this.threadSubs.delete(frame.subId);
         this.terminals.unsubscribe(frame.subId);
@@ -503,6 +524,11 @@ export class FakeHost implements Transport {
         this.terminals.input(frame);
         return;
       case "subscribe_storage_cleanup":
+        if (this.cleanupServed) {
+          this.cleanupSubs.add(frame.subId);
+          this.emitCleanup(frame.subId);
+          return;
+        }
         this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "storage cleanup is not available on this host yet" });
         return;
       case "subscribe_phones":
@@ -711,8 +737,21 @@ export class FakeHost implements Transport {
       case "forget_machine":
       case "trust_machine":
         return this.fail("not_available", "Remote machines are not available in this demo.");
+      case "respond_worktree_cleanup_preview": {
+        if (!this.cleanupServed) return this.fail("not_available", "storage cleanup is not available on this host yet");
+        // v1 respondWorktreeCleanupPreview: seen starts the one-day wait (none when confirmation is required), confirm runs it.
+        const preview = this.cleanupReport?.worktreePreview;
+        if (!preview || preview.id !== frame.previewId) return { type: "command_result", ok: false, error: { code: "conflict", reason: "preview_changed", message: "The cleanup preview changed.", retryable: false } };
+        if (frame.response === "seen") {
+          const seenAt = preview.seenAt ?? this.opts.now();
+          this.cleanupReport = { ...this.cleanupReport!, worktreePreview: { ...preview, seenAt, activatesAt: preview.requiresConfirmation ? null : new Date(Date.parse(seenAt) + 86_400_000).toISOString() } };
+          for (const subId of this.cleanupSubs) this.emitCleanup(subId);
+        } else {
+          this.clearCleanupPreview();
+        }
+        return this.ok({});
+      }
       case "run_storage_cleanup":
-      case "respond_worktree_cleanup_preview":
       case "get_thread_workspace_status":
       case "restore_thread_workspace":
         return this.fail("not_available", "storage cleanup is not available on this host yet");
@@ -1148,6 +1187,11 @@ export class FakeHost implements Transport {
         if (frame.enableAgentThemeWrites !== undefined) this.settings = { ...this.settings, enableAgentThemeWrites: frame.enableAgentThemeWrites };
         if (frame.disabledBuiltInSkills !== undefined) this.settings = { ...this.settings, disabledBuiltInSkills: [...frame.disabledBuiltInSkills] };
         if (frame.storageCleanup !== undefined) this.settings = { ...this.settings, storageCleanup: { ...this.settings.storageCleanup, ...frame.storageCleanup } };
+        // v1 WORKTREE_CLEANUP_OFF (Turn off): with every worktree rule off, the pending preview goes.
+        if (frame.storageCleanup !== undefined) {
+          const rules = this.settings.storageCleanup;
+          if (rules.worktreeAfterDays === null && rules.worktreeSettledAfterDays === null && rules.worktreeKeepRecent === null && !rules.worktreeOnArchive && !rules.worktreeOnDelete && !rules.worktreeOnMerge && !rules.worktreeUnchanged) this.clearCleanupPreview();
+        }
         if (frame.worktreeCleanup !== undefined) {
           if (frame.worktreeCleanup === null) {
             const { worktreeCleanup: _previous, ...remaining } = this.settings;

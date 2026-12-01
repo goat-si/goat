@@ -1,5 +1,6 @@
 import { HostCapabilityFeed } from "./computerUsePermissions.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
+import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
@@ -29,6 +30,9 @@ export type ProviderFeedState = {
   readonly providers: ServerProviderEntry[] | null;
   readonly refusal: string | null;
 };
+/** The storage cleanup feed (C5-37): ready once the host serves it; its latest report, if any. */
+export type StorageCleanupFeed = { readonly ready: boolean; readonly report: StorageCleanupReport | null };
+const NO_STORAGE_CLEANUP: StorageCleanupFeed = { ready: false, report: null };
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
 export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
 export type AttachmentUploadUrlAnswer = { readonly ok: true; readonly value: AttachmentUploadUrl } | { readonly ok: false; readonly kind: "unavailable" | "failed"; readonly error?: CommandError };
@@ -169,6 +173,11 @@ export class HostClient {
   private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
+  // C5-37 storage cleanup feed (P5-W serves it): ready once the host answers subscribe_storage_cleanup with a report
+  // frame; a host without it refuses the subscription (not_available), and the cleanup UI stays absent.
+  private cleanupWatchers = new Set<(feed: StorageCleanupFeed) => void>();
+  private cleanupSubId: string | null = null;
+  private cleanupFeed: StorageCleanupFeed = NO_STORAGE_CLEANUP;
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
@@ -444,9 +453,12 @@ export class HostClient {
       this.phonesFeed.onOpen();
       this.hostCapability.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
+      if (this.cleanupWatchers.size > 0) this.subscribeStorageCleanup();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
     } else if (s === "closed") {
+      this.cleanupSubId = null;
+      this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.phonesFeed.onClosed();
       this.hostCapability.onClosed();
       // The providers subscription ends with the connection: its list stays as history, a refusal does not carry over.
@@ -471,6 +483,16 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    if (frame.type === "storage_cleanup_report") {
+      if (frame.subId === this.cleanupSubId) this.setCleanupFeed({ ready: true, report: frame.report ?? null });
+      return;
+    }
+    if (frame.type === "error" && frame.subId && frame.subId === this.cleanupSubId) {
+      // The host refused the subscription (not_available until P5-W's slices): it is gone, so nothing to unsubscribe.
+      this.cleanupSubId = null;
+      this.setCleanupFeed(NO_STORAGE_CLEANUP);
+      return;
+    }
     if ((frame.type === "page" || frame.type === "error") && frame.reqId !== undefined) {
       const waiter = this.agentPages.get(frame.reqId);
       if (waiter) {
@@ -1085,6 +1107,36 @@ export class HostClient {
     this.providersSubId = `providers-${++this.subCounter}`;
     this.publishProviderFeed({ generation: this.providerFeed.generation + 1, status: "connecting", refusal: null });
     this.send({ type: "subscribe_providers", subId: this.providersSubId });
+  }
+
+  /** C5-37 storage cleanup report feed; the latest state is replayed to a new watcher. */
+  watchStorageCleanup(cb: (feed: StorageCleanupFeed) => void): () => void {
+    this.cleanupWatchers.add(cb);
+    cb(this.cleanupFeed);
+    if (this.cleanupWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeStorageCleanup();
+    return () => {
+      this.cleanupWatchers.delete(cb);
+      if (this.cleanupWatchers.size === 0 && this.cleanupSubId) {
+        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.cleanupSubId });
+        this.cleanupSubId = null;
+        this.cleanupFeed = NO_STORAGE_CLEANUP;
+      }
+    };
+  }
+  private subscribeStorageCleanup() {
+    this.cleanupSubId = "storage-cleanup-" + (++this.subCounter);
+    this.send({ type: "subscribe_storage_cleanup", subId: this.cleanupSubId });
+  }
+  private setCleanupFeed(feed: StorageCleanupFeed) {
+    this.cleanupFeed = feed;
+    for (const cb of this.cleanupWatchers) cb(feed);
+  }
+  respondWorktreeCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<CommandResult> {
+    return this.command({ type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response });
+  }
+  /** v1 WorktreeCleanupPreviewPanel's Turn off: update_settings with a storageCleanup patch (C5-37). */
+  updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch): Promise<CommandResult> {
+    return this.command({ type: "update_settings", storageCleanup });
   }
 
   /** The host's projects; the latest feed is replayed to a new watcher. */

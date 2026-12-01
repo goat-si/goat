@@ -1,0 +1,81 @@
+import { describe, expect, it, vi } from "vitest";
+import { HostClient, type StorageCleanupFeed } from "./client.ts";
+import { demoWorld } from "./demoWorld.ts";
+import { FakeHost } from "./fakeHost.ts";
+import { memoryStorage } from "./outbox.ts";
+
+// v1 WORKTREE_CLEANUP_OFF (storageCleanupSettings.ts:105 @ 916b5ccc1b2).
+const off = { worktreeKeepRecent: null, worktreeAfterDays: null, worktreeSettledAfterDays: null, worktreeOnArchive: false, worktreeOnDelete: false, worktreeOnMerge: false, worktreeUnchanged: false } as const;
+
+function setup(world = demoWorld()) {
+  const fake = new FakeHost(world, { now: () => "2026-11-30T12:00:00.000Z" });
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  const feeds: StorageCleanupFeed[] = [];
+  const stop = client.watchStorageCleanup((feed) => feeds.push(feed));
+  return { fake, client, feeds, stop };
+}
+function cleanupWorld(requiresConfirmation = false) {
+  const world = demoWorld();
+  world.cleanupPreview = { requiresConfirmation };
+  return world;
+}
+
+describe("C5-37 storage cleanup feed", () => {
+  it.each([false, true])("marks the preview seen with confirmation=%s and confirms cleanup", async (requiresConfirmation) => {
+    vi.useFakeTimers();
+    const { fake, client, feeds, stop } = setup(cleanupWorld(requiresConfirmation));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(feeds.at(-1)?.ready).toBe(true);
+      expect(feeds.at(-1)?.report?.worktreePreview).toEqual({ id: "preview-demo", plannedCount: 3, startedAt: "2026-11-30T12:00:00.000Z", seenAt: null, activatesAt: null, requiresConfirmation });
+      expect(fake.received).toContainEqual(expect.objectContaining({ type: "subscribe_storage_cleanup" }));
+      const seen = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "seen" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await seen).ok).toBe(true);
+      expect(feeds.at(-1)?.report?.worktreePreview).toMatchObject({ seenAt: "2026-11-30T12:00:00.000Z", activatesAt: requiresConfirmation ? null : "2026-12-01T12:00:00.000Z" });
+      expect(fake.received).toContainEqual(expect.objectContaining({ type: "respond_worktree_cleanup_preview", previewId: "preview-demo", response: "seen" }));
+      const confirmed = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await confirmed).ok).toBe(true);
+      expect(feeds.at(-1)?.report?.worktreePreview).toBeUndefined();
+    } finally { stop(); client.close(); vi.useRealTimers(); }
+  });
+
+  it("answers a stale preview with conflict / preview_changed and Turn off clears the preview through update_settings", async () => {
+    vi.useFakeTimers();
+    const { fake, client, feeds, stop } = setup(cleanupWorld());
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const stale = client.respondWorktreeCleanupPreview({ previewId: "old-preview", response: "confirm" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await stale).toMatchObject({ ok: false, error: { code: "conflict", reason: "preview_changed" } });
+      expect(feeds.at(-1)?.report?.worktreePreview?.id).toBe("preview-demo");
+      // One rule off is a settings change, not Turn off: the preview stays.
+      const partial = client.updateStorageCleanupSettings({ worktreeOnDelete: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await partial).ok).toBe(true);
+      expect(feeds.at(-1)?.report?.worktreePreview?.id).toBe("preview-demo");
+      const result = client.updateStorageCleanupSettings(off);
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await result).ok).toBe(true);
+      expect(fake.received).toContainEqual(expect.objectContaining({ type: "update_settings", storageCleanup: off }));
+      expect(feeds.at(-1)?.report?.worktreePreview).toBeUndefined();
+    } finally { stop(); client.close(); vi.useRealTimers(); }
+  });
+
+  it("a host that does not serve storage cleanup refuses the subscription and the feed stays not ready", async () => {
+    vi.useFakeTimers();
+    const { fake, client, feeds, stop } = setup();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.received).toContainEqual(expect.objectContaining({ type: "subscribe_storage_cleanup" }));
+      expect(feeds.every((feed) => !feed.ready && feed.report === null)).toBe(true);
+      stop();
+      // The refused subscription is gone: unmounting sends no unsubscribe for it.
+      expect(fake.received.filter((f) => f.type === "unsubscribe")).toEqual([]);
+      const respond = client.respondWorktreeCleanupPreview({ previewId: "x", response: "seen" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await respond).toMatchObject({ ok: false, error: { reason: "not_available" } });
+    } finally { stop(); client.close(); vi.useRealTimers(); }
+  });
+});

@@ -1052,3 +1052,12 @@ export declare const V1UsageScreen: ComponentType<{
   readonly onOpenProviderSettings?: (instanceId?: string) => void;
   readonly now?: number;
 }>;
+/** Worktree cleanup adapter for the lifted v1 notice and storage panel. */
+export interface CleanupPortShape {
+  readonly watch: (cb: (feed: { readonly ready: boolean; readonly report: import("../../../host/wire.ts").StorageCleanupReport | null }) => void) => () => void;
+  readonly respond: (input: { previewId: string; response: "seen" | "confirm" }) => Promise<void>;
+  readonly update: (patch: import("../../../host/wire.ts").StorageCleanupSettingsPatch) => Promise<void>;
+}
+export declare function installCleanupPort(port: CleanupPortShape | null): void;
+export declare const V1WorktreeCleanupNotice: ComponentType;
+export declare const V1WorktreeCleanupPreviewPanel: ComponentType;

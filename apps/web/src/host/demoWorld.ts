@@ -148,6 +148,11 @@ export function demoWorld(): FakeWorld {
   return { epoch: "demo", bots, threads };
 }
 
+/** Dedicated cleanup scenes; other demo scenes do not show a cleanup notice. */
+export function withWorktreeCleanup(world: FakeWorld, requiresConfirmation = false): FakeWorld {
+  return { ...world, cleanupPreview: { requiresConfirmation } };
+}
+
 /** 1OXX-1: a queued message behind the running turn. */
 export function withQueue(w: FakeWorld): FakeWorld {
   const t = w.threads["t-billing"]!;

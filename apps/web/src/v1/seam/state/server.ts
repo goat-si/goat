@@ -3,6 +3,7 @@
 // v1's label, input shape ({environmentId, input}) and result schema; results are decoded with the lifted v1 schemas.
 import {
   AcpRegistryAcceptUrlAuthResult,
+  type StorageCleanupReport,
   AcpRegistryManagedBinaryUninstallResult,
   AcpRegistryPrepareResult,
   AcpRegistrySearchResult,
@@ -40,6 +41,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
 
+import { cleanupReadyAtom, cleanupReportAtom, currentCleanupPort } from "../goat2/worktreeCleanup";
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import {
@@ -162,6 +164,14 @@ const updateSettingsCommand: EnvironmentAtomCommand<Target<SettingsUpdateInput>,
       return AsyncResult.failure(Cause.fail(new Error("Unknown environment " + environmentId)));
     }
     try {
+      // v1 WorktreeCleanupPreviewPanel.tsx:73-80 sends only this storage patch.
+      if (input.patch.storageCleanup !== undefined) {
+        if (input.providerInstanceMutation || Object.keys(input.patch).length !== 1) throw new Error("A worktree cleanup update cannot be combined with other settings.");
+        await currentCleanupPort().update(input.patch.storageCleanup);
+        const saved = applyServerSettingsPatch(registry.get(goat2SettingsAtom), input.patch);
+        registry.set(goat2SettingsAtom, saved);
+        return AsyncResult.success(saved);
+      }
       // Normalized through the same function (v1 fills derived keys such as idleCompaction on every patch), so only
       // what the patch itself changes counts.
       const start = registry.get(goat2SettingsAtom);
@@ -309,6 +319,7 @@ export interface Goat2ServerConfig {
       readonly threadPullRequests?: boolean;
       readonly projectCloneTracking?: boolean;
       readonly memory?: { readonly protocolVersion?: number } | null;
+      readonly worktreeRestore?: boolean;
     };
   };
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -382,6 +393,7 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
           modelCatalogRefresh: true,
           projectProviderInstanceOverrides: false,
           providerInstancePreconditions: false,
+          worktreeRestore: get(cleanupReadyAtom),
         },
       },
       keybindings: get(primaryServerKeybindingsAtom),
@@ -417,7 +429,24 @@ const consumeResetCreditCommand: AtomCommand<
   run: async () => AsyncResult.failure(Cause.fail(noResetCredit)),
 };
 
+const cleanupPermission = Atom.family((environmentId: string | null) => Atom.make((get) => environmentId === GOAT2_ENVIRONMENT_ID && get(cleanupReadyAtom)));
+const respondCleanup: EnvironmentAtomCommand<Target<{ previewId: string; response: "seen" | "confirm" }>, StorageCleanupReport | null, Error> = {
+  label: "environment-data:server:respond-worktree-cleanup-preview",
+  permissionAtom: (environmentId) => cleanupPermission(environmentId),
+  run: async (_registry, { environmentId, input }) => {
+    try {
+      if (environmentId !== GOAT2_ENVIRONMENT_ID) throw new Error("Unknown environment " + environmentId);
+      await currentCleanupPort().respond(input);
+      return AsyncResult.success(null);
+    } catch (error) {
+      return AsyncResult.failure(Cause.fail(error instanceof Error ? error : new Error(String(error))));
+    }
+  },
+};
+
 export const serverEnvironment = {
+  storageCleanupReport: (_target: Target<object>) => cleanupReportAtom,
+  respondWorktreeCleanupPreview: respondCleanup,
   targetedHandoff: (_read: unknown) => NO_TARGETED_HANDOFF,
   answerDecision: answerDecisionCommand,
   consumeResetCredit: consumeResetCreditCommand,

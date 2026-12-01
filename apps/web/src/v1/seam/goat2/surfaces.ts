@@ -251,3 +251,8 @@ export const setV1Navigator: typeof Api.setV1Navigator = (navigate) =>
       typeof options.search === "function" ? options.search(current.search) : options.search ?? (options.to ? {} : current.search);
     navigate({ pathname: options.to ?? current.pathname, hash: options.hash ?? "", search });
   });
+
+// v1 WorktreeCleanupNotice and WorktreeCleanupPreviewPanel @ 916b5ccc1b2.
+export { installCleanupPort } from "./worktreeCleanup";
+export { Goat2WorktreeCleanupPreviewPanel as V1WorktreeCleanupPreviewPanel } from "./worktreeCleanup";
+export { WorktreeCleanupNotice as V1WorktreeCleanupNotice } from "../../components/WorktreeCleanupNotice";

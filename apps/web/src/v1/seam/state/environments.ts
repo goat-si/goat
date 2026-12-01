@@ -99,3 +99,8 @@ export function useConnectedEnvironmentIds(): ReadonlyArray<EnvironmentId> {
 export function useEnvironmentHttpBaseUrl(environmentId: EnvironmentId | null): string | null {
   return environmentId === GOAT2_ENVIRONMENT_ID ? (hostHttpBase() ?? window.location.origin) : null;
 }
+
+/** v1 environments.ts: one identity for the local GOAT 2 host. */
+export function useEnvironmentIdentities() {
+  return [{ environmentId: GOAT2_ENVIRONMENT_ID }];
+}
