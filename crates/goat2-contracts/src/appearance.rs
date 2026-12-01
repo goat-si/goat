@@ -1,0 +1,356 @@
+//! Appearance, theme sanitization, client appearance persistence, and keybindings contracts.
+//!
+//! Persisted under `<dataDir>/settings/client.json` ([ClientAppearanceSettingsFile]) and
+//! `<dataDir>/settings/keybindings.json` ([KeybindingsFile]), and served to agents via
+//! `appearance.theme_read`, `appearance.theme_set`, and `machine.color_set`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// File schema version written to `<dataDir>/settings/client.json`.
+pub const APPEARANCE_CLIENT_SETTINGS_VERSION: u32 = 1;
+
+/// File schema version written to `<dataDir>/settings/keybindings.json`.
+pub const APPEARANCE_KEYBINDINGS_VERSION: u32 = 1;
+
+/// Maximum byte length allowed for custom theme CSS.
+pub const THEME_CSS_MAX_BYTES: usize = 20_000;
+
+/// Canonical rejection codes produced by the host appearance CSS and color sanitizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CssSanitizerErrorCode {
+    AgentThemeDisabled,
+    CssTooLarge,
+    CssParseError,
+    DisallowedResourceUrl,
+    DisallowedSelector,
+    ProtectedUiHidden,
+    NeedsContrastLow,
+}
+
+impl CssSanitizerErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AgentThemeDisabled => "AGENT_THEME_DISABLED",
+            Self::CssTooLarge => "CSS_TOO_LARGE",
+            Self::CssParseError => "CSS_PARSE_ERROR",
+            Self::DisallowedResourceUrl => "DISALLOWED_RESOURCE_URL",
+            Self::DisallowedSelector => "DISALLOWED_SELECTOR",
+            Self::ProtectedUiHidden => "PROTECTED_UI_HIDDEN",
+            Self::NeedsContrastLow => "NEEDS_CONTRAST_LOW",
+        }
+    }
+}
+
+impl fmt::Display for CssSanitizerErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Structured rejection returned when a theme write violates sanitization or policy gates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CssSanitizerRejection {
+    pub code: CssSanitizerErrorCode,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
+}
+
+impl CssSanitizerRejection {
+    pub fn new(
+        code: CssSanitizerErrorCode,
+        message: impl Into<String>,
+        detail: Option<String>,
+    ) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            detail,
+        }
+    }
+}
+
+impl fmt::Display for CssSanitizerRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.detail {
+            Some(detail) => write!(f, "{}: {} ({})", self.code, self.message, detail),
+            None => write!(f, "{}: {}", self.code, self.message),
+        }
+    }
+}
+
+impl std::error::Error for CssSanitizerRejection {}
+
+/// Semantic color role map (`canvas`, `surface`, `text`, `accent`, etc.).
+pub type AppearanceThemeColors = BTreeMap<String, String>;
+
+/// Optional light/dark color role variants for an environment theme.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentThemeVariants {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub light: Option<AppearanceThemeColors>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dark: Option<AppearanceThemeColors>,
+}
+
+/// Stored environment theme definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentThemeRecord {
+    pub id: String,
+    pub label: String,
+    pub appearance: String,
+    #[serde(default)]
+    pub colors: AppearanceThemeColors,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub variants: Option<EnvironmentThemeVariants>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub css: Option<String>,
+    pub updated_at: String,
+}
+
+/// Persisted accent color identity for this host machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineColorRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_at: Option<String>,
+}
+
+fn default_theme_mode() -> String {
+    "system".to_owned()
+}
+
+/// Persisted client appearance settings under `<dataDir>/settings/client.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientAppearanceSettings {
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub theme_id: Option<String>,
+    #[serde(default)]
+    pub custom_themes: Vec<EnvironmentThemeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub environment_theme: Option<EnvironmentThemeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub machine_color: Option<MachineColorRecord>,
+    /// Preserves unknown fields written by newer builds or sibling settings surfaces.
+    #[serde(default, flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl Default for ClientAppearanceSettings {
+    fn default() -> Self {
+        Self {
+            theme_mode: default_theme_mode(),
+            theme_id: None,
+            custom_themes: Vec::new(),
+            environment_theme: None,
+            machine_color: None,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Versioned envelope for `<dataDir>/settings/client.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientAppearanceSettingsFile {
+    #[serde(with = "client_settings_version")]
+    #[ts(type = "1")]
+    #[schemars(with = "u32", extend("const" = 1))]
+    pub version: u32,
+    #[serde(default)]
+    pub settings: ClientAppearanceSettings,
+}
+
+impl Default for ClientAppearanceSettingsFile {
+    fn default() -> Self {
+        Self {
+            version: APPEARANCE_CLIENT_SETTINGS_VERSION,
+            settings: ClientAppearanceSettings::default(),
+        }
+    }
+}
+
+/// One custom keyboard shortcut entry in `<dataDir>/settings/keybindings.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct KeybindingEntry {
+    pub command: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub when: Option<String>,
+}
+
+/// Versioned envelope for `<dataDir>/settings/keybindings.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct KeybindingsFile {
+    #[serde(with = "keybindings_version")]
+    #[ts(type = "1")]
+    #[schemars(with = "u32", extend("const" = 1))]
+    pub version: u32,
+    #[serde(default)]
+    pub bindings: Vec<KeybindingEntry>,
+}
+
+impl Default for KeybindingsFile {
+    fn default() -> Self {
+        Self {
+            version: APPEARANCE_KEYBINDINGS_VERSION,
+            bindings: Vec::new(),
+        }
+    }
+}
+
+/// Result payload for `appearance.theme_read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearanceThemeReadResult {
+    pub enable_agent_theme_writes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub active_theme_id: Option<String>,
+    pub theme_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub environment_theme: Option<EnvironmentThemeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub machine_color: Option<MachineColorRecord>,
+}
+
+/// Input payload for `appearance.theme_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppearanceThemeSetInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub theme_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub appearance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub colors: Option<AppearanceThemeColors>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub variants: Option<EnvironmentThemeVariants>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub css: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clear: Option<bool>,
+    pub client_request_id: String,
+}
+
+/// Result payload for `appearance.theme_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearanceThemeSetResult {
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub theme: Option<EnvironmentThemeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sanitized_css: Option<String>,
+}
+
+/// Input payload for `machine.color_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineColorSetInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clear: Option<bool>,
+    pub client_request_id: String,
+}
+
+/// Result payload for `machine.color_set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineColorSetResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub machine_color: Option<MachineColorRecord>,
+}
+
+mod client_settings_version {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        if *v != super::APPEARANCE_CLIENT_SETTINGS_VERSION {
+            return Err(ser::Error::custom("unsupported client.json version"));
+        }
+        s.serialize_u32(*v)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let v = u32::deserialize(d)?;
+        if v != super::APPEARANCE_CLIENT_SETTINGS_VERSION {
+            return Err(de::Error::custom(format!(
+                "unsupported client.json version {v}"
+            )));
+        }
+        Ok(v)
+    }
+}
+
+mod keybindings_version {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        if *v != super::APPEARANCE_KEYBINDINGS_VERSION {
+            return Err(ser::Error::custom("unsupported keybindings.json version"));
+        }
+        s.serialize_u32(*v)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let v = u32::deserialize(d)?;
+        if v != super::APPEARANCE_KEYBINDINGS_VERSION {
+            return Err(de::Error::custom(format!(
+                "unsupported keybindings.json version {v}"
+            )));
+        }
+        Ok(v)
+    }
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Input payload for `machine.color_set`.",
+  "properties": {
+    "clear": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "clientRequestId": {
+      "type": "string"
+    },
+    "color": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "clientRequestId"
+  ],
+  "title": "MachineColorSetInput",
+  "type": "object"
+}

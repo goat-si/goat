@@ -1,0 +1,172 @@
+[
+  {
+    "path": "appearance.theme_read",
+    "name": "goat_appearance_theme_read",
+    "summary": "Read active appearance theme, agent theme write policy, and machine accent color.",
+    "description": "Read the current appearance state on this host, including whether agent theme writes are enabled, the active theme identifier, color mode, environment theme record, and machine accent color.",
+    "guide": "Inspect the host's current appearance configuration and policy toggle (enableAgentThemeWrites) before calling appearance.theme_set or machine.color_set, or to reconcile after an uncertain write outcome.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {},
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Read current appearance theme and policy",
+        "args": {}
+      }
+    ],
+    "annotations": {
+      "title": "Read appearance theme",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "appearance.theme_set",
+    "name": "goat_appearance_theme_set",
+    "summary": "Publish or clear a sanitized environment theme on this host.",
+    "description": "Set or clear the host environment theme colors and optional custom CSS. Requires enableAgentThemeWrites to be enabled and enforces CSS sanitization and contrast rules. Requires clientRequestId; reconcile with appearance.theme_read.",
+    "guide": "Publish or clear an environment theme on this host. Requires enableAgentThemeWrites (returns AGENT_THEME_DISABLED when off) and validates color contrast, selectors, resource URLs, protected UI rules, and CSS size before persisting. Pass clear: true to remove the environment theme. Reconcile with appearance.theme_read.",
+    "effect": "write",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "appearance.theme_read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "themeId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identifier for the environment theme."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable display name for the theme."
+        },
+        "appearance": {
+          "type": "string",
+          "enum": ["light", "dark"],
+          "description": "Base appearance polarity of the theme."
+        },
+        "colors": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Semantic theme color role map."
+        },
+        "variants": {
+          "type": "object",
+          "properties": {
+            "light": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "dark": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          },
+          "description": "Optional light and dark color role variants."
+        },
+        "css": {
+          "type": "string",
+          "description": "Optional custom CSS (sanitized and bounded to 20,000 bytes)."
+        },
+        "clear": {
+          "type": "boolean",
+          "description": "When true, clears the active environment theme."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Publish a dark environment theme",
+        "args": {
+          "themeId": "studio-night",
+          "label": "Studio Night",
+          "appearance": "dark",
+          "colors": {
+            "canvas": "#16181d",
+            "text": "#eceff4"
+          },
+          "clientRequestId": "theme-set-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Set environment theme",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "machine.color_set",
+    "name": "goat_machine_color_set",
+    "summary": "Set or clear the visual accent color for this host machine.",
+    "description": "Set or clear this host machine's accent color and optional label. Requires enableAgentThemeWrites to be enabled and validates CSS color syntax. Requires clientRequestId; reconcile with appearance.theme_read.",
+    "guide": "Assign or clear an accent color for this machine. Respects enableAgentThemeWrites (returns AGENT_THEME_DISABLED when off) and validates CSS hex, rgb(), hsl(), or oklch() colors. Pass clear: true to clear the machine color. Reconcile with appearance.theme_read.",
+    "effect": "write",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "appearance.theme_read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CSS color value (#rgb, #rrggbb, rgb(), hsl(), or oklch())."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional short label for the machine accent color."
+        },
+        "clear": {
+          "type": "boolean",
+          "description": "When true, clears the machine accent color."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Set a cobalt machine accent color",
+        "args": {
+          "color": "#0169cc",
+          "label": "Cobalt",
+          "clientRequestId": "machine-color-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Set machine accent color",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

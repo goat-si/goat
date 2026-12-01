@@ -1,0 +1,11 @@
+{
+  "themeId": "studio-night",
+  "label": "Studio Night",
+  "appearance": "dark",
+  "colors": {
+    "canvas": "#16181d",
+    "text": "#eceff4"
+  },
+  "css": ".panel { color: #eceff4; }",
+  "clientRequestId": "theme-req-1"
+}

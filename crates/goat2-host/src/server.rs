@@ -534,6 +534,8 @@ pub struct Running {
     snapshots: Arc<HostJsonSnapshots>,
     /// Detach / stop requests from the app (`/lifecycle`).
     pub lifecycle: Arc<crate::lifecycle::Lifecycle>,
+    /// Voice PCM16 WebSocket relay & speech sidecar lifecycle handle (`/ws/speech/{session_id}`).
+    pub speech: Arc<crate::speech::SpeechService>,
 }
 
 impl Running {
@@ -541,6 +543,7 @@ impl Running {
     pub async fn shutdown(self) {
         self.keep_awake_stop.send_replace(true);
         let _ = self.keep_awake.await;
+        self.speech.shutdown().await;
         self.host.shutdown().await;
         self.server.abort();
         self.ticker.abort();
@@ -1123,6 +1126,7 @@ async fn start_inner(
     ));
 
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
+    let speech = crate::speech::SpeechService::new(data_dir.clone(), ui_token.clone());
     let health = json!({
         "ok": true,
         "generation": generation,
@@ -1150,6 +1154,7 @@ async fn start_inner(
             }),
         )
         .merge(crate::ws::router(Arc::new(host.clone())))
+        .merge(crate::speech::router(speech.clone()))
         .merge(crate::mcp::router_with_challenge_store(
             Arc::new(host.clone()),
             http_guard.challenges(),
@@ -1218,6 +1223,7 @@ async fn start_inner(
         port_guard,
         snapshots,
         lifecycle,
+        speech,
     })
 }
 

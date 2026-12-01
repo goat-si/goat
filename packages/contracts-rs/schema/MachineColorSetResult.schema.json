@@ -1,0 +1,44 @@
+{
+  "$defs": {
+    "MachineColorRecord": {
+      "description": "Persisted accent color identity for this host machine.",
+      "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result payload for `machine.color_set`.",
+  "properties": {
+    "machineColor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MachineColorRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "title": "MachineColorSetResult",
+  "type": "object"
+}

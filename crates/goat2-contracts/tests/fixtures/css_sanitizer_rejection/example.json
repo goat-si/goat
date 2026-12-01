@@ -1,0 +1,5 @@
+{
+  "code": "NEEDS_CONTRAST_LOW",
+  "message": "Theme color contrast ratio is below the minimum accessibility threshold.",
+  "detail": "canvas/text contrast ratio is 1.40:1 (minimum 4.5:1)"
+}

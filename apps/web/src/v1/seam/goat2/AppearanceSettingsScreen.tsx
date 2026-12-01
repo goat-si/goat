@@ -1,16 +1,16 @@
-// GOAT 2 seam (Wave 6-W3, Part 6 Appearance + #6C Typography): Settings › Appearance screen.
-// Adapted from GOAT 1 apps/web/src/components/settings/AppearanceSettingsPanel.tsx @916b5ccc1b2 (see docs/PROVENANCE.md).
-// Mounts GOAT 1's verbatim TypographySection (TypographySettings.tsx + FontFamilyPicker.tsx + SettingsFontPreviews.tsx).
-// Every control rendered here is live-backed by reactive stores and CSS custom properties / attributes on
-// document.documentElement; desktop-only window material (vibrancy / translucent sidebar) is disclosed honestly.
+// GOAT 2 seam: Settings > Appearance screen.
+// Wires EN/KO i18n, Color mode, Built-in & imported color theme palettes, Editor/GOAT theme JSON
+// import, host-backed Agent theme changes toggle, High contrast, Diff colors, Reading width,
+// Typography, and Reduce motion.
 import "../hooks/localFontsFallback";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
   DEFAULT_CLIENT_SETTINGS,
   type ChatWidth,
   type ClientSettings,
 } from "@goat/contracts";
+import { useWebT } from "../../../i18n/index.ts";
 import { discoverInstalledFonts } from "../../components/settings/FontFamilyPicker";
 import { TypographySection } from "../../components/settings/TypographySettings";
 import {
@@ -27,6 +27,11 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
+import {
+  BUILT_IN_THEMES,
+  GOAT_DARK_THEME_COLORS,
+  GOAT_LIGHT_THEME_COLORS,
+} from "../../packages/shared/src/themePalettes";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { hasNativeLocalFontsApi, installLocalFontsFallback } from "../hooks/localFontsFallback";
 import {
@@ -38,28 +43,21 @@ import {
 } from "../hooks/useAppearancePrefs";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
+import {
+  DEFAULT_THEME_PALETTE_ID,
+  applyThemePaletteToDom,
+  getThemeSwatchColors,
+  parseImportedThemeJson,
+  readStoredActivePaletteId,
+  readStoredCustomThemes,
+  writeStoredActivePaletteId,
+  writeStoredCustomThemes,
+  type ImportedThemePalette,
+  type ThemeImportErrorCode,
+} from "./appearanceThemeImport.ts";
+import { DEFAULT_HOST_SETTINGS } from "./generalSettingsHost.ts";
+import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
-
-const THEME_OPTIONS: ReadonlyArray<{
-  readonly value: ThemeMode;
-  readonly label: string;
-  readonly description: string;
-}> = [
-  { value: "system", label: "System", description: "Matches your OS appearance" },
-  { value: "light", label: "Light", description: "Bright paper canvas" },
-  { value: "dark", label: "Dark", description: "Low-glare dark canvas" },
-];
-
-const CHAT_WIDTH_LABELS: Readonly<Record<ChatWidth, string>> = {
-  comfortable: "Comfortable",
-  wide: "Wide",
-  full: "Full",
-};
-
-const DIFF_COLOR_LABELS: Readonly<Record<ClientSettings["diffColorScheme"], string>> = {
-  "red-green": "Red / Green",
-  "blue-orange": "Blue / Orange",
-};
 
 function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
   if (mode === "system") {
@@ -143,64 +141,285 @@ function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
   );
 }
 
+function PaletteSwatchDots({
+  canvas,
+  sidebar,
+  accent,
+  text,
+}: {
+  readonly canvas: string;
+  readonly sidebar: string;
+  readonly accent: string;
+  readonly text: string;
+}) {
+  return (
+    <span className="inline-flex items-center gap-1" aria-hidden="true">
+      <span
+        className="size-3 rounded-full border border-border/80"
+        style={{ backgroundColor: canvas }}
+      />
+      <span
+        className="size-3 rounded-full border border-border/80"
+        style={{ backgroundColor: sidebar }}
+      />
+      <span
+        className="size-3 rounded-full border border-border/80"
+        style={{ backgroundColor: accent }}
+      />
+      <span
+        className="size-3 rounded-full border border-border/80"
+        style={{ backgroundColor: text }}
+      />
+    </span>
+  );
+}
+
 export function AppearanceSettingsScreen() {
+  const webT = useWebT();
   const { theme, resolvedTheme, systemDark, setTheme } = useTheme();
   const settings = useClientSettings();
   const reducedMotion = useReducedMotion();
-  const [storageWarning, setStorageWarning] = useState<string | null>(null);
 
-  // Ensure live DOM variables stay synchronized even when rendered in isolation (e.g. tests),
-  // and eagerly populate the curated font list when no browser permission prompt is needed.
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [activePaletteId, setActivePaletteId] = useState<string>(() => readStoredActivePaletteId());
+  const [customThemes, setCustomThemes] = useState<ReadonlyArray<ImportedThemePalette>>(() =>
+    readStoredCustomThemes(),
+  );
+  const [importerOpen, setImporterOpen] = useState(false);
+  const [importDraft, setImportDraft] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [agentThemeSaving, setAgentThemeSaving] = useState(false);
+  const [agentThemeError, setAgentThemeError] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const didInitFontsRef = useRef(false);
+  const agentSaveSeqRef = useRef(0);
+
+  const {
+    client: hostClient,
+    liveSettings,
+    setLiveSettings,
+    status: hostStatus,
+  } = useHostSettingsFeed({
+    onReset: () => {
+      agentSaveSeqRef.current += 1;
+      setAgentThemeSaving(false);
+      setAgentThemeError(null);
+    },
+    onLiveFrame: () => {
+      setAgentThemeError(null);
+    },
+  });
+
+  // Keep live DOM variables and selected palette tokens synchronized with appearance mode.
   useEffect(() => {
-    installLocalFontsFallback();
-    initializeAppearance();
-    if (!hasNativeLocalFontsApi()) {
-      discoverInstalledFonts();
-      return;
+    if (!didInitFontsRef.current) {
+      didInitFontsRef.current = true;
+      installLocalFontsFallback();
+      initializeAppearance();
+      if (!hasNativeLocalFontsApi()) {
+        discoverInstalledFonts();
+      } else {
+        const permissions = typeof navigator !== "undefined" ? navigator.permissions : undefined;
+        if (typeof permissions?.query === "function") {
+          void permissions.query({ name: "local-fonts" as PermissionName }).then(
+            (status) => {
+              if (status.state === "granted" || status.state === "denied") {
+                discoverInstalledFonts();
+              }
+            },
+            () => {},
+          );
+        }
+      }
     }
-    const permissions = typeof navigator !== "undefined" ? navigator.permissions : undefined;
-    if (typeof permissions?.query === "function") {
-      void permissions.query({ name: "local-fonts" as PermissionName }).then(
-        (status) => {
-          if (status.state === "granted" || status.state === "denied") {
-            discoverInstalledFonts();
-          }
-        },
-        () => {},
-      );
-    }
-  }, []);
+    applyThemePaletteToDom(activePaletteId, resolvedTheme, customThemes);
+  }, [activePaletteId, resolvedTheme, customThemes]);
 
   const highContrast = settings.appearanceContrast > DEFAULT_APPEARANCE_CONTRAST;
+  const agentThemeEnabled = liveSettings?.enableAgentThemeWrites ?? false;
+
+  const themeOptions: ReadonlyArray<{
+    readonly value: ThemeMode;
+    readonly label: string;
+    readonly description: string;
+  }> = [
+    {
+      value: "system",
+      label: webT("settings.appearance.mode.system"),
+      description: webT("settings.appearance.mode.systemDescription"),
+    },
+    {
+      value: "light",
+      label: webT("settings.appearance.mode.light"),
+      description: webT("settings.appearance.mode.lightDescription"),
+    },
+    {
+      value: "dark",
+      label: webT("settings.appearance.mode.dark"),
+      description: webT("settings.appearance.mode.darkDescription"),
+    },
+  ];
+
+  const chatWidthLabels: Readonly<Record<ChatWidth, string>> = {
+    comfortable: webT("settings.appearance.chatWidth.comfortable"),
+    wide: webT("settings.appearance.chatWidth.wide"),
+    full: webT("settings.appearance.chatWidth.full"),
+  };
+
+  const diffColorLabels: Readonly<Record<ClientSettings["diffColorScheme"], string>> = {
+    "red-green": webT("settings.appearance.diffColors.redGreen"),
+    "blue-orange": webT("settings.appearance.diffColors.blueOrange"),
+  };
+
+  const formatImportError = (code: ThemeImportErrorCode, detail: string): string => {
+    switch (code) {
+      case "too_large":
+        return webT("settings.appearance.import.errorTooLarge");
+      case "invalid_json":
+        return webT("settings.appearance.import.errorInvalidJson", { detail });
+      case "missing_colors":
+        return webT("settings.appearance.import.errorMissingColors", { detail });
+      case "invalid_color":
+        return webT("settings.appearance.import.errorInvalidColor", { detail });
+      case "low_contrast":
+        return webT("settings.appearance.import.errorLowContrast", { detail });
+    }
+  };
 
   const handleSelectTheme = (next: ThemeMode) => {
     const persisted = setTheme(next);
+    setStorageWarning(persisted ? null : webT("settings.appearance.storageWarning"));
+  };
+
+  const handleSelectPalette = (nextId: string) => {
+    setActivePaletteId(nextId);
+    const persisted = writeStoredActivePaletteId(nextId);
+    applyThemePaletteToDom(nextId, resolvedTheme, customThemes);
+    setStorageWarning(persisted ? null : webT("settings.appearance.storageWarning"));
+  };
+
+  const handleImportJsonText = (rawText: string, fileName?: string) => {
+    const result = parseImportedThemeJson(rawText, fileName);
+    if (!result.ok) {
+      setImportStatus(null);
+      setImportError(formatImportError(result.errorCode, result.detail));
+      return;
+    }
+    const nextThemes = [
+      ...customThemes.filter((item) => item.id !== result.theme.id),
+      result.theme,
+    ];
+    setCustomThemes(nextThemes);
+    setActivePaletteId(result.theme.id);
+    const savedThemes = writeStoredCustomThemes(nextThemes);
+    const savedActive = writeStoredActivePaletteId(result.theme.id);
+    applyThemePaletteToDom(result.theme.id, resolvedTheme, nextThemes);
+    setImportError(null);
+    setImportStatus(
+      webT("settings.appearance.import.statusImported", { name: result.theme.label }),
+    );
+    setImportDraft("");
     setStorageWarning(
-      persisted
-        ? null
-        : "Theme applied for this session, but browser storage is unavailable on this device.",
+      savedThemes && savedActive ? null : webT("settings.appearance.storageWarning"),
     );
   };
 
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    void file.text().then(
+      (contents) => handleImportJsonText(contents, file.name),
+      () => {
+        setImportStatus(null);
+        setImportError(
+          webT("settings.appearance.import.errorInvalidJson", { detail: file.name }),
+        );
+      },
+    );
+  };
+
+  const handleRemoveCustomTheme = (id: string) => {
+    const nextThemes = customThemes.filter((item) => item.id !== id);
+    const nextActive = activePaletteId === id ? DEFAULT_THEME_PALETTE_ID : activePaletteId;
+    setCustomThemes(nextThemes);
+    setActivePaletteId(nextActive);
+    writeStoredCustomThemes(nextThemes);
+    writeStoredActivePaletteId(nextActive);
+    applyThemePaletteToDom(nextActive, resolvedTheme, nextThemes);
+    setImportStatus(null);
+  };
+
+  const handleToggleAgentThemeWrites = async (checked: boolean) => {
+    if (!hostClient || hostStatus !== "live") return;
+    const seq = agentSaveSeqRef.current + 1;
+    agentSaveSeqRef.current = seq;
+    setAgentThemeSaving(true);
+    setAgentThemeError(null);
+    const result = await hostClient.command({
+      type: "update_settings",
+      enableAgentThemeWrites: checked,
+    });
+    if (agentSaveSeqRef.current !== seq) return;
+    setAgentThemeSaving(false);
+    if (!result.ok) {
+      const reason = result.error?.message || "unknown error";
+      setAgentThemeError(webT("settings.appearance.agentThemes.saveError", { reason }));
+      return;
+    }
+    setLiveSettings((prev) => ({
+      ...(prev ?? DEFAULT_HOST_SETTINGS),
+      enableAgentThemeWrites: checked,
+    }));
+  };
+
+  const resolvedModeLabel =
+    resolvedTheme === "dark"
+      ? webT("settings.appearance.mode.dark")
+      : webT("settings.appearance.mode.light");
   const resolvedDescription =
     theme === "system"
-      ? `Following system preference (currently ${resolvedTheme}).`
-      : `Using ${resolvedTheme} appearance on this device.`;
+      ? webT("settings.appearance.mode.statusSystem", { mode: resolvedModeLabel.toLowerCase() })
+      : webT("settings.appearance.mode.statusFixed", { mode: resolvedModeLabel.toLowerCase() });
+
+  const defaultSwatches =
+    resolvedTheme === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS;
+
+  const activePaletteLabel =
+    activePaletteId === DEFAULT_THEME_PALETTE_ID
+      ? webT("settings.appearance.palette.default")
+      : (BUILT_IN_THEMES.find((t) => t.id === activePaletteId)?.label ??
+        customThemes.find((t) => t.id === activePaletteId)?.label ??
+        webT("settings.appearance.palette.default"));
+
+  const agentThemeStatus = agentThemeError
+    ? null
+    : hostStatus === "loading"
+      ? webT("settings.appearance.agentThemes.loading")
+      : hostStatus === "unavailable"
+        ? webT("settings.appearance.agentThemes.disconnected")
+        : agentThemeSaving
+          ? webT("settings.appearance.agentThemes.saving")
+          : agentThemeEnabled
+            ? webT("settings.appearance.agentThemes.enabledStatus")
+            : webT("settings.appearance.agentThemes.disabledStatus");
 
   return (
     <AppAtomRegistryProvider>
       <FallbackToastProviders>
         <SettingsPageContainer>
-          <SettingsSection id="theme" title="Theme">
+          <SettingsSection id="theme" title={webT("settings.appearance.themeSection")}>
             <SettingsRow
               id="theme-mode"
-              title="Color mode"
-              description="Choose whether GOAT follows your operating system or stays in light or dark mode."
+              title={webT("settings.appearance.mode.title")}
+              description={webT("settings.appearance.mode.description")}
               status={storageWarning ?? resolvedDescription}
               resetAction={
                 theme !== "system" ? (
                   <SettingResetButton
-                    label="color mode"
+                    label={webT("settings.appearance.mode.resetLabel")}
                     onClick={() => handleSelectTheme("system")}
                   />
                 ) : null
@@ -208,13 +427,17 @@ export function AppearanceSettingsScreen() {
             >
               <div
                 role="radiogroup"
-                aria-label="Theme mode"
+                aria-label={webT("settings.appearance.mode.ariaLabel")}
                 className="grid grid-cols-1 gap-3 pt-3 pb-2 sm:grid-cols-3"
               >
-                {THEME_OPTIONS.map((option) => {
+                {themeOptions.map((option) => {
                   const selected = theme === option.value;
                   const badge =
-                    option.value === "system" ? (systemDark ? "Dark" : "Light") : null;
+                    option.value === "system"
+                      ? systemDark
+                        ? webT("settings.appearance.mode.dark")
+                        : webT("settings.appearance.mode.light")
+                      : null;
                   return (
                     <button
                       key={option.value}
@@ -250,13 +473,273 @@ export function AppearanceSettingsScreen() {
             </SettingsRow>
 
             <SettingsRow
+              id="color-palette"
+              title={webT("settings.appearance.palette.title")}
+              description={webT("settings.appearance.palette.description")}
+              status={webT("settings.appearance.palette.statusActive", {
+                name: activePaletteLabel,
+              })}
+              resetAction={
+                activePaletteId !== DEFAULT_THEME_PALETTE_ID ? (
+                  <SettingResetButton
+                    label={webT("settings.appearance.palette.resetLabel")}
+                    onClick={() => handleSelectPalette(DEFAULT_THEME_PALETTE_ID)}
+                  />
+                ) : null
+              }
+            >
+              <div
+                role="radiogroup"
+                aria-label={webT("settings.appearance.palette.ariaLabel")}
+                className="grid grid-cols-1 gap-2.5 pt-3 pb-2 sm:grid-cols-3"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={activePaletteId === DEFAULT_THEME_PALETTE_ID}
+                  data-palette-option={DEFAULT_THEME_PALETTE_ID}
+                  onClick={() => handleSelectPalette(DEFAULT_THEME_PALETTE_ID)}
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    activePaletteId === DEFAULT_THEME_PALETTE_ID
+                      ? "border-ring bg-accent/60 shadow-xs"
+                      : "border-border bg-card hover:bg-accent/40"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-foreground">
+                      {webT("settings.appearance.palette.default")}
+                    </div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {webT("settings.appearance.palette.defaultDescription")}
+                    </div>
+                  </div>
+                  <PaletteSwatchDots
+                    canvas={defaultSwatches.canvas}
+                    sidebar={defaultSwatches.sidebar}
+                    accent={defaultSwatches.accent}
+                    text={defaultSwatches.text}
+                  />
+                </button>
+
+                {BUILT_IN_THEMES.map((palette) => {
+                  const selected = activePaletteId === palette.id;
+                  const swatch = getThemeSwatchColors(palette, resolvedTheme);
+                  return (
+                    <button
+                      key={palette.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-palette-option={palette.id}
+                      onClick={() => handleSelectPalette(palette.id)}
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        selected
+                          ? "border-ring bg-accent/60 shadow-xs"
+                          : "border-border bg-card hover:bg-accent/40"
+                      }`}
+                    >
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {palette.label}
+                      </span>
+                      <PaletteSwatchDots
+                        canvas={swatch.canvas}
+                        sidebar={swatch.sidebar}
+                        accent={swatch.accent}
+                        text={swatch.text}
+                      />
+                    </button>
+                  );
+                })}
+
+                {customThemes.map((custom) => {
+                  const selected = activePaletteId === custom.id;
+                  const swatch = getThemeSwatchColors(custom, resolvedTheme);
+                  return (
+                    <div
+                      key={custom.id}
+                      data-custom-palette-card={custom.id}
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
+                        selected ? "border-ring bg-accent/60 shadow-xs" : "border-border bg-card"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        data-palette-option={custom.id}
+                        onClick={() => handleSelectPalette(custom.id)}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium text-foreground">
+                            {custom.label}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            {webT("settings.appearance.palette.customBadge")}
+                          </div>
+                        </div>
+                        <PaletteSwatchDots
+                          canvas={swatch.canvas}
+                          sidebar={swatch.sidebar}
+                          accent={swatch.accent}
+                          text={swatch.text}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        data-remove-custom-palette={custom.id}
+                        aria-label={webT("settings.appearance.palette.removeCustomAria", {
+                          name: custom.label,
+                        })}
+                        onClick={() => handleRemoveCustomTheme(custom.id)}
+                        className="shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {webT("settings.appearance.palette.removeCustom")}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </SettingsRow>
+
+            <SettingsRow
+              id="theme-import"
+              title={webT("settings.appearance.import.title")}
+              description={webT("settings.appearance.import.description")}
+              status={importStatus}
+              control={
+                <button
+                  type="button"
+                  data-theme-import-toggle=""
+                  aria-expanded={importerOpen}
+                  onClick={() => setImporterOpen((open) => !open)}
+                  className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {importerOpen
+                    ? webT("settings.appearance.import.toggleClose")
+                    : webT("settings.appearance.import.toggleOpen")}
+                </button>
+              }
+            >
+              {importerOpen ? (
+                <div className="mt-3 flex flex-col gap-2.5 rounded-lg border border-border bg-muted/30 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      data-theme-import-file=""
+                      onChange={handleFileChange}
+                      className="sr-only"
+                      aria-label={webT("settings.appearance.import.uploadButton")}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {webT("settings.appearance.import.uploadButton")}
+                    </button>
+                  </div>
+
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">
+                      {webT("settings.appearance.import.pasteLabel")}
+                    </span>
+                    <textarea
+                      data-theme-import-textarea=""
+                      rows={5}
+                      value={importDraft}
+                      onChange={(event) => {
+                        setImportDraft(event.target.value);
+                        if (importError) setImportError(null);
+                      }}
+                      placeholder={webT("settings.appearance.import.pastePlaceholder")}
+                      className="w-full rounded-md border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </label>
+
+                  {importError ? (
+                    <div
+                      role="alert"
+                      data-theme-import-error=""
+                      className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
+                    >
+                      {importError}
+                    </div>
+                  ) : null}
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-theme-import-apply=""
+                      disabled={importDraft.trim().length === 0}
+                      onClick={() => handleImportJsonText(importDraft)}
+                      className="rounded-md border border-border bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-opacity disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {webT("settings.appearance.import.apply")}
+                    </button>
+                    <button
+                      type="button"
+                      data-theme-import-clear=""
+                      onClick={() => {
+                        setImportDraft("");
+                        setImportError(null);
+                      }}
+                      className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {webT("settings.appearance.import.clear")}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </SettingsRow>
+
+            <SettingsRow
+              id="agent-theme-writes"
+              title={webT("settings.appearance.agentThemes.title")}
+              description={webT("settings.appearance.agentThemes.description")}
+              status={agentThemeStatus}
+              resetAction={
+                hostStatus === "live" && agentThemeEnabled ? (
+                  <SettingResetButton
+                    label={webT("settings.appearance.agentThemes.resetLabel")}
+                    onClick={() => {
+                      void handleToggleAgentThemeWrites(false);
+                    }}
+                  />
+                ) : null
+              }
+              control={
+                <Switch
+                  checked={agentThemeEnabled}
+                  disabled={hostStatus !== "live" || agentThemeSaving}
+                  onCheckedChange={(checked) => {
+                    void handleToggleAgentThemeWrites(Boolean(checked));
+                  }}
+                  aria-label={webT("settings.appearance.agentThemes.ariaLabel")}
+                />
+              }
+            >
+              {agentThemeError ? (
+                <div
+                  role="alert"
+                  data-agent-theme-error=""
+                  className="mt-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
+                >
+                  {agentThemeError}
+                </div>
+              ) : null}
+            </SettingsRow>
+
+            <SettingsRow
               id="high-contrast"
-              title="High contrast"
-              description="Increase border and muted-text contrast across light and dark surfaces."
+              title={webT("settings.appearance.highContrast.title")}
+              description={webT("settings.appearance.highContrast.description")}
               resetAction={
                 highContrast ? (
                   <SettingResetButton
-                    label="high contrast"
+                    label={webT("settings.appearance.highContrast.resetLabel")}
                     onClick={() => {
                       void updateClientSettings({
                         appearanceContrast: DEFAULT_APPEARANCE_CONTRAST,
@@ -275,19 +758,19 @@ export function AppearanceSettingsScreen() {
                         : DEFAULT_APPEARANCE_CONTRAST,
                     }).then(() => applyAppearanceDom());
                   }}
-                  aria-label="High contrast"
+                  aria-label={webT("settings.appearance.highContrast.title")}
                 />
               }
             />
 
             <SettingsRow
               id="diff-color-scheme"
-              title="Diff colors"
-              description="Color palette used for added and removed lines in inline diffs and the Diff panel."
+              title={webT("settings.appearance.diffColors.title")}
+              description={webT("settings.appearance.diffColors.description")}
               resetAction={
                 settings.diffColorScheme !== DEFAULT_CLIENT_SETTINGS.diffColorScheme ? (
                   <SettingResetButton
-                    label="diff colors"
+                    label={webT("settings.appearance.diffColors.resetLabel")}
                     onClick={() => {
                       void updateClientSettings({
                         diffColorScheme: DEFAULT_CLIENT_SETTINGS.diffColorScheme,
@@ -307,13 +790,17 @@ export function AppearanceSettingsScreen() {
                     }
                   }}
                 >
-                  <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Diff colors">
-                    <SelectValue>{DIFF_COLOR_LABELS[settings.diffColorScheme]}</SelectValue>
+                  <SelectTrigger
+                    size="sm"
+                    className="w-full sm:w-44"
+                    aria-label={webT("settings.appearance.diffColors.title")}
+                  >
+                    <SelectValue>{diffColorLabels[settings.diffColorScheme]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup align="end" alignItemWithTrigger={false}>
                     {(["red-green", "blue-orange"] as const).map((value) => (
                       <SelectItem key={value} hideIndicator value={value}>
-                        {DIFF_COLOR_LABELS[value]}
+                        {diffColorLabels[value]}
                       </SelectItem>
                     ))}
                   </SelectPopup>
@@ -325,20 +812,19 @@ export function AppearanceSettingsScreen() {
               data-desktop-material-notice=""
               className="px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
             >
-              Native desktop window materials (vibrancy and translucent sidebars) are not active in
-              this web slice and await desktop shell wiring.
+              {webT("settings.appearance.desktopMaterialNotice")}
             </p>
           </SettingsSection>
 
-          <SettingsSection id="interface" title="Interface">
+          <SettingsSection id="interface" title={webT("settings.appearance.interfaceSection")}>
             <SettingsRow
               id="chat-width"
-              title="Reading width"
-              description="Maximum column width for thread transcripts and messages."
+              title={webT("settings.appearance.chatWidth.title")}
+              description={webT("settings.appearance.chatWidth.description")}
               resetAction={
                 settings.chatWidth !== DEFAULT_CLIENT_SETTINGS.chatWidth ? (
                   <SettingResetButton
-                    label="reading width"
+                    label={webT("settings.appearance.chatWidth.resetLabel")}
                     onClick={() => {
                       void updateClientSettings({
                         chatWidth: DEFAULT_CLIENT_SETTINGS.chatWidth,
@@ -358,13 +844,17 @@ export function AppearanceSettingsScreen() {
                     }
                   }}
                 >
-                  <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Reading width">
-                    <SelectValue>{CHAT_WIDTH_LABELS[settings.chatWidth]}</SelectValue>
+                  <SelectTrigger
+                    size="sm"
+                    className="w-full sm:w-44"
+                    aria-label={webT("settings.appearance.chatWidth.title")}
+                  >
+                    <SelectValue>{chatWidthLabels[settings.chatWidth]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup align="end" alignItemWithTrigger={false}>
                     {(["comfortable", "wide", "full"] as const).map((value) => (
                       <SelectItem key={value} hideIndicator value={value}>
-                        {CHAT_WIDTH_LABELS[value]}
+                        {chatWidthLabels[value]}
                       </SelectItem>
                     ))}
                   </SelectPopup>
@@ -375,15 +865,15 @@ export function AppearanceSettingsScreen() {
 
           <TypographySection />
 
-          <SettingsSection id="motion" title="Motion">
+          <SettingsSection id="motion" title={webT("settings.appearance.motionSection")}>
             <SettingsRow
               id="reduced-motion"
-              title="Reduce motion"
-              description="Minimizes animations and transitions across spinners, bot faces, and panels."
+              title={webT("settings.appearance.reducedMotion.title")}
+              description={webT("settings.appearance.reducedMotion.description")}
               resetAction={
                 reducedMotion ? (
                   <SettingResetButton
-                    label="reduce motion"
+                    label={webT("settings.appearance.reducedMotion.resetLabel")}
                     onClick={() => setReducedMotion(false)}
                   />
                 ) : null
@@ -392,7 +882,7 @@ export function AppearanceSettingsScreen() {
                 <Switch
                   checked={reducedMotion}
                   onCheckedChange={(checked) => setReducedMotion(Boolean(checked))}
-                  aria-label="Reduce motion"
+                  aria-label={webT("settings.appearance.reducedMotion.title")}
                 />
               }
             />

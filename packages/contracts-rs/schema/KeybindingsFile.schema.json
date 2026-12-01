@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "KeybindingEntry": {
+      "description": "One custom keyboard shortcut entry in `<dataDir>/settings/keybindings.json`.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "when": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "key"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Versioned envelope for `<dataDir>/settings/keybindings.json`.",
+  "properties": {
+    "bindings": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/KeybindingEntry"
+      },
+      "type": "array"
+    },
+    "version": {
+      "const": 1,
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "KeybindingsFile",
+  "type": "object"
+}

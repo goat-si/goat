@@ -1,0 +1,403 @@
+//! Atomic, fail-closed persistence for `<dataDir>/settings/client.json` and
+//! `<dataDir>/settings/keybindings.json`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use goat2_contracts::{
+    APPEARANCE_CLIENT_SETTINGS_VERSION, APPEARANCE_KEYBINDINGS_VERSION, ClientAppearanceSettings,
+    ClientAppearanceSettingsFile, EnvironmentThemeRecord, KeybindingEntry, KeybindingsFile,
+    MachineColorRecord,
+};
+use tokio::sync::watch;
+
+const SETTINGS_DIR: &str = "settings";
+const CLIENT_FILE: &str = "client.json";
+const KEYBINDINGS_FILE: &str = "keybindings.json";
+
+struct FileSlot<T> {
+    path: PathBuf,
+    current: watch::Sender<T>,
+    /// Reason the file must not be overwritten (newer schema version or unreadable JSON).
+    frozen: Option<String>,
+    write_lock: Mutex<()>,
+}
+
+/// Host-owned persistence for appearance settings and keybindings under `<dataDir>/settings/`.
+pub struct AppearanceStore {
+    client: FileSlot<ClientAppearanceSettings>,
+    keybindings: FileSlot<Vec<KeybindingEntry>>,
+}
+
+impl AppearanceStore {
+    /// Open (or initialize from defaults) `<dataDir>/settings/client.json` and
+    /// `<dataDir>/settings/keybindings.json`.
+    pub fn open(data_dir: &Path) -> Self {
+        let dir = data_dir.join(SETTINGS_DIR);
+        let client_path = dir.join(CLIENT_FILE);
+        let keybindings_path = dir.join(KEYBINDINGS_FILE);
+
+        let (client_settings, client_frozen) = load_client_file(&client_path);
+        let (bindings, keybindings_frozen) = load_keybindings_file(&keybindings_path);
+
+        Self {
+            client: FileSlot {
+                path: client_path,
+                current: watch::channel(client_settings).0,
+                frozen: client_frozen,
+                write_lock: Mutex::new(()),
+            },
+            keybindings: FileSlot {
+                path: keybindings_path,
+                current: watch::channel(bindings).0,
+                frozen: keybindings_frozen,
+                write_lock: Mutex::new(()),
+            },
+        }
+    }
+
+    pub fn read_client(&self) -> ClientAppearanceSettings {
+        self.client.current.borrow().clone()
+    }
+
+    pub fn watch_client(&self) -> watch::Receiver<ClientAppearanceSettings> {
+        self.client.current.subscribe()
+    }
+
+    pub fn update_client(
+        &self,
+        change: impl FnOnce(&mut ClientAppearanceSettings),
+    ) -> Result<ClientAppearanceSettings, String> {
+        if let Some(why) = &self.client.frozen {
+            return Err(format!("{why}; appearance settings are not changed"));
+        }
+        let _guard = self
+            .client
+            .write_lock
+            .lock()
+            .expect("client settings write");
+        let current = self.read_client();
+        let mut next = current.clone();
+        change(&mut next);
+        if next == current {
+            return Ok(next);
+        }
+        let envelope = ClientAppearanceSettingsFile {
+            version: APPEARANCE_CLIENT_SETTINGS_VERSION,
+            settings: next.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&envelope).map_err(|e| e.to_string())?;
+        atomic_write(&self.client.path, &bytes)
+            .map_err(|e| format!("appearance settings not saved: {e}"))?;
+        self.client.current.send_replace(next.clone());
+        Ok(next)
+    }
+
+    pub fn read_keybindings(&self) -> Vec<KeybindingEntry> {
+        self.keybindings.current.borrow().clone()
+    }
+
+    pub fn watch_keybindings(&self) -> watch::Receiver<Vec<KeybindingEntry>> {
+        self.keybindings.current.subscribe()
+    }
+
+    pub fn update_keybindings(
+        &self,
+        change: impl FnOnce(&mut Vec<KeybindingEntry>),
+    ) -> Result<Vec<KeybindingEntry>, String> {
+        if let Some(why) = &self.keybindings.frozen {
+            return Err(format!("{why}; keybindings are not changed"));
+        }
+        let _guard = self
+            .keybindings
+            .write_lock
+            .lock()
+            .expect("keybindings write");
+        let current = self.read_keybindings();
+        let mut next = current.clone();
+        change(&mut next);
+        if next == current {
+            return Ok(next);
+        }
+        let envelope = KeybindingsFile {
+            version: APPEARANCE_KEYBINDINGS_VERSION,
+            bindings: next.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&envelope).map_err(|e| e.to_string())?;
+        atomic_write(&self.keybindings.path, &bytes)
+            .map_err(|e| format!("keybindings not saved: {e}"))?;
+        self.keybindings.current.send_replace(next.clone());
+        Ok(next)
+    }
+
+    pub fn set_environment_theme(
+        &self,
+        theme: EnvironmentThemeRecord,
+    ) -> Result<EnvironmentThemeRecord, String> {
+        let saved_theme = theme.clone();
+        self.update_client(|client| {
+            client.theme_id = Some(theme.id.clone());
+            client.environment_theme = Some(theme);
+        })?;
+        Ok(saved_theme)
+    }
+
+    pub fn clear_environment_theme(&self) -> Result<(), String> {
+        self.update_client(|client| {
+            if let Some(env_theme) = client.environment_theme.take()
+                && client.theme_id.as_deref() == Some(env_theme.id.as_str())
+            {
+                client.theme_id = None;
+            }
+        })?;
+        Ok(())
+    }
+
+    pub fn set_machine_color(
+        &self,
+        record: MachineColorRecord,
+    ) -> Result<MachineColorRecord, String> {
+        let saved = record.clone();
+        self.update_client(|client| {
+            client.machine_color = Some(record);
+        })?;
+        Ok(saved)
+    }
+
+    pub fn clear_machine_color(&self) -> Result<(), String> {
+        self.update_client(|client| {
+            client.machine_color = None;
+        })?;
+        Ok(())
+    }
+}
+
+fn load_client_file(path: &Path) -> (ClientAppearanceSettings, Option<String>) {
+    match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            (ClientAppearanceSettings::default(), None)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "appearance client.json unreadable; using defaults");
+            (
+                ClientAppearanceSettings::default(),
+                Some("the appearance settings file cannot be read".to_owned()),
+            )
+        }
+        Ok(bytes) => decode_client_file(&bytes),
+    }
+}
+
+fn decode_client_file(bytes: &[u8]) -> (ClientAppearanceSettings, Option<String>) {
+    if let Ok(file) = serde_json::from_slice::<ClientAppearanceSettingsFile>(bytes) {
+        return (file.settings, None);
+    }
+    let newer = serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("version").and_then(serde_json::Value::as_u64))
+        .is_some_and(|version| version > u64::from(APPEARANCE_CLIENT_SETTINGS_VERSION));
+    let why = if newer {
+        "the appearance settings file was written by a newer GOAT"
+    } else {
+        "the appearance settings file cannot be read"
+    };
+    tracing::warn!("{why}; using default appearance settings");
+    (ClientAppearanceSettings::default(), Some(why.to_owned()))
+}
+
+fn load_keybindings_file(path: &Path) -> (Vec<KeybindingEntry>, Option<String>) {
+    match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
+        Err(e) => {
+            tracing::warn!(error = %e, "keybindings.json unreadable; using defaults");
+            (
+                Vec::new(),
+                Some("the keybindings file cannot be read".to_owned()),
+            )
+        }
+        Ok(bytes) => decode_keybindings_file(&bytes),
+    }
+}
+
+fn decode_keybindings_file(bytes: &[u8]) -> (Vec<KeybindingEntry>, Option<String>) {
+    if let Ok(file) = serde_json::from_slice::<KeybindingsFile>(bytes) {
+        return (file.bindings, None);
+    }
+    let newer = serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("version").and_then(serde_json::Value::as_u64))
+        .is_some_and(|version| version > u64::from(APPEARANCE_KEYBINDINGS_VERSION));
+    let why = if newer {
+        "the keybindings file was written by a newer GOAT"
+    } else {
+        "the keybindings file cannot be read"
+    };
+    tracing::warn!("{why}; using default keybindings");
+    (Vec::new(), Some(why.to_owned()))
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("{}.json.tmp", crate::util::new_id("ap")));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all())
+    {
+        tracing::warn!(%error, "appearance file saved, but directory sync failed");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn client_and_keybindings_round_trip_and_preserve_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        assert_eq!(store.read_client().theme_mode, "system");
+        assert!(store.read_keybindings().is_empty());
+
+        let theme = EnvironmentThemeRecord {
+            id: "studio-dawn".into(),
+            label: "Studio Dawn".into(),
+            appearance: "light".into(),
+            colors: BTreeMap::from([
+                ("canvas".into(), "#ffffff".into()),
+                ("text".into(), "#111111".into()),
+            ]),
+            variants: None,
+            css: Some(".panel { color: #111111; }".into()),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+        };
+        store.set_environment_theme(theme.clone()).unwrap();
+        store
+            .set_machine_color(MachineColorRecord {
+                color: Some("#0169cc".into()),
+                label: Some("Cobalt".into()),
+                updated_at: Some("2026-12-01T00:00:00Z".into()),
+            })
+            .unwrap();
+        store
+            .update_client(|c| {
+                c.extra
+                    .insert("futureFlag".into(), serde_json::json!("keep-me"));
+            })
+            .unwrap();
+        store
+            .update_keybindings(|k| {
+                k.push(KeybindingEntry {
+                    command: "palette.open".into(),
+                    key: "mod+k".into(),
+                    when: None,
+                });
+            })
+            .unwrap();
+
+        let reopened = AppearanceStore::open(dir.path());
+        let client = reopened.read_client();
+        assert_eq!(client.theme_id.as_deref(), Some("studio-dawn"));
+        assert_eq!(client.environment_theme, Some(theme));
+        assert_eq!(
+            client
+                .machine_color
+                .as_ref()
+                .and_then(|m| m.color.as_deref()),
+            Some("#0169cc")
+        );
+        assert_eq!(
+            client.extra.get("futureFlag"),
+            Some(&serde_json::json!("keep-me"))
+        );
+        assert_eq!(reopened.read_keybindings().len(), 1);
+        assert_eq!(reopened.read_keybindings()[0].command, "palette.open");
+
+        reopened.clear_environment_theme().unwrap();
+        reopened.clear_machine_color().unwrap();
+        assert!(reopened.read_client().environment_theme.is_none());
+        assert!(reopened.read_client().theme_id.is_none());
+        assert!(reopened.read_client().machine_color.is_none());
+    }
+
+    #[test]
+    fn newer_or_corrupt_files_freeze_writes_and_never_clobber_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_dir = dir.path().join(SETTINGS_DIR);
+        std::fs::create_dir_all(&settings_dir).unwrap();
+
+        let client_path = settings_dir.join(CLIENT_FILE);
+        let keybindings_path = settings_dir.join(KEYBINDINGS_FILE);
+
+        for (body, expected_why) in [
+            (
+                r#"{"version":2,"settings":{"themeMode":"dark"}}"#,
+                "newer GOAT",
+            ),
+            ("not json", "cannot be read"),
+            (r#"{"themeMode":"dark"}"#, "cannot be read"),
+        ] {
+            std::fs::write(&client_path, body).unwrap();
+            let store = AppearanceStore::open(dir.path());
+            assert_eq!(store.read_client().theme_mode, "system");
+            let err = store
+                .update_client(|c| c.theme_mode = "dark".into())
+                .unwrap_err();
+            assert!(err.contains(expected_why), "{body}: {err}");
+            assert_eq!(std::fs::read_to_string(&client_path).unwrap(), body);
+        }
+
+        for (body, expected_why) in [
+            (r#"{"version":9,"bindings":[]}"#, "newer GOAT"),
+            ("{broken", "cannot be read"),
+        ] {
+            std::fs::write(&keybindings_path, body).unwrap();
+            let store = AppearanceStore::open(dir.path());
+            assert!(store.read_keybindings().is_empty());
+            let err = store
+                .update_keybindings(|k| {
+                    k.push(KeybindingEntry {
+                        command: "x".into(),
+                        key: "k".into(),
+                        when: None,
+                    });
+                })
+                .unwrap_err();
+            assert!(err.contains(expected_why), "{body}: {err}");
+            assert_eq!(std::fs::read_to_string(&keybindings_path).unwrap(), body);
+        }
+    }
+
+    #[test]
+    fn noop_update_writes_nothing_and_does_not_notify_watchers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::open(dir.path());
+        let mut rx = store.watch_client();
+        rx.borrow_and_update();
+        store.update_client(|_| {}).unwrap();
+        assert!(!dir.path().join(SETTINGS_DIR).join(CLIENT_FILE).exists());
+        assert!(!rx.has_changed().unwrap());
+
+        store
+            .update_client(|c| c.theme_mode = "dark".into())
+            .unwrap();
+        assert!(rx.has_changed().unwrap());
+    }
+}

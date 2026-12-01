@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "EnvironmentThemeRecord": {
+      "description": "Stored environment theme definition.",
+      "properties": {
+        "appearance": {
+          "type": "string"
+        },
+        "colors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "css": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "variants": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariants"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "appearance",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "EnvironmentThemeVariants": {
+      "description": "Optional light/dark color role variants for an environment theme.",
+      "properties": {
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MachineColorRecord": {
+      "description": "Persisted accent color identity for this host machine.",
+      "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result payload for `appearance.theme_read`.",
+  "properties": {
+    "activeThemeId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "enableAgentThemeWrites": {
+      "type": "boolean"
+    },
+    "environmentTheme": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EnvironmentThemeRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "machineColor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MachineColorRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "themeMode": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "enableAgentThemeWrites",
+    "themeMode"
+  ],
+  "title": "AppearanceThemeReadResult",
+  "type": "object"
+}

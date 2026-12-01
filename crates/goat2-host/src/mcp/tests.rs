@@ -189,6 +189,30 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("machine.forget");
         SurfaceResult::ok(json!({}))
     }
+    async fn appearance_theme_read(
+        &self,
+        _: &api::Caller,
+        _: api::AppearanceThemeReadArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("appearance.theme_read");
+        SurfaceResult::ok(json!({"enableAgentThemeWrites": false, "themeMode": "system"}))
+    }
+    async fn appearance_theme_set(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::AppearanceThemeSetInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("appearance.theme_set");
+        SurfaceResult::ok(json!({"applied": true}))
+    }
+    async fn machine_color_set(
+        &self,
+        _: &api::Caller,
+        _: goat2_contracts::MachineColorSetInput,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("machine.color_set");
+        SurfaceResult::ok(json!({"machineColor": {"color": "#0169cc"}}))
+    }
     async fn worktree_list(&self, _: &api::Caller, _: api::WorktreeListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("worktree.list");
         SurfaceResult::ok(json!({}))
@@ -3900,7 +3924,12 @@ async fn control_plane_paths_are_discoverable_via_describe() {
                 "machine.connect",
                 "machine.trust",
                 "machine.forget",
+                "machine.color_set",
             ],
+        ),
+        (
+            "appearance",
+            vec!["appearance.theme_read", "appearance.theme_set"],
         ),
     ] {
         let grouped = call(&url, "good", "goat_describe", json!({"path": resource})).await;
@@ -4604,4 +4633,69 @@ async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_rea
     assert_eq!(paged_read["paging"]["total"], 120);
     assert_eq!(paged_read["paging"]["returned"], 20);
     assert_eq!(paged_read["paging"]["hasMore"], true);
+}
+
+#[tokio::test]
+async fn appearance_and_machine_color_paths_validate_keys_and_replay_idempotently() {
+    let (url, host) = serve().await;
+
+    // Blank clientRequestId is refused before resolving the caller.
+    for (path, args) in [
+        (
+            "appearance.theme_set",
+            json!({"themeId": "studio", "clientRequestId": "   "}),
+        ),
+        (
+            "machine.color_set",
+            json!({"color": "#0169cc", "clientRequestId": ""}),
+        ),
+    ] {
+        let res = call(
+            &url,
+            "parent",
+            "goat_call",
+            json!({"path": path, "args": args}),
+        )
+        .await;
+        assert_eq!(res["error"]["reason"], "invalid_params", "{path}: {res}");
+    }
+    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+
+    // appearance.theme_read routes cleanly.
+    let read_res = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path": "appearance.theme_read", "args": {}}),
+    )
+    .await;
+    assert_eq!(read_res["status"], "ok", "{read_res}");
+
+    // appearance.theme_set and machine.color_set execute once per key and replay.
+    let theme_req = json!({
+        "path": "appearance.theme_set",
+        "args": {"themeId": "studio", "clientRequestId": "theme-key-1"}
+    });
+    let first = call(&url, "parent", "goat_call", theme_req.clone()).await;
+    let second = call(&url, "parent", "goat_call", theme_req).await;
+    assert_eq!(first["status"], "ok", "{first}");
+    assert_eq!(second, first);
+
+    let color_req = json!({
+        "path": "machine.color_set",
+        "args": {"color": "#0169cc", "clientRequestId": "color-key-1"}
+    });
+    let c1 = call(&url, "parent", "goat_call", color_req.clone()).await;
+    let c2 = call(&url, "parent", "goat_call", color_req).await;
+    assert_eq!(c1["status"], "ok", "{c1}");
+    assert_eq!(c2, c1);
+
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &[
+            "appearance.theme_read",
+            "appearance.theme_set",
+            "machine.color_set"
+        ]
+    );
 }

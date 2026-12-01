@@ -1,0 +1,166 @@
+{
+  "$defs": {
+    "ClientAppearanceSettings": {
+      "additionalProperties": true,
+      "description": "Persisted client appearance settings under `<dataDir>/settings/client.json`.",
+      "properties": {
+        "customThemes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EnvironmentThemeRecord"
+          },
+          "type": "array"
+        },
+        "environmentTheme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machineColor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineColorRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "themeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "themeMode": {
+          "default": "system",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "EnvironmentThemeRecord": {
+      "description": "Stored environment theme definition.",
+      "properties": {
+        "appearance": {
+          "type": "string"
+        },
+        "colors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "css": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "variants": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariants"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "appearance",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "EnvironmentThemeVariants": {
+      "description": "Optional light/dark color role variants for an environment theme.",
+      "properties": {
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MachineColorRecord": {
+      "description": "Persisted accent color identity for this host machine.",
+      "properties": {
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Versioned envelope for `<dataDir>/settings/client.json`.",
+  "properties": {
+    "settings": {
+      "$ref": "#/$defs/ClientAppearanceSettings",
+      "default": {
+        "customThemes": [],
+        "themeMode": "system"
+      }
+    },
+    "version": {
+      "const": 1,
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "ClientAppearanceSettingsFile",
+  "type": "object"
+}

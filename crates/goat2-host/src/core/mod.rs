@@ -647,6 +647,8 @@ pub(crate) struct Inner {
     pub settings: crate::settings::SettingsStore,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
     pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
+    /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
+    pub appearance: Arc<crate::appearance::AppearanceStore>,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
     pub skills: crate::skills::GlobalSkills,
     /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
@@ -857,6 +859,7 @@ impl Host {
         });
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
+        let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         let initial_settings = settings.get();
         let memory_device_id =
             goat2_fleet::identity::device_id(&opts.data_dir, || uuid::Uuid::new_v4().to_string())
@@ -1088,6 +1091,7 @@ impl Host {
                 project_scripts,
                 settings,
                 computer_use_state,
+                appearance,
                 skills,
                 mcp_servers,
                 secret_reader,

@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "EnvironmentThemeVariants": {
+      "description": "Optional light/dark color role variants for an environment theme.",
+      "properties": {
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Input payload for `appearance.theme_set`.",
+  "properties": {
+    "appearance": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "clear": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "clientRequestId": {
+      "type": "string"
+    },
+    "colors": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "css": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "themeId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "variants": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EnvironmentThemeVariants"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "clientRequestId"
+  ],
+  "title": "AppearanceThemeSetInput",
+  "type": "object"
+}

@@ -1,0 +1,103 @@
+{
+  "$defs": {
+    "EnvironmentThemeRecord": {
+      "description": "Stored environment theme definition.",
+      "properties": {
+        "appearance": {
+          "type": "string"
+        },
+        "colors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "css": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "variants": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariants"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "appearance",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "EnvironmentThemeVariants": {
+      "description": "Optional light/dark color role variants for an environment theme.",
+      "properties": {
+        "dark": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "light": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result payload for `appearance.theme_set`.",
+  "properties": {
+    "applied": {
+      "type": "boolean"
+    },
+    "sanitizedCss": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "theme": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EnvironmentThemeRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "applied"
+  ],
+  "title": "AppearanceThemeSetResult",
+  "type": "object"
+}

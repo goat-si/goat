@@ -961,6 +961,24 @@ async fn dispatch(
             host.machine_forget(caller, decode!(args, e, api::MachineForgetArgs))
                 .await
         }
+        "appearance.theme_read" => {
+            host.appearance_theme_read(caller, decode!(args, e, api::AppearanceThemeReadArgs))
+                .await
+        }
+        "appearance.theme_set" => {
+            host.appearance_theme_set(
+                caller,
+                decode!(args, e, goat2_contracts::AppearanceThemeSetInput),
+            )
+            .await
+        }
+        "machine.color_set" => {
+            host.machine_color_set(
+                caller,
+                decode!(args, e, goat2_contracts::MachineColorSetInput),
+            )
+            .await
+        }
         _ => {
             if let Some(result) = extra_dispatch::dispatch(service, caller, path, args, e).await {
                 result
@@ -1262,6 +1280,17 @@ impl Service {
             }
             "scheduler.status" => {
                 serde_json::from_value::<schedule::SchedulerStatusArgs>(args.clone()).map(|_| ())
+            }
+            "appearance.theme_read" => {
+                serde_json::from_value::<api::AppearanceThemeReadArgs>(args.clone()).map(|_| ())
+            }
+            "appearance.theme_set" => {
+                serde_json::from_value::<goat2_contracts::AppearanceThemeSetInput>(args.clone())
+                    .map(|_| ())
+            }
+            "machine.color_set" => {
+                serde_json::from_value::<goat2_contracts::MachineColorSetInput>(args.clone())
+                    .map(|_| ())
             }
             _ => extra_dispatch::validate(path, &args).unwrap_or(Ok(())),
         };
@@ -1729,6 +1758,20 @@ impl Service {
                     serde_json::from_value(args.clone()).expect("decoded");
                 if let Err(message) = schedule::validate_delivery_list(&decoded) {
                     return invalid(e, message);
+                }
+            }
+            "appearance.theme_set" => {
+                let decoded: goat2_contracts::AppearanceThemeSetInput =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+            }
+            "machine.color_set" => {
+                let decoded: goat2_contracts::MachineColorSetInput =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
                 }
             }
             _ => {}

@@ -2186,7 +2186,54 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = (caller, path, args);
         None
     }
+    /// `appearance.theme_read` (`goat_appearance_theme_read`): read active appearance theme & policy.
+    async fn appearance_theme_read(
+        &self,
+        caller: &Caller,
+        args: AppearanceThemeReadArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "appearance.theme_read is not supported here",
+            false,
+        )
+    }
+    /// `appearance.theme_set` (`goat_appearance_theme_set`): publish or clear a sanitized environment theme.
+    async fn appearance_theme_set(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::AppearanceThemeSetInput,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "appearance.theme_set is not supported here",
+            false,
+        )
+    }
+    /// `machine.color_set` (`goat_machine_color_set`): set or clear this host machine's accent color.
+    async fn machine_color_set(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::MachineColorSetInput,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "machine.color_set is not supported here",
+            false,
+        )
+    }
 }
+
+/// `appearance.theme_read` arguments.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppearanceThemeReadArgs {}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

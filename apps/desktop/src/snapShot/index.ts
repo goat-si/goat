@@ -1,0 +1,16 @@
+export {
+  DEFAULT_SNAPSHOT_TIMEOUT_MS,
+  MacSnapShotCapturer,
+  MacSnapShotError,
+  SCREENCAPTURE_BINARY,
+  buildScreenCaptureArgs,
+  captureMacSnapShot,
+  type ExecFileOutput,
+  type MacSnapShotDeps,
+  type MacSnapShotErrorCode,
+  type MacSnapShotMode,
+  type MacSnapShotOptions,
+  type MacSnapShotRect,
+  type MacSnapShotResult,
+  type ScreenRecordingAccessStatus,
+} from "./MacSnapShot.ts";

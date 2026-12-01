@@ -170,6 +170,14 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "memory_sync_frame" => roundtrip::<MemorySyncFrame>(value),
         "memory_sync_op" => roundtrip::<MemorySyncOp>(value),
         "memory_sync_status_snapshot" => roundtrip::<MemorySyncStatusSnapshot>(value),
+        "css_sanitizer_rejection" => roundtrip::<CssSanitizerRejection>(value),
+        "client_appearance_settings_file" => roundtrip::<ClientAppearanceSettingsFile>(value),
+        "keybindings_file" => roundtrip::<KeybindingsFile>(value),
+        "appearance_theme_read_result" => roundtrip::<AppearanceThemeReadResult>(value),
+        "appearance_theme_set_input" => roundtrip::<AppearanceThemeSetInput>(value),
+        "appearance_theme_set_result" => roundtrip::<AppearanceThemeSetResult>(value),
+        "machine_color_set_input" => roundtrip::<MachineColorSetInput>(value),
+        "machine_color_set_result" => roundtrip::<MachineColorSetResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -333,6 +341,14 @@ fn schema(root: &str) -> Value {
         "memory_sync_frame" => s!(MemorySyncFrame),
         "memory_sync_op" => s!(MemorySyncOp),
         "memory_sync_status_snapshot" => s!(MemorySyncStatusSnapshot),
+        "css_sanitizer_rejection" => s!(CssSanitizerRejection),
+        "client_appearance_settings_file" => s!(ClientAppearanceSettingsFile),
+        "keybindings_file" => s!(KeybindingsFile),
+        "appearance_theme_read_result" => s!(AppearanceThemeReadResult),
+        "appearance_theme_set_input" => s!(AppearanceThemeSetInput),
+        "appearance_theme_set_result" => s!(AppearanceThemeSetResult),
+        "machine_color_set_input" => s!(MachineColorSetInput),
+        "machine_color_set_result" => s!(MachineColorSetResult),
         _ => panic!("unknown root {root}"),
     }
 }

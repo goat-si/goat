@@ -1,0 +1,20 @@
+{
+  "enableAgentThemeWrites": true,
+  "activeThemeId": "studio-night",
+  "themeMode": "dark",
+  "environmentTheme": {
+    "id": "studio-night",
+    "label": "Studio Night",
+    "appearance": "dark",
+    "colors": {
+      "canvas": "#16181d",
+      "text": "#eceff4"
+    },
+    "updatedAt": "2026-12-01T12:00:00Z"
+  },
+  "machineColor": {
+    "color": "#0169cc",
+    "label": "Cobalt",
+    "updatedAt": "2026-12-01T12:00:00Z"
+  }
+}

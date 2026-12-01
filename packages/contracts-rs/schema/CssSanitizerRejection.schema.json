@@ -1,0 +1,39 @@
+{
+  "$defs": {
+    "CssSanitizerErrorCode": {
+      "description": "Canonical rejection codes produced by the host appearance CSS and color sanitizer.",
+      "enum": [
+        "AGENT_THEME_DISABLED",
+        "CSS_TOO_LARGE",
+        "CSS_PARSE_ERROR",
+        "DISALLOWED_RESOURCE_URL",
+        "DISALLOWED_SELECTOR",
+        "PROTECTED_UI_HIDDEN",
+        "NEEDS_CONTRAST_LOW"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Structured rejection returned when a theme write violates sanitization or policy gates.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/CssSanitizerErrorCode"
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "message": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "message"
+  ],
+  "title": "CssSanitizerRejection",
+  "type": "object"
+}

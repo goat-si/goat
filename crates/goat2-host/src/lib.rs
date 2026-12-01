@@ -6,6 +6,7 @@
 //! `docs/lanes/PART1.md` and `docs/structure/`.
 
 pub mod api;
+pub mod appearance;
 
 /// The running test binary, for tests that re-run one test of it in a child process. On Linux it
 /// is /proc/self/exe, which still executes the binary after the file was deleted mid-run (kache's
@@ -58,6 +59,7 @@ pub mod secrets;
 pub mod server;
 pub mod settings;
 pub mod skills;
+pub mod speech;
 pub mod stall;
 pub mod store;
 pub mod terminal;

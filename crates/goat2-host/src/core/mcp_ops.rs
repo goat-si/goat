@@ -6695,6 +6695,30 @@ impl McpHost for Host {
     ) -> Option<SurfaceResult> {
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
     }
+
+    async fn appearance_theme_read(
+        &self,
+        _caller: &Caller,
+        _args: crate::api::AppearanceThemeReadArgs,
+    ) -> SurfaceResult {
+        crate::appearance::mcp::theme_read(self).await
+    }
+
+    async fn appearance_theme_set(
+        &self,
+        _caller: &Caller,
+        args: goat2_contracts::AppearanceThemeSetInput,
+    ) -> SurfaceResult {
+        crate::appearance::mcp::theme_set(self, args).await
+    }
+
+    async fn machine_color_set(
+        &self,
+        _caller: &Caller,
+        args: goat2_contracts::MachineColorSetInput,
+    ) -> SurfaceResult {
+        crate::appearance::mcp::machine_color_set(self, args).await
+    }
 }
 
 fn card_matches_statuses(card: &ThreadCard, busy: bool, wanted: &[String]) -> bool {

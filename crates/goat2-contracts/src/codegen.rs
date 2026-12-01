@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 151] = [
+pub const ROOTS: [&str; 159] = [
     "WorktreeInventory",
     "WorktreeInventoryRow",
     "WorktreeInventoryThread",
@@ -180,6 +180,14 @@ pub const ROOTS: [&str; 151] = [
     "MemorySyncFrame",
     "MemorySyncOp",
     "MemorySyncStatusSnapshot",
+    "CssSanitizerRejection",
+    "ClientAppearanceSettingsFile",
+    "KeybindingsFile",
+    "AppearanceThemeReadResult",
+    "AppearanceThemeSetInput",
+    "AppearanceThemeSetResult",
+    "MachineColorSetInput",
+    "MachineColorSetResult",
 ];
 
 const HEADER: &str =
@@ -411,6 +419,20 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<MemorySyncFrame>(&cfg)?;
         export::<MemorySyncOp>(&cfg)?;
         export::<MemorySyncStatusSnapshot>(&cfg)?;
+        export::<CssSanitizerErrorCode>(&cfg)?;
+        export::<CssSanitizerRejection>(&cfg)?;
+        export::<EnvironmentThemeVariants>(&cfg)?;
+        export::<EnvironmentThemeRecord>(&cfg)?;
+        export::<MachineColorRecord>(&cfg)?;
+        export::<ClientAppearanceSettings>(&cfg)?;
+        export::<ClientAppearanceSettingsFile>(&cfg)?;
+        export::<KeybindingEntry>(&cfg)?;
+        export::<KeybindingsFile>(&cfg)?;
+        export::<AppearanceThemeReadResult>(&cfg)?;
+        export::<AppearanceThemeSetInput>(&cfg)?;
+        export::<AppearanceThemeSetResult>(&cfg)?;
+        export::<MachineColorSetInput>(&cfg)?;
+        export::<MachineColorSetResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -763,6 +785,14 @@ pub fn render_json_schemas() -> Files {
     schema_file::<MemorySyncFrame>(&mut files, "MemorySyncFrame");
     schema_file::<MemorySyncOp>(&mut files, "MemorySyncOp");
     schema_file::<MemorySyncStatusSnapshot>(&mut files, "MemorySyncStatusSnapshot");
+    schema_file::<CssSanitizerRejection>(&mut files, "CssSanitizerRejection");
+    schema_file::<ClientAppearanceSettingsFile>(&mut files, "ClientAppearanceSettingsFile");
+    schema_file::<KeybindingsFile>(&mut files, "KeybindingsFile");
+    schema_file::<AppearanceThemeReadResult>(&mut files, "AppearanceThemeReadResult");
+    schema_file::<AppearanceThemeSetInput>(&mut files, "AppearanceThemeSetInput");
+    schema_file::<AppearanceThemeSetResult>(&mut files, "AppearanceThemeSetResult");
+    schema_file::<MachineColorSetInput>(&mut files, "MachineColorSetInput");
+    schema_file::<MachineColorSetResult>(&mut files, "MachineColorSetResult");
     files
 }
 
@@ -960,6 +990,14 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "memory_sync_frame",
         "memory_sync_op",
         "memory_sync_status_snapshot",
+        "css_sanitizer_rejection",
+        "client_appearance_settings_file",
+        "keybindings_file",
+        "appearance_theme_read_result",
+        "appearance_theme_set_input",
+        "appearance_theme_set_result",
+        "machine_color_set_input",
+        "machine_color_set_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

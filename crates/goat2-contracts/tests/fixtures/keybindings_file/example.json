@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "bindings": [
+    {
+      "command": "palette.open",
+      "key": "mod+k",
+      "when": "global"
+    }
+  ]
+}

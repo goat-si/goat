@@ -1,0 +1,15 @@
+{
+  "applied": true,
+  "theme": {
+    "id": "studio-night",
+    "label": "Studio Night",
+    "appearance": "dark",
+    "colors": {
+      "canvas": "#16181d",
+      "text": "#eceff4"
+    },
+    "css": ".panel { color: #eceff4; }",
+    "updatedAt": "2026-12-01T12:00:00Z"
+  },
+  "sanitizedCss": ".panel { color: #eceff4; }"
+}
