@@ -179,12 +179,28 @@ pub(crate) fn is_bot_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> 
 pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
     let dir = bots_dir(host);
     let mut bots = Vec::new();
+    // Profiles that exist but cannot be read or parsed: never replaced (a damaged main bot's
+    // profile would otherwise be overwritten by a new main bot, losing its thread).
+    let mut unreadable: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|e| e == "json")
-                && let Ok(bytes) = std::fs::read(&path)
-                && let Ok(mut profile) = serde_json::from_slice::<BotProfile>(&bytes)
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let parsed = std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    serde_json::from_slice::<BotProfile>(&bytes).map_err(|e| e.to_string())
+                });
+            let mut profile = match parsed {
+                Ok(profile) => profile,
+                Err(err) => {
+                    tracing::error!(path = %path.display(), %err, "a bot profile cannot be read; it is left as it is");
+                    unreadable.push(path);
+                    continue;
+                }
+            };
             {
                 let face = face_for(&profile.role, profile.face.clone());
                 if face != profile.face {
@@ -203,7 +219,13 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
     });
     let has_main = bots.iter().any(|b| b.role == BotRole::Main);
     *host.inner.bots.lock().expect("bots") = bots;
-    if !has_main {
+    if !has_main && !unreadable.is_empty() {
+        // It may be the main bot's own profile: creating a main bot now would overwrite it.
+        tracing::error!(
+            unreadable = unreadable.len(),
+            "no readable main bot profile, but some profiles cannot be read: no main bot is created until they are fixed"
+        );
+    } else if !has_main {
         create_bot(
             host,
             "GOAT".to_owned(),

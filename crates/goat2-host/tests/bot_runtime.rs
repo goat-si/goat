@@ -800,7 +800,8 @@ async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
 
 #[tokio::test]
 async fn hello_gets_one_answer_and_the_first_turn_carries_the_brief() {
-    let t = setup().await;
+    // Not about the timers: a loaded machine must not land a host line before the answer.
+    let t = setup_quiet().await;
     let (_, id) = bot(&t);
     say(&t, &id, "hi-1", "hello").await;
     eventually("running", || running(&t, &id)).await;
@@ -1023,7 +1024,8 @@ async fn without_steering_a_queued_message_gets_the_queued_line_at_20s() {
 
 #[tokio::test]
 async fn fix_tests_acks_starts_a_briefed_worker_and_reports_the_result() {
-    let t = setup().await;
+    // Not about the timers: a loaded machine must not land a host line between the steps.
+    let t = setup_quiet().await;
     let (_, id) = bot(&t);
     say(&t, &id, "w-1", "fix the tests in this repo").await;
     eventually("running", || running(&t, &id)).await;
@@ -2117,6 +2119,90 @@ async fn a_dismissed_bot_ask_tells_the_bot_it_was_withdrawn() {
         })
         .unwrap();
     assert!(matches!(input.from, goat2_contracts::InputSource::System));
+}
+
+/// Early review 4: decision.answer and decision.escalate are fenced like every MCP write: a
+/// caller whose run has ended cannot answer.
+#[tokio::test]
+async fn a_caller_whose_run_ended_cannot_answer_a_decision() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "fe-1", "plan it").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Pick").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    t.host.request_ask(&wme, decision_args("Which?")).await;
+    let item_id = loop {
+        if let Some(i) = listed(&t, &me).await.first() {
+            break i["id"].as_str().unwrap().to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // The bot's run ends; its caller is now stale (the wake may start a new run, with a new id).
+    t.fake.finish_turn(&id, "Asked.");
+    eventually("the run ended", || {
+        t.host
+            .store()
+            .card(&id)
+            .is_some_and(|c| c.active_run_id.as_ref() != Some(&me.run_id))
+    })
+    .await;
+    let answer = t
+        .host
+        .decision_answer(
+            &me,
+            goat2_contracts::DecisionAnswerInput {
+                id: item_id.clone(),
+                option_id: Some("a".into()),
+                answers: None,
+                decision: None,
+                reason: "late".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(answer, SurfaceResult::Error { ref error } if error.reason == "no_active_run"),
+        "{answer:?}"
+    );
+    let escalated = t
+        .host
+        .decision_escalate(
+            &me,
+            goat2_contracts::DecisionEscalateInput {
+                id: item_id,
+                reason: "late".into(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(escalated, SurfaceResult::Error { ref error } if error.reason == "no_active_run"),
+        "{escalated:?}"
+    );
+}
+
+/// Early review 7: a main bot profile that exists but cannot be read is never overwritten by a
+/// new main bot (it would lose its thread).
+#[tokio::test]
+async fn a_damaged_main_bot_profile_is_left_as_it_is() {
+    let t = setup_prepared(
+        |dir| {
+            std::fs::create_dir_all(dir.join("bots")).unwrap();
+            std::fs::write(dir.join("bots/goat.json"), b"{ not json").unwrap();
+        },
+        quiet,
+    )
+    .await;
+    assert_eq!(
+        std::fs::read(t.dir.path().join("bots/goat.json")).unwrap(),
+        b"{ not json",
+        "the damaged profile is not overwritten"
+    );
+    assert!(
+        !t.host.bots().iter().any(|b| b.role == BotRole::Main),
+        "no replacement main bot"
+    );
 }
 
 #[tokio::test]

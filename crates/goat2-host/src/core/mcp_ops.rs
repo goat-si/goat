@@ -3469,6 +3469,12 @@ impl McpHost for Host {
         caller: &Caller,
         args: goat2_contracts::DecisionAnswerInput,
     ) -> SurfaceResult {
+        // Fenced like every MCP write: an answer from a run that has already ended is refused,
+        // and the run cannot end while the answer is being committed.
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
         crate::bot::decisions::answer(self, caller, args).await
     }
 
@@ -3477,6 +3483,10 @@ impl McpHost for Host {
         caller: &Caller,
         args: goat2_contracts::DecisionEscalateInput,
     ) -> SurfaceResult {
+        let _fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
         crate::bot::decisions::escalate(self, caller, args).await
     }
 }

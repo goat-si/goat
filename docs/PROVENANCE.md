@@ -2065,7 +2065,7 @@ caller can end between the runtime snapshot and the append under the target's st
 
 | GOAT 2 path | Source path (goat origin/dev 916b5ccc1b2) | How |
 |---|---|---|
-| crates/goat2-host/src/bot/registry.rs | apps/server/src/channels/ChannelBotProfiles.ts, ChannelBotHome.ts | ported to Rust: profile file per bot, update keeps fields not given, one main bot (moved unchanged from core/commands.rs) |
+| crates/goat2-host/src/bot/registry.rs | apps/server/src/channels/ChannelBotProfiles.ts, ChannelBotHome.ts | ported to Rust: profile file per bot, update keeps fields not given, one main bot (moved unchanged from core/commands.rs). GOAT 2: a bot profile that exists but cannot be read is left as it is and no replacement main bot is created (v1 kept bots in SQLite and had no such file case) |
 | crates/goat2-host/src/bot/brief.rs SESSION_PREFIX_HEADINGS, section(), frozen_prefix(), identity_section() | apps/server/src/channels/channelBotSessionBrief.ts | ported to Rust, same headings, order and escaping; identity carries the v1 standing bot instructions line (BotProfile.instructions) |
 | crates/goat2-host/src/bot/brief.rs SESSION_RULES | channelBotSessionBrief.ts GOAT_BOT_SESSION_RULES | adapted: first line and result through goat_send_to_user (PRD bot-reply.md decision 2), long work to goat_thread_start, choices through goat_ask, notes through goat_bot_notes_change |
 | crates/goat2-host/src/bot/brief.rs PERSONAL_DATA_RULE | apps/server/src/channels/channelWorkerBrief.ts:95 | verbatim |
