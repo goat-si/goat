@@ -5,17 +5,18 @@ import { BackgroundThreadContext } from "./chat/backgroundThread";
 
 // Closed keepMounted popups must stop blocking shortcuts once their exit transition ends.
 export const LAUNCHER_SHORTCUT_BLOCKING_LAYERS = [
-  "dialog-popup",
-  "alert-dialog-popup",
-  "command-dialog-popup",
-  "menu-popup",
-  "select-popup",
-  "popover-popup",
-  "combobox-popup",
-  "autocomplete-popup",
-]
-  .map((slot) => `[data-slot="${slot}"]:is([data-open],[data-ending-style])`)
-  .join(",");
+  ...[
+    "dialog-popup",
+    "alert-dialog-popup",
+    "command-dialog-popup",
+    "menu-popup",
+    "select-popup",
+    "popover-popup",
+    "combobox-popup",
+    "autocomplete-popup",
+  ].map((slot) => `[data-slot="${slot}"]:is([data-open],[data-ending-style])`),
+  '[data-context-menu="true"]',
+].join(",");
 
 export function useRightPanelNewShortcut(
   props: {
@@ -43,7 +44,7 @@ export function useRightPanelNewShortcut(
     if (addSurfaceMenuBlocked()) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) {
+    if (!event.repeat && !addSurfaceMenuOpen) {
       addSurfaceTriggerRef.current?.focus();
       setAddSurfaceMenuOpen(true);
     }

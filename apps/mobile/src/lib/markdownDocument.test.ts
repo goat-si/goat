@@ -200,7 +200,7 @@ describe("a leading byte-order mark", () => {
   it("is kept when the rewrite ends in a second table-break pass", () => {
     const markdown = "Intro text\n| a | c |\n|---|---|\n| `./a\\|b.ts` | b |";
     expect(render(markdown)).toBe(
-      "Intro text\n\n| a | c |\n|---|---|\n| [./a|b.ts](<./a|b.ts>) | b |",
+      "Intro text\n\n| a | c |\n|---|---|\n| [./a\\|b.ts](<./a\\|b.ts>) | b |",
     );
     expect(render(`${BOM}${markdown}`)).toBe(`${BOM}${render(markdown)}`);
   });

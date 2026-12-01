@@ -160,6 +160,7 @@ export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
     if (!active.current) return;
     for (const path of requested.current) if (path !== "") stale.current.add(path);
     void load("", true);
+    for (const path of errors.keys()) revalidate(path);
   };
 
   /** Reads again the stale listings that put a row on screen: `directoryPath` and its ancestors. */

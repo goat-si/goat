@@ -1,3 +1,4 @@
+import * as HistoryFiles from "./composerDraftContextHistoryRegistry";
 import { mergeReferencedComposerContext } from "./mergeReferencedComposerContext";
 import {
   caretAfterInsertion,
@@ -197,6 +198,7 @@ export function createComposerDraftContextHistory() {
     string,
     { attachment: FileBackedComposerAttachment; release: () => void }
   >();
+  HistoryFiles.registerHistoryFiles(files);
   return {
     restore(text: string, draft: ComposerDraft) {
       for (const attachment of draft.attachments) {
@@ -240,6 +242,7 @@ export function createComposerDraftContextHistory() {
     dispose() {
       for (const file of files.values()) file.release();
       files.clear();
+      HistoryFiles.unregisterHistoryFiles(files);
     },
   };
 }
@@ -803,10 +806,13 @@ export function findLocalComposerClipboardAttachment(
     const attachment = draft.attachments.find((entry) => entry.id === id);
     if (attachment) return attachment;
   }
-  return queuedMessages
-    .filter((message) => message.environmentId === environmentId)
-    .flatMap((message) => message.attachments)
-    .find((attachment) => attachment.id === id);
+  return (
+    queuedMessages
+      .filter((message) => message.environmentId === environmentId)
+      .flatMap((message) => message.attachments)
+      .find((attachment) => attachment.id === id) ??
+    HistoryFiles.findHistoryAttachment<DraftComposerAttachment>(environmentId, id)
+  );
 }
 
 function isComposerAttachmentFileReferenced(fileUri: string): boolean {

@@ -777,7 +777,7 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
             total > (spreadsheet ? 128 * 1024 * 1024 : OFFICE_PREVIEW_MAX_BYTES) ||
             (spreadsheet && total > Math.max(bytes.byteLength * 200, 8 * 1024 * 1024)) ||
             (!document &&
-              (spreadsheet || media || entry.name.endsWith(".xml")) &&
+              (spreadsheet || media || entry.name.toLowerCase().endsWith(".xml")) &&
               length > (spreadsheet ? 64 * 1024 * 1024 : 8 * 1024 * 1024))
           ) {
             stream.pause();

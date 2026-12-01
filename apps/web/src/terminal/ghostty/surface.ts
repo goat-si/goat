@@ -769,8 +769,8 @@ export class GhosttyTerminalSurface {
     return this.core.selectionText().length > 0;
   }
 
-  getSelection(): string {
-    return this.core.selectionText();
+  getSelection(options?: { unwrap?: boolean }): string {
+    return this.core.selectionText(options);
   }
 
   /** An upper bound on the selection's size, read without formatting its text. */

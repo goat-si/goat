@@ -38,7 +38,7 @@ function useActionSubmission(params: PullRequestParams) {
       await operation();
       refreshDetail();
       refreshActivity();
-      navigation.goBack();
+      if (navigation.isFocused()) navigation.goBack();
     });
     pending.current = false;
     setBusy(false);

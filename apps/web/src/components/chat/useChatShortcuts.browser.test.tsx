@@ -231,20 +231,45 @@ it("keeps side chat shortcuts scoped while panel shortcuts reach the main view",
   expect(events).toEqual(["main-panel", "side-model", "main-stop"]);
 });
 
-it("leaves keys to a focused video player with controls", async () => {
+it.each(["video", "audio"] as const)(
+  "leaves keys to a focused %s player with controls",
+  async (media) => {
+    const composerKeys: string[] = [];
+    await using _screen = await render(
+      <>
+        <Chat composerKeys={composerKeys} />
+        {media === "video" ? (
+          <video ref={focusOnMount} controls />
+        ) : (
+          <audio ref={focusOnMount} controls />
+        )}
+      </>,
+      options,
+    );
+
+    await userEvent.keyboard(" m");
+    expect(composerKeys).toEqual([]);
+
+    (document.activeElement as HTMLElement).blur();
+    await userEvent.keyboard("a");
+    expect(composerKeys).toEqual(["a"]);
+  },
+);
+
+it("leaves keys alone while a fallback context menu is open", async () => {
   const composerKeys: string[] = [];
-  await using _screen = await render(
+  await using screen = await render(
     <>
       <Chat composerKeys={composerKeys} />
-      <video ref={focusOnMount} controls />
+      <div ref={focusOnMount} role="menu" data-context-menu="true" tabIndex={-1} />
     </>,
     options,
   );
 
-  await userEvent.keyboard(" m");
+  await userEvent.keyboard("a");
   expect(composerKeys).toEqual([]);
 
-  (document.activeElement as HTMLElement).blur();
+  await screen.rerender(<Chat composerKeys={composerKeys} />);
   await userEvent.keyboard("a");
   expect(composerKeys).toEqual(["a"]);
 });

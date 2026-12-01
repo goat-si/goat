@@ -3,6 +3,7 @@ import {
   POWERSHELL_OPTIONS_WITH_VALUE,
   powerShellCommandArgumentIndex,
 } from "./powerShellOptions.ts";
+import { shellCommandArgumentIndex } from "./shellOptions.ts";
 
 type CommandWrapper = "env" | "sudo";
 type CommandProgramContext = "exec" | "shell";
@@ -18,9 +19,6 @@ const WINDOWS_SHELL_PROGRAMS = new Set([
   "pwsh",
   "pwsh.exe",
 ]);
-const SHELL_OPTIONS_WITH_VALUE = new Set(["-o", "-O", "--rcfile", "--init-file"]);
-// `-euo pipefail` and `+o history`: a short-option bundle ending in o or O takes the next word.
-const SHELL_OPTION_BUNDLE_WITH_VALUE = /^[-+][a-zA-Z]*[oO]$/;
 const SHELL_COMMAND_WRAPPERS = new Set(["builtin", "command", "exec"]);
 const SHELL_PRECOMMAND_MODIFIERS = new Set(["nocorrect", "noglob", "time"]);
 const POWERSHELL_SETUP_PROGRAMS = new Set(["pop-location", "push-location", "set-location"]);
@@ -190,26 +188,6 @@ const TERMINAL_SHELL_PROGRAMS = new Set([
   "until",
   "while",
 ]);
-
-function shellCommandArgumentIndex(
-  shell: string,
-  tokens: ReadonlyArray<string>,
-  start: number,
-): number | null {
-  for (let index = start; index < tokens.length; index += 1) {
-    const option = tokens[index]!;
-    if (option === "--" || !/^[-+]/.test(option)) return null;
-    if (SHELL_OPTIONS_WITH_VALUE.has(option) || SHELL_OPTION_BUNDLE_WITH_VALUE.test(option)) {
-      index += 1;
-      continue;
-    }
-    if (option === "--command" || /^-[a-zA-Z]*c[a-zA-Z]*$/.test(option)) {
-      // fish takes the next token as the script even when it is `--`.
-      return index + (shell !== "fish" && tokens[index + 1] === "--" ? 2 : 1);
-    }
-  }
-  return null;
-}
 
 const COMMAND_WRAPPER_OPTIONS_WITH_VALUE: Record<CommandWrapper, ReadonlySet<string>> = {
   env: new Set(["-C", "--chdir", "-S", "--split-string", "-u", "--unset"]),

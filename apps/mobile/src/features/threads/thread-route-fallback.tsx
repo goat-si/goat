@@ -1,4 +1,4 @@
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@goat/contracts";
 import { useEffect, useEffectEvent, type ReactNode } from "react";
 import { Platform } from "react-native";
@@ -76,8 +76,11 @@ export function ThreadUnavailableScreen(props: {
 /** A thread that can't load opens a new task in its environment instead of a dead end. */
 export function UnavailableThreadDraftRedirect(props: { readonly environmentId: EnvironmentId }) {
   const navigation = useNavigation();
+  const isFocused = useIsFocused();
   const projects = useProjects();
   const openDraft = useEffectEvent(() => {
+    // A retained copy of this route in another tab can see focus in the same commit.
+    if (!navigation.isFocused()) return;
     const project = projects.find((candidate) => candidate.environmentId === props.environmentId);
     navigation.dispatch(
       StackActions.replace("Thread", {
@@ -89,9 +92,10 @@ export function UnavailableThreadDraftRedirect(props: { readonly environmentId: 
       }),
     );
   });
-  // oxlint-disable-next-line goat/react-effect-budget -- replaces this route in the navigator
+  // A route under another screen waits until it is shown again: replace acts on the focused route.
+  // oxlint-disable-next-line goat/react-effect-budget -- replaces this route in the navigator once it is focused
   useEffect(() => {
-    openDraft();
-  }, []);
+    if (isFocused) openDraft();
+  }, [isFocused]);
   return <OpeningThreadLoadingScreen />;
 }
