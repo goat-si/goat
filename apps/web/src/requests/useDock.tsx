@@ -1,7 +1,7 @@
 // The needs-you dock in GOAT 2's composers (docs/structure/70): wraps @v1/surfaces useV1RequestDock with the host client.
 // The drawer and v1's primary actions render inside a V1Boundary (display: contents), so v1's CSS applies only to them.
 import { useEffect, type ReactNode } from "react";
-import { V1Boundary, useV1RequestDock } from "@v1/surfaces";
+import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from "@v1/surfaces";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 
@@ -12,6 +12,10 @@ export interface ComposerDock {
   readonly placeholder: string | null;
   readonly inputDisabled: boolean;
   readonly error: string | null;
+  /** Active Computer Use dock status derived from open permission / pause / approval requests. */
+  readonly cuaState: ThreadComputerUseDockState;
+  /** Resolves an active "Paused, you used the screen" prompt with accept (when one is open). */
+  readonly resumeComputerUsePause?: () => void;
   /** The composer's onChange: while a question is active the text is its answer. */
   readonly onInput: (text: string) => void;
   /**
@@ -76,6 +80,8 @@ export function useComposerDock(input: {
     placeholder: dock.placeholder,
     inputDisabled: dock.inputDisabled,
     error: dock.error,
+    cuaState: dock.cuaState,
+    ...(dock.resumeComputerUsePause ? { resumeComputerUsePause: dock.resumeComputerUsePause } : {}),
     onInput: dock.onInput,
     beforeSend: (text?: string) => (dock.active ? dock.submit(text) : Promise.resolve(true)),
   };

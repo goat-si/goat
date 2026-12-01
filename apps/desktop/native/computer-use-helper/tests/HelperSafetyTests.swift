@@ -14,7 +14,9 @@ struct HelperSafetyTests {
       if !ok { failures += 1 }
     }
 
-    check("private mode protection is active by default", !HelperSafety.privateModeDisabled)
+    check(
+      "private mode is disabled by default so unreadable focus never blanks live preview frames",
+      HelperSafety.privateModeDisabled)
 
     check("a focus read refused for a missing or stale grant is unknown", HelperSafety.focusReadIsUnknown(.apiDisabled))
     check("a focus read the app could not complete is unknown", HelperSafety.focusReadIsUnknown(.cannotComplete))
@@ -26,10 +28,18 @@ struct HelperSafetyTests {
     check("a secure field in another app leaves the target capturable", !HelperSafety.isPrivate(.secure(pid: 8, windowId: 3), targetPid: 7))
     check("no secure field leaves the target capturable", !HelperSafety.isPrivate(.none, targetPid: 7))
 
-    check("an unreadable focus pauses no agent", HelperSafety.pausingWindow(.unknown) == nil)
-    check("nothing focused pauses no agent", HelperSafety.pausingWindow(.none) == nil)
-    check("a focused secure field pauses agents for its own window",
-      HelperSafety.pausingWindow(.secure(pid: 7, windowId: 3)).map { $0.pid == 7 && $0.windowId == 3 } == true)
+    check(
+      "pausingWindow returns nil for a focused secure field while private mode is disabled",
+      HelperSafety.pausingWindow(.secure(pid: 7, windowId: 3)) == nil)
+    check(
+      "an unreadable focus pauses no agent even when private mode is enabled",
+      HelperSafety.pausingWindow(.unknown, disabled: false) == nil)
+    check(
+      "nothing focused pauses no agent even when private mode is enabled",
+      HelperSafety.pausingWindow(.none, disabled: false) == nil)
+    check(
+      "a focused secure field pauses agents for its own window when private mode is enabled",
+      HelperSafety.pausingWindow(.secure(pid: 7, windowId: 3), disabled: false).map { $0.pid == 7 && $0.windowId == 3 } == true)
 
     check("a listed window set is not refused", HelperSafety.shareableContentRefusal(contentPresent: true, errorCode: nil) == nil)
     check("a Screen Recording refusal says so, not that the window closed",

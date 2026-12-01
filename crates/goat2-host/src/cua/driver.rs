@@ -517,6 +517,61 @@ impl Drop for ActiveHelperGuard {
     }
 }
 
+/// Callback invoked immediately when the helper's fd 3 safety channel emits `{"personStop": ...}`.
+pub type EmergencyStopCallback = std::sync::Arc<dyn Fn(String) + Send + Sync>;
+
+/// Non-blocking kill handle for an active driver process, stored outside the engine's async
+/// mutex so emergency stop can immediately abort in-flight calls and terminate the driver
+/// without waiting on any call deadline.
+pub struct DriverKillHandle {
+    cancel_token: Option<rmcp::service::RunningServiceCancellationToken>,
+    pid: Option<u32>,
+    is_process_group: bool,
+    abort_tx: tokio::sync::watch::Sender<bool>,
+    overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+}
+
+struct OverlayTaskGuard(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for OverlayTaskGuard {
+    fn drop(&mut self) {
+        for task in self.0.drain(..) {
+            task.abort();
+        }
+    }
+}
+
+impl DriverKillHandle {
+    /// Immediately hides any active native overlay, aborts all in-flight calls on this driver,
+    /// cancels the MCP client service, and terminates the child process/group.
+    pub fn kill_now(&mut self) {
+        if let Some(tx) = self.overlay_tx.take() {
+            let _ = tx.send("{\"seq\":0,\"command\":{\"op\":\"hide\"}}\n".to_owned());
+        }
+        let _ = self.abort_tx.send(true);
+        if let Some(token) = self.cancel_token.take() {
+            token.cancel();
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.pid
+            && ProcessGroup(pid).leader_unreaped()
+            && let Ok(raw_pid) = libc::pid_t::try_from(pid)
+        {
+            if self.is_process_group {
+                // SAFETY: signals only the process group whose leader is our unreaped child.
+                unsafe {
+                    libc::killpg(raw_pid, libc::SIGKILL);
+                }
+            } else {
+                // SAFETY: signals only our own unreaped direct child process.
+                unsafe {
+                    libc::kill(raw_pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
 /// A running driver. Dropping it kills the child; [CuaDriver::shutdown] closes it cleanly.
 pub struct CuaDriver {
     client: RunningService<RoleClient, ()>,
@@ -524,8 +579,12 @@ pub struct CuaDriver {
     pid: Option<u32>,
     version: String,
     helper: Option<HelperHello>,
-    /// The helper's process group, ended with the driver (v1 ComputerUseHelper.ts:161-179 starts
-    /// the helper detached and kills -pid; H2+H3 review P2-3).
+    abort_tx: tokio::sync::watch::Sender<bool>,
+    abort_rx: tokio::sync::watch::Receiver<bool>,
+    overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    overlay_seq: std::sync::atomic::AtomicU64,
+    _overlay_tasks: OverlayTaskGuard,
+    /// The helper's process group, ended with the driver.
     _group: Option<ProcessGroup>,
     _active_helper: Option<ActiveHelperGuard>,
 }
@@ -584,13 +643,20 @@ impl Drop for ProcessGroup {
 impl CuaDriver {
     /// Write `manifest_text` to the private state dir, start the driver and check its version.
     pub async fn start(launch: &DriverLaunch, manifest_text: &str) -> Result<Self, CuaError> {
+        Self::start_with_callbacks(launch, manifest_text, None).await
+    }
+
+    /// Start the driver with an optional immediate emergency-stop callback wired to the helper's
+    /// fd 3 overlay/safety channel (`{"personStop": ...}`).
+    pub async fn start_with_callbacks(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        on_emergency_stop: Option<EmergencyStopCallback>,
+    ) -> Result<Self, CuaError> {
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let mut command = tokio::process::Command::new(&launch.executable);
         if launch.helper.is_some() {
-            // v1 helper --mcp mode: the helper runs the driver as its child with the manifest,
-            // approval and standard mode set (McpRelay.swift launchDriver); it passes on only its
-            // own allow list of inherited names.
             command
                 .arg("--mcp")
                 .arg("--capability-manifest")
@@ -603,17 +669,87 @@ impl CuaDriver {
             .envs(launch.environment(std::env::vars()))
             .current_dir(&launch.state_dir)
             .kill_on_drop(true);
+
+        #[cfg(unix)]
+        let mut overlay_pair: Option<(
+            std::os::unix::net::UnixStream,
+            std::os::unix::net::UnixStream,
+        )> = None;
         #[cfg(unix)]
         if launch.helper.is_some() {
-            // Its own group (v1 spawnHelperProcess detached): the helper's launcher then ends the
-            // whole group when this host goes, and so does [ProcessGroup].
             command.process_group(0);
+            let (host_stream, child_stream) = std::os::unix::net::UnixStream::pair()
+                .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
+            host_stream
+                .set_nonblocking(true)
+                .map_err(|e| CuaError::Start(format!("overlay channel nonblocking: {e}")))?;
+            let child_fd = std::os::unix::io::AsRawFd::as_raw_fd(&child_stream);
+            // SAFETY: pre_exec runs in the forked child before exec; only async-signal-safe
+            // libc functions (dup2, fcntl) are invoked to bind the child socket end onto fd 3.
+            unsafe {
+                command.pre_exec(move || {
+                    if child_fd != 3 && libc::dup2(child_fd, 3) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    if flags < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            overlay_pair = Some((host_stream, child_stream));
         }
+
         let _active_helper = launch.helper.is_some().then(ActiveHelperGuard::acquire);
         let (transport, stderr) = TokioChildProcess::builder(command)
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| CuaError::Start(format!("{}: {e}", launch.executable.display())))?;
+
+        let mut overlay_tx: Option<tokio::sync::mpsc::UnboundedSender<String>> = None;
+        let mut overlay_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+        #[cfg(unix)]
+        if let Some((host_stream, child_stream)) = overlay_pair {
+            // Close the child socket end in the parent immediately after spawn so EOF fires
+            // cleanly when the helper exits.
+            drop(child_stream);
+            if let Ok(tokio_stream) = tokio::net::UnixStream::from_std(host_stream) {
+                let (read_half, mut write_half) = tokio_stream.into_split();
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                overlay_tx = Some(tx);
+                overlay_tasks.push(tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+                    while let Some(line) = rx.recv().await {
+                        if write_half.write_all(line.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        if write_half.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                }));
+                overlay_tasks.push(tokio::spawn(async move {
+                    let mut lines = tokio::io::BufReader::new(read_half).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                            continue;
+                        };
+                        if msg.get("personStop").is_some_and(|v| !v.is_null())
+                            && let Some(cb) = on_emergency_stop.as_ref()
+                        {
+                            cb(super::leases::EMERGENCY_STOP_ESC_REASON.to_owned());
+                        }
+                    }
+                }));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = on_emergency_stop;
+
         let pid = transport.id();
         let group = launch.helper.as_ref().and(pid).map(ProcessGroup);
         let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
@@ -656,6 +792,9 @@ impl CuaDriver {
                 match seen {
                     Some(h) if h.bundle_id == app.bundle_id => Some(h),
                     other => {
+                        for task in overlay_tasks.drain(..) {
+                            task.abort();
+                        }
                         let _ = client.cancel().await;
                         return Err(CuaError::Start(format!(
                             "the computer use helper did not identify itself as {} ({other:?})",
@@ -665,12 +804,18 @@ impl CuaDriver {
                 }
             }
         };
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
         let driver = Self {
             client,
             manifest: manifest_text.to_owned(),
             pid,
             version,
             helper,
+            abort_tx,
+            abort_rx,
+            overlay_tx,
+            overlay_seq: std::sync::atomic::AtomicU64::new(0),
+            _overlay_tasks: OverlayTaskGuard(overlay_tasks),
             _group: group,
             _active_helper,
         };
@@ -680,6 +825,81 @@ impl CuaDriver {
             return Err(CuaError::Version { got });
         }
         Ok(driver)
+    }
+
+    /// Creates a lock-free kill handle for immediately aborting calls and stopping this driver.
+    pub fn kill_handle(&self) -> DriverKillHandle {
+        DriverKillHandle {
+            cancel_token: Some(self.client.cancellation_token()),
+            pid: self.pid,
+            is_process_group: self._group.is_some(),
+            abort_tx: self.abort_tx.clone(),
+            overlay_tx: self.overlay_tx.clone(),
+        }
+    }
+
+    /// Sends a native overlay command JSON line (`{"seq": N, "command": <command>}\n`) to the
+    /// helper over fd 3. Returns `true` when queued on an active overlay channel.
+    pub fn send_overlay(&self, command: Value) -> bool {
+        let Some(tx) = self.overlay_tx.as_ref() else {
+            return false;
+        };
+        let seq = self
+            .overlay_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let payload = serde_json::json!({
+            "seq": seq,
+            "command": command,
+        });
+        tx.send(format!("{payload}\n")).is_ok()
+    }
+
+    /// True when the child process is still running (neither exited/zombie nor reaped).
+    pub fn is_child_running(&self) -> bool {
+        #[cfg(unix)]
+        {
+            let Some(pid) = self.pid else {
+                return false;
+            };
+            let pid_id = libc::id_t::from(pid);
+            if pid_id <= 1 {
+                return false;
+            }
+            // SAFETY: siginfo_t is plain data; zeroed is a valid initial state.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: non-reaping query of this process's own child.
+            let r = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid_id,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if r != 0 {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            let exited = unsafe { info.si_pid() } != 0;
+            #[cfg(target_os = "macos")]
+            let exited = info.si_pid != 0;
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let exited = false;
+            !exited
+        }
+        #[cfg(not(unix))]
+        {
+            self.pid.is_some()
+        }
+    }
+
+    /// True when the driver transport or child process is dead/closed/aborted.
+    pub fn is_connection_lost(&self) -> bool {
+        self.client.is_transport_closed()
+            || self.client.is_closed()
+            || *self.abort_rx.borrow()
+            || !self.is_child_running()
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -826,9 +1046,20 @@ pub struct EnvelopeReply {
     pub images: Vec<SizedImage>,
 }
 
+/// True when an `unknown_outcome` envelope came from an actual driver transport/process loss
+/// rather than a single slow call timing out on a still-healthy live driver.
+pub fn is_driver_connection_lost(envelope: &Value) -> bool {
+    envelope.get("status").and_then(Value::as_str) == Some("unknown_outcome")
+        && envelope
+            .get("error")
+            .and_then(|e| e.get("transportLost"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
 impl CuaDriver {
-    /// One call answered as v1's primitive channel answered it; never an Err: every outcome is an
-    /// envelope the engine classifies the way v1 does.
+    /// One call answered as a structured driver envelope; never an Err: every outcome is an
+    /// envelope the engine classifies consistently.
     pub async fn call_envelope(
         &self,
         tool: &str,
@@ -861,17 +1092,47 @@ impl CuaDriver {
             );
         };
         let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
-        let lost = |reason: String| EnvelopeReply {
+        let lost = |reason: String, transport_lost: bool| EnvelopeReply {
             envelope: serde_json::json!({
                 "status": "unknown_outcome",
-                "error": {"code": -32000, "message": reason},
+                "error": {"code": -32000, "message": reason, "transportLost": transport_lost},
             }),
             images: Vec::new(),
         };
-        let result = match tokio::time::timeout_at(deadline, self.client.call_tool(params)).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(e)) => return lost(format!("{tool}: no answer from the driver ({e})")),
-            Err(_) => return lost(format!("{tool}: no answer before the call's deadline")),
+        let mut abort_rx = self.abort_rx.clone();
+        if *abort_rx.borrow() {
+            return lost(format!("{tool}: driver stopped"), true);
+        }
+        let call_fut = self.client.call_tool(params);
+        let result = tokio::select! {
+            biased;
+            _ = abort_rx.wait_for(|stopped| *stopped) => {
+                return lost(format!("{tool}: stopped by person"), true);
+            }
+            timed = tokio::time::timeout_at(deadline, call_fut) => {
+                match timed {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(e)) => {
+                        let transport_lost = matches!(
+                            &e,
+                            rmcp::ServiceError::TransportClosed
+                                | rmcp::ServiceError::TransportSend(_)
+                                | rmcp::ServiceError::Cancelled { .. }
+                        ) || self.is_connection_lost();
+                        return lost(
+                            format!("{tool}: no answer from the driver ({e})"),
+                            transport_lost,
+                        );
+                    }
+                    Err(_) => {
+                        let transport_lost = self.is_connection_lost();
+                        return lost(
+                            format!("{tool}: no answer before the call's deadline"),
+                            transport_lost,
+                        );
+                    }
+                }
+            }
         };
         let content = serde_json::to_value(&result.content).unwrap_or(Value::Null);
         let mut texts = Vec::new();

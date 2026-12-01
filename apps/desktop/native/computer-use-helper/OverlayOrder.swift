@@ -3,8 +3,10 @@
 // tests/OverlayFollowTests.swift can verify every rule without AppKit or a live window server.
 //
 // The overlay is a normal-level window ordered directly above the agent's target window, so any
-// window covering the target also covers its border. Cursor rendering is owned exclusively by
-// cua-driver's native overlay (theme goat.default); this helper draws only the window border.
+// window covering the target also covers its border. Pattern from Cua Driver's cursor overlay
+// (trycua/cua, MIT: platform-macos/src/cursor/overlay.rs, dispatch_pin_above). Cursor rendering
+// is owned exclusively by cua-driver's native overlay (theme goat.default); this helper draws
+// only the window border.
 
 import CoreGraphics
 import Darwin
@@ -80,7 +82,7 @@ enum OverlayBorderStyle {
 }
 
 /// Bounded confirmation that a hidden overlay has left the window server before a screenshot
-/// capture proceeds.
+/// capture proceeds. Runs on a non-main queue and fails closed when visibility persists.
 enum OverlayHideSync {
   static let defaultMaxPolls = 10
   static let defaultPollInterval: TimeInterval = 0.005
@@ -89,15 +91,28 @@ enum OverlayHideSync {
     isStillVisible: () -> Bool,
     maxPolls: Int = defaultMaxPolls,
     pollInterval: TimeInterval = defaultPollInterval,
+    shouldCancel: () -> Bool = { false },
     sleep: (TimeInterval) -> Void
   ) -> Bool {
+    if shouldCancel() { return false }
     if !isStillVisible() { return true }
     let limit = max(0, maxPolls)
     for _ in 0..<limit {
+      if shouldCancel() { return false }
       sleep(pollInterval)
+      if shouldCancel() { return false }
       if !isStillVisible() { return true }
     }
-    return !isStillVisible()
+    return !shouldCancel() && !isStillVisible()
+  }
+
+  /// Formats the JSONL overlay acknowledgement line. Fails closed with `hide_unconfirmed`
+  /// when window-server absence could not be confirmed within the bounded deadline.
+  static func ackLine(seq: Int, hiddenConfirmed: Bool) -> String {
+    if hiddenConfirmed {
+      return "{\"ack\":\(seq),\"ok\":true}\n"
+    }
+    return "{\"ack\":\(seq),\"ok\":false,\"reason\":\"hide_unconfirmed\"}\n"
   }
 }
 

@@ -68,6 +68,15 @@ final class AgentOverlayView: NSView {
   }
 }
 
+/// Thread-safe window-server visibility check using CoreGraphics only (safe off the main thread).
+func overlayWindowIsOnScreen(_ windowId: CGWindowID) -> Bool {
+  guard windowId != kCGNullWindowID,
+    let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowId) as? [[String: Any]],
+    let info = list.first
+  else { return false }
+  return HelperSafety.isOnScreen(info)
+}
+
 /// The window server's frame of a window, in Cocoa screen coordinates. Bounds need no Screen
 /// Recording grant; only titles do.
 func overlayWindowFrame(_ windowId: CGWindowID) -> NSRect? {
@@ -222,20 +231,35 @@ final class AgentOverlay {
     panel.orderOut(nil)
   }
 
-  /// Confirms the overlay panel has left the window server before acknowledging a hide command,
-  /// preventing the border from appearing in a screenshot captured immediately after.
-  @discardableResult
-  func confirmHidden() -> Bool {
+  /// Flushes AppKit / CoreAnimation transactions on the main thread, then confirms window-server
+  /// removal asynchronously on `queue` (never blocking or sleeping on the main thread).
+  /// Calls `completion(true)` only when both AppKit and the window server confirm the panel is
+  /// off screen; calls `completion(false)` if it remains visible past the bounded deadline.
+  func confirmHidden(
+    on queue: DispatchQueue,
+    isCancelled: @escaping () -> Bool = { false },
+    completion: @escaping (Bool) -> Void
+  ) {
     CATransaction.flush()
     NSApplication.shared.updateWindows()
+    let appKitVisible = panel.isVisible
     let panelWindowId = panel.windowNumber > 0 ? CGWindowID(panel.windowNumber) : kCGNullWindowID
-    return OverlayHideSync.waitUntilHidden(
-      isStillVisible: { [panel] in
-        if panel.isVisible { return true }
-        guard panelWindowId != kCGNullWindowID else { return false }
-        return overlayWindowFrame(panelWindowId) != nil
-      },
-      sleep: { Thread.sleep(forTimeInterval: $0) })
+    queue.async {
+      guard !isCancelled() else { return }
+      if appKitVisible {
+        completion(false)
+        return
+      }
+      let confirmed = OverlayHideSync.waitUntilHidden(
+        isStillVisible: {
+          guard panelWindowId != kCGNullWindowID else { return false }
+          return overlayWindowIsOnScreen(panelWindowId)
+        },
+        shouldCancel: isCancelled,
+        sleep: { Thread.sleep(forTimeInterval: $0) })
+      guard !isCancelled() else { return }
+      completion(confirmed)
+    }
   }
 
   private func hideOnIdle() {
@@ -341,11 +365,19 @@ final class OverlayChannel: SessionOverlay {
           DispatchQueue.main.async {
             guard !self.isEnded else { return }
             let didHide = overlay.apply(command)
-            CATransaction.flush()
             if didHide {
-              _ = overlay.confirmHidden()
+              overlay.confirmHidden(
+                on: self.writes,
+                isCancelled: { self.isEnded },
+                completion: { confirmed in
+                  guard !self.closed, !self.isEnded else { return }
+                  let line = OverlayHideSync.ackLine(seq: seq, hiddenConfirmed: confirmed)
+                  _ = writeAllToFileDescriptor(self.channel, data: Data(line.utf8))
+                })
+            } else {
+              CATransaction.flush()
+              self.write { OverlayHideSync.ackLine(seq: seq, hiddenConfirmed: true) }
             }
-            DispatchQueue.main.async { self.write { "{\"ack\":\(seq)}\n" } }
           }
         }
       }

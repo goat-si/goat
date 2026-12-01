@@ -310,6 +310,25 @@ export { V1WorktreeTableSection } from "./WorktreeTableSection";
 // P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests panel tabs.
 export { installForgePort, useForgeCapability } from "./forge/forgePort.ts";
 export { V1GitActionsControl } from "./forge/V1GitActionsControl.tsx";
-export { V1ThreadPrChip } from "./forge/V1ThreadPrChip.tsx";
+import { V1ThreadPrChip } from "./forge/V1ThreadPrChip.tsx";
+export { V1ThreadPrChip };
 export const openThreadPullRequest: typeof Api.openThreadPullRequest = openPrTab;
 export const openThreadPullRequestsList: typeof Api.openThreadPullRequestsList = openPrListTab;
+
+// Computer Use thread status strip, status pill, Esc emergency stop notice/hook, and history receipt rows.
+import {
+  ComputerUseApprovalReceipt as ComputerUseApprovalReceiptComp,
+  ComputerUseEscStopHistoryLine as ComputerUseEscStopHistoryLineComp,
+  ComputerUseEscStopNotice as ComputerUseEscStopNoticeComp,
+  ComputerUseStatusPill as ComputerUseStatusPillComp,
+  ThreadComputerUseStrip as ThreadComputerUseStripComp,
+  hasActiveComputerUseStrip as hasActiveComputerUseStripFn,
+  useEscEmergencyStop as useEscEmergencyStopFn,
+} from "./cua/index.ts";
+export const ThreadComputerUseStrip: typeof Api.ThreadComputerUseStrip = ThreadComputerUseStripComp;
+export const hasActiveComputerUseStrip: typeof Api.hasActiveComputerUseStrip = hasActiveComputerUseStripFn;
+export const ComputerUseStatusPill: typeof Api.ComputerUseStatusPill = ComputerUseStatusPillComp;
+export const ComputerUseEscStopNotice: typeof Api.ComputerUseEscStopNotice = ComputerUseEscStopNoticeComp;
+export const ComputerUseApprovalReceipt: typeof Api.ComputerUseApprovalReceipt = ComputerUseApprovalReceiptComp;
+export const ComputerUseEscStopHistoryLine: typeof Api.ComputerUseEscStopHistoryLine = ComputerUseEscStopHistoryLineComp;
+export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;

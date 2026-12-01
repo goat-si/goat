@@ -10,7 +10,7 @@ import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openThreadPullRequest, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openThreadPullRequest, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadComputerUseStrip, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import type { ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -45,7 +45,7 @@ import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
 import { loadNativeAgentDetail } from "../agents/loadNativeDetail.ts";
 import type { AgentEntry } from "../agents/model.ts";
-import type { HostClient } from "../host/client.ts";
+import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
 import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge.tsx";
@@ -758,6 +758,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     disconnectCount: s.disconnectCount,
     intentionallyClosed: s.intentionallyClosed,
     demo: s.demo,
+    computerUseState: s.computerUseState ?? INITIAL_COMPUTER_USE_STATE,
+    agentCursor: card ? s.agentCursors?.[card.id] ?? null : null,
   }));
   const outbox = useMemo(() => (card ? snap.outbox.filter((o) => o.target.threadId === card.id) : []), [snap.outbox, card?.id]);
   // Unlogged messages (outbox) and messages the host admitted to start the next run render as v1's optimistic user
@@ -837,9 +839,25 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   // P3-D: a main thread's diff line comments (Changes tab) wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
   const uploads = useComposerAttachmentUploads({ threadId: card?.id ?? null });
-  // Needs-you dock (docs/structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
-  const dock = useComposerDock({ threadId: card?.id ?? null, openRequests: card ? thread.openRequests : [], requestItems: thread.requestItems,
-    hasOlder: thread.hasOlder, draft, setDraft, suspended: editing !== null });
+  // Needs-you dock: the thread's asks are answered in the composer's top drawer; the timeline keeps the concise record.
+  const dock = useComposerDock({
+    threadId: card?.id ?? null,
+    openRequests: card ? thread.openRequests : [],
+    requestItems: thread.requestItems,
+    hasOlder: thread.hasOlder,
+    draft,
+    setDraft,
+    suspended: editing !== null,
+    ...(bot?.name ? { botName: bot.name } : {}),
+    ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
+    locale,
+  });
+  const showCuaStrip = hasActiveComputerUseStrip({
+    emergencyStopped: snap.computerUseState.emergencyStopped,
+    cursorPhase: snap.agentCursor?.phase ?? null,
+    cursorNeedsYou: snap.agentCursor?.needsYou === true,
+    dockState: dock.cuaState,
+  });
   const followUpBehavior = useFollowUpBehavior();
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
   // is pending the text stays where it is (sending would race the change); an open approval is declined only when the
@@ -1122,6 +1140,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
                 inputRef.current?.focusAtEnd();
               });
             }}
+            botName={bot?.name ?? null} locale={locale}
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: (selectedAgentKey?: string) => agentPanel.openAgents(selectedAgentKey) } : {})}
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
@@ -1171,6 +1190,24 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
         </div>}
         <V1ThreadComposer
           variant="thread"
+          statusStrip={
+            showCuaStrip ? (
+              <ThreadComputerUseStrip
+                emergencyStopped={snap.computerUseState.emergencyStopped}
+                emergencyReason={snap.computerUseState.reason}
+                stoppedAt={snap.computerUseState.stoppedAt}
+                cursorPhase={snap.agentCursor?.phase ?? null}
+                cursorNeedsYou={snap.agentCursor?.needsYou === true}
+                dockState={dock.cuaState}
+                botName={bot?.name ?? snap.agentCursor?.label ?? null}
+                onStopComputerUse={(reason) => client.stopComputerUse(reason)}
+                onResumeComputerUse={() => client.resumeComputerUse()}
+                {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
+                {...(onOpenComputerUseSettings ? { onOpenSettings: onOpenComputerUseSettings } : {})}
+                locale={locale}
+              />
+            ) : undefined
+          }
           banner={
             <>
               {banner}

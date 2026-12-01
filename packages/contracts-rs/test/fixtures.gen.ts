@@ -1406,6 +1406,12 @@ export const client_frame__resolve_request = {
   "type": "resolve_request"
 } satisfies ClientFrame;
 
+export const client_frame__resume_computer_use = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "resume_computer_use"
+} satisfies ClientFrame;
+
 export const client_frame__resume_queue = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -1660,6 +1666,13 @@ export const client_frame__stop_agents = {
   ],
   "threadId": "example",
   "type": "stop_agents"
+} satisfies ClientFrame;
+
+export const client_frame__stop_computer_use = {
+  "clientRequestId": "c",
+  "reason": "Stopped computer use (Esc)",
+  "reqId": "r",
+  "type": "stop_computer_use"
 } satisfies ClientFrame;
 
 export const client_frame__stop_thread = {
@@ -4009,6 +4022,13 @@ export const host_frame__command_result_workspace_search_entries = {
       "truncated": false
     }
   }
+} satisfies HostFrame;
+
+export const host_frame__computer_use_state = {
+  "emergencyStopped": true,
+  "reason": "Stopped computer use (Esc)",
+  "stoppedAt": 1764000000000,
+  "type": "computer_use_state"
 } satisfies HostFrame;
 
 export const host_frame__error = {

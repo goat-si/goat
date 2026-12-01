@@ -140,6 +140,31 @@ struct OverlayOrderTests {
         sleep: { _ in sleeps += 1 })
       check("hide sync stops after bounded polls if panel stays visible", !timedOut && sleeps == 4)
     }
+    do {
+      var sleeps = 0
+      let cancelled = OverlayHideSync.waitUntilHidden(
+        isStillVisible: { true },
+        maxPolls: 4,
+        shouldCancel: { true },
+        sleep: { _ in sleeps += 1 })
+      check("hide sync fails closed immediately when cancelled without sleeping", !cancelled && sleeps == 0)
+    }
+    do {
+      let okAck = OverlayHideSync.ackLine(seq: 7, hiddenConfirmed: true)
+      let failAck = OverlayHideSync.ackLine(seq: 7, hiddenConfirmed: false)
+      let okObj = try? JSONSerialization.jsonObject(with: Data(okAck.utf8)) as? [String: Any]
+      let failObj = try? JSONSerialization.jsonObject(with: Data(failAck.utf8)) as? [String: Any]
+      check(
+        "hide sync ackLine emits ok=true when confirmed and fails closed with hide_unconfirmed otherwise",
+        okAck.hasSuffix("\n")
+          && (okObj?["ack"] as? Int) == 7
+          && (okObj?["ok"] as? Bool) == true
+          && okObj?["reason"] == nil
+          && failAck.hasSuffix("\n")
+          && (failObj?["ack"] as? Int) == 7
+          && (failObj?["ok"] as? Bool) == false
+          && (failObj?["reason"] as? String) == "hide_unconfirmed")
+    }
 
     check("overlay line buffer default cap is 1 MiB", OverlayLineBuffer.maxBytes == 1_048_576)
 

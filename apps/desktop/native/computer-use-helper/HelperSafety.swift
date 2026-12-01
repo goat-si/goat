@@ -18,9 +18,11 @@ enum FocusedSecureField: Equatable {
 }
 
 enum HelperSafety {
-  /// Password/secure-field protection is enabled: confirmed secure fields pause their window
-  /// and block screenshots, while unreadable focus keeps frames private without stalling agents.
-  static let privateModeDisabled = false
+  /// Private mode is disabled for GOAT 2 frame/focus gating so unreadable focused elements
+  /// never falsely blank live preview frames or stall active agents. Screen-lock detection
+  /// (`isScreenLocked`), always-blocked OS security prompts (`alwaysBlockedBundleIds`,
+  /// `isBlockedApp`), and structured safety signals (`safetySignal`) remain fully active.
+  static let privateModeDisabled = true
 
   /// Reading the system-wide focused element: kAXErrorNoValue means nothing has focus, which is
   /// a readable answer. Any other error (APIDisabled when the grant is missing or stale,
@@ -39,10 +41,15 @@ enum HelperSafety {
     }
   }
 
-  /// The window a focus answer pauses agents for. Only a secure field known to have focus
-  /// pauses: an unreadable focus only keeps windows out of frames (isPrivate) so it never
+  /// The window a focus answer pauses agents for. Returns nil while private mode is disabled
+  /// (`privateModeDisabled == true`). When enabled, only a secure field known to have focus
+  /// pauses: an unreadable focus only keeps windows out of frames (`isPrivate`) so it never
   /// falsely stalls every agent on the machine.
-  static func pausingWindow(_ focus: FocusedSecureField) -> (pid: Int, windowId: Int)? {
+  static func pausingWindow(
+    _ focus: FocusedSecureField,
+    disabled: Bool = privateModeDisabled
+  ) -> (pid: Int, windowId: Int)? {
+    if disabled { return nil }
     switch focus {
     case .secure(let pid, let windowId): return (pid: pid, windowId: windowId)
     case .none, .unknown: return nil

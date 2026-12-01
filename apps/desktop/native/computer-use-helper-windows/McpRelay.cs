@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -406,6 +407,13 @@ public sealed class McpRelay
     }
 
     /// <summary>
+    /// Filters an inherited process environment down to the strict Windows allowlist so no host
+    /// credentials, API keys, or session tokens leak into child <c>cua-driver.exe</c> processes.
+    /// </summary>
+    public static Dictionary<string, string> FilterDriverEnvironment(IDictionary inheritedEnvironment) =>
+        DriverEnvironmentPolicy.FilterDriverEnvironment(inheritedEnvironment);
+
+    /// <summary>
     /// Runs <c>cua-driver.exe</c> in direct embedded MCP mode under a Windows Job Object and relays
     /// bounded JSON-RPC frames over stdio until either side closes, the parent dies, or cancellation
     /// is requested.
@@ -417,11 +425,21 @@ public sealed class McpRelay
         Stream hostInput,
         Stream hostOutput,
         IReadOnlyDictionary<string, string>? extraEnvironment = null,
+        AuthenticodePolicy? driverPolicy = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(driverPath) || !File.Exists(driverPath))
         {
             throw new FileNotFoundException("Bundled cua-driver.exe was not found.", driverPath);
+        }
+
+        if (driverPolicy is not null)
+        {
+            AuthenticodeVerificationResult sig = driverPolicy.VerifySignedFile(driverPath);
+            if (!sig.Accepted)
+            {
+                throw new UnauthorizedAccessException($"Driver Authenticode verification failed ({sig.Reason}).");
+            }
         }
 
         if (string.IsNullOrWhiteSpace(capabilityManifestPath) || !Path.IsPathRooted(capabilityManifestPath))
@@ -446,14 +464,14 @@ public sealed class McpRelay
         startInfo.ArgumentList.Add("--direct");
         startInfo.ArgumentList.Add("--embedded");
 
-        startInfo.Environment["CUA_DRIVER_EMBEDDED"] = "1";
-        startInfo.Environment["CUA_DRIVER_EMBEDDED_HOST_PID"] = Environment.ProcessId.ToString();
-        startInfo.Environment["CUA_DRIVER_CAPABILITY_MANIFEST_FILE"] = capabilityManifestPath;
-        startInfo.Environment["CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"] = "1";
-        startInfo.Environment["CUA_DRIVER_PERMISSION_MODE"] = "standard";
-        startInfo.Environment["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "false";
-        startInfo.Environment["CUA_TELEMETRY_ENABLED"] = "false";
-        startInfo.Environment["CUA_DRIVER_RS_UPDATE_CHECK"] = "false";
+        // Clear all inherited process variables and copy only the strict Windows allowlist so
+        // host credentials/tokens never leak to cua-driver.exe.
+        Dictionary<string, string> filteredEnvironment = FilterDriverEnvironment(Environment.GetEnvironmentVariables());
+        startInfo.Environment.Clear();
+        foreach (var pair in filteredEnvironment)
+        {
+            startInfo.Environment[pair.Key] = pair.Value;
+        }
 
         if (extraEnvironment is not null)
         {
@@ -465,6 +483,16 @@ public sealed class McpRelay
                 }
             }
         }
+
+        // Mandatory embedded + privacy flags are set last so nothing in extraEnvironment can override them.
+        startInfo.Environment["CUA_DRIVER_EMBEDDED"] = "1";
+        startInfo.Environment["CUA_DRIVER_EMBEDDED_HOST_PID"] = Environment.ProcessId.ToString();
+        startInfo.Environment["CUA_DRIVER_CAPABILITY_MANIFEST_FILE"] = capabilityManifestPath;
+        startInfo.Environment["CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"] = "1";
+        startInfo.Environment["CUA_DRIVER_PERMISSION_MODE"] = "standard";
+        startInfo.Environment["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "false";
+        startInfo.Environment["CUA_TELEMETRY_ENABLED"] = "false";
+        startInfo.Environment["CUA_DRIVER_RS_UPDATE_CHECK"] = "false";
 
         using var driver = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Failed to start cua-driver.exe.");
@@ -566,6 +594,28 @@ public sealed class McpRelay
 
 public static class DriverEnvironmentPolicy
 {
+    /// <summary>
+    /// Strict Windows environment allowlist inherited by child <c>cua-driver.exe</c> processes,
+    /// mirroring macOS <c>DriverEnvironment.swift</c> so no GOAT credentials or tokens ever leak.
+    /// </summary>
+    public static readonly IReadOnlySet<string> InheritedAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "USERPROFILE",
+        "USERNAME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+    };
+
     private static readonly HashSet<string> HostSettable = new(StringComparer.Ordinal)
     {
         "CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS",
@@ -574,5 +624,29 @@ public static class DriverEnvironmentPolicy
         "CUA_LOG",
     };
 
+    public static bool IsInheritedAllowed(string name) =>
+        !string.IsNullOrEmpty(name) && InheritedAllowlist.Contains(name);
+
     public static bool IsHostSettable(string name) => HostSettable.Contains(name);
+
+    public static Dictionary<string, string> FilterDriverEnvironment(IDictionary inheritedEnvironment)
+    {
+        var filtered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (inheritedEnvironment is null)
+        {
+            return filtered;
+        }
+
+        foreach (DictionaryEntry entry in inheritedEnvironment)
+        {
+            if (entry.Key is string key &&
+                entry.Value is string value &&
+                IsInheritedAllowed(key))
+            {
+                filtered[key] = value;
+            }
+        }
+
+        return filtered;
+    }
 }

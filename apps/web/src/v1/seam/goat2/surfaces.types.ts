@@ -752,6 +752,10 @@ export declare const V1ThreadTimeline: ComponentType<{
   }> | undefined;
   /** G25-5: opens this thread's right-panel Agents tab (optionally selecting a specific subagent key). */
   onOpenAgentsPanel?: ((selectedAgentKey?: string) => void) | undefined;
+  /** Active bot display name used for Computer Use approval receipt rows. */
+  botName?: string | null | undefined;
+  /** Optional locale override ("en" | "ko") for Computer Use receipt rows. */
+  locale?: "en" | "ko" | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -797,6 +801,10 @@ export declare function useV1RequestDock(input: {
   /** Some open request's item is not loaded (it is in an older page). */
   readonly missingItems: boolean;
   readonly error: string | null;
+  /** Active Computer Use dock status derived from open permission / pause / approval requests. */
+  readonly cuaState: ThreadComputerUseDockState;
+  /** Resolves an active "Paused, you used the screen" prompt with accept (when one is open). */
+  readonly resumeComputerUsePause?: () => void;
 };
 
 /** Thread context payload dropped onto V1ThreadComposer via pointer drag or HTML5 drag-and-drop (W5-S3). */
@@ -1341,3 +1349,101 @@ export declare function openThreadPullRequest(
   summary: import("@goat2/contracts-rs").PullRequestSummary,
 ): void;
 export declare function openThreadPullRequestsList(threadId: string | null): void;
+
+// Computer Use thread status strip, status pills, Esc emergency stop notice/hook, and concise timeline receipts.
+export type CuaLocale = "en" | "ko";
+export type ComputerUseSessionStatus =
+  | "agent_controlling"
+  | "user_controlling"
+  | "waiting_for_you"
+  | "private_paused"
+  | "screen_locked"
+  | "permission_needed"
+  | "stopped";
+export type ComputerUseReceiptDecision =
+  | "allowed_once"
+  | "always_allowed"
+  | "denied"
+  | "cancelled";
+export type ThreadComputerUseDockState =
+  | "idle"
+  | "approval"
+  | "permission_needed"
+  | "human_paused";
+export type EmergencyStopSource = "keyboard" | "host";
+
+export interface ComputerUseStatusPillProps {
+  readonly status: ComputerUseSessionStatus;
+  readonly botName?: string | null;
+  readonly pausedByHumanInput?: boolean;
+  readonly busy?: boolean;
+  readonly onReturnToBot?: () => void;
+  readonly onResume?: () => void;
+  readonly onStop?: () => void;
+  readonly onOpenSettings?: () => void;
+  readonly locale?: CuaLocale;
+  readonly className?: string;
+}
+
+export interface ComputerUseEscStopNoticeProps {
+  readonly onResume: () => void;
+  readonly onDismiss?: () => void;
+  readonly resuming?: boolean;
+  readonly targetSummary?: string | null;
+  readonly locale?: CuaLocale;
+  readonly className?: string;
+}
+
+export interface ComputerUseEscStopHistoryLineProps {
+  readonly targetSummary?: string | null;
+  readonly timestampLabel?: string | null;
+  readonly onResume?: () => void;
+  readonly resuming?: boolean;
+  readonly locale?: CuaLocale;
+  readonly className?: string;
+}
+
+export interface ComputerUseApprovalReceiptProps {
+  readonly decision: ComputerUseReceiptDecision;
+  readonly botName: string;
+  readonly target: string;
+  readonly timestampLabel?: string | null;
+  readonly locale?: CuaLocale;
+  readonly className?: string;
+}
+
+export interface UseEscEmergencyStopOptions {
+  readonly active: boolean;
+  readonly onEmergencyStop: (source: EmergencyStopSource) => void;
+  readonly target?: EventTarget | null;
+}
+
+export interface ThreadComputerUseStripProps {
+  readonly emergencyStopped: boolean;
+  readonly emergencyReason?: string | null;
+  readonly stoppedAt?: number | null;
+  readonly cursorPhase?: import("@goat2/contracts-rs").AgentCursorPhase | null;
+  readonly cursorNeedsYou?: boolean;
+  readonly dockState?: ThreadComputerUseDockState;
+  readonly botName?: string | null;
+  readonly onStopComputerUse: (reason?: string) => void | Promise<unknown>;
+  readonly onResumeComputerUse: () => void | Promise<unknown>;
+  readonly onReturnToBot?: () => void;
+  readonly onResumePause?: () => void;
+  readonly onOpenSettings?: () => void;
+  readonly locale?: CuaLocale;
+  readonly className?: string;
+}
+
+export declare const ThreadComputerUseStrip: ComponentType<ThreadComputerUseStripProps>;
+export declare function hasActiveComputerUseStrip(input: {
+  readonly emergencyStopped: boolean;
+  readonly cursorPhase?: import("@goat2/contracts-rs").AgentCursorPhase | null;
+  readonly cursorNeedsYou?: boolean;
+  readonly dockState?: ThreadComputerUseDockState;
+}): boolean;
+export declare const ComputerUseStatusPill: ComponentType<ComputerUseStatusPillProps>;
+export declare const ComputerUseEscStopNotice: ComponentType<ComputerUseEscStopNoticeProps>;
+export declare const ComputerUseApprovalReceipt: ComponentType<ComputerUseApprovalReceiptProps>;
+export declare const ComputerUseEscStopHistoryLine: ComponentType<ComputerUseEscStopHistoryLineProps>;
+export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;

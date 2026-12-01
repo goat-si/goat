@@ -2829,6 +2829,43 @@ pub enum ClientFrame {
         )]
         app: String,
     },
+    /// Person-only UI command: immediately halts all active computer-use sessions and leases on
+    /// this host until a person explicitly resumes computer use. Refused on agent, MCP, and peer
+    /// surfaces.
+    #[serde(deserialize_with = "closed_stop_computer_use")]
+    #[schemars(extend("additionalProperties" = false))]
+    StopComputerUse {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::computer_use_permissions::read_control_reason_opt"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 512),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+        )]
+        reason: Option<String>,
+    },
+    /// Person-only UI command: explicitly resumes computer use on this host after an emergency
+    /// stop. Refused on agent, MCP, and peer surfaces.
+    #[serde(deserialize_with = "closed_resume_computer_use")]
+    #[schemars(extend("additionalProperties" = false))]
+    ResumeComputerUse {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
     /// "Pair a device" (R-D; R-E's Settings > Machines): a new Pen service invite for this machine, answered by
     /// command_result with value.phoneInvite {inviteId, qr, expiresAt}. It replaces this machine's live invite (one
     /// at a time; the old QR stops pairing). Code `resource_exhausted`, reason `phones_full` when MAX_PHONES (8)
@@ -3479,6 +3516,12 @@ impl ClientFrame {
             | Self::RevokeComputerUseApp {
                 client_request_id, ..
             }
+            | Self::StopComputerUse {
+                client_request_id, ..
+            }
+            | Self::ResumeComputerUse {
+                client_request_id, ..
+            }
             | Self::ComputerUsePermissions {
                 client_request_id, ..
             }
@@ -3825,6 +3868,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::ComputerUsePermissions")]
     pub computer_use_permissions: Option<crate::ComputerUsePermissions>,
+    /// Result of `stop_computer_use` and `resume_computer_use`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ComputerUseControlState")]
+    pub computer_use_state: Option<crate::ComputerUseControlState>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -5014,6 +5066,31 @@ pub enum HostFrame {
         sub_id: String,
         detail: Box<crate::PullRequestDetail>,
     },
+    /// Live host-wide computer-use control state pushed on WebSocket connect and whenever
+    /// emergency stop or explicit resume changes state.
+    ComputerUseState {
+        emergency_stopped: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::computer_use_permissions::read_control_reason_opt"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 512),
+            regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+        )]
+        reason: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::serde_util::safe_u64_opt"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "u64", range(max = 9007199254740991u64))]
+        stopped_at: Option<u64>,
+    },
 }
 
 fn cleanup_patch_present<'de, D: serde::Deserializer<'de>>(
@@ -5369,6 +5446,15 @@ closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String)
     thread_id: ThreadId,
     #[serde(deserialize_with = "crate::computer_use_permissions::read_app")] app: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.app));
+closed_frame!(closed_stop_computer_use, (String, String, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "crate::computer_use_permissions::read_control_reason_opt")] reason: Option<String>
+}, |r: Raw| (r.req_id, r.client_request_id, r.reason));
+closed_frame!(closed_resume_computer_use, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String
+}, |r: Raw| (r.req_id, r.client_request_id));
 closed_frame!(closed_computer_use_permissions, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
@@ -6297,6 +6383,14 @@ impl HostFrame {
             ok: false,
             value: None,
             error: Some(error),
+        }
+    }
+
+    pub fn computer_use_state(state: crate::ComputerUseControlState) -> Self {
+        Self::ComputerUseState {
+            emergency_stopped: state.emergency_stopped,
+            reason: state.reason,
+            stopped_at: state.stopped_at,
         }
     }
 }

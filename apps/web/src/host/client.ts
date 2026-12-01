@@ -156,6 +156,18 @@ export const localStorageCache = (key = "goat2.cards.v1", debounceMs = LOCAL_STO
   };
 };
 
+export interface ComputerUseStateSnapshot {
+  readonly emergencyStopped: boolean;
+  readonly reason: string | null;
+  readonly stoppedAt: number | null;
+}
+
+export const INITIAL_COMPUTER_USE_STATE: ComputerUseStateSnapshot = {
+  emergencyStopped: false,
+  reason: null,
+  stoppedAt: null,
+};
+
 export interface HostSnapshot {
   state: HostState;
   connection: ConnectionState;
@@ -172,6 +184,10 @@ export interface HostSnapshot {
   demo: string | null;
   /** Local CLI usage ledger snapshot (subscribe_usage / query_usage); null until received or when unsupported. */
   usageLedger?: UsageLedgerSnapshot | null;
+  /** Host-wide computer-use emergency stop state (updated by computer_use_state frames). */
+  computerUseState?: ComputerUseStateSnapshot;
+  /** Latest live agent cursor snapshot per watched thread (updated by agent_cursor frames). */
+  agentCursors?: Readonly<Record<string, AgentCursorSnapshot>>;
 }
 
 let seq = 0;
@@ -324,7 +340,7 @@ export class HostClient {
       for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
       this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
-    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null };
+    this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE, agentCursors: {} };
     this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
     transport.onState((s) => this.onState(s));
     transport.onFrame((f) => this.onFrame(f));
@@ -575,6 +591,9 @@ export class HostClient {
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
       for (const watch of this.pullRequestWatches) this.subscribePullRequestWatch(watch);
     } else if (s === "closed") {
+      if (this.snapshot.agentCursors && Object.keys(this.snapshot.agentCursors).length > 0) {
+        this.set({ agentCursors: {} });
+      }
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.usageSubId = null;
@@ -828,6 +847,63 @@ export class HostClient {
         return;
       }
     }
+    if (frame.type === "computer_use_state") {
+      const prev = this.snapshot.computerUseState ?? INITIAL_COMPUTER_USE_STATE;
+      const reason = typeof frame.reason === "string" && frame.reason.trim().length > 0 ? frame.reason : null;
+      const stoppedAt = typeof frame.stoppedAt === "number" && Number.isFinite(frame.stoppedAt) ? frame.stoppedAt : null;
+      const next: ComputerUseStateSnapshot = {
+        emergencyStopped: frame.emergencyStopped === true,
+        reason,
+        stoppedAt,
+      };
+      if (
+        prev.emergencyStopped !== next.emergencyStopped ||
+        prev.reason !== next.reason ||
+        prev.stoppedAt !== next.stoppedAt
+      ) {
+        this.set({ computerUseState: next });
+      }
+      if (!prev.emergencyStopped && next.emergencyStopped && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("goat2:cua-emergency-stop", { detail: { reason } }));
+      }
+      return;
+    }
+    if (frame.type === "agent_cursor") {
+      // Browser overlay listeners (subscribeAgentCursor) first, then the thread's cursor snapshot for the status strip.
+      const event: AgentCursorFrameEvent = {
+        threadId: frame.threadId,
+        snapshot: frame.snapshot,
+        subId: frame.subId,
+        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
+      };
+      const key = `${frame.threadId}\u0000${frame.snapshot.identity.targetId}`;
+      if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") {
+        this.lastAgentCursors.delete(key);
+      } else {
+        this.lastAgentCursors.set(key, event);
+      }
+      for (const listener of this.agentCursorWatchers) listener(event);
+      const view = this.snapshot.state.threads[frame.threadId];
+      if (!view || view.subId !== frame.subId) return;
+      const prevCursors = this.snapshot.agentCursors ?? {};
+      const prev = prevCursors[frame.threadId];
+      if (prev === frame.snapshot) return;
+      if (frame.snapshot.phase === "hidden") {
+        if (prev === undefined) return;
+        const { [frame.threadId]: _gone, ...rest } = prevCursors;
+        this.set({ agentCursors: rest });
+        return;
+      }
+      this.set({ agentCursors: { ...prevCursors, [frame.threadId]: frame.snapshot } });
+      return;
+    }
+    if (frame.type === "thread_reset" && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) {
+      const prevCursors = this.snapshot.agentCursors;
+      if (prevCursors && prevCursors[frame.threadId] !== undefined) {
+        const { [frame.threadId]: _gone, ...rest } = prevCursors;
+        this.set({ agentCursors: rest });
+      }
+    }
     if (this.hostCapability.onFrame(frame)) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
@@ -843,22 +919,6 @@ export class HostClient {
     }
     if (frame.type === "pull_request_changed") {
       this.pullRequestSubs.get(frame.subId)?.cb(frame.detail);
-      return;
-    }
-    if (frame.type === "agent_cursor") {
-      const event: AgentCursorFrameEvent = {
-        threadId: frame.threadId,
-        snapshot: frame.snapshot,
-        subId: frame.subId,
-        ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
-      };
-      const key = `${frame.threadId}\u0000${frame.snapshot.identity.targetId}`;
-      if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") {
-        this.lastAgentCursors.delete(key);
-      } else {
-        this.lastAgentCursors.set(key, event);
-      }
-      for (const listener of this.agentCursorWatchers) listener(event);
       return;
     }
     if (frame.type === "command_result") {
@@ -1120,6 +1180,11 @@ export class HostClient {
       const m = (this.watched.get(threadId) ?? 1) - 1;
       if (m > 0) { this.watched.set(threadId, m); return; }
       this.watched.delete(threadId);
+      const prevCursors = this.snapshot.agentCursors;
+      if (prevCursors && prevCursors[threadId] !== undefined) {
+        const { [threadId]: _gone, ...rest } = prevCursors;
+        this.set({ agentCursors: rest });
+      }
       const t = this.snapshot.state.threads[threadId];
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
       if (!t) return;
@@ -1642,6 +1707,20 @@ export class HostClient {
     return this.command({ type: "list_desktop_apps", ...(threadId !== undefined ? { threadId } : {}) }, clientRequestId);
   }
   revokeComputerUseApp(threadId: ThreadId, app: string, clientRequestId?: string): Promise<CommandResult> { return this.command({ type: "revoke_computer_use_app", threadId, app }, clientRequestId); }
+  /** Stops all active computer-use automation on the host (emergency stop). */
+  stopComputerUse(reason?: string, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command(
+      {
+        type: "stop_computer_use",
+        ...(reason !== undefined && reason.trim().length > 0 ? { reason } : {}),
+      },
+      clientRequestId,
+    );
+  }
+  /** Resumes computer use on the host after an explicit emergency stop. */
+  resumeComputerUse(clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "resume_computer_use" }, clientRequestId);
+  }
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
   /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
   watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }

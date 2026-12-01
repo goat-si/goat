@@ -430,6 +430,8 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
+        | ClientFrame::StopComputerUse { .. }
+        | ClientFrame::ResumeComputerUse { .. }
         // Denied: host-local memory subsystem administration & file access
         | ClientFrame::SubscribeMemory { .. }
         | ClientFrame::MemoryListFiles { .. }

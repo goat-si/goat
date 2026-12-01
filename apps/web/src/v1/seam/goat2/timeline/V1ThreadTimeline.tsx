@@ -63,6 +63,8 @@ import {
   useCheckpointRollbackStore,
   useThreadCheckpoints,
 } from "../../state/checkpointRollback.ts";
+import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
+import { cachedComputerUseHistoryEntries } from "./cuaReceipts.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -113,6 +115,10 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly enableFind?: boolean;
   /** Inline skills whose display names should match inside ThreadFind (`⌘F`). */
   readonly skills?: readonly InlineSkill[] | undefined;
+  /** Active bot display name used for Computer Use approval receipts. */
+  readonly botName?: string | null | undefined;
+  /** Optional locale override for Computer Use history receipt rows. */
+  readonly locale?: CuaLocale | undefined;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -187,6 +193,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     rowsFilter,
     enableFind = false,
     skills,
+    botName,
+    locale,
   } = props;
   const listRef = useRef<LegendListRef | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -306,6 +314,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
+  const cuaHistoryEntries = cachedComputerUseHistoryEntries(lines);
   const projected = useMemo(
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
     [projectedLines, threadId, streaming, streamKinds, running],
@@ -712,7 +721,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             historyControls={historyControls}
             {...(rowsFilter ? { rowsFilter } : {})}
             footer={
-              footer || undecodable > 0 || visibleUndoState !== null ? (
+              footer || cuaHistoryEntries.length > 0 || undecodable > 0 || visibleUndoState !== null ? (
                 <>
                   {visibleUndoState !== null ? (
                     <div
@@ -740,6 +749,29 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
                           Dismiss
                         </button>
                       </div>
+                    </div>
+                  ) : null}
+                  {cuaHistoryEntries.length > 0 ? (
+                    <div data-cua-timeline-receipts="" className="mx-auto flex w-full max-w-3xl flex-col gap-0.5 px-5 pb-2">
+                      {cuaHistoryEntries.map((entry) =>
+                        entry.kind === "approval_receipt" ? (
+                          <ComputerUseApprovalReceipt
+                            key={entry.id}
+                            decision={entry.decision}
+                            botName={botName ?? "GOAT"}
+                            target={entry.target}
+                            timestampLabel={entry.timestampLabel}
+                            {...(locale !== undefined ? { locale } : {})}
+                          />
+                        ) : (
+                          <ComputerUseEscStopHistoryLine
+                            key={entry.id}
+                            targetSummary={entry.targetSummary}
+                            timestampLabel={entry.timestampLabel}
+                            {...(locale !== undefined ? { locale } : {})}
+                          />
+                        ),
+                      )}
                     </div>
                   ) : null}
                   {footer}

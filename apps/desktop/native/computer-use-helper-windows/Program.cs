@@ -10,6 +10,13 @@ internal static class Program
         string driverPath = ResolveDriverPath(args);
         string version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "0.1.0";
         int parentPid = ParseIntFlag(args, "--parent-pid") ?? 0;
+        AuthenticodePolicy? driverPolicy = DriverVerificationConfig.ResolvePolicy(args);
+
+        if (driverPolicy is null)
+        {
+            Console.Error.WriteLine(
+                $"GOAT 2 Computer Use: WARNING driver Authenticode verification disabled via dev opt-out ({DriverVerificationConfig.DevOptOutFlag} / {DriverVerificationConfig.DevOptOutEnvVar}).");
+        }
 
         if (mcpMode)
         {
@@ -18,6 +25,16 @@ internal static class Program
             {
                 Console.Error.WriteLine("GOAT 2 Computer Use: --mcp requires --capability-manifest with an absolute path.");
                 return 64;
+            }
+
+            if (driverPolicy is not null)
+            {
+                AuthenticodeVerificationResult sig = driverPolicy.VerifySignedFile(driverPath);
+                if (!sig.Accepted)
+                {
+                    Console.Error.WriteLine($"GOAT 2 Computer Use: refused untrusted cua-driver.exe ({sig.Reason}).");
+                    return 77;
+                }
             }
 
             string greeting = System.Text.Json.JsonSerializer.Serialize(new
@@ -39,7 +56,13 @@ internal static class Program
                     manifestPath,
                     parentPid,
                     stdin,
-                    stdout).ConfigureAwait(false);
+                    stdout,
+                    driverPolicy: driverPolicy).ConfigureAwait(false);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                Console.Error.WriteLine($"GOAT 2 Computer Use: {ex.Message}");
+                return 77;
             }
             catch (FileNotFoundException ex)
             {
@@ -63,7 +86,7 @@ internal static class Program
             }
         }
 
-        var service = new DriverService(version, driverPath, Emit);
+        var service = new DriverService(version, driverPath, Emit, driverPolicy: driverPolicy);
         service.EmitHello();
 
         using var cts = new CancellationTokenSource();

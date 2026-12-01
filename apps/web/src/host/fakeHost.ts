@@ -7,7 +7,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, isKnownTurnItem } from "@goat2/contracts-rs";
-import type { AttachmentUploadRequest, ChatAttachment, ComputerUsePermissions, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ComputerUsePermissions, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -138,6 +138,38 @@ function cascadeStamp(at: string): string {
   return new Date(at).toISOString().replace(/\.(\d{3})Z$/, ".$1000000Z");
 }
 
+export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
+  return {
+    goatBotAlerts: "needs_you",
+    newWorktreesStartFromOrigin: true,
+    textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
+    threadTitleInstructions: "",
+    disabledGlobalSkills: [],
+    agentToolListing: "core",
+    enableAgentThemeWrites: false,
+    disabledBuiltInSkills: [],
+    mcpServers: {},
+    storageCleanup: { worktreeKeepWhen: "uncommitted-changes", worktreeAfterDays: 7, worktreeSettledAfterDays: null, worktreeOnMerge: true, worktreeOnDelete: true, worktreeUnchanged: false, worktreeOnArchive: true, worktreeSnapshotChanges: true, worktreeKeepRecent: 15, worktreeCleanupPreview: true, worktreeSnapshotDays: 30 },
+    snoozePresets: [
+      { kind: "after", minutes: 60 },
+      { kind: "after", minutes: 180 },
+      { kind: "at", day: "today", time: "18:00" },
+      { kind: "at", day: "tomorrow", time: "09:00" },
+      { kind: "at", day: "monday", time: "09:00" },
+    ],
+    snoozeLimitedThreads: false,
+    autoResumeLimitedThreads: false,
+    keepAwakeWhileAgentsWork: true,
+    computerUseEnabled: true,
+    showAgentCursor: true,
+    cursorNameLabel: "minimal",
+    cursorWindowBorder: true,
+    memoryEnabled: true,
+    memorySyncEnabled: false,
+    ...overrides,
+  };
+}
+
 export class FakeHost implements Transport {
   private restoredWorktrees = new Set<string>();
   private worktreeInventory: WorktreeInventory | null = null;
@@ -168,33 +200,12 @@ export class FakeHost implements Transport {
   private usageSubs = new Set<string>();
   private usageLedgerOverride: UsageLedgerSnapshot | null = null;
   private usageRefused: { code: string; message: string } | null = null;
-  private settings: HostSettings = {
-    goatBotAlerts: "needs_you",
-    newWorktreesStartFromOrigin: true,
-    // v1's default background model (HostSettings.textGenerationModelSelection).
-    textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
-    threadTitleInstructions: "",
-    disabledGlobalSkills: [],
-    agentToolListing: "core",
-    enableAgentThemeWrites: false,
-    disabledBuiltInSkills: [],
-    mcpServers: {},
-    storageCleanup: { worktreeKeepWhen: "uncommitted-changes", worktreeAfterDays: 7, worktreeSettledAfterDays: null, worktreeOnMerge: true, worktreeOnDelete: true, worktreeUnchanged: false, worktreeOnArchive: true, worktreeSnapshotChanges: true, worktreeKeepRecent: 15, worktreeCleanupPreview: true, worktreeSnapshotDays: 30 },
-    // v1 DEFAULT_SNOOZE_PRESETS and the usage-limit snooze switches (C5-32).
-    snoozePresets: [
-      { kind: "after", minutes: 60 },
-      { kind: "after", minutes: 180 },
-      { kind: "at", day: "today", time: "18:00" },
-      { kind: "at", day: "tomorrow", time: "09:00" },
-      { kind: "at", day: "monday", time: "09:00" },
-    ],
-    snoozeLimitedThreads: false,
-    autoResumeLimitedThreads: false,
-    keepAwakeWhileAgentsWork: true,
-    computerUseEnabled: true,
-    memoryEnabled: true,
-    memorySyncEnabled: false,
+  private computerUseState: { emergencyStopped: boolean; reason: string | null; stoppedAt: number | null } = {
+    emergencyStopped: false,
+    reason: null,
+    stoppedAt: null,
   };
+  private settings: HostSettings = defaultFakeHostSettings();
   /** In-memory secret store for FakeHost external MCP servers (never emitted on settings frames). */
   private mcpSecrets = new Map<string, string>();
   private globalSkillsDir = "/demo/.goat/skills";
@@ -699,6 +710,35 @@ export class FakeHost implements Transport {
   }
   private schedule(run: () => void) {
     if (this.opts.latency > 0) setTimeout(run, this.opts.latency); else queueMicrotask(run);
+  }
+
+  /** Tests/E2E: inspect the fake host's current computer-use emergency stop state. */
+  getComputerUseState(): { readonly emergencyStopped: boolean; readonly reason: string | null; readonly stoppedAt: number | null } {
+    return this.computerUseState;
+  }
+  /** Tests/E2E: push a computer_use_state frame to subscribers. */
+  emitComputerUseState(state: { readonly emergencyStopped: boolean; readonly reason?: string | null; readonly stoppedAt?: number | null }) {
+    const reason = typeof state.reason === "string" && state.reason.trim().length > 0 ? state.reason : null;
+    const stoppedAt = typeof state.stoppedAt === "number" && Number.isFinite(state.stoppedAt) ? state.stoppedAt : null;
+    this.computerUseState = {
+      emergencyStopped: state.emergencyStopped,
+      reason,
+      stoppedAt,
+    };
+    this.emit({
+      type: "computer_use_state",
+      emergencyStopped: state.emergencyStopped,
+      ...(reason !== null ? { reason } : {}),
+      ...(stoppedAt !== null ? { stoppedAt } : {}),
+    });
+  }
+  /** Tests/E2E: push an agent_cursor frame to active subscribers of a thread. */
+  emitAgentCursor(threadId: string, snapshot: AgentCursorSnapshot) {
+    for (const [subId, watchedThreadId] of this.threadSubs) {
+      if (watchedThreadId === threadId) {
+        this.emit({ type: "agent_cursor", subId, threadId, snapshot });
+      }
+    }
   }
 
   send(frame: ClientFrame) {
@@ -1802,6 +1842,15 @@ export class FakeHost implements Transport {
             };
           }
         }
+        if (frame.showAgentCursor !== undefined) {
+          this.settings = { ...this.settings, showAgentCursor: frame.showAgentCursor };
+        }
+        if (frame.cursorNameLabel !== undefined) {
+          this.settings = { ...this.settings, cursorNameLabel: frame.cursorNameLabel };
+        }
+        if (frame.cursorWindowBorder !== undefined) {
+          this.settings = { ...this.settings, cursorWindowBorder: frame.cursorWindowBorder };
+        }
         if (frame.memoryEnabled !== undefined) {
           this.settings = { ...this.settings, memoryEnabled: frame.memoryEnabled };
         }
@@ -1987,6 +2036,24 @@ export class FakeHost implements Transport {
       case "write_bot_notes":
         // Not simulated: the demo host says so instead of pretending the command worked.
         return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
+      case "stop_computer_use": {
+        const nowMs = Date.parse(this.opts.now());
+        const stoppedAt = Number.isFinite(nowMs) ? nowMs : Date.now();
+        const reason =
+          typeof frame.reason === "string" && frame.reason.trim().length > 0
+            ? frame.reason
+            : "Stopped computer use (Esc)";
+        this.emitComputerUseState({ emergencyStopped: true, reason, stoppedAt });
+        return this.ok({
+          computerUseState: { emergencyStopped: true, reason, stoppedAt },
+        });
+      }
+      case "resume_computer_use": {
+        this.emitComputerUseState({ emergencyStopped: false });
+        return this.ok({
+          computerUseState: { emergencyStopped: false },
+        });
+      }
       case "memory_list_files":
       case "memory_read_file":
       case "memory_write_file":

@@ -1005,10 +1005,14 @@ async fn handle_merge_back_inner(
         let busy = crate::cua::driver::is_helper_busy();
         let (launch, diagnostic) =
             crate::cua::status::resolve_launch_for(&host.inner.opts.data_dir, busy).await;
+        let mut perms = crate::cua::status::read_with_meta(launch, enabled, diagnostic).await;
+        let app_diag = host.screen_app_diagnostic(&ThreadId::new("_host")).await;
+        if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
+        {
+            perms.diagnostic_reason = Some(app_diag.message);
+        }
         return Ok(CommandValue {
-            computer_use_permissions: Some(
-                crate::cua::status::read_with_meta(launch, enabled, diagnostic).await,
-            ),
+            computer_use_permissions: Some(perms),
             ..CommandValue::default()
         });
     }
@@ -2120,6 +2124,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ListComputerUseApps { .. }
         | Command::ListDesktopApps { .. }
         | Command::RevokeComputerUseApp { .. }
+        | Command::StopComputerUse { .. }
+        | Command::ResumeComputerUse { .. }
         | Command::CreateAttachmentUploadUrl { .. }
         | Command::CreatePhoneInvite { .. }
         | Command::GetThreadWorkspaceStatus { .. }
@@ -3114,6 +3120,25 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         )),
         Command::RevokeComputerUseApp { thread_id, app, .. } => {
             Box::pin(revoke_computer_use_app(host, thread_id, app)).await
+        }
+        Command::StopComputerUse { reason, .. } => {
+            let reason_str = reason
+                .as_deref()
+                .unwrap_or(crate::cua::leases::EMERGENCY_STOP_ESC_REASON);
+            let _ = host.emergency_stop_computer_use(reason_str).await;
+            let state = host.inner.computer_use_state.borrow().clone();
+            Ok(CommandValue {
+                computer_use_state: Some(state),
+                ..CommandValue::default()
+            })
+        }
+        Command::ResumeComputerUse { .. } => {
+            let _ = host.resume_computer_use_emergency_stop().await;
+            let state = host.inner.computer_use_state.borrow().clone();
+            Ok(CommandValue {
+                computer_use_state: Some(state),
+                ..CommandValue::default()
+            })
         }
         Command::ComputerUsePermissions { .. } => Err(Refused::passing(
             Reason::NotAvailable,
@@ -5466,6 +5491,12 @@ impl WsHost for Host {
         Some(self.inner.settings.watch())
     }
 
+    fn watch_computer_use_state(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {
+        Some(self.inner.computer_use_state.subscribe())
+    }
+
     fn watch_inbox(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>> {
@@ -5806,18 +5837,48 @@ impl Host {
     /// Immediately halts all active computer-use sessions and leases on this host (e.g., on
     /// physical Esc or Stop all) and requires explicit human resume before automation continues.
     pub async fn emergency_stop_computer_use(&self, reason: &str) -> Vec<ThreadId> {
-        let Some(engine) = self.inner.opts.app_engine.as_ref() else {
-            return Vec::new();
+        let normalized = if reason.trim().is_empty() {
+            crate::cua::leases::EMERGENCY_STOP_ESC_REASON.to_owned()
+        } else {
+            reason.trim().to_owned()
         };
-        engine.emergency_stop_all(reason).await
+        let (halted, state) = match self.inner.opts.app_engine.as_ref() {
+            Some(engine) => {
+                let halted = engine.emergency_stop_all(&normalized).await;
+                (halted, engine.control_state())
+            }
+            None => {
+                let stopped_at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                (
+                    Vec::new(),
+                    goat2_contracts::ComputerUseControlState {
+                        emergency_stopped: true,
+                        reason: Some(normalized),
+                        stopped_at: Some(stopped_at),
+                    },
+                )
+            }
+        };
+        let _ = self.inner.computer_use_state.send(state);
+        halted
     }
 
     /// Explicitly resumes computer use on this host after an emergency stop.
     pub async fn resume_computer_use_emergency_stop(&self) -> bool {
-        let Some(engine) = self.inner.opts.app_engine.as_ref() else {
-            return false;
+        let (resumed, state) = match self.inner.opts.app_engine.as_ref() {
+            Some(engine) => {
+                let resumed = engine.resume_emergency_stop().await;
+                (resumed, engine.control_state())
+            }
+            None => (
+                self.inner.computer_use_state.borrow().emergency_stopped,
+                goat2_contracts::ComputerUseControlState::default(),
+            ),
         };
-        engine.resume_emergency_stop().await
+        let _ = self.inner.computer_use_state.send(state);
+        resumed
     }
 
     /// Structured diagnostic explaining why `screen.app()` is or is not available on this host.
@@ -5838,6 +5899,20 @@ impl Host {
             };
         }
         let Some(engine) = self.inner.opts.app_engine.as_ref() else {
+            let state = self.inner.computer_use_state.borrow().clone();
+            if state.emergency_stopped {
+                return crate::screen::app_port::AppAvailabilityDiagnostic {
+                    available: false,
+                    reason: crate::screen::app_port::AppAvailabilityReason::EmergencyStopped,
+                    code: "computer_use_emergency_stopped".to_owned(),
+                    message: state.reason.unwrap_or_else(|| {
+                        crate::cua::leases::EMERGENCY_STOP_ESC_REASON.to_owned()
+                    }),
+                    next_step: Some(
+                        "Resume computer use explicitly before making a new request.".to_owned(),
+                    ),
+                };
+            }
             return crate::screen::app_port::AppAvailabilityDiagnostic {
                 available: false,
                 reason: crate::screen::app_port::AppAvailabilityReason::DriverUnavailable,

@@ -850,6 +850,15 @@ impl Supervisor {
         }
     }
 
+    /// Updates agent-requested native cursor visibility (`screen.cursor.setEnabled`) on the
+    /// configured app engine within the host's `showAgentCursor` setting.
+    pub async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
+        match self.app_engine.as_ref() {
+            Some(engine) => engine.set_agent_cursor_enabled(enabled).await,
+            None => false,
+        }
+    }
+
     /// Take the least recently used idle child, retaining its live permit until it is reaped.
     fn evict_idle(&self) -> Option<Session> {
         let threads = self.threads.lock().unwrap();

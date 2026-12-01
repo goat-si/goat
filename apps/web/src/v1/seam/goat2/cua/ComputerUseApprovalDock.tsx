@@ -13,6 +13,7 @@ import {
   CheckReceiptGlyph,
   DenyReceiptGlyph,
   GlobeSiteGlyph,
+  PauseGlyph,
   PermissionKeyGlyph,
   SensitiveActionGlyph,
 } from "./cuaIcons.tsx";
@@ -500,6 +501,108 @@ export function ComputerUsePermissionDock({
           }}
         >
           {copy.permissionDock.notNow}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export interface ComputerUseResumeRequestView {
+  readonly requestId: string;
+  readonly summary?: string | null;
+  readonly detail?: string | null;
+}
+
+export interface ComputerUseResumeDockProps {
+  readonly request: ComputerUseResumeRequestView;
+  readonly disabled?: boolean;
+  readonly responding?: boolean;
+  readonly onResume: (requestId: string) => void;
+  readonly onKeepPaused: (requestId: string) => void;
+  readonly locale?: CuaLocale;
+}
+
+/**
+ * Composer Dock card for the human-input pause prompt ("Paused, you used the screen").
+ * Offers explicit Resume (accept) and Keep paused (decline) controls.
+ */
+export function ComputerUseResumeDock({
+  request,
+  disabled = false,
+  responding = false,
+  onResume,
+  onKeepPaused,
+  locale,
+}: ComputerUseResumeDockProps) {
+  const copy = getCuaCopy(locale);
+  const isDisabled = disabled || responding;
+  const detailText =
+    request.detail && request.detail.trim().length > 0
+      ? request.detail.trim()
+      : copy.resumeDock.summary;
+
+  return (
+    <div
+      role="status"
+      data-cua-resume-dock=""
+      data-cua-request-id={request.requestId}
+      style={CARD_ROW_STYLE}
+    >
+      <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0 }}>
+        <span style={ICON_BADGE_STYLE}>
+          <PauseGlyph size={14} />
+        </span>
+        <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0, flex: "1 1 0%" }}>
+          <span
+            data-cua-resume-headline=""
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              lineHeight: "18px",
+              color: "var(--goat2-ink, #0D0D0D)",
+            }}
+          >
+            {copy.resumeDock.headline}
+          </span>
+          <div
+            data-cua-resume-summary=""
+            style={{
+              fontSize: 12,
+              lineHeight: "17px",
+              color: "var(--goat2-muted, #5D5D5D)",
+            }}
+          >
+            {detailText}
+          </div>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          data-cua-resume-action="resume"
+          disabled={isDisabled}
+          onClick={() => onResume(request.requestId)}
+          style={{
+            ...PRIMARY_BUTTON_STYLE,
+            opacity: isDisabled ? 0.55 : 1,
+            cursor: isDisabled ? "default" : "pointer",
+          }}
+        >
+          {copy.resumeDock.resume}
+        </button>
+        <button
+          type="button"
+          data-cua-resume-action="keep_paused"
+          disabled={isDisabled}
+          onClick={() => onKeepPaused(request.requestId)}
+          style={{
+            ...SECONDARY_BUTTON_STYLE,
+            opacity: isDisabled ? 0.55 : 1,
+            cursor: isDisabled ? "default" : "pointer",
+          }}
+        >
+          {copy.resumeDock.keepPaused}
         </button>
       </div>
     </div>

@@ -3,6 +3,7 @@
 import type {
   ComputerUseHelperSource as ContractComputerUseHelperSource,
   ComputerUsePermissions,
+  CursorNameLabel,
   HostSettings,
 } from "@goat2/contracts-rs";
 import type { DesktopPermissionGuideTarget } from "../env.d.ts";
@@ -30,7 +31,7 @@ export type ComputerUseReadinessKind =
   | "unavailable"
   | "unknown";
 
-export type CursorNameLabelMode = "minimal" | "always";
+export type CursorNameLabelMode = CursorNameLabel;
 
 export interface ComputerUseCursorSettings {
   readonly showAgentCursor: boolean;
@@ -38,11 +39,7 @@ export interface ComputerUseCursorSettings {
   readonly cursorWindowBorder: boolean;
 }
 
-export interface HostSettingsWithCursor extends HostSettings {
-  readonly showAgentCursor?: boolean;
-  readonly cursorNameLabel?: CursorNameLabelMode;
-  readonly cursorWindowBorder?: boolean;
-}
+export type HostSettingsWithCursor = HostSettings;
 
 export interface CursorSettingsPatch {
   readonly showAgentCursor?: boolean;
@@ -81,14 +78,17 @@ export function resolveComputerUseCursorSettings(
 type UpdateSettingsPatch = Omit<CommandBody<"update_settings">, "type">;
 
 /**
- * Forward-compatible typed bridge for sending additive cursor settings patches over `update_settings`.
+ * Sends cursor settings patches directly over the typed `update_settings` command.
  */
 export function sendCursorSettingsPatch(
   updateSettings: (patch: UpdateSettingsPatch) => Promise<CommandResult>,
   patch: CursorSettingsPatch,
 ): Promise<CommandResult> {
-  const wirePatch = patch as unknown as UpdateSettingsPatch;
-  return updateSettings(wirePatch);
+  return updateSettings({
+    ...(patch.showAgentCursor !== undefined ? { showAgentCursor: patch.showAgentCursor } : {}),
+    ...(patch.cursorNameLabel !== undefined ? { cursorNameLabel: patch.cursorNameLabel } : {}),
+    ...(patch.cursorWindowBorder !== undefined ? { cursorWindowBorder: patch.cursorWindowBorder } : {}),
+  });
 }
 
 export interface ComputerUseHelperStatusView {

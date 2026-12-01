@@ -1316,6 +1316,10 @@
           "$ref": "#/$defs/ComputerUsePermissions",
           "description": "`computer_use_permissions` (C5-38). Absent-only; null is invalid."
         },
+        "computerUseState": {
+          "$ref": "#/$defs/ComputerUseControlState",
+          "description": "Result of `stop_computer_use` and `resume_computer_use`. Absent-only; null is invalid."
+        },
         "deduped": {
           "description": "True when this `clientRequestId` was already applied and the earlier result is returned. A\nrefusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).",
           "type": [
@@ -1862,6 +1866,33 @@
       "required": [
         "threadId",
         "apps"
+      ],
+      "type": "object"
+    },
+    "ComputerUseControlState": {
+      "additionalProperties": false,
+      "description": "Host-wide computer-use emergency stop state broadcast to UI clients.",
+      "properties": {
+        "emergencyStopped": {
+          "type": "boolean"
+        },
+        "reason": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "stoppedAt": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "emergencyStopped",
+        "reason",
+        "stoppedAt"
       ],
       "type": "object"
     },
@@ -17548,6 +17579,35 @@
         "type",
         "subId",
         "detail"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Live host-wide computer-use control state pushed on WebSocket connect and whenever\nemergency stop or explicit resume changes state.",
+      "properties": {
+        "emergencyStopped": {
+          "type": "boolean"
+        },
+        "reason": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "stoppedAt": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "computer_use_state",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "emergencyStopped"
       ],
       "type": "object"
     }

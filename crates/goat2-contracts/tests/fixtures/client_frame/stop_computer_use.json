@@ -1,0 +1,6 @@
+{
+  "type": "stop_computer_use",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "reason": "Stopped computer use (Esc)"
+}

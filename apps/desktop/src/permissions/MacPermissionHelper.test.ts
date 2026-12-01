@@ -2,7 +2,11 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { it } from "node:test";
-import { MacPermissionHelper, type GrantReadLogEntry } from "./MacPermissionHelper.ts";
+import {
+  createDefaultGrantReadLogger,
+  MacPermissionHelper,
+  type GrantReadLogEntry,
+} from "./MacPermissionHelper.ts";
 import { createGuideController } from "./guideController.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { SettingsWindow } from "./MacSettingsWindow.ts";
@@ -23,7 +27,8 @@ function fixture(onIcon: () => void = () => {}, executable = "/Applications/GOAT
     nativeImage: { createFromPath: () => icon, createThumbnailFromPath: async () => { onIcon(); return icon; } } } as unknown as typeof import("electron");
   const watch = (change: typeof settings, error: typeof unavailable) => { settings = change; unavailable = error; return () => { stopped++; }; };
   const timers = { setInterval: ((fn: () => void) => { tick = fn; return 1; }) as unknown as typeof setInterval, clearInterval: (() => {}) as typeof clearInterval };
-  return { helper: new MacPermissionHelper(electron, watch, timers), windows, ipc, drags, finder, messages, tick: async () => { tick(); await Promise.resolve(); await Promise.resolve(); }, settings: (v: SettingsWindow) => settings(v), unavailable: () => unavailable(), stopped: () => stopped };
+  const defaultLogLines: string[] = [];
+  return { helper: new MacPermissionHelper(electron, watch, timers, createDefaultGrantReadLogger((line) => defaultLogLines.push(line))), defaultLogLines, windows, ipc, drags, finder, messages, tick: async () => { tick(); await Promise.resolve(); await Promise.resolve(); }, settings: (v: SettingsWindow) => settings(v), unavailable: () => unavailable(), stopped: () => stopped };
 }
 const target = { bundlePath: "/Applications/GOAT.app/Contents/Helpers/Helper.app", name: `Helper <&"'` };
 const open = (f: ReturnType<typeof fixture>, grant: () => boolean | Promise<boolean> = () => false) => f.helper.show("accessibility", "/preload.cjs", null, ["/icon.png"], grant, target);
@@ -158,4 +163,42 @@ it("emits structured, secret-free grant read logs and auto-closes cleanly on zer
   assert.equal(w.destroyed, true);
   assert.equal(shown, 1);
   assert.equal(focused, 1);
+});
+
+it("wires createDefaultGrantReadLogger through formatGrantReadLog for missing, unanswered, and granted reads", async () => {
+  const f = fixture();
+  let mode: "missing" | "unanswered" | "granted" = "missing";
+  const helperTarget = {
+    bundlePath: "/Applications/GOAT.app/Contents/Helpers/GOAT 2 Computer Use (Dev).app",
+    name: "GOAT 2 Computer Use (Dev)",
+  };
+  await f.helper.show(
+    "screen-recording",
+    "/preload.cjs",
+    null,
+    ["/icon.png"],
+    () => {
+      if (mode === "unanswered") throw new Error("timeout");
+      return mode === "granted";
+    },
+    helperTarget,
+  );
+  mode = "unanswered";
+  await f.tick();
+  mode = "granted";
+  await f.tick();
+
+  assert.equal(f.defaultLogLines.length, 3);
+  assert.match(
+    f.defaultLogLines[0]!,
+    /^cua-grant-read bundle=GOAT 2 Computer Use \(Dev\) kind=missing_permission accessibility=true screenRecording=false waitedMs=\d+$/,
+  );
+  assert.match(
+    f.defaultLogLines[1]!,
+    /^cua-grant-read bundle=GOAT 2 Computer Use \(Dev\) kind=helper_unanswered summary="Helper did not answer \(consecutive_failures=1\)"$/,
+  );
+  assert.match(
+    f.defaultLogLines[2]!,
+    /^cua-grant-read bundle=GOAT 2 Computer Use \(Dev\) kind=ready accessibility=true screenRecording=true waitedMs=\d+$/,
+  );
 });

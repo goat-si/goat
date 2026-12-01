@@ -6530,6 +6530,64 @@
     },
     {
       "additionalProperties": false,
+      "description": "Person-only UI command: immediately halts all active computer-use sessions and leases on\nthis host until a person explicitly resumes computer use. Refused on agent, MCP, and peer\nsurfaces.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "stop_computer_use",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Person-only UI command: explicitly resumes computer use on this host after an emergency\nstop. Refused on agent, MCP, and peer surfaces.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "resume_computer_use",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "\"Pair a device\" (R-D; R-E's Settings > Machines): a new Pen service invite for this machine, answered by\ncommand_result with value.phoneInvite {inviteId, qr, expiresAt}. It replaces this machine's live invite (one\nat a time; the old QR stops pairing). Code `resource_exhausted`, reason `phones_full` when MAX_PHONES (8)\nphones are listed. The QR text carries the invite secret: local UI socket only (refused on a Pen-delivered\nstream, not an MCP entry), never logged and never echoed. `not_available` (passing) on a host that serves no\nphones. Authority: the person at this machine's local UI (never a Pen-delivered stream or an MCP caller); the host\nlogs it as the local UI's, without the QR. Deduplicated by clientRequestId without keeping the secret for a\nreplay: a resend with the same clientRequestId is refused with code `conflict`, reason\n`invite_already_created` (fixed text, never the QR) and makes no second invite, so the QR already shown stays\nvalid until it expires or a later call replaces it; a client that lost the answer sends a new clientRequestId\nto get a fresh invite (lane C P1). That refusal holds only while the host's dedupe entry for the key lives\n(the cache is bounded and in memory): once it is gone (evicted, or the host restarted) a same-key resend makes\na fresh invite that replaces the earlier one, so the earlier QR stops pairing. The QR is never replayed. A\nclient uses a new clientRequestId for every \"Pair a device\". `invite_already_created` means an invite was made,\nor is being made, by the first request with that key: when that first request then fails, its own refusal\nreplaces the reservation and a resend runs again.",
       "properties": {
         "clientRequestId": {

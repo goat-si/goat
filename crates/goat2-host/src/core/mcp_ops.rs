@@ -1397,8 +1397,30 @@ impl Host {
         if !tabs_ready {
             tab_availability["reason"] = json!("helper_unavailable");
         }
+        let mut availability = vec![tab_availability];
+        if self.inner.opts.app_engine.is_some() {
+            let app_diag = self.screen_app_diagnostic(&caller.thread_id).await;
+            let mut app_availability = json!({"kind": "app", "available": app_diag.available});
+            if !app_diag.available {
+                let reason = match app_diag.reason {
+                    crate::screen::app_port::AppAvailabilityReason::PausedByHumanInput
+                    | crate::screen::app_port::AppAvailabilityReason::EmergencyStopped => "paused",
+                    crate::screen::app_port::AppAvailabilityReason::HelperUnreachable
+                    | crate::screen::app_port::AppAvailabilityReason::PermissionMissing
+                    | crate::screen::app_port::AppAvailabilityReason::IdentityUnverified
+                    | crate::screen::app_port::AppAvailabilityReason::DriverUnavailable
+                    | crate::screen::app_port::AppAvailabilityReason::DriverStopUnconfirmed => {
+                        "helper_unavailable"
+                    }
+                    crate::screen::app_port::AppAvailabilityReason::DisabledInSettings => "no_host",
+                    crate::screen::app_port::AppAvailabilityReason::Ready => "helper_unavailable",
+                };
+                app_availability["reason"] = json!(reason);
+            }
+            availability.push(app_availability);
+        }
         let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
-            "status":status, "console":frame["console"], "availability":[tab_availability], "possiblyLandedCallIds":possibly_landed});
+            "status":status, "console":frame["console"], "availability":availability, "possiblyLandedCallIds":possibly_landed});
         if let Some(result) = frame.get("value") {
             value["value"] = result.clone();
         }

@@ -329,6 +329,16 @@ impl AppLeases {
             })
             .collect()
     }
+
+    /// Distinct threads holding at least one live lease at `now`.
+    pub fn active_thread_count(&self, now: i64) -> usize {
+        self.leases
+            .iter()
+            .filter(|l| l.live(now))
+            .map(|l| l.thread.as_str())
+            .collect::<HashSet<_>>()
+            .len()
+    }
 }
 
 /// v1 AppHolder: a thread's live lease as discover marks it.

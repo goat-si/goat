@@ -79,10 +79,10 @@ pub use browse::*;
 pub use capabilities::*;
 pub use card::*;
 pub use computer_use_permissions::{
-    ComputerUseApp, ComputerUseApps, ComputerUseGrant, ComputerUseGrantKnown,
-    ComputerUseHelperSource, ComputerUseHelperSourceKnown, ComputerUsePane, ComputerUsePanes,
-    ComputerUsePermissions, ComputerUsePlatform, ComputerUsePlatformKnown, ComputerUseReadiness,
-    ComputerUseReadinessKnown,
+    ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseGrant,
+    ComputerUseGrantKnown, ComputerUseHelperSource, ComputerUseHelperSourceKnown, ComputerUsePane,
+    ComputerUsePanes, ComputerUsePermissions, ComputerUsePlatform, ComputerUsePlatformKnown,
+    ComputerUseReadiness, ComputerUseReadinessKnown,
 };
 pub use cursor::*;
 pub use decision::*;

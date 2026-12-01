@@ -4,7 +4,10 @@ import path from "node:path";
 import { act, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { item } from "../../../../host/fakeHost.ts";
+import { HostClient } from "../../../../host/client.ts";
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import { FakeHost, item } from "../../../../host/fakeHost.ts";
+import { memoryStorage } from "../../../../host/outbox.ts";
 import {
   useV1RequestDock,
   type Goat2ResolveRequest,
@@ -17,7 +20,9 @@ import {
   ComputerUseEscStopHistoryLine,
   ComputerUseEscStopNotice,
   ComputerUsePermissionDock,
+  ComputerUseResumeDock,
   ComputerUseStatusPill,
+  ThreadComputerUseStrip,
   getCuaCopy,
   useEscEmergencyStop,
   type ComputerUseApprovalCategory,
@@ -468,6 +473,217 @@ describe("ComputerUseApprovalDock, ComputerUseApprovalReceipt, ComputerUsePermis
     });
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
     expect(resolved).toEqual([{ requestId: "req-perm", outcome: "cancel" }]);
+
+    // HostDesk item-less "Paused, you used the screen" docks with Resume (accept) and Keep paused (decline).
+    resolved.length = 0;
+    await act(async () => {
+      root.render(
+        <DockHarness
+          openRequests={[
+            {
+              requestId: "cua_resume_1",
+              runId: "run-1",
+              itemId: null,
+              kind: "approval",
+              summary: "Paused, you used the screen",
+              context:
+                "GOAT's computer use stopped sending input to apps when you used the mouse or keyboard. Approve to resume it; Decline keeps it paused.",
+              at: T,
+            },
+          ]}
+          requestItems={{}}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-cua-resume-dock=""]')).not.toBeNull();
+    expect(container.textContent).toContain("Paused, you used the screen");
+    expect(container.textContent).toContain("Resume");
+    expect(container.textContent).toContain("Keep paused");
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-cua-resume-action="resume"]')!.click();
+    });
+    expect(resolved).toEqual([{ requestId: "cua_resume_1", outcome: "accept" }]);
+
+    // Keep paused sends outcome: "decline".
+    resolved.length = 0;
+    await act(async () => {
+      root.render(
+        <DockHarness
+          openRequests={[
+            {
+              requestId: "cua_resume_2",
+              runId: "run-1",
+              itemId: null,
+              kind: "approval",
+              summary: "Paused, you used the screen",
+              at: T,
+            },
+          ]}
+          requestItems={{}}
+        />,
+      );
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-cua-resume-action="keep_paused"]')!.click();
+    });
+    expect(resolved).toEqual([{ requestId: "cua_resume_2", outcome: "decline" }]);
+
+    // ComputerUseResumeDock Korean locale copy check.
+    const { container: koResumeContainer } = await render(
+      <ComputerUseResumeDock
+        request={{ requestId: "cua_resume_ko" }}
+        onResume={() => {}}
+        onKeepPaused={() => {}}
+        locale="ko"
+      />,
+    );
+    expect(koResumeContainer.textContent).toContain("화면을 사용해 일시 정지됨");
+    expect(koResumeContainer.textContent).toContain("재개");
+    expect(koResumeContainer.textContent).toContain("일시 정지 유지");
+  });
+});
+
+describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
+  it("renders null when idle, shows live pills when active, triggers stop on Esc, and requires explicit Resume when stopped", async () => {
+    const onStop = vi.fn();
+    const onResume = vi.fn();
+    const onReturn = vi.fn();
+    const onResumePause = vi.fn();
+    const onOpenSettings = vi.fn();
+
+    const { container, root } = await render(
+      <ThreadComputerUseStrip
+        emergencyStopped={false}
+        cursorPhase={null}
+        dockState="idle"
+        botName="Scout"
+        onStopComputerUse={onStop}
+        onResumeComputerUse={onResume}
+        onReturnToBot={onReturn}
+        onResumePause={onResumePause}
+        onOpenSettings={onOpenSettings}
+        locale="en"
+      />,
+    );
+
+    // Idle non-CUA thread stays completely uncluttered.
+    expect(container.innerHTML).toBe("");
+
+    // Active agent controlling renders pill + Esc to stop; pressing Esc triggers onStopComputerUse.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          cursorPhase="acting"
+          dockState="idle"
+          botName="Scout"
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
+    expect(container.textContent).toContain("Esc to stop");
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
+
+    // Yielded cursor shows You're controlling + Return to Scout.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          cursorPhase="yielded"
+          dockState="idle"
+          botName="Scout"
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          onReturnToBot={onReturn}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-status-pill="user_controlling"]')).not.toBeNull();
+    expect(container.textContent).toContain("Return to Scout");
+
+    // Emergency stopped renders Stopped pill + Esc stop notice, never auto-resuming.
+    await act(async () => {
+      root.render(
+        <ThreadComputerUseStrip
+          emergencyStopped={true}
+          emergencyReason="Stopped computer use (Esc)"
+          stoppedAt={1_700_000_000_000}
+          cursorPhase="acting"
+          dockState="idle"
+          botName="Scout"
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          locale="en"
+        />,
+      );
+    });
+    expect(container.querySelector('[data-cua-status-pill="stopped"]')).not.toBeNull();
+    expect(container.querySelector('[data-cua-esc-stop-notice=""]')).not.toBeNull();
+    expect(onResume).not.toHaveBeenCalled();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-cua-esc-resume=""]')!.click();
+    });
+    expect(onResume).toHaveBeenCalledTimes(1);
+  });
+
+  it("wires HostClient stopComputerUse / resumeComputerUse / computer_use_state and dispatches emergency-stop event on false->true", async () => {
+    const fake = new FakeHost(demoWorld(), { runStepMs: 60_000 });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    cleanups.push(() => client.close());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    const events: Array<{ reason: string | null }> = [];
+    const onStopEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ reason: string | null }>).detail;
+      events.push(detail);
+    };
+    window.addEventListener(CUA_EMERGENCY_STOP_EVENT, onStopEvent);
+    cleanups.push(() => window.removeEventListener(CUA_EMERGENCY_STOP_EVENT, onStopEvent));
+
+    expect(client.getSnapshot().computerUseState).toEqual({
+      emergencyStopped: false,
+      reason: null,
+      stoppedAt: null,
+    });
+
+    const stopResult = await client.stopComputerUse("Stopped computer use (Esc)");
+    expect(stopResult.ok).toBe(true);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(client.getSnapshot().computerUseState?.emergencyStopped).toBe(true);
+    expect(client.getSnapshot().computerUseState?.reason).toBe("Stopped computer use (Esc)");
+    expect(events).toEqual([{ reason: "Stopped computer use (Esc)" }]);
+
+    // Re-emitting emergencyStopped: true does not re-fire the transition event.
+    fake.emitComputerUseState({ emergencyStopped: true, reason: "Still stopped" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(events).toHaveLength(1);
+
+    // Explicit resume clears emergencyStopped.
+    const resumeResult = await client.resumeComputerUse();
+    expect(resumeResult.ok).toBe(true);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(client.getSnapshot().computerUseState?.emergencyStopped).toBe(false);
   });
 });
 
@@ -481,6 +697,7 @@ describe("CUA UI design hygiene and theme token guards", () => {
       "ComputerUseStatusPill.tsx",
       "ComputerUseEscStopNotice.tsx",
       "ComputerUseApprovalDock.tsx",
+      "ThreadComputerUseStrip.tsx",
     ];
     for (const file of cuaFiles) {
       const fullPath = path.resolve(import.meta.dirname, file);

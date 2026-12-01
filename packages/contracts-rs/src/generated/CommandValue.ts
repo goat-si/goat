@@ -8,6 +8,7 @@ import type { BotProfile } from "./BotProfile.ts";
 import type { ChannelListBotNotesResult } from "./ChannelListBotNotesResult.ts";
 import type { CheckpointRevertResult } from "./CheckpointRevertResult.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
+import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
@@ -98,7 +99,11 @@ desktopApps?: DesktopAppsListing,
 /**
  * `computer_use_permissions` (C5-38). Absent-only; null is invalid.
  */
-computerUsePermissions?: ComputerUsePermissions, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
+computerUsePermissions?: ComputerUsePermissions,
+/**
+ * Result of `stop_computer_use` and `resume_computer_use`. Absent-only; null is invalid.
+ */
+computerUseState?: ComputerUseControlState, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
  * True when this `clientRequestId` was already applied and the earlier result is returned. A
  * refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).

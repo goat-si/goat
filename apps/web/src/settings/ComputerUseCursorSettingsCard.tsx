@@ -3,7 +3,7 @@
 // - Name label (Segmented control: Minimal / Always, default Minimal, persists cursorNameLabel)
 // - Window border (Toggle, default ON, persists cursorWindowBorder)
 // - Reduce motion (Follows OS prefers-reduced-motion preference cleanly via useSyncExternalStore)
-import { useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
 import {
   resolveComputerUseCursorSettings,
   sendCursorSettingsPatch,
@@ -123,6 +123,7 @@ export function ComputerUseCursorSettingsCard({
   const mountedClientRef = useRef(client);
   mountedClientRef.current = client;
   const saveSeqRef = useRef(0);
+  const radioButtonRefs = useRef<Partial<Record<CursorNameLabelMode, HTMLButtonElement | null>>>({});
 
   const canEdit = settingsStatus === "live";
   const serverValues = resolveComputerUseCursorSettings(hostSettings);
@@ -165,6 +166,28 @@ export function ComputerUseCursorSettingsCard({
     { value: "minimal", label: copy.cursorSettings.nameLabelMinimal },
     { value: "always", label: copy.cursorSettings.nameLabelAlways },
   ];
+
+  const handleNameLabelKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    if (!canEdit || saving) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % nameLabelOptions.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + nameLabelOptions.length) % nameLabelOptions.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = nameLabelOptions.length - 1;
+    }
+    if (nextIndex === null) return;
+    const nextOption = nameLabelOptions[nextIndex];
+    if (!nextOption) return;
+    event.preventDefault();
+    radioButtonRefs.current[nextOption.value]?.focus();
+    if (nextOption.value !== effectiveNameLabel) {
+      commitPatch({ cursorNameLabel: nextOption.value });
+    }
+  };
 
   return (
     <section
@@ -212,16 +235,22 @@ export function ComputerUseCursorSettingsCard({
           data-cua-name-label-control=""
           style={SEGMENTED_TRACK_STYLE}
         >
-          {nameLabelOptions.map((option) => {
+          {nameLabelOptions.map((option, index) => {
             const selected = effectiveNameLabel === option.value;
             return (
               <button
                 key={option.value}
+                ref={(el) => {
+                  radioButtonRefs.current[option.value] = el;
+                }}
                 type="button"
                 role="radio"
                 aria-checked={selected}
+                aria-disabled={!canEdit || saving}
+                tabIndex={selected ? 0 : -1}
                 data-cua-name-label-option={option.value}
-                disabled={!canEdit || saving}
+                disabled={!canEdit}
+                onKeyDown={(event) => handleNameLabelKeyDown(event, index)}
                 onClick={() => {
                   if (option.value !== effectiveNameLabel) {
                     commitPatch({ cursorNameLabel: option.value });

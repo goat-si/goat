@@ -9,7 +9,7 @@ import {
   type HostSettingsWithCursor,
 } from "../host/computerUseViewModel.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import { FakeHost } from "../host/fakeHost.ts";
+import { defaultFakeHostSettings, FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
@@ -60,36 +60,7 @@ async function renderWithHost(
 }
 
 function makeBaseSettings(overrides?: Partial<HostSettingsWithCursor>): HostSettingsWithCursor {
-  return {
-    goatBotAlerts: "needs_you",
-    newWorktreesStartFromOrigin: true,
-    textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [] },
-    threadTitleInstructions: "",
-    disabledGlobalSkills: [],
-    agentToolListing: "core",
-    enableAgentThemeWrites: false,
-    disabledBuiltInSkills: [],
-    mcpServers: {},
-    storageCleanup: {
-      worktreeKeepWhen: "always",
-      worktreeAfterDays: null,
-      worktreeSettledAfterDays: null,
-      worktreeOnMerge: false,
-      worktreeOnDelete: false,
-      worktreeUnchanged: false,
-      worktreeOnArchive: false,
-      worktreeSnapshotChanges: false,
-      worktreeKeepRecent: null,
-      worktreeCleanupPreview: false,
-      worktreeSnapshotDays: null,
-    },
-    snoozePresets: [],
-    snoozeLimitedThreads: false,
-    autoResumeLimitedThreads: false,
-    keepAwakeWhileAgentsWork: true,
-    computerUseEnabled: true,
-    ...overrides,
-  };
+  return defaultFakeHostSettings(overrides);
 }
 
 describe("Settings > Computer use > Cursor", () => {
@@ -297,5 +268,72 @@ describe("Settings > Computer use > Cursor", () => {
     );
     expect(reduceToggle?.disabled).toBe(true);
     expect(reduceToggle?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("supports WCAG roving focus and arrow-key navigation on the Name label radiogroup", async () => {
+    const { client } = makeFakeClient();
+    const updateSpy = vi.spyOn(client, "updateSettings").mockResolvedValue({
+      type: "command_result",
+      reqId: "req-kb",
+      ok: true,
+      value: {},
+    });
+    let currentSettings = makeBaseSettings({ cursorNameLabel: "minimal" });
+
+    const { container, root } = await renderWithHost(
+      client,
+      <ComputerUseCursorSettingsCard
+        hostSettings={currentSettings}
+        settingsStatus="live"
+        onSettingsUpdated={(next) => {
+          currentSettings = next;
+        }}
+        locale="en"
+      />,
+    );
+
+    const rerender = async () => {
+      await act(async () => {
+        root.render(
+          <HostProvider value={{ client, now: () => new Date(), desktop: true, build: null }}>
+            <ComputerUseCursorSettingsCard
+              hostSettings={currentSettings}
+              settingsStatus="live"
+              onSettingsUpdated={(next) => {
+                currentSettings = next;
+              }}
+              locale="en"
+            />
+          </HostProvider>,
+        );
+      });
+    };
+
+    const minimalRadio = container.querySelector<HTMLButtonElement>(
+      'button[data-cua-name-label-option="minimal"]',
+    );
+    const alwaysRadio = container.querySelector<HTMLButtonElement>(
+      'button[data-cua-name-label-option="always"]',
+    );
+    expect(minimalRadio?.tabIndex).toBe(0);
+    expect(alwaysRadio?.tabIndex).toBe(-1);
+
+    minimalRadio?.focus();
+    await act(async () => {
+      minimalRadio?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    await flush();
+    expect(document.activeElement).toBe(alwaysRadio);
+    expect(updateSpy).toHaveBeenNthCalledWith(1, { cursorNameLabel: "always" });
+    await rerender();
+    expect(alwaysRadio?.tabIndex).toBe(0);
+    expect(minimalRadio?.tabIndex).toBe(-1);
+
+    await act(async () => {
+      alwaysRadio?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    await flush();
+    expect(document.activeElement).toBe(minimalRadio);
+    expect(updateSpy).toHaveBeenNthCalledWith(2, { cursorNameLabel: "minimal" });
   });
 });

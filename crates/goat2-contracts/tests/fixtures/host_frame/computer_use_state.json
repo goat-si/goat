@@ -1,0 +1,6 @@
+{
+  "type": "computer_use_state",
+  "emergencyStopped": true,
+  "reason": "Stopped computer use (Esc)",
+  "stoppedAt": 1764000000000
+}

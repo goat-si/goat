@@ -20,6 +20,7 @@ import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
+import { isComputerUseTimelineRequest, isEscEmergencyStopReason } from "./cuaReceipts.ts";
 import {
   appendOrCoalesceChildWakeNotification,
   applyChildReportedSubagentItem,
@@ -195,8 +196,10 @@ export function projectGoat2Lines(
   let ordinal = 0;
   const owners = new ItemIdOwners();
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
+  // Computer Use requests render in the Composer Dock while open and as single-line receipts once resolved.
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
   const ask = (r: RequestOpened, at: string) => {
+    if (isComputerUseTimelineRequest(r)) return;
     if (asks.has(r.requestId)) return;
     const summary = r.summary.split("\n")[0] ?? "";
     const entry = { ...base(threadId, `ask:${r.requestId}`, r.runId, at, "completed", ordinal++), type: "system_notice", message: `Asked: ${summary} · waiting`, severity: "info" } as Encoded;
@@ -329,7 +332,9 @@ export function projectGoat2Lines(
         // interrupted turn as a run_interrupt_result item (drawn "Run interrupted" + message) and a failed one as an
         // error item, unless the engine already reported its error.
         const reason = line.reason?.trim();
-        if (line.outcome === "interrupted" || line.outcome === "unknown") {
+        if (line.outcome === "interrupted" && isEscEmergencyStopReason(reason)) {
+          // Esc emergency stop is rendered via ComputerUseEscStopHistoryLine in the timeline.
+        } else if (line.outcome === "interrupted" || line.outcome === "unknown") {
           place({ ...base(threadId, `run-end:${line.runId}`, line.runId, line.at, "completed", ordinal++), type: "run_interrupt_result",
             message: reason || (line.outcome === "unknown" ? "The run ended without a result." : "The run was stopped.") });
         } else if (line.outcome === "failed" && !order.some((e) => e.runId === line.runId && e["type"] === "error")) {

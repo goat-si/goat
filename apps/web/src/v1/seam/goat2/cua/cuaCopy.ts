@@ -73,6 +73,12 @@ export interface CuaCopyCatalog {
     readonly helperUnreachableSummary: string;
     readonly checkAgain: string;
   };
+  readonly resumeDock: {
+    readonly headline: string;
+    readonly summary: string;
+    readonly resume: string;
+    readonly keepPaused: string;
+  };
   readonly cursorSettings: {
     readonly sectionTitle: string;
     readonly sectionSubtitle: string;
@@ -175,6 +181,12 @@ const EN_COPY: CuaCopyCatalog = {
     helperUnreachableSummary:
       "The computer use helper did not respond. Existing macOS permissions do not need to be re-granted.",
     checkAgain: "Check again",
+  },
+  resumeDock: {
+    headline: "Paused, you used the screen",
+    summary: "Computer use paused when you used the mouse or keyboard.",
+    resume: "Resume",
+    keepPaused: "Keep paused",
   },
   cursorSettings: {
     sectionTitle: "Cursor",
@@ -283,6 +295,12 @@ const KO_COPY: CuaCopyCatalog = {
     helperUnreachableSummary:
       "컴퓨터 사용 도우미가 응답하지 않았습니다. 기존 macOS 권한을 다시 허용할 필요는 없습니다.",
     checkAgain: "다시 확인",
+  },
+  resumeDock: {
+    headline: "화면을 사용해 일시 정지됨",
+    summary: "마우스나 키보드를 사용해 컴퓨터 사용이 일시 정지되었습니다.",
+    resume: "재개",
+    keepPaused: "일시 정지 유지",
   },
   cursorSettings: {
     sectionTitle: "커서",

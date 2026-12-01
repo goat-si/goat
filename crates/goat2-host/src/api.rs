@@ -412,6 +412,12 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
+    /// Live host-wide computer-use control state, current value and every change.
+    fn watch_computer_use_state(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {
+        None
+    }
     /// The open decision items (`subscribe_inbox`, docs/structure/71 I-1), current list (or why it
     /// could not be read) and every change; None = this host serves no inbox.
     fn watch_inbox(

@@ -71,6 +71,7 @@ export type * from "./CompactToolOutput.ts";
 export type * from "./CompactToolStatus.ts";
 export type * from "./ComputerUseApp.ts";
 export type * from "./ComputerUseApps.ts";
+export type * from "./ComputerUseControlState.ts";
 export type * from "./ComputerUseGrant.ts";
 export type * from "./ComputerUseGrantee.ts";
 export type * from "./ComputerUseHelperSource.ts";

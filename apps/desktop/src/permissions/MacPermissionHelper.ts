@@ -3,6 +3,7 @@
 // @effect-diagnostics globalTimers:off -- Poll TCC only while the native permission helper is open.
 import { basename } from "node:path";
 import type * as Electron from "electron";
+import { classifyHelperGrantRead, formatGrantReadLog } from "../cua/helperReadiness.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import {
   settingsHelperBounds,
@@ -33,6 +34,32 @@ export interface GrantReadLogEntry {
 }
 
 export type GrantReadLogger = (entry: GrantReadLogEntry) => void;
+
+/**
+ * Default structured, secret-free grant-read logger backed by `formatGrantReadLog`.
+ * Emits a concise diagnostic line for every permission grant read without leaking tokens or argv.
+ */
+export function createDefaultGrantReadLogger(
+  write: (line: string) => void = (line) => console.info(line),
+): GrantReadLogger {
+  return (entry) => {
+    const snapshot =
+      entry.outcome === "unanswered"
+        ? null
+        : {
+            accessibility: entry.permission === "accessibility" ? entry.outcome === "granted" : true,
+            screenRecording: entry.permission === "screen-recording" ? entry.outcome === "granted" : true,
+            waitedMs: entry.durationMs,
+          };
+    const classification = classifyHelperGrantRead(
+      snapshot,
+      entry.outcome === "unanswered"
+        ? `consecutive_failures=${entry.consecutiveFailures}`
+        : undefined,
+    );
+    write(formatGrantReadLog(entry.targetName, classification, snapshot));
+  };
+}
 
 function macAppBundlePath(executable: string): string | undefined {
   return /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(executable)?.[1];
@@ -115,13 +142,13 @@ export class MacPermissionHelper {
   private readonly electron: typeof Electron;
   private readonly watch: typeof watchMacSettingsWindow;
   private readonly timers: { setInterval: typeof setInterval; clearInterval: typeof clearInterval };
-  private readonly onGrantRead: GrantReadLogger | undefined;
+  private readonly onGrantRead: GrantReadLogger;
 
   constructor(
     electron: typeof Electron,
     watch: typeof watchMacSettingsWindow = watchMacSettingsWindow,
     timers: { setInterval: typeof setInterval; clearInterval: typeof clearInterval } = { setInterval, clearInterval },
-    onGrantRead?: GrantReadLogger,
+    onGrantRead: GrantReadLogger = createDefaultGrantReadLogger(),
   ) {
     this.electron = electron;
     this.watch = watch;

@@ -27,10 +27,20 @@ export {
   ComputerUseApprovalDock,
   ComputerUseApprovalReceipt,
   ComputerUsePermissionDock,
+  ComputerUseResumeDock,
   type ComputerUseApprovalDecision,
   type ComputerUseApprovalDockProps,
   type ComputerUseApprovalReceiptProps,
   type ComputerUseApprovalRequestView,
   type ComputerUsePermissionDockProps,
   type ComputerUsePermissionRequestView,
+  type ComputerUseResumeDockProps,
+  type ComputerUseResumeRequestView,
 } from "./ComputerUseApprovalDock.tsx";
+export {
+  ThreadComputerUseStrip,
+  deriveThreadComputerUseStatus,
+  hasActiveComputerUseStrip,
+  type ThreadComputerUseDockState,
+  type ThreadComputerUseStripProps,
+} from "./ThreadComputerUseStrip.tsx";

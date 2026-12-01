@@ -417,6 +417,23 @@ pub trait AppEngine: Send + Sync {
     async fn availability_diagnostic(&self, thread: &ThreadId) -> AppAvailabilityDiagnostic {
         AppAvailabilityDiagnostic::from_readiness(&self.readiness(thread).await)
     }
+
+    /// Updates the agent-requested native cursor visibility within host settings (`screen.cursor.setEnabled`).
+    async fn set_agent_cursor_enabled(&self, _enabled: bool) -> bool {
+        false
+    }
+
+    /// Current host-wide computer-use emergency stop control state.
+    fn control_state(&self) -> goat2_contracts::ComputerUseControlState {
+        goat2_contracts::ComputerUseControlState::default()
+    }
+
+    /// Attaches a live observer invoked whenever host-wide computer-use emergency stop state changes.
+    fn set_control_state_observer(
+        &self,
+        _observer: std::sync::Arc<dyn Fn(goat2_contracts::ComputerUseControlState) + Send + Sync>,
+    ) {
+    }
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.

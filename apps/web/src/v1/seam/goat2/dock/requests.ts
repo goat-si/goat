@@ -42,6 +42,13 @@ export interface ComputerUsePermissionDockItem {
   readonly detail: string | null;
 }
 
+export interface ComputerUseResumeDockItem {
+  readonly requestId: RuntimeRequestId;
+  readonly createdAt: string;
+  readonly summary: string;
+  readonly detail: string | null;
+}
+
 export interface Goat2DockRequests {
   readonly approvals: ReadonlyArray<ThreadPendingApproval>;
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
@@ -49,6 +56,8 @@ export interface Goat2DockRequests {
   readonly computerUseApprovals: ReadonlyMap<string, ComputerUseApprovalMeta>;
   /** Computer Use permission-needed prompts rendered with ComputerUsePermissionDock. */
   readonly computerUsePermissions: ReadonlyArray<ComputerUsePermissionDockItem>;
+  /** Computer Use human-input pause prompts ("Paused, you used the screen") rendered with ComputerUseResumeDock. */
+  readonly computerUseResumes: ReadonlyArray<ComputerUseResumeDockItem>;
   /** Bot decisions: request id -> the option ids offered (each option's value is its id). */
   readonly decisionOptionIds: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** Bot decisions that declare a requiredProfile (e.g. "person", "owner"). */
@@ -94,6 +103,8 @@ const HELPER_UNREACHABLE_PATTERN =
   /helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|helper[_\s-]+unreachable|timed\s*out/i;
 const CUA_PERMISSION_TEXT_PATTERN =
   /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)/i;
+const CUA_HUMAN_PAUSE_PATTERN =
+  /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
 const BRING_TO_FRONT_PATTERN = /bring\s+.*to\s+(?:the\s+)?front|bring[_\s-]+to[_\s-]+front|activate\s+window/i;
 const SENSITIVE_VERB_PATTERN = /\b(send|buy|purchase|pay|checkout|delete|remove|submit)\b/i;
 const SITE_TARGET_PATTERN = /^https?:\/\/|^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i;
@@ -222,6 +233,7 @@ export function dockRequests(
   const userInputs: ThreadPendingUserInput[] = [];
   const computerUseApprovals = new Map<string, ComputerUseApprovalMeta>();
   const computerUsePermissions: ComputerUsePermissionDockItem[] = [];
+  const computerUseResumes: ComputerUseResumeDockItem[] = [];
   const decisionOptionIds = new Map<string, ReadonlyMap<string, string>>();
   const decisionRequiredProfiles = new Map<string, string>();
   const resendRequests = new Set<string>();
@@ -288,6 +300,15 @@ export function dockRequests(
             continue;
           }
         }
+        if (r.requestId.startsWith("cua_") && CUA_HUMAN_PAUSE_PATTERN.test(directText)) {
+          computerUseResumes.push({
+            requestId,
+            createdAt,
+            summary: r.summary.trim() || "Paused, you used the screen",
+            detail: r.context?.trim() || null,
+          });
+          continue;
+        }
         if (r.requestId.startsWith("cua_") && CUA_PERMISSION_TEXT_PATTERN.test(directText)) {
           computerUsePermissions.push({
             requestId,
@@ -302,6 +323,15 @@ export function dockRequests(
         continue;
       }
       const permCombined = `${r.summary} ${a.prompt ?? ""} ${a.reason ?? ""}`;
+      if (r.requestId.startsWith("cua_") && CUA_HUMAN_PAUSE_PATTERN.test(permCombined)) {
+        computerUseResumes.push({
+          requestId,
+          createdAt,
+          summary: r.summary.trim() || a.prompt?.trim() || "Paused, you used the screen",
+          detail: a.reason?.trim() || r.context?.trim() || null,
+        });
+        continue;
+      }
       if (a.requestKind === "permission" && (r.computerUseApp !== undefined || CUA_PERMISSION_TEXT_PATTERN.test(permCombined))) {
         computerUsePermissions.push({
           requestId,
@@ -421,6 +451,7 @@ export function dockRequests(
     userInputs,
     computerUseApprovals,
     computerUsePermissions,
+    computerUseResumes,
     decisionOptionIds,
     decisionRequiredProfiles,
     resendRequests,

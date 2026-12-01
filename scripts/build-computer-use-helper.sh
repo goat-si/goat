@@ -165,6 +165,21 @@ stage_driver_binary() {
   fi
 }
 
+stage_cursor_theme_binary() {
+  local src="$1" dst="$2"
+  # Only inspect/thin cua-cursor-theme with lipo when file + lipo -info confirm a Mach-O
+  # universal binary, so a single-arch or non-universal theme binary never breaks the build.
+  if file -b "$src" 2>/dev/null | grep -qi "Mach-O universal binary" \
+    && lipo -info "$src" >/dev/null 2>&1; then
+    if [[ "$ARCH" != "universal" ]] && lipo "$src" -verify_arch "$ARCH" 2>/dev/null; then
+      lipo "$src" -thin "$ARCH" -output "$dst"
+      chmod 755 "$dst"
+      return 0
+    fi
+  fi
+  install -m 755 "$src" "$dst"
+}
+
 verify() {
   local app="$1" want_team="$2"
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" == "$BUNDLE_ID" ]] \
@@ -194,7 +209,7 @@ mkdir -p "$C/MacOS" "$C/Resources/cua-driver" "$C/Resources/notices" "$STAGE/wor
 
 # Driver: stage universal or thinned target-arch binaries.
 stage_driver_binary "$DRIVER_DIR/cua-driver" "$C/Resources/cua-driver/cua-driver"
-stage_driver_binary "$DRIVER_DIR/cua-cursor-theme" "$C/Resources/cua-driver/cua-cursor-theme"
+stage_cursor_theme_binary "$DRIVER_DIR/cua-cursor-theme" "$C/Resources/cua-driver/cua-cursor-theme"
 cp "$DRIVER_DIR/LICENSE" "$C/Resources/notices/cua-driver-LICENSE"
 cp "$DRIVER_DIR/THIRD_PARTY_NOTICES.md" "$C/Resources/notices/cua-driver-THIRD_PARTY_NOTICES.md"
 

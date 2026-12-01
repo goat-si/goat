@@ -645,6 +645,8 @@ pub(crate) struct Inner {
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
     pub settings: crate::settings::SettingsStore,
+    /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
+    pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
     /// Host-managed global skills directory (`<dataDir>/skills`, W4-3).
     pub skills: crate::skills::GlobalSkills,
     /// External MCP server secret store (`<dataDir>/secrets`, W4-3), or why opening it failed.
@@ -881,6 +883,16 @@ impl Host {
             .unwrap_or_else(crate::secrets::system_clock);
         let (secret_events, _) = broadcast::channel(256);
         let app_engine = opts.app_engine.clone();
+        let initial_cua_state = app_engine
+            .as_ref()
+            .map_or_else(Default::default, |e| e.control_state());
+        let (computer_use_state, _) = tokio::sync::watch::channel(initial_cua_state);
+        if let Some(engine) = &app_engine {
+            let tx = computer_use_state.clone();
+            engine.set_control_state_observer(Arc::new(move |state| {
+                let _ = tx.send(state);
+            }));
+        }
         let screen_relay = Arc::new(crate::screen::relay::TabRelay::new());
         screen_relay.set_environment(crate::screen::relay::LOCAL_SCREEN_ENVIRONMENT_ID.into());
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
@@ -900,7 +912,24 @@ impl Host {
         let mut terminal_token_secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rng(), &mut terminal_token_secret);
         let cursor = crate::cursor::CursorHub::new();
-        let cursor_phases = cursor.phases();
+        let cursor_phases = if let Some(engine) = app_engine.clone() {
+            let hub = cursor.clone();
+            crate::cursor::ScreenCursorPhases::new(move |event: crate::cursor::CursorPhaseEvent| {
+                if event.overlay_only {
+                    let enabled = event.snapshot.phase != goat2_contracts::AgentCursorPhase::Hidden;
+                    let engine = engine.clone();
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        rt.spawn(async move {
+                            let _ = engine.set_agent_cursor_enabled(enabled).await;
+                        });
+                    }
+                } else {
+                    hub.publish(event.thread_id, event.snapshot);
+                }
+            })
+        } else {
+            cursor.phases()
+        };
         let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
         let forge = crate::forge::host::ForgeHost::open(
             opts.data_dir.clone(),
@@ -1039,6 +1068,7 @@ impl Host {
                 projects,
                 project_scripts,
                 settings,
+                computer_use_state,
                 skills,
                 mcp_servers,
                 secret_reader,
@@ -2893,6 +2923,13 @@ impl Host {
     /// points and ends here; the bot's `screen.cursor.*` cell API reads and toggles it).
     pub fn cursor_phases(&self) -> crate::cursor::ScreenCursorPhases {
         self.inner.cursor_phases.clone()
+    }
+
+    /// Toggles agent-requested native cursor visibility (`screen.cursor.setEnabled`) on both the
+    /// cursor phase tracker and the configured desktop app engine.
+    pub async fn set_agent_cursor_enabled(&self, run_id: &str, enabled: bool) -> bool {
+        self.inner.cursor_phases.set_enabled(run_id, enabled);
+        self.inner.screen.set_agent_cursor_enabled(enabled).await
     }
 
     fn spawn_memory_sampler(&self) {

@@ -405,3 +405,91 @@ impl Serialize for ComputerUseApps {
         out.end()
     }
 }
+
+pub(crate) fn valid_control_reason(s: &str) -> bool {
+    (1..=512).contains(&s.encode_utf16().count()) && s.trim() == s && plain_line(s)
+}
+
+pub(crate) fn read_control_reason_opt<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let s = String::deserialize(d)?;
+    if valid_control_reason(&s) {
+        Ok(Some(s))
+    } else {
+        Err(serde::de::Error::custom("invalid computer use stop reason"))
+    }
+}
+
+/// Host-wide computer-use emergency stop state broadcast to UI clients.
+#[derive(Debug, Clone, Default, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerUseControlState {
+    pub emergency_stopped: bool,
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 512),
+        regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
+    )]
+    pub reason: Option<String>,
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub stopped_at: Option<u64>,
+}
+
+impl ComputerUseControlState {
+    fn valid(&self) -> bool {
+        self.reason.as_deref().is_none_or(valid_control_reason)
+            && self
+                .stopped_at
+                .is_none_or(|t| t <= crate::limits::MAX_SAFE_WIRE_INTEGER)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ControlStateWire {
+    emergency_stopped: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_control_reason_opt"
+    )]
+    reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    stopped_at: Option<u64>,
+}
+
+impl Serialize for ComputerUseControlState {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if !self.valid() {
+            return Err(serde::ser::Error::custom(
+                "invalid computer use control state",
+            ));
+        }
+        ControlStateWire {
+            emergency_stopped: self.emergency_stopped,
+            reason: self.reason.clone(),
+            stopped_at: self.stopped_at,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ComputerUseControlState {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bad = || serde::de::Error::custom("invalid computer use control state");
+        let w = ControlStateWire::deserialize(d).map_err(|_| bad())?;
+        let state = Self {
+            emergency_stopped: w.emergency_stopped,
+            reason: w.reason,
+            stopped_at: w.stopped_at,
+        };
+        if state.valid() { Ok(state) } else { Err(bad()) }
+    }
+}

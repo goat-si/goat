@@ -1,26 +1,35 @@
 //! Host-owned native agent cursor synchronization and fail-closed screenshot hide protocol.
 //!
-//! The host pins the native cursor theme (`goat.default`) and motion policy
-//! (`signature_arc` + `steady` timing) whenever a computer-use driver starts or host settings
-//! change. Agents may only request showing or hiding the cursor within the host's
-//! `showAgentCursor` setting; they cannot override theme or motion.
+//! The host initializes the driver cursor session (`goat-host`) with the pinned native cursor
+//! theme (`goat.default`) and motion policy (`signature_arc` + `steady` timing) whenever a
+//! computer-use driver starts, and re-applies typed cursor updates when host settings change.
+//! Agents may only request showing or hiding the cursor within the host's `showAgentCursor`
+//! setting; they cannot override theme or motion.
 //!
 //! Before every screenshot capture, the host explicitly hides the native agent cursor via
-//! `set_agent_cursor_enabled(false)` and verifies positive confirmation (`status == "settled"`,
-//! `isError != true`, `structuredContent.enabled == false`). If hiding fails, times out, or
-//! returns an unconfirmed response, capture fails closed so a screenshot is never taken with an
-//! unconfirmed visible agent cursor.
+//! `set_agent_cursor_enabled(false)` and verifies positive confirmation by decoding
+//! `structuredContent` as `cua_driver_contract::SetAgentCursorEnabledOutput` with
+//! `enabled == false`. If hiding fails, times out, or returns an unconfirmed response, capture
+//! fails closed so a screenshot is never taken with an unconfirmed visible agent cursor.
 
 use std::future::Future;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use cua_driver_contract::{
+    CursorBadgeSelection, CursorMotionSelection, CursorMotionStyle, CursorMotionTiming,
+    CursorReducedMotion, CursorThemeSelection, SetAgentCursorBadgeInput,
+    SetAgentCursorEnabledInput, SetAgentCursorEnabledOutput, SetAgentCursorMotionInput,
+    SetAgentCursorThemeInput, StartSessionInput, ToolInput,
+};
 use goat2_contracts::{CursorNameLabel, HostSettings};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::driver::{CuaDriver, EnvelopeReply};
+use super::driver::{CuaDriver, EnvelopeReply, is_driver_connection_lost};
 use crate::screen::app_port::{AppError, Effect};
 
+/// Host-owned driver cursor session label passed on `start_session` and all cursor tool calls.
+pub const HOST_CURSOR_SESSION: &str = "goat-host";
 /// Host-pinned native cursor theme identifier. Agents cannot override this theme.
 pub const HOST_CURSOR_THEME_ID: &str = "goat.default";
 /// Host-pinned native cursor trajectory style. Agents cannot override motion style.
@@ -30,7 +39,7 @@ pub const HOST_CURSOR_MOTION_TIMING: &str = "steady";
 /// Host-pinned reduced-motion policy (`auto` follows the operating system setting).
 pub const HOST_CURSOR_REDUCED_MOTION: &str = "auto";
 /// Bounded grace period for restoring the cursor overlay after a screenshot finishes.
-const CURSOR_RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
+pub const CURSOR_RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Effective host cursor configuration applied to the native computer-use driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +116,78 @@ impl HostCursorConfig {
     }
 }
 
+/// Builds the typed `start_session` payload so cursor theme, motion, and badge are applied before
+/// the native cursor is ever drawn.
+pub fn start_session_input(config: &HostCursorConfig) -> StartSessionInput {
+    StartSessionInput {
+        session: Some(HOST_CURSOR_SESSION.to_owned()),
+        capture_scope: None,
+        cursor_theme: Some(CursorThemeSelection {
+            theme_id: config.theme_id().to_owned(),
+            reduced_motion: CursorReducedMotion::Auto,
+        }),
+        cursor_motion: Some(CursorMotionSelection {
+            style: Some(CursorMotionStyle::SignatureArc),
+            timing: Some(CursorMotionTiming::Steady),
+            ..CursorMotionSelection::default()
+        }),
+        cursor_badge: Some(CursorBadgeSelection {
+            show_session_label: Some(config.show_session_label()),
+        }),
+    }
+}
+
+/// Builds the typed `set_agent_cursor_theme` input for the host cursor session.
+pub fn cursor_theme_input(config: &HostCursorConfig) -> SetAgentCursorThemeInput {
+    SetAgentCursorThemeInput {
+        session: HOST_CURSOR_SESSION.to_owned(),
+        theme_id: config.theme_id().to_owned(),
+        reduced_motion: CursorReducedMotion::Auto,
+    }
+}
+
+/// Builds the typed `set_agent_cursor_motion` input for the host cursor session.
+pub fn cursor_motion_input(_config: &HostCursorConfig) -> SetAgentCursorMotionInput {
+    SetAgentCursorMotionInput {
+        session: HOST_CURSOR_SESSION.to_owned(),
+        style: Some(CursorMotionStyle::SignatureArc),
+        timing: Some(CursorMotionTiming::Steady),
+        effects: None,
+        start_handle: None,
+        end_handle: None,
+        arc_size: None,
+        arc_flow: None,
+        spring: None,
+        glide_duration_ms: None,
+        dwell_after_click_ms: None,
+        idle_hide_ms: None,
+        turn_radius: None,
+    }
+}
+
+/// Builds the typed `set_agent_cursor_badge` input for the host cursor session.
+pub fn cursor_badge_input(config: &HostCursorConfig) -> SetAgentCursorBadgeInput {
+    SetAgentCursorBadgeInput {
+        session: HOST_CURSOR_SESSION.to_owned(),
+        show_session_label: config.show_session_label(),
+    }
+}
+
+/// Builds the typed `set_agent_cursor_enabled` input for the host cursor session.
+pub fn cursor_enabled_input(enabled: bool) -> SetAgentCursorEnabledInput {
+    SetAgentCursorEnabledInput {
+        session: HOST_CURSOR_SESSION.to_owned(),
+        enabled,
+    }
+}
+
+/// Result of initializing the host cursor session on driver startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorStartOutcome {
+    pub ok: bool,
+    pub transport_lost: bool,
+}
+
 /// Result of pushing host cursor settings to the native driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorSyncOutcome {
@@ -114,12 +195,27 @@ pub struct CursorSyncOutcome {
     pub motion_ok: bool,
     pub badge_ok: bool,
     pub enabled_ok: bool,
+    pub transport_lost: bool,
 }
 
 impl CursorSyncOutcome {
     pub fn all_ok(self) -> bool {
-        self.theme_ok && self.motion_ok && self.badge_ok && self.enabled_ok
+        self.theme_ok && self.motion_ok && self.badge_ok && self.enabled_ok && !self.transport_lost
     }
+}
+
+/// Result of a screenshot capture guarded by explicit native cursor hide/restore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorCaptureOutcome<T> {
+    pub value: T,
+    pub restore_transport_lost: bool,
+}
+
+/// Error returned when a cursor-guarded capture fails (either during hide or during capture).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorCaptureError {
+    pub error: AppError,
+    pub transport_lost: bool,
 }
 
 /// Minimal port for dispatching cursor control tools to a driver (mocked in unit tests).
@@ -154,20 +250,23 @@ pub fn is_settled_ok(envelope: &Value) -> bool {
             .is_some_and(|result| result.get("isError") != Some(&Value::Bool(true)))
 }
 
-/// True ONLY when the driver positively confirmed that the agent cursor overlay is disabled.
+/// True ONLY when the driver positively confirmed that the agent cursor overlay is disabled,
+/// verified by deserializing `structuredContent` into `SetAgentCursorEnabledOutput`.
 ///
 /// Any timeout (`unknown_outcome`), refused start (`not_started`), error reply (`isError: true`),
-/// missing `structuredContent.enabled`, or `enabled: true` returns `false` so capture fails
-/// closed.
+/// malformed `structuredContent`, or `enabled: true` returns `false` so capture fails closed.
 pub fn is_cursor_hide_confirmed(envelope: &Value) -> bool {
     if !is_settled_ok(envelope) {
         return false;
     }
-    envelope
+    let Some(structured) = envelope
         .get("result")
         .and_then(|r| r.get("structuredContent"))
-        .and_then(|sc| sc.get("enabled"))
-        == Some(&Value::Bool(false))
+    else {
+        return false;
+    };
+    serde_json::from_value::<SetAgentCursorEnabledOutput>(structured.clone())
+        .is_ok_and(|output| !output.enabled)
 }
 
 /// Static fail-closed error returned whenever hiding the native cursor before a screenshot
@@ -181,56 +280,93 @@ pub fn cursor_hide_unconfirmed_error() -> AppError {
     .with_next_step("Verify the computer use driver is responsive, then try capturing again.")
 }
 
+/// Initializes the host cursor session via `start_session` on driver startup so the theme, motion,
+/// and badge policy are applied before the cursor is first rendered.
+pub async fn start_driver_cursor_session(
+    port: &dyn DriverCursorPort,
+    config: &HostCursorConfig,
+    deadline: tokio::time::Instant,
+) -> CursorStartOutcome {
+    let args = serde_json::to_value(start_session_input(config))
+        .expect("StartSessionInput serializes to JSON");
+    let reply = port
+        .call_cursor_tool(StartSessionInput::TOOL_NAME, args, deadline)
+        .await;
+    let transport_lost = is_driver_connection_lost(&reply.envelope);
+    CursorStartOutcome {
+        ok: is_settled_ok(&reply.envelope),
+        transport_lost,
+    }
+}
+
 /// Applies the host-pinned cursor theme, motion policy, name badge mode, and enabled state to
-/// the driver.
+/// the driver using typed `cua_driver_contract` payloads.
 pub async fn sync_driver_cursor(
     port: &dyn DriverCursorPort,
     config: &HostCursorConfig,
     deadline: tokio::time::Instant,
 ) -> CursorSyncOutcome {
+    let theme_args = serde_json::to_value(cursor_theme_input(config))
+        .expect("SetAgentCursorThemeInput serializes to JSON");
     let theme = port
-        .call_cursor_tool(
-            "set_agent_cursor_theme",
-            json!({
-                "theme_id": config.theme_id(),
-                "reduced_motion": HOST_CURSOR_REDUCED_MOTION,
-            }),
-            deadline,
-        )
+        .call_cursor_tool(SetAgentCursorThemeInput::TOOL_NAME, theme_args, deadline)
         .await;
+    if is_driver_connection_lost(&theme.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: false,
+            motion_ok: false,
+            badge_ok: false,
+            enabled_ok: false,
+            transport_lost: true,
+        };
+    }
+
+    let motion_args = serde_json::to_value(cursor_motion_input(config))
+        .expect("SetAgentCursorMotionInput serializes to JSON");
     let motion = port
-        .call_cursor_tool(
-            "set_agent_cursor_motion",
-            json!({
-                "style": config.motion_style(),
-                "timing": config.motion_timing(),
-            }),
-            deadline,
-        )
+        .call_cursor_tool(SetAgentCursorMotionInput::TOOL_NAME, motion_args, deadline)
         .await;
+    if is_driver_connection_lost(&motion.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: is_settled_ok(&theme.envelope),
+            motion_ok: false,
+            badge_ok: false,
+            enabled_ok: false,
+            transport_lost: true,
+        };
+    }
+
+    let badge_args = serde_json::to_value(cursor_badge_input(config))
+        .expect("SetAgentCursorBadgeInput serializes to JSON");
     let badge = port
-        .call_cursor_tool(
-            "set_agent_cursor_badge",
-            json!({
-                "show_session_label": config.show_session_label(),
-            }),
-            deadline,
-        )
+        .call_cursor_tool(SetAgentCursorBadgeInput::TOOL_NAME, badge_args, deadline)
         .await;
+    if is_driver_connection_lost(&badge.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: is_settled_ok(&theme.envelope),
+            motion_ok: is_settled_ok(&motion.envelope),
+            badge_ok: false,
+            enabled_ok: false,
+            transport_lost: true,
+        };
+    }
+
+    let enabled_args = serde_json::to_value(cursor_enabled_input(config.effective_enabled()))
+        .expect("SetAgentCursorEnabledInput serializes to JSON");
     let enabled = port
         .call_cursor_tool(
-            "set_agent_cursor_enabled",
-            json!({
-                "enabled": config.effective_enabled(),
-            }),
+            SetAgentCursorEnabledInput::TOOL_NAME,
+            enabled_args,
             deadline,
         )
         .await;
+    let transport_lost = is_driver_connection_lost(&enabled.envelope);
     CursorSyncOutcome {
         theme_ok: is_settled_ok(&theme.envelope),
         motion_ok: is_settled_ok(&motion.envelope),
         badge_ok: is_settled_ok(&badge.envelope),
         enabled_ok: is_settled_ok(&enabled.envelope),
+        transport_lost,
     }
 }
 
@@ -239,57 +375,74 @@ pub async fn sync_driver_cursor(
 pub async fn confirm_cursor_hidden(
     port: &dyn DriverCursorPort,
     deadline: tokio::time::Instant,
-) -> Result<(), AppError> {
+) -> Result<(), CursorCaptureError> {
+    let args = serde_json::to_value(cursor_enabled_input(false))
+        .expect("SetAgentCursorEnabledInput serializes to JSON");
     let reply = port
-        .call_cursor_tool(
-            "set_agent_cursor_enabled",
-            json!({ "enabled": false }),
-            deadline,
-        )
+        .call_cursor_tool(SetAgentCursorEnabledInput::TOOL_NAME, args, deadline)
         .await;
     if is_cursor_hide_confirmed(&reply.envelope) {
         Ok(())
     } else {
+        let transport_lost = is_driver_connection_lost(&reply.envelope);
         tracing::warn!(
             target: "goat2_host::cua::cursor_sync",
+            transport_lost,
             "refusing screenshot capture: native agent cursor hide was not confirmed"
         );
-        Err(cursor_hide_unconfirmed_error())
+        Err(CursorCaptureError {
+            error: cursor_hide_unconfirmed_error(),
+            transport_lost,
+        })
     }
 }
 
 /// Runs `capture_fn` ONLY after the driver confirms the native agent cursor is hidden.
 /// If `restore_enabled` is true, restores `set_agent_cursor_enabled(true)` after `capture_fn`
-/// completes (whether capture succeeded or failed).
+/// completes (whether capture succeeded or failed), strictly bounded to `CURSOR_RESTORE_TIMEOUT`.
 pub async fn capture_with_hidden_cursor<T, F, Fut>(
     port: &dyn DriverCursorPort,
     restore_enabled: bool,
     deadline: tokio::time::Instant,
     capture_fn: F,
-) -> Result<T, AppError>
+) -> Result<CursorCaptureOutcome<T>, CursorCaptureError>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, AppError>>,
 {
     confirm_cursor_hidden(port, deadline).await?;
     let outcome = capture_fn().await;
+    let mut restore_transport_lost = false;
     if restore_enabled {
-        let restore_deadline = (tokio::time::Instant::now() + CURSOR_RESTORE_TIMEOUT).max(deadline);
+        let restore_deadline = tokio::time::Instant::now() + CURSOR_RESTORE_TIMEOUT;
+        let args = serde_json::to_value(cursor_enabled_input(true))
+            .expect("SetAgentCursorEnabledInput serializes to JSON");
         let restored = port
             .call_cursor_tool(
-                "set_agent_cursor_enabled",
-                json!({ "enabled": true }),
+                SetAgentCursorEnabledInput::TOOL_NAME,
+                args,
                 restore_deadline,
             )
             .await;
+        restore_transport_lost = is_driver_connection_lost(&restored.envelope);
         if !is_settled_ok(&restored.envelope) {
             tracing::warn!(
                 target: "goat2_host::cua::cursor_sync",
+                transport_lost = restore_transport_lost,
                 "failed to restore native agent cursor after screenshot capture"
             );
         }
     }
-    outcome
+    match outcome {
+        Ok(value) => Ok(CursorCaptureOutcome {
+            value,
+            restore_transport_lost,
+        }),
+        Err(error) => Err(CursorCaptureError {
+            error,
+            transport_lost: restore_transport_lost,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -298,10 +451,12 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use serde_json::json;
+
     use super::*;
 
     struct FakeCursorPort {
-        calls: Mutex<Vec<(String, Value)>>,
+        calls: Mutex<Vec<(String, Value, tokio::time::Instant)>>,
         replies: Mutex<VecDeque<Value>>,
     }
 
@@ -314,7 +469,21 @@ mod tests {
         }
 
         fn recorded(&self) -> Vec<(String, Value)> {
-            self.calls.lock().unwrap().clone()
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(tool, args, _)| (tool.clone(), args.clone()))
+                .collect()
+        }
+
+        fn recorded_deadlines(&self) -> Vec<(String, tokio::time::Instant)> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(tool, _, deadline)| (tool.clone(), *deadline))
+                .collect()
         }
     }
 
@@ -324,9 +493,12 @@ mod tests {
             &self,
             tool: &str,
             args: Value,
-            _deadline: tokio::time::Instant,
+            deadline: tokio::time::Instant,
         ) -> EnvelopeReply {
-            self.calls.lock().unwrap().push((tool.to_owned(), args));
+            self.calls
+                .lock()
+                .unwrap()
+                .push((tool.to_owned(), args, deadline));
             let envelope = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| {
                 json!({
                     "status": "settled",
@@ -356,8 +528,8 @@ mod tests {
     #[tokio::test]
     async fn capture_proceeds_only_after_hide_confirmed_and_restores_when_enabled() {
         let port = FakeCursorPort::new(vec![
-            settled(json!({"session": "default", "enabled": false})),
-            settled(json!({"session": "default", "enabled": true})),
+            settled(json!({"session": HOST_CURSOR_SESSION, "enabled": false})),
+            settled(json!({"session": HOST_CURSOR_SESSION, "enabled": true})),
         ]);
         let captured = AtomicUsize::new(0);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -366,20 +538,22 @@ mod tests {
             captured.fetch_add(1, Ordering::SeqCst);
             Ok("frame-ok")
         })
-        .await;
+        .await
+        .unwrap();
 
-        assert_eq!(result.unwrap(), "frame-ok");
+        assert_eq!(result.value, "frame-ok");
+        assert!(!result.restore_transport_lost);
         assert_eq!(captured.load(Ordering::SeqCst), 1);
         assert_eq!(
             port.recorded(),
             vec![
                 (
                     "set_agent_cursor_enabled".to_owned(),
-                    json!({"enabled": false})
+                    json!({"session": HOST_CURSOR_SESSION, "enabled": false})
                 ),
                 (
                     "set_agent_cursor_enabled".to_owned(),
-                    json!({"enabled": true})
+                    json!({"session": HOST_CURSOR_SESSION, "enabled": true})
                 ),
             ]
         );
@@ -388,7 +562,7 @@ mod tests {
     #[tokio::test]
     async fn capture_does_not_reenable_cursor_when_disabled_in_settings() {
         let port = FakeCursorPort::new(vec![settled(
-            json!({"session": "default", "enabled": false}),
+            json!({"session": HOST_CURSOR_SESSION, "enabled": false}),
         )]);
         let captured = AtomicUsize::new(0);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -397,15 +571,16 @@ mod tests {
             captured.fetch_add(1, Ordering::SeqCst);
             Ok("frame-ok")
         })
-        .await;
+        .await
+        .unwrap();
 
-        assert_eq!(result.unwrap(), "frame-ok");
+        assert_eq!(result.value, "frame-ok");
         assert_eq!(captured.load(Ordering::SeqCst), 1);
         assert_eq!(
             port.recorded(),
             vec![(
                 "set_agent_cursor_enabled".to_owned(),
-                json!({"enabled": false})
+                json!({"session": HOST_CURSOR_SESSION, "enabled": false})
             )]
         );
     }
@@ -415,30 +590,52 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let cases = [
             // Driver returned an error.
-            json!({
-                "status": "settled",
-                "result": {
-                    "isError": true,
-                    "structuredContent": {"code": "overlay_error"}
-                }
-            }),
-            // Driver timed out / transport dropped.
-            json!({
-                "status": "unknown_outcome",
-                "error": {"code": -32000, "message": "no answer before deadline"}
-            }),
+            (
+                json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": true,
+                        "structuredContent": {"code": "overlay_error"}
+                    }
+                }),
+                false,
+            ),
+            // Driver timed out without transport loss.
+            (
+                json!({
+                    "status": "unknown_outcome",
+                    "error": {"code": -32000, "message": "no answer before deadline", "transportLost": false}
+                }),
+                false,
+            ),
+            // Driver crashed / closed transport.
+            (
+                json!({
+                    "status": "unknown_outcome",
+                    "error": {"code": -32000, "message": "transport closed", "transportLost": true}
+                }),
+                true,
+            ),
             // Tool refused before starting.
-            json!({
-                "status": "not_started",
-                "result": {"isError": true}
-            }),
+            (
+                json!({
+                    "status": "not_started",
+                    "result": {"isError": true}
+                }),
+                false,
+            ),
             // Driver settled but still reports enabled: true.
-            settled(json!({"session": "default", "enabled": true})),
+            (
+                settled(json!({"session": HOST_CURSOR_SESSION, "enabled": true})),
+                false,
+            ),
             // Driver settled without confirming enabled state.
-            settled(json!({"session": "default"})),
+            (settled(json!({"session": HOST_CURSOR_SESSION})), false),
+            // Driver settled without required session field on SetAgentCursorEnabledOutput.
+            (settled(json!({"enabled": false})), false),
         ];
 
-        for reply in cases {
+        for (reply, expect_lost) in cases {
             let port = FakeCursorPort::new(vec![reply.clone()]);
             let captured = AtomicUsize::new(0);
             let err = capture_with_hidden_cursor(&port, true, deadline, || async {
@@ -447,8 +644,9 @@ mod tests {
             })
             .await
             .unwrap_err();
-            assert_eq!(err.code(), "cursor_hide_unconfirmed", "{reply}");
-            assert_eq!(err.effect(), Effect::NotSent, "{reply}");
+            assert_eq!(err.error.code(), "cursor_hide_unconfirmed", "{reply}");
+            assert_eq!(err.error.effect(), Effect::NotSent, "{reply}");
+            assert_eq!(err.transport_lost, expect_lost, "{reply}");
             assert_eq!(
                 captured.load(Ordering::SeqCst),
                 0,
@@ -463,10 +661,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cursor_restore_deadline_is_strictly_bounded_to_restore_timeout() {
+        let port = FakeCursorPort::new(vec![
+            settled(json!({"session": HOST_CURSOR_SESSION, "enabled": false})),
+            settled(json!({"session": HOST_CURSOR_SESSION, "enabled": true})),
+        ]);
+        let long_capture_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let before = tokio::time::Instant::now();
+
+        let _ = capture_with_hidden_cursor(&port, true, long_capture_deadline, || async {
+            Ok("frame-ok")
+        })
+        .await
+        .unwrap();
+
+        let after = tokio::time::Instant::now();
+        let deadlines = port.recorded_deadlines();
+        assert_eq!(deadlines.len(), 2);
+        assert_eq!(deadlines[0].0, "set_agent_cursor_enabled");
+        assert_eq!(deadlines[1].0, "set_agent_cursor_enabled");
+        let restore_deadline = deadlines[1].1;
+        assert!(
+            restore_deadline <= after + CURSOR_RESTORE_TIMEOUT + Duration::from_millis(50),
+            "restore deadline must be strictly bounded to CURSOR_RESTORE_TIMEOUT"
+        );
+        assert!(
+            restore_deadline < long_capture_deadline - Duration::from_secs(50),
+            "restore deadline must never inherit a long capture deadline"
+        );
+        assert!(restore_deadline >= before + CURSOR_RESTORE_TIMEOUT - Duration::from_millis(50));
+    }
+
+    #[tokio::test]
     async fn cursor_restores_even_when_capture_returns_error() {
         let port = FakeCursorPort::new(vec![
-            settled(json!({"session": "default", "enabled": false})),
-            settled(json!({"session": "default", "enabled": true})),
+            settled(json!({"session": HOST_CURSOR_SESSION, "enabled": false})),
+            settled(json!({"session": HOST_CURSOR_SESSION, "enabled": true})),
         ]);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
 
@@ -480,17 +710,17 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert_eq!(err.code(), "downstream_failure");
+        assert_eq!(err.error.code(), "downstream_failure");
         assert_eq!(
             port.recorded(),
             vec![
                 (
                     "set_agent_cursor_enabled".to_owned(),
-                    json!({"enabled": false})
+                    json!({"session": HOST_CURSOR_SESSION, "enabled": false})
                 ),
                 (
                     "set_agent_cursor_enabled".to_owned(),
-                    json!({"enabled": true})
+                    json!({"session": HOST_CURSOR_SESSION, "enabled": true})
                 ),
             ]
         );
@@ -499,10 +729,14 @@ mod tests {
     #[tokio::test]
     async fn sync_pins_host_theme_and_motion_and_respects_badge_and_enabled_settings() {
         let port = FakeCursorPort::new(vec![
-            settled(json!({"theme": {"id": "goat.default"}})),
-            settled(json!({"motion": {"style": "signature_arc", "timing": "steady"}})),
-            settled(json!({"badge": {"show_session_label": false}})),
-            settled(json!({"enabled": true})),
+            settled(json!({"session": HOST_CURSOR_SESSION, "theme": {"id": "goat.default"}})),
+            settled(
+                json!({"session": HOST_CURSOR_SESSION, "motion": {"style": "signature_arc", "timing": "steady"}}),
+            ),
+            settled(
+                json!({"session": HOST_CURSOR_SESSION, "badge": {"show_session_label": false}}),
+            ),
+            settled(json!({"session": HOST_CURSOR_SESSION, "enabled": true})),
         ]);
         let mut config = HostCursorConfig::default();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -514,19 +748,33 @@ mod tests {
             vec![
                 (
                     "set_agent_cursor_theme".to_owned(),
-                    json!({"theme_id": "goat.default", "reduced_motion": "auto"})
+                    json!({
+                        "session": HOST_CURSOR_SESSION,
+                        "theme_id": "goat.default",
+                        "reduced_motion": "auto"
+                    })
                 ),
                 (
                     "set_agent_cursor_motion".to_owned(),
-                    json!({"style": "signature_arc", "timing": "steady"})
+                    json!({
+                        "session": HOST_CURSOR_SESSION,
+                        "style": "signature_arc",
+                        "timing": "steady"
+                    })
                 ),
                 (
                     "set_agent_cursor_badge".to_owned(),
-                    json!({"show_session_label": false})
+                    json!({
+                        "session": HOST_CURSOR_SESSION,
+                        "show_session_label": false
+                    })
                 ),
                 (
                     "set_agent_cursor_enabled".to_owned(),
-                    json!({"enabled": true})
+                    json!({
+                        "session": HOST_CURSOR_SESSION,
+                        "enabled": true
+                    })
                 ),
             ]
         );
@@ -549,5 +797,129 @@ mod tests {
         config.show_agent_cursor = false;
         config.agent_cursor_enabled = true;
         assert!(!config.effective_enabled());
+    }
+
+    #[test]
+    fn typed_cursor_payloads_and_fixture_outputs_validate_against_driver_contracts() {
+        let config = HostCursorConfig::default();
+        let start_val = serde_json::to_value(start_session_input(&config)).unwrap();
+        let theme_val = serde_json::to_value(cursor_theme_input(&config)).unwrap();
+        let motion_val = serde_json::to_value(cursor_motion_input(&config)).unwrap();
+        let badge_val = serde_json::to_value(cursor_badge_input(&config)).unwrap();
+        let enabled_val = serde_json::to_value(cursor_enabled_input(false)).unwrap();
+
+        // Round-trip every payload through the strict `deny_unknown_fields` contract inputs.
+        assert_eq!(
+            serde_json::from_value::<StartSessionInput>(start_val.clone()).unwrap(),
+            start_session_input(&config)
+        );
+        assert_eq!(
+            serde_json::from_value::<SetAgentCursorThemeInput>(theme_val.clone()).unwrap(),
+            cursor_theme_input(&config)
+        );
+        assert_eq!(
+            serde_json::from_value::<SetAgentCursorMotionInput>(motion_val.clone()).unwrap(),
+            cursor_motion_input(&config)
+        );
+        assert_eq!(
+            serde_json::from_value::<SetAgentCursorBadgeInput>(badge_val.clone()).unwrap(),
+            cursor_badge_input(&config)
+        );
+        assert_eq!(
+            serde_json::from_value::<SetAgentCursorEnabledInput>(enabled_val.clone()).unwrap(),
+            cursor_enabled_input(false)
+        );
+
+        // Validate every tool payload against `cua_driver_contract::tool_contract` required fields
+        // and allowed input field sets.
+        let inputs = [
+            (StartSessionInput::TOOL_NAME, start_val),
+            (SetAgentCursorThemeInput::TOOL_NAME, theme_val),
+            (SetAgentCursorMotionInput::TOOL_NAME, motion_val),
+            (SetAgentCursorBadgeInput::TOOL_NAME, badge_val),
+            (SetAgentCursorEnabledInput::TOOL_NAME, enabled_val),
+        ];
+        for (tool_name, payload) in inputs {
+            let contract = cua_driver_contract::tool_contract(tool_name)
+                .unwrap_or_else(|| panic!("missing contract for {tool_name}"));
+            let allowed_fields = cua_driver_contract::tool_input_fields(tool_name)
+                .unwrap_or_else(|| panic!("missing input fields for {tool_name}"));
+            let obj = payload.as_object().expect("object payload");
+            for key in obj.keys() {
+                assert!(
+                    allowed_fields.contains(key),
+                    "{tool_name} sent unknown field {key}"
+                );
+            }
+            if let Some(required) = contract
+                .input_schema
+                .get("required")
+                .and_then(Value::as_array)
+            {
+                for req in required {
+                    let req_key = req.as_str().expect("string required key");
+                    assert!(
+                        obj.contains_key(req_key),
+                        "{tool_name} missing required field {req_key} in {payload}"
+                    );
+                }
+            }
+        }
+
+        // Validate canonical success outputs for all cursor tools against the driver contract.
+        let outputs = [
+            (
+                "set_agent_cursor_enabled",
+                json!({"session": HOST_CURSOR_SESSION, "enabled": false}),
+            ),
+            (
+                "set_agent_cursor_badge",
+                json!({
+                    "session": HOST_CURSOR_SESSION,
+                    "badge": {"show_session_label": false}
+                }),
+            ),
+            (
+                "set_agent_cursor_theme",
+                json!({
+                    "session": HOST_CURSOR_SESSION,
+                    "theme": {
+                        "id": HOST_CURSOR_THEME_ID,
+                        "version": "1",
+                        "profile": "default",
+                        "reduced_motion": "auto",
+                        "fallback": null
+                    }
+                }),
+            ),
+            (
+                "set_agent_cursor_motion",
+                json!({
+                    "session": HOST_CURSOR_SESSION,
+                    "motion": {
+                        "style": "signature_arc",
+                        "timing": "steady",
+                        "start_handle": 0.3,
+                        "end_handle": 0.3,
+                        "arc_size": 0.25,
+                        "arc_flow": 0.0,
+                        "spring": 0.72,
+                        "glide_duration_ms": 0.0,
+                        "dwell_after_click_ms": 80.0,
+                        "idle_hide_ms": 15000.0,
+                        "turn_radius": 80.0
+                    }
+                }),
+            ),
+        ];
+        for (tool_name, output) in outputs {
+            let valid = cua_driver_contract::validate_success_output(tool_name, output.clone())
+                .unwrap_or_else(|err| panic!("{tool_name} output rejected: {err}"));
+            assert!(valid, "{tool_name} output must validate");
+        }
+        assert!(is_cursor_hide_confirmed(&settled(json!({
+            "session": HOST_CURSOR_SESSION,
+            "enabled": false
+        }))));
     }
 }

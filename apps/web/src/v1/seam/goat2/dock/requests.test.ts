@@ -491,4 +491,32 @@ describe("dockRequests", () => {
       helperUnreachable: false,
     });
   });
+
+  it("docks HostDesk item-less 'Paused, you used the screen' cua_ requests as live computerUseResumes without marking unloaded", () => {
+    const d = dockRequests(
+      [
+        {
+          requestId: "cua_resume_9012",
+          runId: "r1",
+          itemId: null,
+          kind: "approval",
+          summary: "Paused, you used the screen",
+          context:
+            "GOAT's computer use stopped sending input to apps when you used the mouse or keyboard. Approve to resume it (for every conversation using the screen); Decline keeps it paused.",
+          at: T,
+        },
+      ],
+      {},
+    );
+
+    expect(d.unloaded.size).toBe(0);
+    expect(d.userInputs).toHaveLength(0);
+    expect(d.approvals).toHaveLength(0);
+    expect(d.computerUsePermissions).toHaveLength(0);
+    expect(d.computerUseResumes).toHaveLength(1);
+    expect(d.computerUseResumes[0]).toMatchObject({
+      requestId: "cua_resume_9012",
+      summary: "Paused, you used the screen",
+    });
+  });
 });

@@ -40,8 +40,10 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   ComputerUseApprovalDock,
   ComputerUsePermissionDock,
+  ComputerUseResumeDock,
   type ComputerUseApprovalDecision,
 } from "../cua/ComputerUseApprovalDock.tsx";
+import type { ThreadComputerUseDockState } from "../cua/ThreadComputerUseStrip.tsx";
 import type { CuaLocale } from "../cua/cuaCopy.ts";
 import {
   dockRequests,
@@ -120,6 +122,10 @@ export interface V1RequestDock {
   /** Some open request's item is not loaded (it is in an older page). */
   readonly missingItems: boolean;
   readonly error: string | null;
+  /** Active Computer Use dock status derived from open permission / pause / approval requests. */
+  readonly cuaState: ThreadComputerUseDockState;
+  /** Resolves an active "Paused, you used the screen" prompt with accept (when one is open). */
+  readonly resumeComputerUsePause?: () => void;
 }
 
 type Drafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
@@ -149,9 +155,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const inFlight = useRef(new Set<string>());
 
   const permissionRequest = dock.computerUsePermissions[0] ?? null;
-  const approval = permissionRequest ? null : (dock.approvals[0] ?? null);
+  const resumeRequest = permissionRequest ? null : (dock.computerUseResumes[0] ?? null);
+  const approval = permissionRequest || resumeRequest ? null : (dock.approvals[0] ?? null);
   const cuaApprovalMeta = approval ? (dock.computerUseApprovals.get(approval.requestId) ?? null) : null;
-  const userInput = permissionRequest || approval ? null : (dock.userInputs[0] ?? null);
+  const userInput = permissionRequest || resumeRequest || approval ? null : (dock.userInputs[0] ?? null);
   const isSignin = userInput !== null && dock.signinRequests.has(userInput.requestId);
   const requestKey = userInput?.requestId ?? null;
   const answersOf = (d: Drafts, key: string, questions: NonNullable<typeof userInput>["questions"]) =>
@@ -160,7 +167,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const currentQuestionIndex = requestKey ? (indexes[requestKey] ?? 0) : 0;
   const progress = userInput ? derivePendingUserInputProgress(userInput.questions, answers, currentQuestionIndex) : null;
   const activeQuestion = progress?.activeQuestion ?? null;
-  const activeRequestId = permissionRequest?.requestId ?? approval?.requestId ?? requestKey;
+  const activeRequestId = permissionRequest?.requestId ?? resumeRequest?.requestId ?? approval?.requestId ?? requestKey;
 
   // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
   // for now (suspended or sign-in confirmation). Entering a question keeps the message aside; leaving brings it back.
@@ -342,6 +349,28 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
             }
           }}
           onNotNow={() => onDismiss(permissionRequest.requestId)}
+          {...(input.locale ? { locale: input.locale } : {})}
+        />
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
+  ) : resumeRequest ? (
+    <ComposerBanner.Attachment>
+      <ComposerBanner.Root
+        data-chat-composer-top-drawer="true"
+        data-goat2-cua-dock="resume"
+        variant="default"
+        density="spacious"
+      >
+        <ComputerUseResumeDock
+          request={{
+            requestId: resumeRequest.requestId,
+            summary: resumeRequest.summary,
+            detail: resumeRequest.detail,
+          }}
+          disabled={disabled}
+          responding={responding.includes(resumeRequest.requestId)}
+          onResume={(requestId) => void send({ requestId, outcome: "accept" })}
+          onKeepPaused={(requestId) => void send({ requestId, outcome: "decline" })}
           {...(input.locale ? { locale: input.locale } : {})}
         />
       </ComposerBanner.Root>
@@ -532,6 +561,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       if (text.trim().length === 0 || disabled) return false;
       return send({ requestId: permissionRequest.requestId, outcome: "cancel" });
     }
+    if (resumeRequest) {
+      if (text.trim().length === 0 || disabled) return false;
+      return send({ requestId: resumeRequest.requestId, outcome: "decline" });
+    }
     if (approval) {
       // Typing while an approval is open declines it and redirects the agent with the typed text.
       if (text.trim().length === 0 || disabled) return false;
@@ -548,8 +581,16 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     return true;
   };
 
+  const cuaState: ThreadComputerUseDockState = permissionRequest
+    ? "permission_needed"
+    : resumeRequest
+      ? "human_paused"
+      : cuaApprovalMeta
+        ? "approval"
+        : "idle";
+
   return {
-    active: permissionRequest || approval ? "approval" : userInput ? "question" : null,
+    active: permissionRequest || resumeRequest || approval ? "approval" : userInput ? "question" : null,
     drawer,
     placeholder,
     inputDisabled: isSignin || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),
@@ -558,5 +599,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     submit,
     missingItems: dock.unloaded.size > 0,
     error,
+    cuaState,
+    ...(resumeRequest
+      ? {
+          resumeComputerUsePause: () => {
+            void send({ requestId: resumeRequest.requestId, outcome: "accept" });
+          },
+        }
+      : {}),
   };
 }

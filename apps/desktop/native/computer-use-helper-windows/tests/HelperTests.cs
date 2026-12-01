@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -170,6 +172,218 @@ public sealed class HelperTests
         Assert.Equal("missing_code_signing_eku", policy.Verify(valid with { EnhancedKeyUsageOids = Array.Empty<string>() }).Reason);
         Assert.Equal("certificate_expired", policy.Verify(valid with { NotExpiredOrTimestamped = false }).Reason);
         Assert.Equal("certificate_revoked", policy.Verify(valid with { Revoked = true }).Reason);
+        Assert.Equal("wintrust_unverified", policy.Verify(valid with { WinTrustVerified = false }).Reason);
+    }
+
+    [Fact]
+    public void AuthenticodePolicy_RejectsTamperedBinaryBeforeInspectingCertificate()
+    {
+        const string publisher = "CN=GOAT Labs, O=GOAT Labs, C=US";
+        string tempDriver = Path.GetTempFileName();
+        try
+        {
+            bool certExtractorCalled = false;
+            var policy = new AuthenticodePolicy(
+                allowedSubjects: [publisher],
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustEBadDigest),
+                extractEvidence: _ =>
+                {
+                    certExtractorCalled = true;
+                    return new AuthenticodeCertificateEvidence(
+                        SubjectDistinguishedName: publisher,
+                        LeafThumbprint: "1111111111111111111111111111111111111111",
+                        RootThumbprint: "AA11BB22CC33DD44EE55FF6677889900AABBCCDD",
+                        EnhancedKeyUsageOids: [AuthenticodePolicy.CodeSigningEkuOid],
+                        ChainTrusted: true,
+                        NotExpiredOrTimestamped: true,
+                        Revoked: false,
+                        WinTrustVerified: true);
+                });
+
+            AuthenticodeVerificationResult result = policy.VerifySignedFile(tempDriver);
+            Assert.False(result.Accepted);
+            Assert.Equal("signature_tampered", result.Reason);
+            Assert.False(certExtractorCalled);
+        }
+        finally
+        {
+            File.Delete(tempDriver);
+        }
+    }
+
+    [Fact]
+    public void AuthenticodePolicy_AcceptsTimestampedExpiredLeafAndRenewedCertWhenWinVerifyTrustPasses()
+    {
+        const string publisher = "CN=GOAT Labs, O=GOAT Labs, C=US";
+        const string rootThumbprint = "AA11BB22CC33DD44EE55FF6677889900AABBCCDD";
+        string tempDriver = Path.GetTempFileName();
+        try
+        {
+            // When WinVerifyTrust passes (standard Authenticode without WTD_LIFETIME_SIGNING_FLAG),
+            // NotTimeValid on an expired leaf certificate is accepted because the signature carries
+            // a valid trusted timestamp.
+            var timestampedChain = AuthenticodePolicy.EvaluateChainForTimestampedTrust(
+                [X509ChainStatusFlags.NotTimeValid],
+                winTrustVerified: true);
+            Assert.True(timestampedChain.ChainTrusted);
+            Assert.True(timestampedChain.NotExpiredOrTimestamped);
+            Assert.False(timestampedChain.Revoked);
+
+            // Revoked or untrusted root errors are still rejected even when WinVerifyTrust is mocked true.
+            var revokedChain = AuthenticodePolicy.EvaluateChainForTimestampedTrust(
+                [X509ChainStatusFlags.NotTimeValid, X509ChainStatusFlags.Revoked],
+                winTrustVerified: true);
+            Assert.False(revokedChain.ChainTrusted);
+            Assert.True(revokedChain.Revoked);
+
+            var untrustedRootChain = AuthenticodePolicy.EvaluateChainForTimestampedTrust(
+                [X509ChainStatusFlags.UntrustedRoot],
+                winTrustVerified: true);
+            Assert.False(untrustedRootChain.ChainTrusted);
+
+            // End-to-end VerifySignedFile accepts timestamped expired leaf + renewed leaf thumbprints.
+            string activeThumbprint = "AAAA1111AAAA1111AAAA1111AAAA1111AAAA1111";
+            var policy = new AuthenticodePolicy(
+                allowedSubjects: [publisher],
+                allowedRootThumbprints: [rootThumbprint],
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(0),
+                extractEvidence: _ => new AuthenticodeCertificateEvidence(
+                    SubjectDistinguishedName: publisher,
+                    LeafThumbprint: activeThumbprint,
+                    RootThumbprint: rootThumbprint,
+                    EnhancedKeyUsageOids: [AuthenticodePolicy.CodeSigningEkuOid],
+                    ChainTrusted: timestampedChain.ChainTrusted,
+                    NotExpiredOrTimestamped: timestampedChain.NotExpiredOrTimestamped,
+                    Revoked: timestampedChain.Revoked,
+                    WinTrustVerified: true));
+
+            AuthenticodeVerificationResult expiredButTimestamped = policy.VerifySignedFile(tempDriver);
+            Assert.True(expiredButTimestamped.Accepted);
+            Assert.Equal("ok", expiredButTimestamped.Reason);
+
+            // Certificate renewal with brand-new leaf thumbprint is accepted seamlessly.
+            activeThumbprint = "BBBB2222BBBB2222BBBB2222BBBB2222BBBB2222";
+            AuthenticodeVerificationResult renewed = policy.VerifySignedFile(tempDriver);
+            Assert.True(renewed.Accepted);
+            Assert.Equal("ok", renewed.Reason);
+
+            // Untimestamped expired cert fails WinVerifyTrust with CERT_E_EXPIRED and is rejected.
+            var expiredNoTimestampPolicy = new AuthenticodePolicy(
+                allowedSubjects: [publisher],
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.CertEExpired));
+            AuthenticodeVerificationResult untimestamped = expiredNoTimestampPolicy.VerifySignedFile(tempDriver);
+            Assert.False(untimestamped.Accepted);
+            Assert.Equal("certificate_expired", untimestamped.Reason);
+        }
+        finally
+        {
+            File.Delete(tempDriver);
+        }
+    }
+
+    [Fact]
+    public void DriverVerificationConfig_EnablesPolicyByDefaultAndRequiresExplicitDevOptOut()
+    {
+        AuthenticodePolicy? defaultPolicy = DriverVerificationConfig.ResolvePolicy(
+            Array.Empty<string>(),
+            getEnvironmentVariable: _ => null);
+        Assert.NotNull(defaultPolicy);
+
+        AuthenticodePolicy? disabledEnvFalse = DriverVerificationConfig.ResolvePolicy(
+            Array.Empty<string>(),
+            getEnvironmentVariable: key => key == DriverVerificationConfig.DevOptOutEnvVar ? "0" : null);
+        Assert.NotNull(disabledEnvFalse);
+
+        AuthenticodePolicy? optedOutFlag = DriverVerificationConfig.ResolvePolicy(
+            [DriverVerificationConfig.DevOptOutFlag],
+            getEnvironmentVariable: _ => null);
+        Assert.Null(optedOutFlag);
+
+        AuthenticodePolicy? optedOutEnv = DriverVerificationConfig.ResolvePolicy(
+            Array.Empty<string>(),
+            getEnvironmentVariable: key => key == DriverVerificationConfig.DevOptOutEnvVar ? "1" : null);
+        Assert.Null(optedOutEnv);
+    }
+
+    [Fact]
+    public void FilterDriverEnvironment_PreservesWindowsAllowlistAndStripsSecrets()
+    {
+        var rawEnv = new Hashtable
+        {
+            ["PATH"] = @"C:\Windows\System32;C:\Tools",
+            ["SystemRoot"] = @"C:\Windows",
+            ["WINDIR"] = @"C:\Windows",
+            ["COMSPEC"] = @"C:\Windows\System32\cmd.exe",
+            ["PATHEXT"] = ".COM;.EXE;.BAT;.CMD",
+            ["TEMP"] = @"C:\Users\dev\AppData\Local\Temp",
+            ["TMP"] = @"C:\Users\dev\AppData\Local\Temp",
+            ["APPDATA"] = @"C:\Users\dev\AppData\Roaming",
+            ["LOCALAPPDATA"] = @"C:\Users\dev\AppData\Local",
+            ["PROGRAMDATA"] = @"C:\ProgramData",
+            ["USERPROFILE"] = @"C:\Users\dev",
+            ["USERNAME"] = "dev",
+            ["HOMEDRIVE"] = "C:",
+            ["HOMEPATH"] = @"\Users\dev",
+            ["GOAT_AUTH_TOKEN"] = "secret-token-value",
+            ["GOAT2_SESSION_SECRET"] = "secret-session-value",
+            ["PROVIDER_API_KEY"] = "sk-test-secret",
+            ["CLOUD_SECRET_ACCESS_KEY"] = "cloud-secret",
+            ["VCS_TOKEN"] = "tok_secret",
+            ["HTTP_PROXY"] = "http://user:pass@proxy.local:8080",
+        };
+
+        Dictionary<string, string> filtered = McpRelay.FilterDriverEnvironment(rawEnv);
+
+        string[] expectedAllowed =
+        [
+            "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+            "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+            "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH",
+        ];
+        foreach (string key in expectedAllowed)
+        {
+            Assert.True(filtered.ContainsKey(key), $"Expected allowlisted variable {key} to be preserved.");
+        }
+
+        string[] expectedStripped =
+        [
+            "GOAT_AUTH_TOKEN", "GOAT2_SESSION_SECRET", "PROVIDER_API_KEY",
+            "CLOUD_SECRET_ACCESS_KEY", "VCS_TOKEN", "HTTP_PROXY",
+        ];
+        foreach (string key in expectedStripped)
+        {
+            Assert.False(filtered.ContainsKey(key), $"Expected secret/non-allowlisted variable {key} to be stripped.");
+        }
+
+        Assert.Equal(expectedAllowed.Length, filtered.Count);
+    }
+
+    [Fact]
+    public async Task McpRelay_RefusesUntrustedDriverBeforeSpawning()
+    {
+        string tempDriver = Path.GetTempFileName();
+        try
+        {
+            var relay = new McpRelay();
+            var strictPolicy = new AuthenticodePolicy(
+                allowedSubjects: AuthenticodePolicy.DefaultProductionSubjects,
+                verifyWinTrust: _ => WinTrustVerifier.ClassifyWinTrustStatus(WinTrustVerifier.TrustEBadDigest));
+
+            using var input = new MemoryStream();
+            using var output = new MemoryStream();
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                relay.RunDriverRelayAsync(
+                    driverPath: tempDriver,
+                    capabilityManifestPath: Path.GetFullPath(tempDriver),
+                    parentPid: 0,
+                    hostInput: input,
+                    hostOutput: output,
+                    driverPolicy: strictPolicy));
+        }
+        finally
+        {
+            File.Delete(tempDriver);
+        }
     }
 
     [Fact]
