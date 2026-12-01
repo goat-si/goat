@@ -2041,10 +2041,14 @@ impl McpHost for Host {
 
     fn grant(&self, token: &str) -> Option<McpGrant> {
         let tokens = self.inner.tokens.lock().expect("tokens");
-        tokens
-            .iter()
-            .find(|(t, _)| crate::util::token_eq(t, token))
-            .map(|(_, g)| g.clone())
+        // Scan all registered tokens without short-circuiting so map position does not leak via timing.
+        let mut matched: Option<McpGrant> = None;
+        for (expected, grant) in tokens.iter() {
+            if crate::util::token_eq(token, expected) {
+                matched = Some(grant.clone());
+            }
+        }
+        matched
     }
 
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError> {

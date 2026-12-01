@@ -35,13 +35,10 @@ pub fn stable_id(parts: &[&str]) -> String {
     out
 }
 
-/// Constant-time string comparison for tokens.
+/// Constant-time, length-hiding string comparison for authentication tokens.
+/// Rejects empty expected tokens.
 pub fn token_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    crate::http_guard::constant_time_token_eq(a, b)
 }
 
 /// The one older file a capped log keeps: `<path>.1`.

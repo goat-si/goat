@@ -379,23 +379,95 @@ fn outcome_unknown() -> SurfaceResult {
     )
 }
 
+#[derive(Clone)]
+struct AuthState {
+    host: Arc<dyn McpHost>,
+    challenges: Arc<crate::http_guard::McpChallengeStore>,
+    require_challenge: bool,
+}
+
+#[derive(Clone)]
+struct VerifiedMcpToken(String);
+
+impl std::fmt::Debug for VerifiedMcpToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VerifiedMcpToken(<redacted>)")
+    }
+}
+
 async fn auth(
-    axum::extract::State(host): axum::extract::State<Arc<dyn McpHost>>,
+    axum::extract::State(state): axum::extract::State<AuthState>,
     mut req: Request<Body>,
     next: Next,
-) -> Result<Response, StatusCode> {
-    let token = req
+) -> Response {
+    use axum::response::IntoResponse;
+    let Some(token) = req
         .headers()
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let grant = host.grant(token).ok_or(StatusCode::UNAUTHORIZED)?;
+        .map(str::to_owned)
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(grant) = state.host.grant(&token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let path = req.uri().path().to_owned();
+    if path == crate::http_guard::MCP_RUNTIME_CHALLENGE_PATH {
+        req.extensions_mut().insert(grant);
+        req.extensions_mut().insert(VerifiedMcpToken(token));
+        return next.run(req).await;
+    }
+    if let Err(rejection) = state.challenges.precheck_headers(
+        req.headers(),
+        &token,
+        req.method(),
+        &path,
+        state.require_challenge,
+    ) {
+        return rejection.into_response();
+    }
     req.extensions_mut().insert(grant);
-    Ok(next.run(req).await)
+    next.run(req).await
 }
+
+async fn issue_runtime_challenge(
+    axum::extract::State(challenges): axum::extract::State<
+        Arc<crate::http_guard::McpChallengeStore>,
+    >,
+    axum::extract::Extension(verified): axum::extract::Extension<VerifiedMcpToken>,
+) -> Response {
+    use axum::http::{HeaderName, HeaderValue, header};
+    use axum::response::IntoResponse;
+    let challenge = challenges.issue(&verified.0);
+    let mut response = (StatusCode::OK, axum::Json(challenge)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
 /// Build the authenticated streamable HTTP MCP router.
 pub fn router(host: Arc<dyn McpHost>) -> Router {
+    router_with_challenge_store(
+        host,
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        crate::http_guard::require_mcp_challenge_from_env(),
+    )
+}
+
+/// Build the authenticated streamable HTTP MCP router backed by a caller-supplied
+/// [crate::http_guard::McpChallengeStore].
+pub fn router_with_challenge_store(
+    host: Arc<dyn McpHost>,
+    challenges: Arc<crate::http_guard::McpChallengeStore>,
+    require_challenge: bool,
+) -> Router {
     let server = Service {
         host: host.clone(),
         reservations: Arc::new(Mutex::new(HashMap::new())),
@@ -407,9 +479,25 @@ pub fn router(host: Arc<dyn McpHost>) -> Router {
         #[cfg(test)]
         producer_entry: None,
     };
-    router_with_service(host, server)
+    router_with_service_and_challenges(host, server, challenges, require_challenge)
 }
+
+#[cfg(test)]
 fn router_with_service(host: Arc<dyn McpHost>, server: Service) -> Router {
+    router_with_service_and_challenges(
+        host,
+        server,
+        Arc::new(crate::http_guard::McpChallengeStore::new()),
+        crate::http_guard::require_mcp_challenge_from_env(),
+    )
+}
+
+fn router_with_service_and_challenges(
+    host: Arc<dyn McpHost>,
+    server: Service,
+    challenges: Arc<crate::http_guard::McpChallengeStore>,
+    require_challenge: bool,
+) -> Router {
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
         Arc::new(NeverSessionManager::default()),
@@ -418,9 +506,18 @@ fn router_with_service(host: Arc<dyn McpHost>, server: Service) -> Router {
             .with_json_response(true)
             .enforce_origin_validation(),
     );
+    let auth_state = AuthState {
+        host,
+        challenges: challenges.clone(),
+        require_challenge,
+    };
     Router::new()
-        .nest_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(host, auth))
+        .route_service("/mcp", service)
+        .route(
+            crate::http_guard::MCP_RUNTIME_CHALLENGE_PATH,
+            axum::routing::post(issue_runtime_challenge).with_state(challenges),
+        )
+        .layer(middleware::from_fn_with_state(auth_state, auth))
 }
 fn signature(e: &Value) -> String {
     let schema = &e["inputSchema"];

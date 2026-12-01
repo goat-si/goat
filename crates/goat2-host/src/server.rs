@@ -1119,6 +1119,7 @@ async fn start_inner(
         "startedAtMs": started_at_ms,
         "dataDir": data_dir.display().to_string(),
     });
+    let http_guard = crate::http_guard::HttpGuard::for_server(port);
     let health_lifecycle = lifecycle.clone();
     let app = Router::new()
         .route(
@@ -1134,7 +1135,11 @@ async fn start_inner(
             }),
         )
         .merge(crate::ws::router(Arc::new(host.clone())))
-        .merge(crate::mcp::router(Arc::new(host.clone())))
+        .merge(crate::mcp::router_with_challenge_store(
+            Arc::new(host.clone()),
+            http_guard.challenges(),
+            http_guard.config().require_mcp_runtime_challenge,
+        ))
         .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
         .merge(crate::assets::router(host.inner.assets.clone()))
         .merge(crate::assets::upload_router(host.inner.uploads.clone()));
@@ -1145,7 +1150,11 @@ async fn start_inner(
             overflow,
         )),
         _ => app,
-    };
+    }
+    .layer(axum::middleware::from_fn_with_state(
+        http_guard,
+        crate::http_guard::middleware,
+    ));
     let server = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(%err, "server stopped");
