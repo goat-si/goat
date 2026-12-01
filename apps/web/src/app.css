@@ -56,6 +56,8 @@
   --goat2-status-warn: #C27A0E;
   --goat2-status-idle: #B4B4B4;
   --goat2-focus-ring: #2F6FED;
+  --goat2-danger-text: #b42318;
+  --goat2-status-live: #00bc7d;
   --goat2-ring-track: #DCDCE0;
   --goat2-shadow-popover: #0000001A 0px 12px 32px;
   --goat2-shadow-dialog: #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px;

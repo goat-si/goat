@@ -13,7 +13,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 
-export const SECURITY_RED = "#DC2626";
+export const SECURITY_RED = "var(--goat2-danger-strong, #DC2626)";
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";

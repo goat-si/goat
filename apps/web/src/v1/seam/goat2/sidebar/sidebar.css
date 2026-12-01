@@ -12,7 +12,7 @@
   box-shadow: inset 0 0 0 1.25px var(--goat2-muted, #5d5d5d);
 }
 :where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-success {
-  background-color: #00bc7d;
+  background-color: var(--goat2-status-live, #00bc7d);
 }
 
 /* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list

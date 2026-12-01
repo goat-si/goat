@@ -63,7 +63,7 @@ function ProjectDetails({ project }: { project: Project }) {
     </Row>
     <h3 style={{ ...text(13, INK, 600), margin: "24px 0 0" }}>Danger</h3>
     <Row label="Remove project" description="Deletes the project entry and its threads. Files on disk are not touched.">
-      <button style={{ ...button, color: "#b42318" }} disabled={busy} onClick={() => void confirmDialog(projectRemovalQuestion(project.title), { variant: "destructive" }).then((confirmed) => { if (confirmed) void run({ type: "delete_project", projectId: project.id, force: true }, `Failed to remove "${project.title}"`); })}>Remove</button>
+      <button style={{ ...button, color: "var(--goat2-danger-text, #b42318)" }} disabled={busy} onClick={() => void confirmDialog(projectRemovalQuestion(project.title), { variant: "destructive" }).then((confirmed) => { if (confirmed) void run({ type: "delete_project", projectId: project.id, force: true }, `Failed to remove "${project.title}"`); })}>Remove</button>
     </Row>
   </section>;
 }
