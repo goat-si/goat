@@ -20,6 +20,16 @@ import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
+import {
+  appendOrCoalesceChildWakeNotification,
+  applyChildReportedSubagentItem,
+  applyChildStartedSubagentItem,
+  parseChildCompletionWakeHeader,
+  subagentItemTitle,
+  type ChildCardsById,
+  type CoalescedNotificationState,
+  type EncodedTurnItem,
+} from "./childSubagentRows.ts";
 
 export interface Goat2ThreadInput {
   readonly threadId: string;
@@ -29,6 +39,8 @@ export interface Goat2ThreadInput {
   readonly streamKinds?: Readonly<Record<string, ContentStreamKind>>;
   /** Tool items still running (HostFrame item_started via the host store, P3-R): drawn as v1 running items until their item.completed line. */
   readonly running?: Readonly<Record<string, TurnItem>>;
+  /** Direct child card metadata for enriching `child.started` / `child.reported` rows and delegated-task wake notices. */
+  readonly childCards?: ChildCardsById | undefined;
 }
 
 export interface Goat2RunSummary {
@@ -53,7 +65,7 @@ function attachmentMetadata(attachments: readonly ChatAttachment[]) {
   return attachments.map(({ type, id, name, mimeType, sizeBytes }) => ({ type, id, name, mimeType, sizeBytes }));
 }
 
-type Encoded = Record<string, unknown> & { readonly id: string; readonly runId: string | null };
+type Encoded = EncodedTurnItem;
 
 // v1 wire JSON (ISO date strings) -> v1 types, the same codec v1 uses for JSON payloads.
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ProjectedTurnItem));
@@ -138,20 +150,28 @@ export interface ProjectedLines extends ProjectedThread {
 
 /** A whole thread: its lines, then the items still streaming. */
 export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  return withStreaming(projectGoat2Lines(input.threadId, input.lines), input);
+  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.childCards), input);
 }
 
 /**
  * The log lines only. Its items keep their identity while text streams, so v1's incremental timeline entries
  * (useIncrementalTimelineEntries) and timelineStreamingRows rebuild only the streaming row.
  */
-export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine>): ProjectedLines {
+export function projectGoat2Lines(
+  threadId: string,
+  lines: ReadonlyArray<LogLine>,
+  childCards?: ChildCardsById,
+): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
-  const accepted = new Map<string, { text: string; at: string; from: string; attachments?: readonly ChatAttachment[] | undefined }>();
+  const accepted = new Map<string, { text: string; at: string; from: string; childThreadId?: string | undefined; attachments?: readonly ChatAttachment[] | undefined }>();
   const shown = new Set<string>();
   // Engine echoes of a person's message (user_message items), by messageId, in case the echo comes first.
   const echoed = new Set<string>();
+  // App-owned child subagent lifecycle rows (`child.started` / `child.reported`) and coalesced wake notifications.
+  const childSubagentById = new Map<string, Encoded>();
+  const childReportStatusById = new Map<string, string>();
+  const coalescedNotices = new WeakMap<Encoded, CoalescedNotificationState>();
   // P5-W: the latest workspace preparation failure. v1 retries a preparation by cancelling its failure item
   // (PreparedRunRetry.ts) and hides a cancelled one (turnItemPresentation.ts:11-18, sessionTimelineVisibility.ts:6);
   // GOAT 2's log items never change, so a failure replaced by a newer one, a started run or a thread.changed whose
@@ -204,6 +224,34 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
       order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: a.text, severity: "info" });
       return;
     }
+    if (a.from === "child") {
+      const childThreadId = a.childThreadId;
+      const reportedStatus = childThreadId ? childReportStatusById.get(childThreadId) : undefined;
+      const wakeHeader = parseChildCompletionWakeHeader(a.text, childThreadId);
+      // Only convert delegated-child completion wakes (preceded by child.reported or carrying the
+      // host's child-completion wake header across a checkpoint) into quiet notifications; other
+      // `from: "child"` inputs (origin.report, remote dispatch reports) keep their agent message text.
+      if (reportedStatus !== undefined || wakeHeader !== null) {
+        const childCard = childThreadId ? childCards?.[childThreadId] : undefined;
+        const existingSubagentTitle =
+          (childThreadId ? subagentItemTitle(childSubagentById.get(childThreadId)) : undefined) ??
+          (wakeHeader?.title || undefined);
+        appendOrCoalesceChildWakeNotification({
+          order,
+          coalescedNotices,
+          threadId,
+          runId,
+          inputId,
+          at: a.at,
+          childThreadId,
+          childCard,
+          existingSubagentTitle,
+          reportedStatus: reportedStatus ?? wakeHeader?.status,
+          nextOrdinal: () => ordinal++,
+        });
+        return;
+      }
+    }
     order.push({
       ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
       type: "user_message",
@@ -223,7 +271,15 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         // inputs accepted before it are known only from its fold: queued ones may start a later run, steered ones
         // are already in the active run.
         for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
-          if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, from: q.source.kind, attachments: q.attachments });
+          if (!accepted.has(q.inputId)) {
+            accepted.set(q.inputId, {
+              text: q.text,
+              at: line.at,
+              from: q.source.kind,
+              childThreadId: q.source.kind === "child" ? q.source.threadId : undefined,
+              attachments: q.attachments,
+            });
+          }
         }
         for (const r of line.fold.openRequests) ask(r, line.at);
         if (line.fold.activeRunId !== null && !runs.has(line.fold.activeRunId)) {
@@ -234,7 +290,13 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         }
         break;
       case "input.accepted":
-        accepted.set(line.inputId, { text: line.text, at: line.at, from: line.from.kind, attachments: line.attachments });
+        accepted.set(line.inputId, {
+          text: line.text,
+          at: line.at,
+          from: line.from.kind,
+          childThreadId: line.from.kind === "child" ? line.from.threadId : undefined,
+          attachments: line.attachments,
+        });
         break;
       case "input.changed":
         if (line.text !== undefined) {
@@ -279,6 +341,14 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         if (!shownAsRow(item)) break;
         // Inputs are shown from input.accepted / run.started; an engine echo of the same message is not a second row.
         if (isKnownTurnItem(item) && item.type === "user_message") {
+          const acceptedInput = accepted.get(item.messageId);
+          if (
+            acceptedInput?.from === "child" &&
+            ((acceptedInput.childThreadId !== undefined && childReportStatusById.has(acceptedInput.childThreadId)) ||
+              parseChildCompletionWakeHeader(acceptedInput.text, acceptedInput.childThreadId) !== null)
+          ) {
+            break;
+          }
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
         }
@@ -290,6 +360,40 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
           break;
         }
         place(keyed(fromTurnItem(item), owners, line.runId, owners.claim(item.id, line.runId)));
+        break;
+      }
+      case "child.started": {
+        const existing = childSubagentById.get(line.childThreadId);
+        const { entry, isNew } = applyChildStartedSubagentItem({
+          threadId,
+          runId: activeRunId,
+          childThreadId: line.childThreadId,
+          task: line.task,
+          at: line.at,
+          ordinal: existing ? Number(existing["ordinal"] ?? 0) : ordinal++,
+          existing,
+          childCard: childCards?.[line.childThreadId],
+        });
+        childSubagentById.set(line.childThreadId, entry);
+        if (isNew) place(entry);
+        break;
+      }
+      case "child.reported": {
+        childReportStatusById.set(line.childThreadId, line.status);
+        const existing = childSubagentById.get(line.childThreadId);
+        const { entry, isNew } = applyChildReportedSubagentItem({
+          threadId,
+          runId: activeRunId,
+          childThreadId: line.childThreadId,
+          status: line.status,
+          summary: line.summary,
+          at: line.at,
+          ordinal: existing ? Number(existing["ordinal"] ?? 0) : ordinal++,
+          existing,
+          childCard: childCards?.[line.childThreadId],
+        });
+        childSubagentById.set(line.childThreadId, entry);
+        if (isNew) place(entry);
         break;
       }
       case "request.opened":

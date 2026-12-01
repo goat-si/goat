@@ -257,6 +257,44 @@ describe('projectAgents', () => {
     expect(result).toMatchObject({ counts: { total: 1, done: 1 }, nativeAgentsDropped: 1, complete: false })
     expect(result.entries).toHaveLength(1)
   })
+  it('fills driver on app_owned child cards from native records or providerInstanceId fallback', () => {
+    const s = state()
+    const base = blankCard('c1', 'worker', 'Child 1', at, { botId: null, parent: { threadId: 'p', byItemId: 'i' }, model: 'm', cwd: '/' })
+    const withProvider = (id: string, providerInstanceId: string) => ({
+      ...base,
+      id,
+      engine: { ...base.engine, providerInstanceId, modelSelection: { ...base.engine.modelSelection, instanceId: providerInstanceId } },
+    })
+    const c1 = withProvider('c1', 'codex')
+    const c2 = withProvider('c2', 'claude-work')
+    const c3 = withProvider('c3', 'custom-antigravity')
+    const c4 = withProvider('c4', 'custom-cursor')
+    const c5 = withProvider('c5', '')
+    const completedSubagent = item('p', 'r', 'sub-item', at, {
+      type: 'subagent', origin: 'provider_native', driver: 'cursor', subagentId: 's4', providerInstanceId: 'custom-cursor', childThreadId: 'c4', prompt: 'task', result: null,
+    })
+    s.threads.p.lines.push({ v: 1, seq: 2, at, type: 'item.completed', runId: 'r', engineLocator: null, item: completedSubagent })
+
+    const result = projectAgents({
+      state: { ...s, cards: { c1, c2, c3, c4, c5 } },
+      parentThreadId: 'p',
+      snapshotNative: snapshot([record({ driver: 'antigravity', subagentId: 's3', childThreadId: 'c3' })]),
+      recoveredNative: snapshot([record({ driver: 'claudeAgent', subagentId: 's2', childThreadId: 'c2' })]),
+    })
+    const byKey = new Map(result.entries.map(e => [e.key, e.driver]))
+    expect(byKey.get('thread:c1')).toBe('codex')
+    expect(byKey.get('thread:c2')).toBe('claudeAgent')
+    expect(byKey.get('thread:c3')).toBe('antigravity')
+    expect(byKey.get('thread:c4')).toBe('cursor')
+    expect(byKey.get('thread:c5')).toBeNull()
+
+    const staleEpoch = projectAgents({
+      state: { ...s, cards: { c2 } },
+      parentThreadId: 'p',
+      recoveredNative: snapshot([record({ epoch: 'old', driver: 'claudeAgent', subagentId: 's2', childThreadId: 'c2' })], 'old'),
+    })
+    expect(staleEpoch.entries[0]?.driver).toBe('claude-work')
+  })
 })
 
 describe('reopened native agents through the host store', () => {

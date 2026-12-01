@@ -68,7 +68,7 @@ import { environmentProjectsOf, rowProjectOf, scopedProjectIdsOf, scopedProjectK
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardShell, isSidebarLaunchedWorker, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { foldLaunchedThreadsByFamily } from "./launchFoldFamilies.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
@@ -299,17 +299,21 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
   const { cards, activeThreadId } = props;
   const now = new Date().toISOString();
-  const openedChild = openSubagent(cards, activeThreadId);
+  const rawOpenedChild = openSubagent(cards, activeThreadId);
+  // Launched worker children live in SidebarLaunchGroup and use their own route key (v1 auto-reveals their group);
+  // only subagent-path children (bot children / non-workers) use the parent's openSubagent slot.
+  const openedChild = rawOpenedChild && !isSidebarLaunchedWorker(rawOpenedChild.child, cards) ? rawOpenedChild : null;
   const cardList = Object.values(cards);
   const shells: EnvironmentThreadShell[] = [];
-  // GOAT 2 children are v1 task.create subagents (cardShell.ts): no row; kept for v1's subagent index below.
+  // Non-worker and bot-owned children stay v1 task.create subagents (cardShell.ts): no row; kept for v1's subagent index below.
+  // Non-bot worker children enter shells so foldLaunchedThreadsByFamily + SidebarLaunchGroup fold them under their parent.
   const subagentShells: EnvironmentThreadShell[] = [];
   const cardByKey = new Map<string, Goat2SidebarCard>();
   for (const card of cardList) {
     const shell = cardShell(card, cards);
-    if (card.parent) { if (shell) subagentShells.push(shell); continue; }
     // Side chats live in their main thread's side chat tab, never as rows (v1 Sidebar.logic.ts:926, P3-T wp5b).
     if (!shell || isSideChatThread(shell)) continue;
+    if (card.parent && !isSidebarLaunchedWorker(card, cards)) { subagentShells.push(shell); continue; }
     shells.push(shell);
     cardByKey.set(keyOf(shell), card);
   }

@@ -260,9 +260,8 @@ test("bot chat answers render v1 markdown in the bot timeline (gap G8): bold, li
   await answer.screenshot({ path: "e2e/out/G8-bot-markdown.png" });
 });
 
-// Every GOAT 2 child is a v1 task.create subagent (lane G decision 2026-12-01, docs/design/subagents-ux.md item 2): it has
-// no row of its own; its owner row carries a delegated child's request into Priority (v1 Sidebar.tsx:1070-1079,
-// 2983-2985, buildSidebarSubagentIndex). v1 launch groups wait for a GOAT 2 launched-thread kind.
+// Worker children fold under their parent in v1's SidebarLaunchGroup (collapsed by default), and a child needing
+// attention lifts its parent into Priority with the child's request.
 const addChildCard = (page: Page, patch: Record<string, unknown>) => page.evaluate((p) => {
   const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
   const base = fake.world.threads["t-billing"]!.card;
@@ -270,12 +269,18 @@ const addChildCard = (page: Page, patch: Record<string, unknown>) => page.evalua
   for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
 }, patch);
 
-test("a child thread gets no row of its own and no launch group (v1 task.create subagent)", async ({ page }) => {
+test("a worker child folds under its parent in a collapsible launch group", async ({ page }) => {
   await open(page, "1NEM-1");
-  await addChildCard(page, {});
+  await addChildCard(page, { kind: "worker" });
   await expect(page.locator('[data-sidebar-row="goat2-local:t-billing"]').first()).toBeVisible();
+  const group = page.locator('[data-launch-group="goat2-local:t-billing"]');
+  await expect(group).toBeVisible();
+  const toggle = group.locator("button").first();
+  await expect(toggle).toContainText("1 thread");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator('[data-sidebar-row="goat2-local:t-child"]')).toHaveCount(0);
-  await expect(page.locator('[data-launch-group]')).toHaveCount(0);
+  await toggle.click();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-child"]').first()).toBeVisible();
 });
 
 test("a child that needs you puts its owner row into Priority with the child's request (v1 delegated child attention)", async ({ page }) => {
@@ -283,7 +288,7 @@ test("a child that needs you puts its owner row into Priority with the child's r
   const owner = page.locator('[data-sidebar-row="goat2-local:t-copy"]').and(page.getByTestId("sidebar-row-card"));
   // t-copy is finished and seen: no Priority row (the Threads fold is closed).
   await expect(owner).toHaveCount(0);
-  await addChildCard(page, { id: "t-kid", parent: { threadId: "t-copy", byItemId: "it-launch" }, status: "needs_you", needsYou: { kind: "approval", summary: "Run the tests?" } });
+  await addChildCard(page, { id: "t-kid", kind: "worker", parent: { threadId: "t-copy", byItemId: "it-launch" }, status: "needs_you", needsYou: { kind: "approval", summary: "Run the tests?" } });
   await expect(owner).toBeVisible();
   await expect(owner).toContainText("Approval");
   await owner.screenshot({ path: "e2e/out/child-attention-owner-row.png" });

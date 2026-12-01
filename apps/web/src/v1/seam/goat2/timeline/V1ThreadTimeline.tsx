@@ -26,7 +26,9 @@ import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePr
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useProviderEntries } from "../../../../providers/context.tsx";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
+import { useChildCardsForThread } from "./childSubagentRows.ts";
 import { installTimelineHost } from "./hostItems.ts";
 import {
   extractConversationSubagents,
@@ -110,6 +112,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     streaming,
     streamKinds,
     running,
+    childCards: childCardsProp,
     onOpenThread,
     parentThreadLink,
     variant = "thread",
@@ -169,6 +172,9 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // The expanded inspector & workspace file actions read/write through this host (get_turn_item, workspace_write_file).
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
   const client = useOptionalHostClient();
+  const providers = useProviderEntries();
+  const hostChildCards = useChildCardsForThread(client, threadId, providers);
+  const childCards = childCardsProp ?? hostChildCards;
   useLayoutEffect(() => (client ? installTimelineHost(client) : undefined), [client]);
 
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
@@ -198,7 +204,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines), [threadId, lines]);
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
   const screenCellImages = screenCellImagesByToolItem(lines);
   const projected = useMemo(
     () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),

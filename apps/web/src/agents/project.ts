@@ -39,11 +39,34 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const valid = !!epoch && (!state.cards[parentThreadId] || state.cards[parentThreadId].epoch === epoch)
   const loading = !valid || !view?.caughtUp || !state.cardsCaughtUp
   const details = new Map<string, { task: string | null; summary: string | null; at: number | null; status: string | null }>()
-  if (valid) for (const line of view!.lines) {
-    if (line.type === 'child.started') details.set(line.childThreadId, { task: line.task, summary: null, at: time(line.at), status: null })
-    if (line.type === 'child.reported') {
-      const old = details.get(line.childThreadId)
-      details.set(line.childThreadId, { task: old?.task ?? null, summary: line.summary, at: old?.at ?? null, status: line.status })
+  const childDrivers = new Map<string, string>()
+  const noteChildDriver = (childThreadId: string | null, driver: string | null | undefined) => {
+    const trimmed = driver?.trim()
+    if (childThreadId && trimmed) childDrivers.set(childThreadId, trimmed)
+  }
+  if (valid && view) {
+    if (snapshotNative?.epoch === epoch) {
+      for (const record of snapshotNative.entries.values()) noteChildDriver(record.childThreadId, record.driver)
+    }
+    if (recoveredNative.epoch === epoch) {
+      for (const record of recoveredNative.entries.values()) noteChildDriver(record.childThreadId, record.driver)
+    }
+    for (const line of view.lines) {
+      if (line.type === 'child.started') details.set(line.childThreadId, { task: line.task, summary: null, at: time(line.at), status: null })
+      if (line.type === 'child.reported') {
+        const old = details.get(line.childThreadId)
+        details.set(line.childThreadId, { task: old?.task ?? null, summary: line.summary, at: old?.at ?? null, status: line.status })
+      }
+      if (line.type === 'item.completed' && isKnownTurnItem(line.item) && line.item.type === 'subagent' && line.item.threadId === parentThreadId) {
+        noteChildDriver(line.item.childThreadId, line.item.driver)
+      }
+    }
+    if (running?.epoch === epoch) {
+      for (const item of Object.values(running.items)) {
+        if (isKnownTurnItem(item) && item.type === 'subagent' && item.threadId === parentThreadId) {
+          noteChildDriver(item.childThreadId, item.driver)
+        }
+      }
     }
   }
   const entries: AgentEntry[] = Object.values(state.cards).filter(card => card.parent?.threadId === parentThreadId).map(card => {
@@ -55,7 +78,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       : activeRunId ? 'running'
       : card.status === 'needs_you' ? 'unknown'
       : card.status === 'idle' ? card.latestRunOutcome ?? detail?.status ?? 'unknown' : card.status
-    return { key: `thread:${card.id}`, origin: 'app_owned', parentThreadId, childThreadId: card.id, itemId: null, runId: activeRunId || null, driver: null, subagentId: null,
+    return { key: `thread:${card.id}`, origin: 'app_owned', parentThreadId, childThreadId: card.id, itemId: null, runId: activeRunId || null,
+      driver: childDrivers.get(card.id) ?? (card.engine.providerInstanceId || null), subagentId: null,
       title: card.title, task: detail?.task ?? null, providerInstanceId: card.engine.providerInstanceId, model: card.engine.modelSelection.model,
       effort: null, lifecycle: lifecycle(status), needsYou: !archived && cardNeedsYouCount(card) > 0, createdAt: detail?.at ?? null,
       updatedAt: time(card.updatedAt), summary: detail?.summary ?? card.latestAnswerExcerpt ?? null, canOpen: true, canStop: !archived && !card.fenced && !!activeRunId, canOpenDetail: true }
