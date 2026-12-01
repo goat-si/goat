@@ -3513,6 +3513,10 @@ async fn get_turn_item(
             ) => {
                 *output = full;
                 *output_omitted = None;
+                // Read back from the engine: the same ruleset as every stored command item.
+                if let Some(output) = output {
+                    crate::secrets::redact_in_place(output);
+                }
             }
             (
                 TurnItemBody::DynamicTool {

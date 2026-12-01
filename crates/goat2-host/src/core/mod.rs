@@ -1660,6 +1660,8 @@ impl Host {
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
         let _ = durable;
+        // Before sealing, so a long output moved to blobs/ is clean too.
+        crate::secrets::redact_tool_outputs(&mut events);
         let sealed = self.seal_tool_outputs(&mut events);
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
@@ -1703,6 +1705,7 @@ impl Host {
         expected: &ThreadCursor,
         mut events: Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
+        crate::secrets::redact_tool_outputs(&mut events);
         let sealed = self.seal_tool_outputs(&mut events);
         let order = self.publish_order(id);
         let _ordered = order.lock().expect("publish order");
@@ -1728,6 +1731,7 @@ impl Host {
         let _publication = self.inner.approval_values.publication();
         let mut safe_build = |card: &goat2_contracts::ThreadCard| {
             let mut events = build(card);
+            crate::secrets::redact_tool_outputs(&mut events);
             self.redact_approval_events(&mut events);
             events
         };

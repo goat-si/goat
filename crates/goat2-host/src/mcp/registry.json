@@ -110,6 +110,62 @@
         "model": {
           "type": "string"
         },
+        "target": {
+          "type": "object",
+          "properties": {
+            "providerInstanceId": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "options": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": [
+                          "string",
+                          "boolean"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "string",
+                      "boolean"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "runtimeMode": {
+          "type": "string",
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ]
+        },
         "mode": {
           "type": "string",
           "enum": [
@@ -135,14 +191,30 @@
         "title": "Start a review round on another model",
         "args": {
           "task": "Review the diff on branch fix/flaky-checkout against dev. Report findings with path:line.",
-          "model": "gpt-6.1-sol",
+          "target": {
+            "providerInstanceId": "codex",
+            "model": "gpt-6.1-sol",
+            "options": {
+              "reasoningEffort": "high"
+            }
+          },
           "clientRequestId": "checkout-review-1"
+        }
+      },
+      {
+        "title": "Start a child on another installed provider",
+        "args": {
+          "task": "Summarize the failing test output in tmp/ci.log.",
+          "target": {
+            "providerInstanceId": "antigravity"
+          },
+          "clientRequestId": "ci-summary-1"
         }
       }
     ],
     "idempotency": "key",
     "reconcile": "thread.list",
-    "guide": "Delegate a research lane, review round, or implementation slice from an active agent run in this GOAT thread. The child receives the supplied task prompt without parent conversation history. Prefer mode='async' for long work. timeoutMs in mode='wait' limits the parent's wait and does not cancel the child. Async completion notifies and wakes this thread. Reuse clientRequestId for retries.",
+    "guide": "Delegate a research lane, review round, or implementation slice from an active agent run in this GOAT thread. The child receives the supplied task prompt without parent conversation history. Use it for cross-provider work, a model your native subagent tool lacks, or an explicitly GOAT-owned child with its own live transcript; a native subagent only suits same-provider work when no model options are requested or inherited.\n\nProvider/model and modes inherit unless overridden. Options inherit only for the same provider instance and model. Explicit options override individual inherited values; [] or {} clears them. Set target.options with the model's advertised IDs and values, e.g. Codex {reasoningEffort: 'high'} or Claude {effort: 'max'}. The result's started names the child's providerInstanceId, model and options.\n\nAn explicit runtimeMode may not be above this thread's; an inherited one is this thread's. Leave runtimeMode unset unless the user asks for a supervised child; approval-required and auto-accept-edits can make it wait for a person on actions that need approval.\n\nPrefer mode='async' for long work. timeoutMs in mode='wait' limits the parent's wait and does not cancel the child. Async completion notifies and wakes this thread. Reuse clientRequestId for retries.",
     "annotations": {
       "title": "Delegate a child task",
       "idempotentHint": false,
@@ -151,7 +223,10 @@
     "parameters": {
       "task": "The child's whole brief, up to 64 KB.",
       "title": "The child thread's title in the sidebar.",
-      "model": "Codex model id; omit to inherit."
+      "target": "Where the child runs: {providerInstanceId, model, options}; instance ids as in Settings > Providers. Omitted fields inherit from this thread.",
+      "target.model": "A model id that instance lists.",
+      "model": "Older spelling of target.model; name the model once.",
+      "runtimeMode": "The child's runtime mode; omit to inherit. Never above this thread's."
     }
   },
   {
