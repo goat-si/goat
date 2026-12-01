@@ -4902,7 +4902,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const isLoadMetadata =
                 rawNotification.update.sessionUpdate === "available_commands_update" ||
                 rawNotification.update.sessionUpdate === "config_option_update" ||
-                rawNotification.update.sessionUpdate === "current_mode_update";
+                rawNotification.update.sessionUpdate === "current_mode_update" ||
+                rawNotification.update.sessionUpdate === "usage_update" ||
+                rawNotification.update.sessionUpdate === "session_info_update";
               // Replayed history feeds snapshots only; it must not drive live turn or wake state.
               if (sessionUpdateIsReplay(rawNotification) || (isLoadingSession && !isLoadMetadata)) {
                 const normalized =

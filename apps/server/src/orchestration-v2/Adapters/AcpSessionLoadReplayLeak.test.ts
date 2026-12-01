@@ -69,6 +69,8 @@ const writeReplayLeakV1Fixture = Effect.fn("writeReplayLeakV1Fixture")(function*
       "    // Emit unflagged historical replay chunks (no _meta.isReplay, matching agy).",
       '    update(sid, { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Turn 1 user prompt" } });',
       '    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "HISTORICAL_TURN_1_REPLAY_CHUNK" } });',
+      '    update(sid, { sessionUpdate: "usage_update", used: 1234, size: 1048576 });',
+      '    update(sid, { sessionUpdate: "session_info_update", title: "Loaded Title" });',
       "    if (holdLoadForReplayIdle) {",
       "      heldLoadId = req.id;",
       "      heldLoadSessionId = sid;",
@@ -79,6 +81,11 @@ const writeReplayLeakV1Fixture = Effect.fn("writeReplayLeakV1Fixture")(function*
       "  }",
       '  if (req.method === "_test/emit-late-replay") {',
       '    update(heldLoadSessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "LATE_PROVISIONAL_REPLAY_LEAK" } });',
+      '    write({ jsonrpc: "2.0", id: req.id, result: {} });',
+      "    continue;",
+      "  }",
+      '  if (req.method === "_test/emit-post-settle-wake") {',
+      '    update(heldLoadSessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "POST_SETTLE_BACKGROUND_REPORT" } });',
       '    write({ jsonrpc: "2.0", id: req.id, result: {} });',
       "    continue;",
       "  }",
@@ -280,6 +287,12 @@ describe("ACP session/load replay leak prevention", () => {
         );
 
         const emittedTexts: Array<string> = [];
+        let updatedProviderThread:
+          | Extract<
+              ProviderAdapter.ProviderAdapterV2Event,
+              { type: "provider_thread.updated" }
+            >["providerThread"]
+          | undefined;
         const collector = yield* session.events.pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
@@ -288,6 +301,9 @@ describe("ACP session/load replay leak prevention", () => {
                 event.turnItem.type === "assistant_message"
               ) {
                 emittedTexts.push(event.turnItem.text);
+              }
+              if (event.type === "provider_thread.updated") {
+                updatedProviderThread = event.providerThread;
               }
             }),
           ),
@@ -307,6 +323,8 @@ describe("ACP session/load replay leak prevention", () => {
           }),
         );
         yield* Fiber.join(collector);
+        assert.equal(updatedProviderThread?.contextUsage?.usedTokens, 1234);
+        assert.equal(updatedProviderThread?.nativeMetadata?.title, "Loaded Title");
         assert.isTrue(emittedTexts.some((text) => text.includes("LIVE_TURN_ANSWER")));
         assert.isFalse(
           emittedTexts.some((text) => text.includes("HISTORICAL_TURN_1_REPLAY_CHUNK")),
@@ -326,6 +344,8 @@ describe("ACP session/load replay leak prevention", () => {
         const fixturePath = yield* writeReplayLeakV1Fixture(dir);
         let acpRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"] | undefined;
         const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
+        const postSettleOffer =
+          yield* Deferred.make<ProviderContinuationRequests.ProviderContinuationRequest>();
         const lateReplayObserved = yield* Deferred.make<void>();
         const instanceId = ProviderInstanceId.make("acp-provisional-leak-test");
         const adapter = yield* makeAcpAdapterV2({
@@ -335,7 +355,9 @@ describe("ACP session/load replay leak prevention", () => {
             offer: (request) =>
               Effect.sync(() => {
                 offers.push(request);
-              }),
+              }).pipe(
+                Effect.andThen(Deferred.succeed(postSettleOffer, request).pipe(Effect.asVoid)),
+              ),
           },
           flavor: {
             driver: ACP_TEST_DRIVER,
@@ -398,6 +420,7 @@ describe("ACP session/load replay leak prevention", () => {
           modelSelection,
           runtimePolicy,
         });
+        assert.equal(providerThread.contextUsage?.usedTokens, 1234);
 
         // While session/load is still in flight after replay_idle, late replay chunks arrive.
         yield* acpRuntime!.request("_test/emit-late-replay", {});
@@ -436,7 +459,6 @@ describe("ACP session/load replay leak prevention", () => {
           }),
         );
         yield* Fiber.join(collector);
-        yield* acpRuntime!.request("_test/release-load", {});
         assert.isTrue(emittedTexts.some((text) => text.includes("LIVE_TURN_ANSWER")));
         assert.isFalse(
           emittedTexts.some(
@@ -446,6 +468,15 @@ describe("ACP session/load replay leak prevention", () => {
           ),
           `provisional session/load replay leaked into live prompt turn: ${JSON.stringify(emittedTexts)}`,
         );
+
+        // Once a prompt has run after provisional replay_idle, subsequent post-settle output
+        // must still be delivered even if the real session/load RPC response is still pending.
+        yield* acpRuntime!.request("_test/emit-post-settle-wake", {});
+        const wakeOffer = yield* Deferred.await(postSettleOffer);
+        assert.equal(wakeOffer.providerThreadId, providerThread.id);
+        assert.lengthOf(offers, 1);
+
+        yield* acpRuntime!.request("_test/release-load", {});
       }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 });

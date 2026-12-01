@@ -477,6 +477,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     Option.Option<{
       readonly payload: EffectAcpSchema.LoadSessionRequest;
       readonly provisional: EffectAcpSchema.LoadSessionResponse;
+      readonly quarantiningReplay: boolean;
       readonly response: Fiber.Fiber<
         Option.Option<EffectAcpSchema.LoadSessionResponse>,
         EffectAcpErrors.AcpError
@@ -976,9 +977,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         const lateLoad = yield* Ref.get(lateSessionLoadRef);
         if (
           Option.isSome(lateLoad) &&
+          lateLoad.value.quarantiningReplay &&
           notification.sessionId === lateLoad.value.payload.sessionId &&
           Option.isNone(yield* Ref.get(activePromptRef)) &&
-          !isStartupMetadataUpdate(notification)
+          !isSessionLoadMetadataUpdate(notification)
         ) {
           return;
         }
@@ -1370,7 +1372,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           if (loaded.provisional) {
             yield* Ref.set(
               lateSessionLoadRef,
-              Option.some({ payload: loadPayload, provisional: response, response: responseFiber }),
+              Option.some({
+                payload: loadPayload,
+                provisional: response,
+                quarantiningReplay: true,
+                response: responseFiber,
+              }),
             );
           }
           return response;
@@ -1851,12 +1858,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
               gate.value.active &&
               notification.sessionId === gate.value.sessionId) ||
             (Option.isSome(late) &&
+              late.value.quarantiningReplay &&
               notification.sessionId === late.value.payload.sessionId &&
               Option.isNone(yield* Ref.get(activePromptRef)));
           const forwarded =
             loadingSession &&
             !sessionUpdateIsReplay(notification) &&
-            !isStartupMetadataUpdate(notification)
+            !isSessionLoadMetadataUpdate(notification)
               ? {
                   ...notification,
                   _meta: { ...notification._meta, isReplay: true },
@@ -2071,6 +2079,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 ).pipe(Effect.forkIn(runtimeScope));
                 const active = { fiber, completed, queued } satisfies AcpActivePrompt;
                 yield* Ref.set(activePromptRef, Option.some(active));
+                yield* Ref.update(lateSessionLoadRef, (current) =>
+                  Option.isSome(current) && current.value.payload.sessionId === started.sessionId
+                    ? Option.some({ ...current.value, quarantiningReplay: false })
+                    : current,
+                );
                 if (promptOptions?.dispatched) {
                   yield* Deferred.succeed(promptOptions.dispatched, undefined);
                 }
@@ -2248,6 +2261,14 @@ function isStartupMetadataUpdate(notification: EffectAcpSchema.SessionNotificati
     default:
       return false;
   }
+}
+
+function isSessionLoadMetadataUpdate(notification: EffectAcpSchema.SessionNotification): boolean {
+  return (
+    isStartupMetadataUpdate(notification) ||
+    notification.update.sessionUpdate === "usage_update" ||
+    notification.update.sessionUpdate === "session_info_update"
+  );
 }
 
 const handleSessionUpdate =
