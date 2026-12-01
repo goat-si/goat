@@ -12,7 +12,18 @@ export const MCP_RESPONSE_MAX_BYTES = 32_768;
 export const MCP_COMPACT_RESPONSE_MAX_BYTES = 8_192;
 
 /** Kept from a cut JSON result, so the caller can still page on. */
-const PAGING_KEYS = ["nextCursor", "cursor", "hasMore", "nextOffset", "total", "totalCount"];
+const PAGING_KEYS = [
+  "nextCursor",
+  "cursor",
+  "hasMore",
+  "nextOffset",
+  "nextPosition",
+  "earlierPosition",
+  "tailStartPosition",
+  "nextTextOffset",
+  "total",
+  "totalCount",
+];
 const MAX_PAGING_VALUE_BYTES = 1_024;
 
 type ToolResult = McpSchema.CallToolResult | McpSchema.InputRequired;
@@ -106,13 +117,30 @@ export const capToolResult = (
   });
 };
 
-/** The byte cap for the calling session: tighter for Antigravity. */
-const responseCapFor = (scope: Option.Option<McpInvocationContext["Service"]>) =>
-  Option.isSome(scope) && scope.value.thread?.providerDriver === "antigravity"
-    ? MCP_COMPACT_RESPONSE_MAX_BYTES
-    : MCP_RESPONSE_MAX_BYTES;
+/** The byte cap for a provider driver: tighter for Antigravity. */
+export const responseCapForDriver = (providerDriver: string | undefined): number =>
+  providerDriver === "antigravity" ? MCP_COMPACT_RESPONSE_MAX_BYTES : MCP_RESPONSE_MAX_BYTES;
 
-/** A read-only registration whose call results are capped by responseCapFor. */
+/**
+ * The byte cap for an agent thread session: tighter for Antigravity.
+ * Non-thread callers (such as server-to-server remote host RPCs) decode typed results directly
+ * and rely on the calling server's thread boundary to cap what reaches an agent.
+ */
+const responseCapFor = (
+  scope: Option.Option<McpInvocationContext["Service"]>,
+): number | undefined =>
+  Option.isSome(scope) && scope.value.thread !== undefined
+    ? responseCapForDriver(scope.value.thread.providerDriver)
+    : undefined;
+
+/**
+ * Read-only tools that enforce their own caller-aware byte budget, pagination cursors, and
+ * child-result acknowledgement semantics. Wrapping them post-hoc could truncate a response after
+ * delivery was already acknowledged or drop nested per-item cursors.
+ */
+const SELF_BUDGETED_READ_TOOLS = new Set(["goat_thread_read", "goat_host_status"]);
+
+/** A read-only registration whose call results are capped for agent threads by responseCapFor. */
 export const cappedResponseRegistration = <
   P,
   E,
@@ -124,7 +152,8 @@ export const cappedResponseRegistration = <
 >(
   registration: Registration,
 ): Registration =>
-  registration.tool.annotations?.readOnlyHint !== true
+  registration.tool.annotations?.readOnlyHint !== true ||
+  SELF_BUDGETED_READ_TOOLS.has(registration.tool.name)
     ? registration
     : {
         ...registration,
@@ -133,6 +162,7 @@ export const cappedResponseRegistration = <
           const result = yield* registration.handle(payload);
           if (result instanceof McpSchema.InputRequired) return result;
           const scope = yield* Effect.serviceOption(McpInvocationContext);
-          return capToolResult(result, responseCapFor(scope));
+          const cap = responseCapFor(scope);
+          return cap === undefined ? result : capToolResult(result, cap);
         }),
       };

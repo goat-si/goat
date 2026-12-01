@@ -150,4 +150,29 @@ it.layer(layer)("MCP tool results", (it) => {
       assert.deepInclude(result.structuredContent as object, { truncated: true, maxBytes: cap });
     }),
   );
+
+  it.effect(
+    "leaves oversized responses intact for non-thread callers such as server-to-server host RPCs",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const result = yield* server
+          .callTool({
+            name: "goat_computer_use_request",
+            arguments: { purpose: "oversized", apps: ["notepad.exe"], minutes: 5 },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext, {
+              ...invocation,
+              thread: undefined,
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        assert.isFalse(result.isError ?? false);
+        assert.deepInclude(result.structuredContent as object, {
+          kind: "needs_human",
+          message: "x".repeat(100_000),
+        });
+      }),
+  );
 });

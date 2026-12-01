@@ -1,7 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import { McpSchema } from "effect/ai";
 
-import { capToolResult, MCP_RESPONSE_MAX_BYTES } from "./mcpResponseCap.ts";
+import {
+  cappedResponseRegistration,
+  capToolResult,
+  MCP_RESPONSE_MAX_BYTES,
+} from "./mcpResponseCap.ts";
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 const jsonResult = (value: Record<string, unknown>) =>
@@ -70,4 +75,51 @@ describe("capToolResult", () => {
     expect(capped.content).toHaveLength(2);
     expect(capped.content[1]).toEqual(image);
   });
+
+  it("retains thread pagination fields when a thread read fallback-truncates", () => {
+    const value = {
+      items: [{ text: "x".repeat(20_000) }],
+      nextPosition: 42,
+      earlierPosition: 10,
+      tailStartPosition: 10,
+      nextTextOffset: 4_000,
+      hasMore: true,
+    };
+    const capped = capToolResult(jsonResult(value), 8_192);
+    const text = capped.content[0]?.type === "text" ? capped.content[0].text : "";
+    expect(JSON.parse(text)).toMatchObject({
+      truncated: true,
+      nextPosition: 42,
+      earlierPosition: 10,
+      tailStartPosition: 10,
+      nextTextOffset: 4_000,
+      hasMore: true,
+    });
+  });
+
+  it.effect(
+    "leaves self-budgeted goat_thread_read unwrapped so pagination and acknowledgement stay intact",
+    () =>
+      Effect.gen(function* () {
+        const oversized = jsonResult({
+          items: [{ text: "x".repeat(12_000), nextTextOffset: 12_000 }],
+          result: { summary: "s".repeat(4_000) },
+          nextPosition: 7,
+          earlierPosition: 1,
+          hasMore: true,
+        });
+        const registration = {
+          tool: new McpSchema.Tool({
+            name: "goat_thread_read",
+            inputSchema: { type: "object" },
+            annotations: { readOnlyHint: true },
+          }),
+          handle: (_payload: unknown) => Effect.succeed(oversized),
+        };
+        const wrapped = cappedResponseRegistration(registration);
+        expect(wrapped).toBe(registration);
+        const actual = yield* wrapped.handle({});
+        expect(actual).toBe(oversized);
+      }),
+  );
 });
