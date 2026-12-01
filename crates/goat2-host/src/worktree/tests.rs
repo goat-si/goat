@@ -5041,3 +5041,346 @@ mod inventory_fix_tests {
         assert_ne!(preview.kept[0].reason, "its folder is already gone");
     }
 }
+
+mod removal_tests {
+    use super::*;
+    use crate::worktree::handles::{OpenHandles, parse_lsof};
+    use crate::worktree::removal::*;
+    use crate::worktree::snapshot::SnapshotStore;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        data: PathBuf,
+        git: Git,
+        store: SnapshotStore,
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let root = repo(dir.path(), "project");
+        let store = SnapshotStore::new(&data);
+        Fixture {
+            root,
+            store,
+            git: Git::default(),
+            data,
+            _dir: dir,
+        }
+    }
+
+    async fn worktree(f: &Fixture, branch: &str) -> PathBuf {
+        let (_l, sink) = collect();
+        let c = create_worktree(&f.git, &input(&f.root, &f.data, branch), &sink)
+            .await
+            .unwrap();
+        release_worktree(&f.git, &f.root, &c).await;
+        c.path
+    }
+
+    fn removal(f: &Fixture, wt: &Path) -> RemovalInput {
+        RemovalInput {
+            thread_id: "t1".into(),
+            project_id: None,
+            worktree_path: wt.to_path_buf(),
+            branch: None,
+            base_ref: None,
+            reason: "unused for 7 days".into(),
+            trash_root: f.data.join("trash").join("worktrees"),
+        }
+    }
+
+    fn complete() -> OpenHandles {
+        OpenHandles {
+            complete: true,
+            holders: Vec::new(),
+        }
+    }
+
+    fn listed(f: &Fixture, wt: &Path) -> bool {
+        let name = wt.file_name().unwrap().to_string_lossy().into_owned();
+        sh(&f.root, &["worktree", "list", "--porcelain"]).contains(&name)
+    }
+
+    // Owner decision (2026-12-01): snapshot, atomic rename to trash, prune, re-hash, delete.
+    #[tokio::test]
+    async fn a_dirty_worktree_is_snapshotted_moved_pruned_and_deleted() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/dirty").await;
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "untracked\n").unwrap();
+        let out = remove(
+            &f.git,
+            &f.store,
+            &removal(&f, &wt),
+            Some(&complete()),
+            || None,
+        )
+        .await;
+        let RemovalOutcome::Removed {
+            snapshot_ref,
+            has_changes,
+        } = out
+        else {
+            panic!("{out:?}");
+        };
+        assert!(has_changes);
+        assert!(!wt.exists(), "the folder is gone");
+        assert!(!listed(&f, &wt), "git's admin entry was pruned");
+        assert_eq!(
+            sh(&f.root, &["show", &format!("{snapshot_ref}:new.txt")]),
+            "untracked"
+        );
+        assert_eq!(sh(&f.root, &["branch", "--list", "r/dirty"]), "r/dirty");
+        let trash = f.data.join("trash").join("worktrees");
+        assert_eq!(
+            std::fs::read_dir(&trash).unwrap().count(),
+            0,
+            "nothing left in trash"
+        );
+    }
+
+    #[tokio::test]
+    async fn anything_in_doubt_keeps_the_worktree_where_it_is() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/kept").await;
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        let input = removal(&f, &wt);
+        let kept = |out: RemovalOutcome| match out {
+            RemovalOutcome::Kept { reason } => reason,
+            other => panic!("{other:?}"),
+        };
+
+        // A process holding a file inside it.
+        let real = std::fs::canonicalize(&wt).unwrap();
+        let held = parse_lsof(
+            &format!("p4242\nn{}\n", real.join("log").display()),
+            "",
+            Some(0),
+        );
+        let reason = kept(remove(&f.git, &f.store, &input, Some(&held), || None).await);
+        assert_eq!(reason, "a process is using this worktree (pid 4242)");
+        // lsof incomplete while it has changes.
+        let unknown = OpenHandles::default();
+        let reason = kept(remove(&f.git, &f.store, &input, Some(&unknown), || None).await);
+        assert_eq!(reason, "couldn't check which processes use this worktree");
+        // Something started between the checks and the move.
+        let reason = kept(
+            remove(&f.git, &f.store, &input, Some(&complete()), || {
+                Some("thread t1 started".into())
+            })
+            .await,
+        );
+        assert_eq!(reason, "thread t1 started");
+        // Its workspace lease is held (a turn is starting in it).
+        let lease = crate::worktree::lease::try_lease(&wt).unwrap();
+        let reason = kept(remove(&f.git, &f.store, &input, Some(&complete()), || None).await);
+        assert_eq!(reason, "worktree is in use");
+        drop(lease);
+        // Locked by someone.
+        sh(
+            &f.root,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "mine",
+                &wt.to_string_lossy(),
+            ],
+        );
+        let reason = kept(remove(&f.git, &f.store, &input, Some(&complete()), || None).await);
+        assert_eq!(reason, "the worktree is locked");
+        sh(&f.root, &["worktree", "unlock", &wt.to_string_lossy()]);
+
+        assert!(wt.exists() && listed(&f, &wt));
+        assert_eq!(
+            std::fs::read_to_string(wt.join("README.md")).unwrap(),
+            "edited\n"
+        );
+        // A clean worktree with lsof incomplete is still removed (v1: only changes need lsof).
+        let clean = worktree(&f, "r/clean").await;
+        let out = remove(
+            &f.git,
+            &f.store,
+            &removal(&f, &clean),
+            Some(&unknown),
+            || None,
+        )
+        .await;
+        assert!(
+            matches!(
+                out,
+                RemovalOutcome::Removed {
+                    has_changes: false,
+                    ..
+                }
+            ),
+            "{out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_change_after_the_move_is_kept_in_trash() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/late").await;
+        std::fs::write(wt.join("README.md"), "edited\n").unwrap();
+        let input = removal(&f, &wt);
+        let prepared = prepare(&f.git, &f.store, &input, Some(&complete()))
+            .await
+            .unwrap();
+        let moved = move_aside(&input).unwrap();
+        assert!(!wt.exists());
+        // A process that had the file open writes after the rename (owner-accepted window).
+        std::fs::write(moved.join("README.md"), "written late\n").unwrap();
+        let out = finish(
+            &f.git,
+            &prepared,
+            &moved,
+            &removal_scratch(&input.trash_root),
+        )
+        .await;
+        let RemovalOutcome::Retained {
+            recoverable_path,
+            why: RetainedWhy::Changed,
+            ..
+        } = out
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(recoverable_path, moved);
+        assert_eq!(
+            std::fs::read_to_string(moved.join("README.md")).unwrap(),
+            "written late\n"
+        );
+        assert!(!listed(&f, &wt), "its git entry went all the same");
+    }
+
+    // cc-03 P1 on 0a678ea65b1: only a linked worktree's own top folder is ever moved.
+    #[tokio::test]
+    async fn the_main_tree_a_subfolder_a_symlink_or_submodules_are_never_moved() {
+        let f = fixture().await;
+        std::fs::write(f.root.join("README.md"), "edited\n").unwrap();
+        let kept = |out: RemovalOutcome| match out {
+            RemovalOutcome::Kept { reason } => reason,
+            other => panic!("{other:?}"),
+        };
+        let main = removal(&f, &f.root);
+        let reason = kept(remove(&f.git, &f.store, &main, Some(&complete()), || None).await);
+        assert_eq!(reason, "it is not a linked worktree's top folder");
+        assert!(
+            f.root.join(".git").is_dir(),
+            "the repository stays where it is"
+        );
+
+        let wt = worktree(&f, "r/guard").await;
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        std::fs::write(wt.join("sub").join("f.txt"), "x\n").unwrap();
+        let sub = removal(&f, &wt.join("sub"));
+        let reason = kept(remove(&f.git, &f.store, &sub, Some(&complete()), || None).await);
+        assert_eq!(reason, "it is not a linked worktree's top folder");
+
+        let link = f.data.join("link-to-wt");
+        std::os::unix::fs::symlink(&wt, &link).unwrap();
+        let reason = kept(
+            remove(
+                &f.git,
+                &f.store,
+                &removal(&f, &link),
+                Some(&complete()),
+                || None,
+            )
+            .await,
+        );
+        assert_eq!(reason, "its path is a symbolic link");
+
+        // A gitlink (submodule) in the index: its own work would not be in the snapshot.
+        let head = sh(&wt, &["rev-parse", "HEAD"]);
+        sh(
+            &wt,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{head},vendor/lib"),
+            ],
+        );
+        let reason = kept(
+            remove(
+                &f.git,
+                &f.store,
+                &removal(&f, &wt),
+                Some(&complete()),
+                || None,
+            )
+            .await,
+        );
+        assert_eq!(
+            reason,
+            "it has submodules, which cleanup does not remove yet"
+        );
+        assert!(wt.exists() && listed(&f, &wt));
+    }
+
+    // cc-03 P2: only this worktree's own git entry goes; another one whose folder is missing
+    // right now (an unmounted volume) keeps its entry.
+    #[tokio::test]
+    async fn another_worktree_with_a_missing_folder_keeps_its_git_entry() {
+        let f = fixture().await;
+        let away = worktree(&f, "r/away").await;
+        let parked = f.data.join("parked");
+        std::fs::rename(&away, &parked).unwrap();
+        let wt = worktree(&f, "r/target").await;
+        let out = remove(
+            &f.git,
+            &f.store,
+            &removal(&f, &wt),
+            Some(&complete()),
+            || None,
+        )
+        .await;
+        assert!(matches!(out, RemovalOutcome::Removed { .. }), "{out:?}");
+        assert!(!listed(&f, &wt));
+        assert!(listed(&f, &away), "the other entry is still there");
+    }
+
+    // lane E P1: a run (or a fork capture) holding the folder shared keeps removal out, and a
+    // removal in progress refuses new shared holders.
+    #[tokio::test]
+    async fn a_run_holding_the_folder_keeps_it_and_a_removal_refuses_new_runs() {
+        let f = fixture().await;
+        let wt = worktree(&f, "r/held").await;
+        let run = crate::worktree::lease::try_share(&wt).unwrap();
+        let out = remove(
+            &f.git,
+            &f.store,
+            &removal(&f, &wt),
+            Some(&complete()),
+            || None,
+        )
+        .await;
+        assert_eq!(
+            out,
+            RemovalOutcome::Kept {
+                reason: "worktree is in use".into()
+            }
+        );
+        drop(run);
+        // While removal's own checks run (inside still_free), a new run is refused.
+        let out = remove(
+            &f.git,
+            &f.store,
+            &removal(&f, &wt),
+            Some(&complete()),
+            || {
+                assert_eq!(
+                    crate::worktree::lease::try_share(&wt).unwrap_err(),
+                    crate::worktree::lease::BEING_CLEANED_UP
+                );
+                None
+            },
+        )
+        .await;
+        assert!(matches!(out, RemovalOutcome::Removed { .. }), "{out:?}");
+    }
+}

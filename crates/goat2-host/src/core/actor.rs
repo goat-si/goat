@@ -621,6 +621,9 @@ struct Actor {
     pgen: u64,
     held: bool,
     fork_holds: std::collections::HashSet<String>,
+    /// The run's shared hold on its working folder (worktree/lease.rs): from just before the
+    /// engine starts the run until the run ends, so cleanup never moves the folder under it.
+    workspace_hold: Option<crate::worktree::lease::SharedHold>,
     portable_delivered: bool,
     /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
     /// that starts with it consumes it; a Stop clears it.
@@ -730,6 +733,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         pgen: 0,
         held,
         fork_holds: std::collections::HashSet::new(),
+        workspace_hold: None,
         portable_delivered: false,
         start_only: None,
         start_reply: None,
@@ -2756,6 +2760,10 @@ impl Actor {
     }
 
     fn maybe_start(&mut self) {
+        // Idle with no run: a hold left by a start that did not become a run goes now.
+        if matches!(self.phase, Phase::Idle) {
+            self.workspace_hold = None;
+        }
         if !matches!(self.phase, Phase::Idle)
             || (self.held && self.start_only.is_none())
             || !self.fork_holds.is_empty()
@@ -2856,6 +2864,20 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
+        // removal): a cleanup removing it holds it exclusively, and then the start waits, with
+        // its inputs queued, and tries again shortly.
+        match crate::worktree::lease::try_share(std::path::Path::new(&card.engine.cwd)) {
+            Ok(hold) => self.workspace_hold = Some(hold),
+            Err(reason) => {
+                self.phase = Phase::Idle;
+                self.withdraw_starts();
+                tracing::info!(thread = %self.id, reason, "the start waits: its worktree is being cleaned up");
+                self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+                self.arm_tick();
+                return;
+            }
+        }
         // A bot whose profile or notes changed since its session was briefed starts a fresh
         // engine session (v1 channelBotSessionRotation.ts).
         let rotate = crate::bot::rotation_due(&self.host, &card, card.engine_ref.as_ref());
@@ -4301,6 +4323,7 @@ impl Actor {
         let Phase::Running(run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };
+        self.workspace_hold = None;
         // Publish the end alongside the phase change, before any async cleanup.
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
