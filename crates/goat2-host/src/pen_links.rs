@@ -1499,6 +1499,83 @@ impl PenLinks {
     pub fn alerts(&self) -> Vec<FleetAlert> {
         self.alerts.list()
     }
+
+    /// Resolve a remote peer by Pen `node_id`, bound `device_id`, or member `name` for Pen 2 RPC.
+    ///
+    /// Refuses any Pen node with an active identity alert or without an established TOFU device
+    /// binding, so RPC dispatch never bypasses device-identity verification.
+    pub fn resolve_peer(&self, host: &str) -> Option<ResolvedPenPeer> {
+        let needle = host.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+        let matched = held
+            .get(needle)
+            .or_else(|| {
+                self.bindings
+                    .node_of(needle)
+                    .and_then(|node_id| held.get(&node_id))
+            })
+            .or_else(|| {
+                let mut exact = held.values().filter(|m| m.info.name == needle);
+                let first = exact.next()?;
+                if exact.next().is_none() {
+                    Some(first)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                let mut ci = held
+                    .values()
+                    .filter(|m| m.info.name.eq_ignore_ascii_case(needle));
+                let first = ci.next()?;
+                if ci.next().is_none() {
+                    Some(first)
+                } else {
+                    None
+                }
+            })?;
+        // Never dial an identity-refused or unbound Pen node (P1-4).
+        if self.alerts.claimed(&matched.info.node_id).is_some() {
+            return None;
+        }
+        let device = self.bindings.device_of(&matched.info.node_id)?;
+        Some(ResolvedPenPeer {
+            transport: self.transport.clone(),
+            target: ServiceTarget {
+                node_id: matched.info.node_id.clone(),
+                noise_pub: matched.info.noise_pub.clone(),
+            },
+            expect_device: Some(device),
+            peer_name: if matched.info.name.is_empty() {
+                matched.info.node_id.clone()
+            } else {
+                matched.info.name.clone()
+            },
+        })
+    }
+}
+
+/// Pen dial information for one resolved mesh member: the mesh's own [PeerTransport] (production:
+/// [PenServiceTransport] on the "goat2" service; tests: their injected transport) and the member to open.
+#[derive(Clone)]
+pub struct ResolvedPenPeer {
+    pub transport: Arc<dyn PeerTransport>,
+    pub target: ServiceTarget,
+    pub expect_device: Option<String>,
+    pub peer_name: String,
+}
+
+impl std::fmt::Debug for ResolvedPenPeer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedPenPeer")
+            .field("target", &self.target)
+            .field("expect_device", &self.expect_device)
+            .field("peer_name", &self.peer_name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drop for PenLinks {

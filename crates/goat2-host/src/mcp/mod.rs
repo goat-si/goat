@@ -27,6 +27,7 @@ use tokio::sync::{Mutex, watch};
 
 mod catalog;
 pub(crate) mod host_status;
+pub mod remote_dispatch;
 pub(crate) mod workspace_path;
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
@@ -591,6 +592,22 @@ async fn dispatch(
             host.thread_start(caller, decode!(args, e, api::ThreadStartMcpInput))
                 .await
         }
+        "thread.launch" => {
+            host.thread_launch(caller, decode!(args, e, api::ThreadLaunchArgs))
+                .await
+        }
+        "task.create" => {
+            host.task_create(caller, decode!(args, e, api::TaskCreateArgs))
+                .await
+        }
+        "thread.status" => {
+            host.thread_status(caller, decode!(args, e, api::ThreadStatusArgs))
+                .await
+        }
+        "origin.report" => {
+            host.origin_report(caller, decode!(args, e, api::OriginReportArgs))
+                .await
+        }
         "thread.fork" => {
             host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
                 .await
@@ -889,6 +906,18 @@ impl Service {
             }
             "thread.start" => {
                 serde_json::from_value::<api::ThreadStartMcpInput>(args.clone()).map(|_| ())
+            }
+            "thread.launch" => {
+                serde_json::from_value::<api::ThreadLaunchArgs>(args.clone()).map(|_| ())
+            }
+            "task.create" => {
+                serde_json::from_value::<api::TaskCreateArgs>(args.clone()).map(|_| ())
+            }
+            "thread.status" => {
+                serde_json::from_value::<api::ThreadStatusArgs>(args.clone()).map(|_| ())
+            }
+            "origin.report" => {
+                serde_json::from_value::<api::OriginReportArgs>(args.clone()).map(|_| ())
             }
             "thread.fork" => {
                 serde_json::from_value::<api::ThreadForkArgs>(args.clone()).map(|_| ())
@@ -1437,6 +1466,35 @@ impl Service {
                 "Only worker threads can report results",
                 false,
             );
+        }
+        // Validate and authorize remote-dispatch paths before reserving any idempotency key (P1-2).
+        if path == "thread.launch" {
+            let decoded: api::ThreadLaunchArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(err) = remote_dispatch::precheck_thread_launch(&caller, &decoded) {
+                return err;
+            }
+        }
+        if path == "task.create" {
+            let decoded: api::TaskCreateArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(err) = remote_dispatch::precheck_task_create(&caller, &decoded) {
+                return err;
+            }
+        }
+        if path == "thread.send" {
+            let decoded: api::ThreadSendArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(err) = remote_dispatch::precheck_thread_send(&decoded) {
+                return err;
+            }
+        }
+        if path == "origin.report" {
+            let decoded: api::OriginReportArgs =
+                serde_json::from_value(args.clone()).expect("decoded");
+            if let Err(err) = remote_dispatch::precheck_origin_report(&decoded) {
+                return err;
+            }
         }
         if path == "surface.call" {
             let Some(nested) = args.get("path").and_then(Value::as_str) else {

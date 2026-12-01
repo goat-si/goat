@@ -392,6 +392,22 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.read");
         SurfaceResult::ok(json!({}))
     }
+    async fn thread_launch(&self, _: &api::Caller, _: api::ThreadLaunchArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.launch");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn task_create(&self, _: &api::Caller, _: api::TaskCreateArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("task.create");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn thread_status(&self, _: &api::Caller, _: api::ThreadStatusArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.status");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn origin_report(&self, _: &api::Caller, _: api::OriginReportArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("origin.report");
+        SurfaceResult::ok(json!({}))
+    }
     async fn thread_list(&self, _: &api::Caller, _: api::ThreadListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.list");
         SurfaceResult::ok(json!({}))
@@ -1255,6 +1271,10 @@ fn registry_examples_decode() {
                     serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(a).map(|_| ())
                 }
                 "thread.start" => serde_json::from_value::<api::ThreadStartMcpInput>(a).map(|_| ()),
+                "thread.launch" => serde_json::from_value::<api::ThreadLaunchArgs>(a).map(|_| ()),
+                "task.create" => serde_json::from_value::<api::TaskCreateArgs>(a).map(|_| ()),
+                "thread.status" => serde_json::from_value::<api::ThreadStatusArgs>(a).map(|_| ()),
+                "origin.report" => serde_json::from_value::<api::OriginReportArgs>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
                 "worktree.list" => serde_json::from_value::<api::WorktreeListArgs>(a).map(|_| ()),
                 "thread.send_attachments" => {
@@ -1460,6 +1480,10 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["runtimeMode"] = json!("auto");
                 fields::<api::ThreadStartMcpInput>(&full);
             }
+            "thread.launch" => fields::<api::ThreadLaunchArgs>(e),
+            "task.create" => fields::<api::TaskCreateArgs>(e),
+            "thread.status" => fields::<api::ThreadStatusArgs>(e),
+            "origin.report" => fields::<api::OriginReportArgs>(e),
             "thread.send" => fields::<api::ThreadSendArgs>(e),
             "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
@@ -1646,6 +1670,10 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "attachment.pending_list"
                 | "attachment.discard"
                 | "thread.read"
+                | "thread.launch"
+                | "task.create"
+                | "thread.status"
+                | "origin.report"
                 | "thread.list"
                 | "thread.wait"
                 | "thread.stop"

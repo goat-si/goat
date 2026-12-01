@@ -67,6 +67,8 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "model_unavailable" => before(Unavailable),
         // A routed call may have reached the remote before it stopped answering.
         "host_unavailable" => c(Unavailable),
+        // Failed before sending any RPC frame to the remote peer (unknown, offline, or refused handshake).
+        "peer_unreachable" => before(Unavailable),
         "host_pressure" => before(ResourceExhausted),
         // A channel workstream's descendant budget is full; admission refused before any launch.
         "capacity_exceeded" => before(ResourceExhausted),

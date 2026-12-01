@@ -156,6 +156,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
             &caller,
             ThreadSendArgs {
                 thread_id: child.clone(),
+                host: None,
                 text: "again".into(),
                 mode: None,
                 client_request_id: None,

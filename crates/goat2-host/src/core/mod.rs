@@ -504,6 +504,8 @@ pub(crate) struct Inner {
     pub overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
     /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
     pub pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+    /// Remote thread dispatch over Pen 2 (`/mesh/rpc`), scope bindings, and origin report routing.
+    pub remote_dispatch: Arc<crate::mcp::remote_dispatch::RemoteDispatchService>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
     pub phones: OnceLock<Arc<crate::phones::Phones>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
@@ -841,6 +843,8 @@ impl Host {
                 .unwrap_or_else(crate::assets::uploads::system_clock),
         ));
         let held_queues = load_held_queues(&opts.data_dir);
+        let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
+            Arc::default();
         let host = Self {
             inner: Arc::new(Inner {
                 storage_cleanup: Default::default(),
@@ -861,7 +865,13 @@ impl Host {
                 remote_links: OnceLock::new(),
                 pen_service: OnceLock::new(),
                 overflow_trigger: OnceLock::new(),
-                pen_links: Arc::default(),
+                pen_links: pen_links.clone(),
+                remote_dispatch: crate::mcp::remote_dispatch::RemoteDispatchService::open(
+                    Some(&opts.data_dir),
+                    Some(Arc::new(crate::mcp::remote_dispatch::PenPeerDialer::new(
+                        pen_links,
+                    ))),
+                ),
                 phones: OnceLock::new(),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
@@ -1179,6 +1189,8 @@ impl Host {
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
         let started = Instant::now();
+        // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
+        self.inner.remote_dispatch.restore_watchers(self);
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
@@ -1289,10 +1301,26 @@ impl Host {
         self.inner.starting.lock().expect("starting").len()
     }
 
+    /// Replace the peer dialer used for Pen 2 remote dispatch (tests).
+    pub fn set_peer_dialer(&self, dialer: Arc<dyn crate::mcp::remote_dispatch::PeerDialer>) {
+        self.inner.remote_dispatch.set_dialer(dialer);
+    }
+
+    /// Set this host's local `MachineRef` immediately (tests).
+    pub fn set_machine(&self, machine: goat2_contracts::MachineRef) {
+        let _ = self.inner.machine.set(Ok(machine));
+    }
+
+    /// Access this host's Pen 2 remote dispatch service.
+    pub fn remote_dispatch(&self) -> Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
+        self.inner.remote_dispatch.clone()
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
         self.inner.forge.shutdown().await;
+        self.inner.remote_dispatch.shutdown();
         if let Some(links) = self.inner.remote_links.get() {
             links.stop_all();
         }

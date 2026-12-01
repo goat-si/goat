@@ -414,6 +414,33 @@ impl Host {
         Ok(card)
     }
 
+    fn own_child_or_launch(
+        &self,
+        caller: &Caller,
+        target: &ThreadId,
+    ) -> Result<ThreadCard, Box<SurfaceResult>> {
+        let card = self.inner.store.card(target).ok_or_else(|| {
+            Box::new(err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                format!("no thread {target}"),
+            ))
+        })?;
+        let is_child = card.parent.as_ref().map(|p| &p.thread_id) == Some(&caller.thread_id);
+        let is_launched = self
+            .inner
+            .remote_dispatch
+            .is_local_launch_of(&caller.thread_id, &card.id);
+        if !is_child && !is_launched {
+            return Err(Box::new(err(
+                ErrorCode::PermissionDenied,
+                "not_your_child",
+                "a thread may only act on its own children",
+            )));
+        }
+        Ok(card)
+    }
+
     fn mcp_fork_target(
         &self,
         caller: &Caller,
@@ -3012,7 +3039,16 @@ impl McpHost for Host {
     }
 
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult {
-        let child = match self.own_child(caller, &args.thread_id) {
+        let remote_host =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+        if let Some(peer_host) = remote_host {
+            return crate::mcp::remote_dispatch::thread_send_remote(self, caller, &peer_host, args)
+                .await;
+        }
+        let child = match self.own_child_or_launch(caller, &args.thread_id) {
             Ok(c) => c,
             Err(e) => return *e,
         };
@@ -3090,7 +3126,16 @@ impl McpHost for Host {
     }
 
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
-        let card = match self.own_child(caller, &args.thread_id) {
+        let remote_host =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+        if let Some(peer_host) = remote_host {
+            return crate::mcp::remote_dispatch::thread_read_remote(self, caller, &peer_host, args)
+                .await;
+        }
+        let card = match self.own_child_or_launch(caller, &args.thread_id) {
             Ok(c) => c,
             Err(e) => return *e,
         };
@@ -3274,6 +3319,38 @@ impl McpHost for Host {
         SurfaceResult::ok(
             json!({ "recorded": true, "next": "The parent receives it when this run ends." }),
         )
+    }
+
+    async fn thread_launch(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadLaunchArgs,
+    ) -> SurfaceResult {
+        crate::mcp::remote_dispatch::thread_launch(self, caller, args).await
+    }
+
+    async fn task_create(
+        &self,
+        caller: &Caller,
+        args: crate::api::TaskCreateArgs,
+    ) -> SurfaceResult {
+        crate::mcp::remote_dispatch::task_create(self, caller, args).await
+    }
+
+    async fn thread_status(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadStatusArgs,
+    ) -> SurfaceResult {
+        crate::mcp::remote_dispatch::thread_status(self, caller, args).await
+    }
+
+    async fn origin_report(
+        &self,
+        caller: &Caller,
+        args: crate::api::OriginReportArgs,
+    ) -> SurfaceResult {
+        crate::mcp::remote_dispatch::origin_report(self, caller, args).await
     }
 
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult {

@@ -596,6 +596,9 @@
         "threadId": {
           "type": "string"
         },
+        "host": {
+          "type": "string"
+        },
         "text": {
           "type": "string"
         },
@@ -652,6 +655,9 @@
       "type": "object",
       "properties": {
         "threadId": {
+          "type": "string"
+        },
+        "host": {
           "type": "string"
         },
         "before": {

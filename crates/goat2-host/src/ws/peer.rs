@@ -31,7 +31,8 @@ pub const MESH_PROTOCOL: u32 = 1;
 pub const MESH_MIN_PROTOCOL: u32 = 1;
 
 /// What this host can serve a peer (an open set; a peer reads a missing flag as not supported).
-pub const MESH_CAPABILITIES: [&str; 2] = ["cards", "host_status"];
+pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
+pub const MESH_CAPABILITIES: [&str; 3] = ["cards", "host_status", MESH_CAP_REMOTE_DISPATCH];
 
 /// This host's mesh_hello.
 pub fn this_hello() -> goat2_contracts::MeshHello {
@@ -45,6 +46,9 @@ pub fn this_hello() -> goat2_contracts::MeshHello {
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
 pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;
+
+/// Maximum concurrent in-flight peer RPC calls on one `/mesh/rpc` stream.
+pub const MAX_PEER_RPC_IN_FLIGHT: usize = 32;
 
 /// The peer router's card stream path; the UI listener has no such route (and the peer router has no `/ws`).
 pub const PEER_CARDS_PATH: &str = "/mesh/cards";
@@ -173,6 +177,9 @@ pub fn build_peer_host_status(
     }
 }
 
+/// The peer router's authenticated remote-dispatch RPC path (Pen 2 streams only).
+pub const PEER_RPC_PATH: &str = "/mesh/rpc";
+
 /// A caller Pen proved: its node id and name (the host maps the node id to its device id, never replacing it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -185,6 +192,7 @@ pub struct Peer {
 pub enum PeerCapability {
     ReadCards,
     ReadHostStatus,
+    RemoteDispatch,
 }
 
 /// The one place that decides what a peer may do: today any other member of this mesh (same owner's devices,
@@ -219,7 +227,9 @@ impl PeerAccess {
 
     pub fn peer_may(&self, node_id: &str, capability: PeerCapability) -> bool {
         match capability {
-            PeerCapability::ReadCards | PeerCapability::ReadHostStatus => {
+            PeerCapability::ReadCards
+            | PeerCapability::ReadHostStatus
+            | PeerCapability::RemoteDispatch => {
                 node_id != self.self_id && self.members.borrow().contains(node_id)
             }
         }
@@ -363,6 +373,7 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             PEER_HOST_STATUS_PATH,
             axum::routing::get(upgrade_host_status),
         )
+        .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
         .with_state(PeerApp {
             host,
             access,
@@ -578,4 +589,175 @@ async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
     // Every subscription's task stops with the stream.
     drop(subs);
     let _ = sink.close().await;
+}
+
+async fn upgrade_rpc(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| rpc_connection(socket, app, peer))
+}
+
+/// Maximum time a `/mesh/rpc` socket write may block before closing the stalled peer stream.
+const PEER_RPC_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn rpc_connection(socket: WebSocket, app: PeerApp, peer: Arc<Peer>) {
+    use crate::mcp::remote_dispatch::{PeerRpcRequest, PeerRpcResponse};
+    let (mut sink, mut stream) = socket.split();
+    // Subscribe BEFORE checking membership so a revocation between upgrade and hello cannot be missed.
+    let mut members = app.access.members.subscribe();
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+    {
+        let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
+        return;
+    }
+    let Some(machine) = app.host.this_machine() else {
+        tracing::warn!(node = %peer.node_id, "peer rpc stream closed: this host's machine id is not known yet");
+        let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
+        return;
+    };
+    let hello = HostFrame::MeshHello {
+        hello: this_hello(),
+        machine,
+    };
+    let Ok(hello_text) = serde_json::to_string(&hello) else {
+        let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
+        return;
+    };
+
+    // Dedicated writer task with bounded per-frame write timeout so a slow/stalled peer can never
+    // block membership revocation, ping checks, or host shutdown.
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(MAX_PEER_RPC_IN_FLIGHT * 2 + 2);
+    if out_tx.try_send(hello_text).is_err() {
+        return;
+    }
+    let (writer_done_tx, mut writer_done_rx) = tokio::sync::oneshot::channel::<()>();
+    let writer = tokio::spawn(async move {
+        while let Some(text) = out_rx.recv().await {
+            match tokio::time::timeout(
+                PEER_RPC_WRITE_TIMEOUT,
+                sink.send(Message::Text(text.into())),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => break,
+            }
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
+        let _ = writer_done_tx.send(());
+    });
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(MAX_PEER_RPC_IN_FLIGHT));
+    let mut last_seen = Instant::now();
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + app.options.ping_interval,
+        app.options.ping_interval,
+    );
+    let mut in_flight = Vec::<tokio::task::AbortHandle>::new();
+
+    loop {
+        tokio::select! {
+            _ = &mut writer_done_rx => break,
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break };
+                last_seen = Instant::now();
+                match msg {
+                    Message::Text(text) => {
+                        if matches!(serde_json::from_str::<ClientFrame>(&text), Ok(ClientFrame::Pong { .. })) {
+                            continue;
+                        }
+                        let req = match serde_json::from_str::<PeerRpcRequest>(&text) {
+                            Ok(req) if !req.req_id.trim().is_empty() && req.req_id.len() <= 256 => req,
+                            _ => {
+                                let resp = PeerRpcResponse::err(
+                                    String::new(),
+                                    crate::api::ErrorCode::InvalidRequest,
+                                    "bad_frame",
+                                    "Invalid peer RPC request",
+                                    false,
+                                );
+                                if let Ok(encoded) = serde_json::to_string(&resp)
+                                    && out_tx.try_send(encoded).is_err()
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+                        let Ok(permit) = sem.clone().try_acquire_owned() else {
+                            let resp = PeerRpcResponse::err(
+                                req.req_id,
+                                crate::api::ErrorCode::ResourceExhausted,
+                                "too_many_requests",
+                                "Too many in-flight peer RPC requests on this stream",
+                                true,
+                            );
+                            if let Ok(encoded) = serde_json::to_string(&resp)
+                                && out_tx.try_send(encoded).is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        };
+                        let host = app.host.clone();
+                        let peer = peer.clone();
+                        let tx = out_tx.clone();
+                        let handle = tokio::spawn(async move {
+                            let _permit = permit;
+                            let resp = host.handle_peer_rpc(&peer, req).await;
+                            let encoded = match serde_json::to_string(&resp) {
+                                Ok(s) if s.len() <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES => s,
+                                Ok(_) => serde_json::to_string(&PeerRpcResponse::err(
+                                    resp.req_id,
+                                    crate::api::ErrorCode::Internal,
+                                    "payload_too_large",
+                                    "Peer RPC response exceeded maximum frame size",
+                                    false,
+                                ))
+                                .unwrap_or_default(),
+                                Err(_) => return,
+                            };
+                            let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, tx.send(encoded)).await;
+                        }).abort_handle();
+                        in_flight.retain(|h| !h.is_finished());
+                        in_flight.push(handle);
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            changed = members.changed() => {
+                if changed.is_err() || !app.access.peer_may(&peer.node_id, PeerCapability::RemoteDispatch) {
+                    tracing::info!(node = %peer.node_id, "peer left the mesh: its rpc stream is closed");
+                    break;
+                }
+            }
+            _ = timer.tick() => {
+                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) {
+                    break;
+                }
+                if let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() })
+                    && out_tx.try_send(ping).is_err()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    for h in in_flight {
+        h.abort();
+    }
+    writer.abort();
 }

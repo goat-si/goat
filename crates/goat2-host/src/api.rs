@@ -510,6 +510,21 @@ pub trait WsHost: Send + Sync + 'static {
     /// A cards subscription's first frames (every card, then `cards_caught_up`) went out. Work
     /// that must not touch the start-up budget starts here (the search backfill, P5-S).
     fn cards_caught_up(&self) {}
+    /// Handle one authenticated Pen 2 peer RPC request (`/mesh/rpc`).
+    async fn handle_peer_rpc(
+        &self,
+        peer: &crate::ws::peer::Peer,
+        request: crate::mcp::remote_dispatch::PeerRpcRequest,
+    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
+        let _ = peer;
+        crate::mcp::remote_dispatch::PeerRpcResponse::err(
+            request.req_id,
+            ErrorCode::Unavailable,
+            "not_supported",
+            "Remote dispatch RPC is not enabled on this host",
+            false,
+        )
+    }
 }
 
 // ---------------------------------------------------------------- MCP
@@ -575,6 +590,8 @@ pub fn thread_start_target() -> ThreadStartMcpTarget {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadSendArgs {
     pub thread_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
     pub text: String,
     #[serde(default)]
     pub mode: Option<goat2_contracts::InputMode>,
@@ -587,11 +604,135 @@ pub struct ThreadSendArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadReadArgs {
     pub thread_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
     /// Read items with seq below this; omit for the latest.
     #[serde(default)]
     pub before: Option<u64>,
     #[serde(default)]
     pub limit: Option<u32>,
+}
+
+/// `thread.status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadStatusArgs {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// How remote/launched reports are delivered back to the origin thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportDeliveryMode {
+    #[default]
+    Wake,
+    Inbox,
+    None,
+}
+
+/// `thread.launch`: launch a top-level thread locally or on a remote Pen 2 peer host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadLaunchArgs {
+    pub title: String,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<goat2_contracts::ProjectId>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub scratch: Option<bool>,
+    #[serde(default)]
+    pub generate_title: Option<bool>,
+    #[serde(default)]
+    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    #[serde(default)]
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    #[serde(default)]
+    pub workspace_strategy: Option<goat2_contracts::WorkspaceStrategy>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub notify_on_completion: Option<bool>,
+    #[serde(default)]
+    pub report_delivery: Option<ReportDeliveryMode>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// Target for `task.create`, extending `ThreadStartMcpTarget` with an optional Pen 2 `host`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskCreateTarget {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub options: Option<ThreadStartMcpOptions>,
+}
+
+/// `task.create`: delegate a bounded task locally (via `thread.start`) or to a remote Pen 2 host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskCreateArgs {
+    pub task: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub target: Option<TaskCreateTarget>,
+    #[serde(default)]
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    #[serde(default)]
+    pub isolation: Option<goat2_contracts::ThreadStartMcpIsolation>,
+    #[serde(default)]
+    pub mode: Option<goat2_contracts::StartMode>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// Status kind for `origin.report` (v1 `RemoteReportKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginReportStatus {
+    Progress,
+    Completed,
+    Failed,
+    NeedsInput,
+}
+
+impl OriginReportStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Progress => "progress",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::NeedsInput => "needs_input",
+        }
+    }
+}
+
+/// `origin.report`: send progress, completion, failure, or input request back to this thread's origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OriginReportArgs {
+    pub status: OriginReportStatus,
+    pub summary: String,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
 }
 
 /// `thread.list`.
@@ -1285,6 +1426,46 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "host.status is not supported here",
+            false,
+        )
+    }
+    /// `thread.launch`: create and optionally start a top-level thread locally or on a remote Pen 2 peer.
+    async fn thread_launch(&self, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread.launch is not supported here",
+            false,
+        )
+    }
+    /// `task.create`: delegate a bounded task locally or to a remote Pen 2 peer.
+    async fn task_create(&self, caller: &Caller, args: TaskCreateArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "task.create is not supported here",
+            false,
+        )
+    }
+    /// `thread.status`: read a thread's run phase and activity locally or on a remote Pen 2 peer.
+    async fn thread_status(&self, caller: &Caller, args: ThreadStatusArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread.status is not supported here",
+            false,
+        )
+    }
+    /// `origin.report`: send a report back to this thread's remote origin or local launcher.
+    async fn origin_report(&self, caller: &Caller, args: OriginReportArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "origin.report is not supported here",
             false,
         )
     }

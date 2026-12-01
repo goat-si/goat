@@ -2060,6 +2060,7 @@ async fn mcp_keys_survive_a_restart() {
                     &me,
                     goat2_host::api::ThreadSendArgs {
                         thread_id: child.clone(),
+                        host: None,
                         text: "more".into(),
                         mode: None,
                         client_request_id: Some("send-key".into()),
@@ -2103,6 +2104,7 @@ async fn mcp_keys_survive_a_restart() {
             &me,
             goat2_host::api::ThreadSendArgs {
                 thread_id: first_child.clone(),
+                host: None,
                 text: "more".into(),
                 mode: None,
                 client_request_id: Some("send-key".into()),
@@ -2268,6 +2270,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             &me,
             goat2_host::api::ThreadSendArgs {
                 thread_id: child.clone(),
+                host: None,
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("far-key".into()),
@@ -2289,6 +2292,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             &me,
             goat2_host::api::ThreadSendArgs {
                 thread_id: child.clone(),
+                host: None,
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("far-key".into()),
@@ -2480,6 +2484,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
             &me,
             goat2_host::api::ThreadSendArgs {
                 thread_id: child.clone(),
+                host: None,
                 text: "x".into(),
                 mode: Some(InputMode::Followup),
                 client_request_id: Some("ul-key".into()),
@@ -5923,6 +5928,7 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
             &me,
             goat2_host::api::ThreadReadArgs {
                 thread_id: child.clone(),
+                host: None,
                 before: None,
                 limit: None,
             },

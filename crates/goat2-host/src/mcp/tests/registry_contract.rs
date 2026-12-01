@@ -241,6 +241,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     "project.delete" | "worktree.remove" | "thread.delete" => Some("approval"),
                     // C5-36: the calling thread's uploads.json keeps each key and its answer.
                     "attachment.prepare_upload" => Some("upload record"),
+                    "origin.report" => Some("origin_report"),
                     _ => None,
                 };
                 let reason = e
@@ -251,11 +252,11 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     .get("reconcile")
                     .and_then(Value::as_str)
                     .and_then(|p| paths.get(p));
-                // Handoff's v1 card identity has an optional key and no reconcile read.
-                // Its owning lane permits calls without a key, unlike P5-M's producers.
-                let handoff = path == "handoff.create";
+                // Handoff's v1 card identity and origin.report have an optional key and no
+                // reconcile read.
+                let optional_domain = matches!(path, "handoff.create" | "origin.report");
                 if store.is_none_or(|name| !reason.contains(name))
-                    || if handoff {
+                    || if optional_domain {
                         e.get("keyRequired").is_some() || e.get("reconcile").is_some()
                     } else {
                         e["keyRequired"] != true
@@ -274,7 +275,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
         }
         // Part 1 kept these optional-key/repeat-current-state paths; additions must require a key.
         match path {
-            "thread.start" | "thread.send" | "request.ask"
+            "thread.start" | "thread.send" | "request.ask" | "thread.launch" | "task.create"
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
             "surface.call" | "thread.stop" | "thread.report_result" | "user.send"
                 if mode.is_none() => {}
@@ -282,7 +283,8 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             // Part 5 coding entries this lane adds.
             "html.render" | "bot.notes_change"
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
-            "handoff.create" if mode == Some("domain") && e.get("keyRequired").is_none() => {}
+            "handoff.create" | "origin.report"
+                if mode == Some("domain") && e.get("keyRequired").is_none() => {}
             "handoff.withdraw" | "decision.answer" | "decision.escalate" if mode.is_none() => {}
             // v1 declares discard idempotent by state (entries/attachment.ts:42-43 @916b5ccc1b2):
             // a repeat finds the upload discarded and changes nothing.
