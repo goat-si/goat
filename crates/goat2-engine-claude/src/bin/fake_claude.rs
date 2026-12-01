@@ -57,7 +57,7 @@ struct Fake {
     exit_instead: bool,
 }
 
-const LOGGED_ENV: [&str; 10] = [
+const LOGGED_ENV: [&str; 11] = [
     "GOAT2_HOST_TOKEN",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CONFIG_DIR",
@@ -68,6 +68,7 @@ const LOGGED_ENV: [&str; 10] = [
     "GOAT_THREAD_ID",
     "CODEX_THREAD_ID",
     "GOAT2_FAKE_CLAUDE_MARKER",
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
 ];
 
 impl Fake {
@@ -534,6 +535,14 @@ fn subset(expected: &Value, actual: &Value) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--version` answers before any replay (the driver reads it before a capped process opens);
+    // GOAT2_FAKE_CLAUDE_VERSION plays an older CLI.
+    if args.first().map(String::as_str) == Some("--version") {
+        let version =
+            std::env::var("GOAT2_FAKE_CLAUDE_VERSION").unwrap_or_else(|_| "2.1.332".into());
+        println!("{version} (Claude Code)");
+        exit(0);
+    }
     let log = std::env::var_os("GOAT2_FAKE_CLAUDE_LOG")
         .and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
     let Some(script) = std::env::var_os("GOAT2_FAKE_CLAUDE_SCRIPT") else {

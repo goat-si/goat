@@ -2447,3 +2447,48 @@ async fn a_cua_driver_tool_is_denied_without_an_approval_card() {
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }
+
+/// The session's native subagent limit reaches the launch (v1 ClaudeAdapterV2.ts:8790-8803,
+/// 8970-8974, 8994): a cap on a CLI that reads it, Agent removed on an older one and for a bot (0).
+#[tokio::test]
+async fn the_subagent_limit_caps_or_removes_agent_at_launch() {
+    async fn launched(limit: Option<u32>, version: Option<&str>) -> Value {
+        let run = Run::new("wire/result_before_start_ack.ndjson");
+        let mut factory = run.factory();
+        if let Some(version) = version {
+            factory
+                .options
+                .launch
+                .env
+                .push(("GOAT2_FAKE_CLAUDE_VERSION".into(), version.into()));
+        }
+        let mut spec = run.spec(MODEL, RuntimeMode::FullAccess, None);
+        spec.native_subagent_limit = limit;
+        let handle = goat2_engine_api::EngineFactory::start(&factory, spec)
+            .await
+            .expect("start");
+        handle.session.shutdown().await;
+        run.starts().into_iter().next().expect("one launch")
+    }
+    let disallowed = |start: &Value| {
+        let args: Vec<&str> = start["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        args.windows(2)
+            .any(|w| w[0] == "--disallowedTools" && w[1] == "Agent,Task")
+    };
+    let capped = launched(Some(3), None).await;
+    assert_eq!(capped["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"], "3");
+    assert!(!disallowed(&capped));
+    let old_cli = launched(Some(3), Some("2.1.216")).await;
+    assert!(old_cli["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"].is_null());
+    assert!(disallowed(&old_cli));
+    let bot = launched(Some(0), None).await;
+    assert!(disallowed(&bot));
+    let default = launched(None, None).await;
+    assert!(!disallowed(&default));
+    assert!(default["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"].is_null());
+}

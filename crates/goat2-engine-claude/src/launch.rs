@@ -155,6 +155,54 @@ pub struct LaunchRequest<'a> {
     pub identity: &'a SessionIdentity,
     /// GOAT MCP endpoint URL, for the proxy exemption.
     pub mcp_url: Option<&'a str>,
+    /// How the process holds native subagents to the thread's limit.
+    pub subagents: SubagentPolicy,
+}
+
+/// v1 `claudeNativeSubagentPolicy` (ClaudeNativeSubagentPolicy.ts:12-26): Claude Code counts its
+/// running subagents itself. No limit keeps its default; zero removes the Agent tool (also
+/// covering internal launches, and every GOAT bot session); a positive limit caps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SubagentPolicy {
+    #[default]
+    Default,
+    /// `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, read at every subagent launch (2.1.217 and later).
+    Cap(u32),
+    /// `--disallowedTools Agent,Task`.
+    Off,
+}
+
+impl SubagentPolicy {
+    /// From `SessionSpec.native_subagent_limit`.
+    pub fn for_limit(limit: Option<u32>) -> Self {
+        match limit {
+            None => Self::Default,
+            Some(0) => Self::Off,
+            Some(n) => Self::Cap(n),
+        }
+    }
+}
+
+/// v1 `CLAUDE_MAX_CONCURRENT_SUBAGENTS` (ClaudeNativeSubagentPolicy.ts:4).
+const CLAUDE_MAX_CONCURRENT_SUBAGENTS: &str = "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS";
+
+/// v1 `CLAUDE_SUBAGENT_CAP_VERSION`: older Claude Code ignores the cap.
+const CLAUDE_SUBAGENT_CAP_VERSION: (u64, u64, u64) = (2, 1, 217);
+
+/// v1 `claudeIgnoresSubagentCap` (ClaudeNativeSubagentPolicy.ts:8-11): an older or unreadable
+/// Claude Code version ignores the cap, so a capped process opens without Agent instead.
+pub fn ignores_subagent_cap(version: Option<&str>) -> bool {
+    let Some(version) = version else {
+        return true;
+    };
+    let mut parts = version.trim().split(['.', '-', '+']);
+    let mut next = || parts.next().and_then(|p| p.parse::<u64>().ok());
+    match (next(), next(), next()) {
+        (Some(major), Some(minor), Some(patch)) => {
+            (major, minor, patch) < CLAUDE_SUBAGENT_CAP_VERSION
+        }
+        _ => true,
+    }
 }
 
 /// What the launch arguments fold into the session instead of argv.
@@ -348,6 +396,19 @@ pub fn build_launch(
     for (key, value) in &model.settings {
         settings.insert(key.clone(), json!(value));
     }
+    // v1 puts the cap in the flag-tier settings env as well as the process env
+    // (ClaudeAdapterV2.ts:8994, 9042), so a user settings env cannot lift it.
+    if let SubagentPolicy::Cap(limit) = request.subagents {
+        let mut env_obj = match settings.remove("env") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        env_obj.insert(
+            CLAUDE_MAX_CONCURRENT_SUBAGENTS.into(),
+            json!(limit.to_string()),
+        );
+        settings.insert("env".into(), Value::Object(env_obj));
+    }
     // v1: thinking summaries unless thinking is off or the launch args omit them.
     let summaries = model.thinking_enabled() && thinking_display.as_deref() != Some("omitted");
 
@@ -385,6 +446,9 @@ pub fn build_launch(
         ]);
     }
     args.extend(["--tools", "default"].map(String::from));
+    if request.subagents == SubagentPolicy::Off {
+        args.extend(["--disallowedTools", "Agent,Task"].map(String::from));
+    }
     args.extend([
         "--permission-mode".to_string(),
         permission_mode.as_str().to_string(),
@@ -437,6 +501,9 @@ pub fn build_launch(
         env.push(("MCP_CONNECTION_NONBLOCKING".into(), "0".into()));
     }
     env.extend(options.env.iter().cloned());
+    if let SubagentPolicy::Cap(limit) = request.subagents {
+        env.push((CLAUDE_MAX_CONCURRENT_SUBAGENTS.into(), limit.to_string()));
+    }
     if let Some(url) = request.mcp_url {
         env.extend(proxy_bypass(url, &options.env));
     }
@@ -470,6 +537,7 @@ pub fn terminal_resume_args(
             permission_mode,
             identity: &identity,
             mcp_url: None,
+            subagents: SubagentPolicy::Default,
         },
     )?;
     let mut out = Vec::new();

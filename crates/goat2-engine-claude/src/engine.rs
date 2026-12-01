@@ -54,7 +54,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::items;
 use crate::launch::{
-    CompiledModel, LaunchOptions, LaunchRequest, PermissionMode, SessionIdentity, build_launch,
+    CompiledModel, LaunchOptions, LaunchRequest, PermissionMode, SessionIdentity, SubagentPolicy,
+    build_launch,
 };
 use crate::process::{ChildProcess, StderrTail, group_rss_bytes_of};
 use crate::protocol::{self, Inbound};
@@ -679,6 +680,8 @@ struct Inner {
     cwd: String,
     mcp_url: String,
     mcp_token: String,
+    /// `SessionSpec.native_subagent_limit` (the thread's goatclaw limit; 0 for a bot).
+    subagent_limit: Option<u32>,
     external_mcp_servers: Vec<ResolvedExternalMcpServer>,
     extra_secret_needles: Vec<String>,
     append_system_prompt: Option<String>,
@@ -758,6 +761,7 @@ async fn start_session(
         cwd: spec.engine.cwd.clone(),
         mcp_url: spec.mcp.url.clone(),
         mcp_token: spec.mcp.bearer_token.clone(),
+        subagent_limit: spec.native_subagent_limit,
         external_mcp_servers: spec.external_mcp_servers.clone(),
         extra_secret_needles,
         home_from_instance,
@@ -977,6 +981,20 @@ impl Inner {
         if self.state.lock().map(|s| s.shutting_down).unwrap_or(true) {
             return Err("Claude is shutting down".into());
         }
+        // v1 reads the CLI version as each capped process opens (the binary can change); an older
+        // or unreadable one ignores the cap, so the process opens without Agent instead
+        // (ClaudeAdapterV2.ts:2213-2223, 8970-8974).
+        let mut subagents = SubagentPolicy::for_limit(self.subagent_limit);
+        if let SubagentPolicy::Cap(_) = subagents {
+            let version = crate::probe::run(&self.launch, &["--version"])
+                .await
+                .ok()
+                .filter(|(ok, _)| *ok)
+                .and_then(|(_, stdout)| crate::probe::parse_version(&stdout));
+            if crate::launch::ignores_subagent_cap(version.as_deref()) {
+                subagents = SubagentPolicy::Off;
+            }
+        }
         let (launch, folds, effective_mode) = build_launch(
             &self.launch,
             &LaunchRequest {
@@ -985,6 +1003,7 @@ impl Inner {
                 permission_mode,
                 identity,
                 mcp_url: Some(&self.mcp_url),
+                subagents,
             },
         )?;
         let mut child = ChildProcess::spawn(&launch).map_err(|error| {
