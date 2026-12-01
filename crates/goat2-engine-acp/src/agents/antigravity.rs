@@ -224,7 +224,8 @@ pub struct Antigravity {
     pub launch: Option<AntigravityLaunch>,
     /// v1 `defaultModel`: what "default" selects when the session offers it.
     pub default_model: Option<String>,
-    /// GOAT's attachments folder, readable through `fs/read_text_file` with the thread's folder.
+    /// An attachments folder readable through `fs/read_text_file` with the thread's folder, beside
+    /// the session's own attachment files.
     pub attachments_dir: Option<PathBuf>,
     pub sessions: AntigravitySessions,
     /// What sessions showed about each profile's account, for the probe (shared with the
@@ -434,10 +435,16 @@ impl AcpFlavor for Antigravity {
         let Some(launch) = &self.launch else {
             return Ok(None);
         };
-        let profile = AntigravityProfile::new(home, launch.profile.browser_command.clone());
+        let profile = AntigravityProfile {
+            user_home: launch.profile.user_home.clone(),
+            ..AntigravityProfile::new(home, launch.profile.browser_command.clone())
+        };
         profile
             .prepare(&self.auth)
             .map_err(|message| EngineError::Unavailable(message.to_owned()))?;
+        // Best effort as in v1 (antigravityAuthSupport.ts:299-307); this crate has no log, and
+        // the instance's default profile reports its failures through the host.
+        let _not_linked = profile.link_user_files();
         Ok(Some(std::sync::Arc::new(Antigravity {
             auth: self.auth.clone(),
             launch: Some(AntigravityLaunch {
@@ -477,7 +484,10 @@ impl AcpFlavor for Antigravity {
         };
         let (profile, runtime_temp_directory) = match target.home.as_deref() {
             Some(home) => (
-                AntigravityProfile::new(home, launch.profile.browser_command.clone()),
+                AntigravityProfile {
+                    user_home: launch.profile.user_home.clone(),
+                    ..AntigravityProfile::new(home, launch.profile.browser_command.clone())
+                },
                 None,
             ),
             None => (
@@ -491,6 +501,7 @@ impl AcpFlavor for Antigravity {
         profile
             .prepare(&auth)
             .map_err(|message| EngineError::Unavailable(message.to_owned()))?;
+        let _not_linked = profile.link_user_files();
         self.accounts.sync_auth_config(&profile.gemini_home, &auth);
         Ok(Some(std::sync::Arc::new(Antigravity {
             auth,
@@ -761,12 +772,19 @@ impl AcpFlavor for Antigravity {
         true
     }
     /// v1 `clientFileSystem.readTextFile` (AntigravityAdapterV2.ts:154-155, 176-196, 294-302): the
-    /// thread's folder and the attachments folder; a served read completes its tool call.
-    fn read_text_file(&self, request: &Value, cwd: Option<&str>) -> Option<ClientRead> {
+    /// thread's folder and the attachments (each attached file, not its folder: GOAT 2's `blobs/`
+    /// also holds message bodies and tool output); a served read completes its tool call.
+    fn read_text_file(
+        &self,
+        request: &Value,
+        cwd: Option<&str>,
+        attachments: &[PathBuf],
+    ) -> Option<ClientRead> {
         let roots: Vec<PathBuf> = cwd
             .map(PathBuf::from)
             .into_iter()
             .chain(self.attachments_dir.clone())
+            .chain(attachments.iter().cloned())
             .collect();
         let response = antigravity_files::read_client_text_file(&roots, request);
         let session = request

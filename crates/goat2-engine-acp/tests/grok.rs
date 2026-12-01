@@ -952,3 +952,152 @@ async fn on_acp_v2_effort_is_the_thought_level_option() {
         json!({"reasoningEffort": "high"})
     );
 }
+
+/// v1 adapter.ts:3911-3929, 7202-7204: on negotiated ACP v2, an agent's echoed prompt
+/// (`user_message` matching the outgoing prompt and any `user_message_chunk` with the same
+/// `messageId`) is dropped so it never feeds injected-user-text handlers, while a genuine
+/// injected `user_message_chunk` still reaches them.
+#[tokio::test]
+async fn v2_echoed_prompt_is_dropped_while_real_injected_user_chunk_applies() {
+    const TASK_ID: &str = "11111111-1111-4111-8111-111111111111";
+    let prompt_text =
+        format!("<monitor-event task_id=\"{TASK_ID}\">echoed-prompt-must-drop</monitor-event>");
+    let real_text =
+        format!("<monitor-event task_id=\"{TASK_ID}\">real-monitor-output</monitor-event>");
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("script.jsonl");
+    let steps = [
+        json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "mon-1",
+            "name": "monitor",
+            "title": "Monitor",
+            "kind": "execute",
+            "status": "in_progress",
+            "rawOutput": {"type": "monitor", "task_id": TASK_ID}
+        }}}),
+        // v2 echoed prompt: full `user_message` + follow-up `user_message_chunk` with same id.
+        json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "update": {
+            "sessionUpdate": "user_message",
+            "messageId": "echo-msg-1",
+            "content": [{"type": "text", "text": prompt_text}]
+        }}}),
+        json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "update": {
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "echo-msg-1",
+            "content": {"type": "text", "text": prompt_text}
+        }}}),
+        // Real injected monitor output carries a different messageId and must still apply.
+        json!({"notify": "session/update", "params": {"sessionId": "$SESSION", "update": {
+            "sessionUpdate": "user_message_chunk",
+            "messageId": "injected-msg-2",
+            "content": {"type": "text", "text": real_text}
+        }}}),
+        json!({"notify": "_x.ai/task_completed", "params": {"sessionId": "$SESSION", "update": {
+            "sessionUpdate": "task_completed",
+            "task_id": TASK_ID,
+            "tool_call_id": "mon-1"
+        }}}),
+    ];
+    let lines: Vec<String> = steps.iter().map(Value::to_string).collect();
+    std::fs::write(&script, lines.join("\n")).unwrap();
+    let mut session = start(&[
+        ("GOAT_ACP_PROTOCOL_VERSION", "2"),
+        ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+    ])
+    .await;
+    send(&session, &prompt_text).await;
+    let (events, outcome) = until_finished(&mut session, |_| None).await;
+    session.handle.session.shutdown().await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let output = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::ItemCompleted { item, .. }
+                if item
+                    .native_item_ref
+                    .as_ref()
+                    .and_then(|r| r.native_id.as_deref())
+                    == Some("mon-1") =>
+            {
+                match &item.body {
+                    TurnItemBody::CommandExecution { output, .. } => output.clone(),
+                    TurnItemBody::DynamicTool { output, .. } => {
+                        output.as_ref().map(Value::to_string)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(output.contains("real-monitor-output"), "{output:?}");
+    assert!(
+        !output.contains("echoed-prompt-must-drop"),
+        "echoed v2 prompt leaked into tool output: {output:?}"
+    );
+}
+
+/// ACP spec (`InitializeResponse.protocolVersion`): if the agent answers a protocol version
+/// higher than GOAT's offer (2), GOAT disconnects cleanly and refuses to start the session.
+#[tokio::test]
+async fn initialize_rejects_protocol_version_above_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("requests.jsonl");
+    let launch_env: BTreeMap<String, String> = [
+        ("GOAT_ACP_FORCE_PROTOCOL_VERSION".into(), "3".into()),
+        (
+            "GOAT_ACP_REQUEST_LOG_PATH".into(),
+            log.to_string_lossy().into_owned(),
+        ),
+    ]
+    .into();
+    let spec = SessionSpec {
+        thread_id: "t".into(),
+        engine: EngineConfig {
+            provider_instance_id: "grok".into(),
+            model_selection: selection(None),
+            runtime_mode: RuntimeMode::ApprovalRequired,
+            cwd: dir.path().to_string_lossy().into_owned(),
+        },
+        resume: None,
+        mcp: McpEndpoint {
+            url: "http://127.0.0.1:9/mcp".into(),
+            bearer_token: "fake".into(),
+        },
+        host_generation: 1,
+        process_generation: 1,
+        instructions: None,
+        instance: Some(goat2_engine_api::ProviderTarget {
+            instance_id: goat2_contracts::ProviderInstanceId::new("test"),
+            launch: Some(LaunchSpec {
+                binary: Some(env!("CARGO_BIN_EXE_goat2-acp-mock-agent").into()),
+                args: vec![],
+                env: launch_env,
+            }),
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        }),
+        external_mcp_servers: Vec::new(),
+        native_subagent_limit: None,
+    };
+    let error = AcpEngineFactory::new(Arc::new(Grok::default()))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            "/goat2-test/bin/goat2-acp-mcp-bridge",
+            Vec::<String>::new(),
+        ))
+        .start(spec)
+        .await
+        .expect_err("protocol version 3 must be refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("unsupported ACP protocol version 3"),
+        "{message}"
+    );
+    let log = read_log(&log);
+    assert_eq!(logged(&log, "initialize").len(), 1, "{log:?}");
+    assert!(logged(&log, "session/new").is_empty(), "{log:?}");
+    assert!(logged(&log, "authenticate").is_empty(), "{log:?}");
+}

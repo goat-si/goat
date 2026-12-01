@@ -269,12 +269,24 @@ fn antigravity_factory_inner(
             )
         }
     };
-    let profile = AntigravityProfile::new(&dirs.profile, sign_in_browser_command(&env));
+    let profile = AntigravityProfile {
+        // v1 resolveAntigravityUserHome (AntigravitySkills.ts:16-29): the person's ~/.gemini
+        // skills and rules are linked into the profile.
+        user_home: goat2_engine_acp::agents::antigravity_user_files::user_home(
+            |name| env.get(name).cloned(),
+            cfg!(windows),
+        ),
+        ..AntigravityProfile::new(&dirs.profile, sign_in_browser_command(&env))
+    };
     private_dir(&dirs.profile);
     private_dir(&dirs.runtime_temp);
     if let Err(message) = profile.prepare(&auth) {
         // A fixed message: the profile path stays out of the log.
         tracing::warn!(message, "Antigravity profile not prepared");
+    }
+    for message in profile.link_user_files() {
+        // Fixed messages: no path (v1 antigravityAuthSupport.ts:299-307 logs and goes on).
+        tracing::warn!(message, "Antigravity user files not linked");
     }
     let flavor = Antigravity {
         auth,
