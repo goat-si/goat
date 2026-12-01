@@ -584,6 +584,54 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("memory.status");
         SurfaceResult::ok(json!({}))
     }
+    async fn schedule_create(
+        &self,
+        _: &api::Caller,
+        _: schedule::ScheduleCreateArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("schedule.create");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn schedule_list(&self, _: &api::Caller, _: schedule::ScheduleListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("schedule.list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn schedule_update(
+        &self,
+        _: &api::Caller,
+        _: schedule::ScheduleUpdateArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("schedule.update");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn schedule_delete(
+        &self,
+        _: &api::Caller,
+        _: schedule::ScheduleDeleteArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("schedule.delete");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn schedule_run(&self, _: &api::Caller, _: schedule::ScheduleRunArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("schedule.run");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn schedule_delivery_list(
+        &self,
+        _: &api::Caller,
+        _: schedule::ScheduleDeliveryListArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("schedule.delivery_list");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn scheduler_status(
+        &self,
+        _: &api::Caller,
+        _: schedule::SchedulerStatusArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("scheduler.status");
+        SurfaceResult::ok(json!({}))
+    }
     async fn thread_list(&self, _: &api::Caller, _: api::ThreadListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.list");
         SurfaceResult::ok(json!({}))
@@ -1577,6 +1625,23 @@ fn registry_examples_decode() {
                 "operation.cancel" => {
                     serde_json::from_value::<operations::CancelArgs>(a).map(|_| ())
                 }
+                "schedule.create" => serde_json::from_value::<schedule::ScheduleCreateArgs>(a)
+                    .map(|a| assert_eq!(schedule::validate_create(&a), Ok(()))),
+                "schedule.list" => serde_json::from_value::<schedule::ScheduleListArgs>(a)
+                    .map(|a| assert_eq!(schedule::validate_list(&a), Ok(()))),
+                "schedule.update" => serde_json::from_value::<schedule::ScheduleUpdateArgs>(a)
+                    .map(|a| assert_eq!(schedule::validate_update(&a), Ok(()))),
+                "schedule.delete" => serde_json::from_value::<schedule::ScheduleDeleteArgs>(a)
+                    .map(|a| assert_eq!(schedule::validate_delete(&a), Ok(()))),
+                "schedule.run" => serde_json::from_value::<schedule::ScheduleRunArgs>(a)
+                    .map(|a| assert_eq!(schedule::validate_run(&a), Ok(()))),
+                "schedule.delivery_list" => {
+                    serde_json::from_value::<schedule::ScheduleDeliveryListArgs>(a)
+                        .map(|a| assert_eq!(schedule::validate_delivery_list(&a), Ok(())))
+                }
+                "scheduler.status" => {
+                    serde_json::from_value::<schedule::SchedulerStatusArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -1801,6 +1866,56 @@ fn registry_schema_fields_match_structs() {
             "operation.read" => fields::<operations::ReadArgs>(e),
             "operation.wait" => fields::<operations::WaitArgs>(e),
             "operation.cancel" => fields::<operations::CancelArgs>(e),
+            "schedule.create" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "projectId": "p1",
+                    "prompt": "Check CI",
+                    "schedule": { "type": "interval", "everyMs": 60000 },
+                    "notificationPolicy": "all_runs",
+                    "title": "CI Check",
+                    "enabled": true,
+                    "bindToCurrentThread": true,
+                    "freshSession": false,
+                    "clientRequestId": "k1"
+                });
+                fields::<schedule::ScheduleCreateArgs>(&full);
+            }
+            "schedule.list" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({ "projectId": "p1" });
+                fields::<schedule::ScheduleListArgs>(&full);
+            }
+            "schedule.update" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "scheduledTaskId": "sched-1",
+                    "prompt": "Check CI",
+                    "title": "CI Check",
+                    "schedule": { "type": "interval", "everyMs": 60000 },
+                    "notificationPolicy": "all_runs",
+                    "enabled": true,
+                    "bindToCurrentThread": true,
+                    "freshSession": false,
+                    "clientRequestId": "k1"
+                });
+                fields::<schedule::ScheduleUpdateArgs>(&full);
+            }
+            "schedule.delete" => fields::<schedule::ScheduleDeleteArgs>(e),
+            "schedule.run" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "taskId": "sched-1",
+                    "clientRequestId": "k1"
+                });
+                fields::<schedule::ScheduleRunArgs>(&full);
+            }
+            "schedule.delivery_list" => fields::<schedule::ScheduleDeliveryListArgs>(e),
+            "scheduler.status" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({ "local": true });
+                fields::<schedule::SchedulerStatusArgs>(&full);
+            }
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -1945,7 +2060,14 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "memory.remember"
                 | "memory.forget"
                 | "memory.source"
-                | "memory.status" => {
+                | "memory.status"
+                | "schedule.create"
+                | "schedule.list"
+                | "schedule.update"
+                | "schedule.delete"
+                | "schedule.run"
+                | "schedule.delivery_list"
+                | "scheduler.status" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

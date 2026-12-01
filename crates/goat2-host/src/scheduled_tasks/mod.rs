@@ -1,0 +1,656 @@
+//! Persistent scheduled tasks (interval, fixed-time, and webhook triggers) and background
+//! dispatch runner for GOAT 2.
+//!
+//! Storage lives in `<dataDir>/scheduled-tasks.sqlite` (WAL mode, foreign keys enabled).
+//! Tasks are dispatched asynchronously into bound or freshly-created host threads without
+//! ever blocking callers on an agent turn.
+
+pub mod runner;
+pub mod store;
+pub mod time;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use goat2_contracts::{ModelSelection, RuntimeMode};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub use runner::ScheduledTaskService;
+pub use store::ScheduleStore;
+pub use time::{compute_next_run_ms, format_rfc3339_ms, parse_time_of_day};
+
+/// SQLite filename inside `<dataDir>`.
+pub const SCHEDULED_TASKS_DB_FILE: &str = "scheduled-tasks.sqlite";
+
+/// Maximum number of recent run records retained per task.
+pub const MAX_RECENT_RUNS: usize = 20;
+
+/// Default maximum number of webhook deliveries returned by `list_deliveries`.
+pub const DEFAULT_DELIVERIES_LIMIT: usize = 50;
+
+/// Message returned in `webhookUrlUnavailableReason` for webhook tasks when no public
+/// GOAT Connect tunnel is configured on this host.
+pub const WEBHOOK_URL_UNAVAILABLE_REASON: &str = "No public GOAT Connect tunnel is configured on this host. Configure a tunnel or send directly to this host's local address in Settings -> Scheduled Tasks.";
+
+/// Clock returning Unix epoch milliseconds. Tests may inject a controllable clock.
+pub type ScheduleClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// Default wall-clock implementation backed by `chrono::Utc::now()`.
+pub fn system_clock() -> ScheduleClock {
+    Arc::new(|| chrono::Utc::now().timestamp_millis())
+}
+
+/// Errors returned by the scheduled task store and service.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScheduleError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    InvalidRequest(String),
+    #[error("{0}")]
+    PermissionDenied(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    Internal(String),
+}
+
+/// Notification policy for a scheduled task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredNotificationPolicy {
+    AllRuns,
+    FailedRunsOnly,
+    ImportantUpdates,
+}
+
+impl StoredNotificationPolicy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AllRuns => "all_runs",
+            Self::FailedRunsOnly => "failed_runs_only",
+            Self::ImportantUpdates => "important_updates",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, ScheduleError> {
+        match raw {
+            "all_runs" => Ok(Self::AllRuns),
+            "failed_runs_only" => Ok(Self::FailedRunsOnly),
+            "important_updates" => Ok(Self::ImportantUpdates),
+            other => Err(ScheduleError::Internal(format!(
+                "unknown notification policy '{other}'"
+            ))),
+        }
+    }
+}
+
+/// High-level status of the most recent run of a scheduled task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LastRunStatus {
+    Never,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+impl LastRunStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, ScheduleError> {
+        match raw {
+            "never" => Ok(Self::Never),
+            "running" => Ok(Self::Running),
+            "succeeded" => Ok(Self::Succeeded),
+            "failed" => Ok(Self::Failed),
+            other => Err(ScheduleError::Internal(format!(
+                "unknown last run status '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Non-secret metadata describing webhook signature verification.
+/// Never carries a raw webhook secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredWebhookSignature {
+    pub header: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(default)]
+    pub secret_set: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<String>,
+}
+
+/// Deduplication / coalescing rules for webhook triggers (GOAT 1 parity).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredWebhookDedupe {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coalesce_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coalesce_window_seconds: Option<u32>,
+}
+
+/// Predicate operators supported by webhook payload filters (GOAT 1 parity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StoredWebhookFilterOp {
+    Equals,
+    NotEquals,
+    StartsWith,
+    In,
+    Exists,
+}
+
+/// Single JSON-path filter predicate for webhook triggers (GOAT 1 parity).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredWebhookFilter {
+    pub path: String,
+    pub op: StoredWebhookFilterOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+}
+
+/// Canonical schedule configuration stored in `scheduled_tasks.schedule_json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum StoredSchedule {
+    Interval {
+        every_ms: u64,
+    },
+    FixedTime {
+        time_of_day: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weekdays: Option<Vec<u8>>,
+    },
+    Webhook {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<StoredWebhookSignature>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_delivery_age_minutes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dedupe: Option<StoredWebhookDedupe>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filters: Option<Vec<StoredWebhookFilter>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow_checks_without_pull_request: Option<bool>,
+    },
+}
+
+impl StoredSchedule {
+    pub fn is_webhook(&self) -> bool {
+        matches!(self, Self::Webhook { .. })
+    }
+
+    pub fn webhook_signature(&self) -> Option<&StoredWebhookSignature> {
+        match self {
+            Self::Webhook { signature, .. } => signature.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn webhook_signature_mut(&mut self) -> Option<&mut StoredWebhookSignature> {
+        match self {
+            Self::Webhook { signature, .. } => signature.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// Normalize and validate the schedule definition.
+    pub fn validate_and_normalize(self) -> Result<Self, ScheduleError> {
+        match self {
+            Self::Interval { every_ms } => {
+                if every_ms == 0 {
+                    return Err(ScheduleError::InvalidRequest(
+                        "interval schedule everyMs must be greater than 0".to_owned(),
+                    ));
+                }
+                Ok(Self::Interval { every_ms })
+            }
+            Self::FixedTime {
+                time_of_day,
+                weekdays,
+            } => {
+                let (hour, minute) =
+                    parse_time_of_day(&time_of_day).map_err(ScheduleError::InvalidRequest)?;
+                let canonical_time = format!("{hour:02}:{minute:02}");
+                let normalized_weekdays = match weekdays {
+                    None => None,
+                    Some(mut days) => {
+                        for &d in &days {
+                            if d > 6 {
+                                return Err(ScheduleError::InvalidRequest(format!(
+                                    "invalid weekday {d}: expected integer 0 (Sunday) through 6 (Saturday)"
+                                )));
+                            }
+                        }
+                        days.sort_unstable();
+                        days.dedup();
+                        if days.is_empty() { None } else { Some(days) }
+                    }
+                };
+                Ok(Self::FixedTime {
+                    time_of_day: canonical_time,
+                    weekdays: normalized_weekdays,
+                })
+            }
+            Self::Webhook {
+                signature,
+                max_delivery_age_minutes,
+                dedupe,
+                filters,
+                allow_checks_without_pull_request,
+            } => {
+                if let Some(sig) = &signature
+                    && sig.header.trim().is_empty()
+                {
+                    return Err(ScheduleError::InvalidRequest(
+                        "webhook signature header must be non-empty".to_owned(),
+                    ));
+                }
+                if let Some(age) = max_delivery_age_minutes
+                    && age == 0
+                {
+                    return Err(ScheduleError::InvalidRequest(
+                        "webhook maxDeliveryAgeMinutes must be greater than 0".to_owned(),
+                    ));
+                }
+                let normalized_filters = match filters {
+                    Some(list) if list.is_empty() => None,
+                    other => other,
+                };
+                Ok(Self::Webhook {
+                    signature,
+                    max_delivery_age_minutes,
+                    dedupe,
+                    filters: normalized_filters,
+                    allow_checks_without_pull_request,
+                })
+            }
+        }
+    }
+}
+
+/// Summary of a single firing/run of a scheduled task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastRunRecord {
+    pub firing_id: String,
+    pub run_id: Option<String>,
+    pub thread_id: Option<String>,
+    /// `"running"` | `"completed"` | `"failed"`
+    pub status: String,
+    /// `"accepted"` | `"failed"`
+    pub dispatch_status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Full persisted scheduled task record.
+#[derive(Clone, PartialEq)]
+pub struct TaskRecord {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub prompt: String,
+    pub enabled: bool,
+    pub bound_thread_id: Option<String>,
+    pub fresh_session: bool,
+    pub schedule: StoredSchedule,
+    pub notification_policy: StoredNotificationPolicy,
+    pub next_run_at_ms: Option<i64>,
+    pub last_run_status: LastRunStatus,
+    pub last_run: Option<LastRunRecord>,
+    pub recent_runs: Vec<LastRunRecord>,
+    pub last_run_error: Option<String>,
+    pub run_count: u64,
+    pub last_run_at_ms: Option<i64>,
+    pub webhook_token: Option<String>,
+    pub webhook_secret_digest: Option<String>,
+    pub webhook_signature_secret_ref: Option<String>,
+    pub creator_model_selection: Option<ModelSelection>,
+    pub creator_runtime_mode: Option<RuntimeMode>,
+    pub creator_cwd: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl std::fmt::Debug for TaskRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskRecord")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("title", &self.title)
+            .field("enabled", &self.enabled)
+            .field("bound_thread_id", &self.bound_thread_id)
+            .field("fresh_session", &self.fresh_session)
+            .field("schedule", &self.schedule)
+            .field("notification_policy", &self.notification_policy)
+            .field("next_run_at_ms", &self.next_run_at_ms)
+            .field("last_run_status", &self.last_run_status)
+            .field("run_count", &self.run_count)
+            .field(
+                "webhook_token",
+                &self.webhook_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "webhook_secret_digest",
+                &self.webhook_secret_digest.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "webhook_signature_secret_ref",
+                &self.webhook_signature_secret_ref,
+            )
+            .field("created_at_ms", &self.created_at_ms)
+            .field("updated_at_ms", &self.updated_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TaskRecord {
+    /// Convert this persisted record into the public API `TaskView` JSON shape.
+    pub fn to_view(&self) -> TaskView {
+        let is_webhook = self.schedule.is_webhook();
+        let (webhook_url, webhook_url_unavailable_reason, webhook_signature, secret_ref) =
+            if is_webhook {
+                let sig_status = if self.schedule.webhook_signature().is_some() {
+                    Some("set".to_owned())
+                } else {
+                    Some("none".to_owned())
+                };
+                (
+                    None,
+                    Some(WEBHOOK_URL_UNAVAILABLE_REASON.to_owned()),
+                    sig_status,
+                    self.webhook_signature_secret_ref.clone(),
+                )
+            } else {
+                (None, None, None, None)
+            };
+
+        TaskView {
+            routine_mode: None,
+            scheduled_task_id: self.id.clone(),
+            title: self.title.clone(),
+            prompt: self.prompt.clone(),
+            enabled: self.enabled,
+            project_id: self.project_id.clone(),
+            bound_thread_id: self.bound_thread_id.clone(),
+            fresh_session: self.fresh_session,
+            schedule: self.schedule.clone(),
+            notification_policy: self.notification_policy,
+            next_run_at: self.next_run_at_ms.map(format_rfc3339_ms),
+            last_run_status: self.last_run_status,
+            last_run: self.last_run.clone(),
+            recent_runs: self.recent_runs.clone(),
+            recent_runs_incomplete: (self.run_count as usize) > self.recent_runs.len(),
+            last_run_error: self.last_run_error.clone(),
+            run_count: self.run_count,
+            last_run_at: self.last_run_at_ms.map(format_rfc3339_ms),
+            webhook_url,
+            webhook_url_unavailable_reason,
+            webhook_signature,
+            webhook_signature_secret_ref: secret_ref,
+        }
+    }
+}
+
+/// Public API view of a scheduled task matching the GOAT 1 JSON output contract.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskView {
+    pub routine_mode: Option<String>,
+    pub scheduled_task_id: String,
+    pub title: String,
+    pub prompt: String,
+    pub enabled: bool,
+    pub project_id: String,
+    pub bound_thread_id: Option<String>,
+    pub fresh_session: bool,
+    pub schedule: StoredSchedule,
+    pub notification_policy: StoredNotificationPolicy,
+    pub next_run_at: Option<String>,
+    pub last_run_status: LastRunStatus,
+    pub last_run: Option<LastRunRecord>,
+    pub recent_runs: Vec<LastRunRecord>,
+    pub recent_runs_incomplete: bool,
+    pub last_run_error: Option<String>,
+    pub run_count: u64,
+    pub last_run_at: Option<String>,
+    pub webhook_url: Option<String>,
+    pub webhook_url_unavailable_reason: Option<String>,
+    /// `"none"` | `"set"` for webhook tasks; `None` for non-webhook tasks (GOAT 1 parity).
+    pub webhook_signature: Option<String>,
+    pub webhook_signature_secret_ref: Option<String>,
+}
+
+/// Immediate outcome returned by `ScheduledTaskService::run_now`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunNowOutcome {
+    pub scheduled_task_id: String,
+    pub firing_id: String,
+    pub thread_id: String,
+    pub link: Option<String>,
+    pub run_id: Option<String>,
+    pub dispatch_status: String,
+    pub task: TaskView,
+}
+
+impl RunNowOutcome {
+    /// Exact GOAT 1 `schedule.run` MCP output shape.
+    pub fn to_mcp_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "taskId": self.scheduled_task_id,
+            "threadId": self.thread_id,
+            "link": self.link,
+            "lastRunStatus": self.task.last_run_status,
+            "lastRun": self.task.last_run,
+            "lastRunError": self.task.last_run_error,
+            "runCount": self.task.run_count,
+            "nextRunAt": self.task.next_run_at,
+        })
+    }
+}
+
+/// Persisted webhook delivery record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebhookDeliveryRecord {
+    pub id: String,
+    pub task_id: String,
+    pub received_at_ms: i64,
+    pub method: String,
+    pub content_type: Option<String>,
+    pub body_bytes: u64,
+    pub outcome: String,
+    pub signature_verified: bool,
+    pub pending_window: Option<bool>,
+    pub firing_accepted: Option<bool>,
+    pub missing_fields: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl WebhookDeliveryRecord {
+    pub fn to_view(&self) -> WebhookDeliveryView {
+        WebhookDeliveryView {
+            id: self.id.clone(),
+            task_id: self.task_id.clone(),
+            received_at: format_rfc3339_ms(self.received_at_ms),
+            method: self.method.clone(),
+            content_type: self.content_type.clone(),
+            body_bytes: self.body_bytes,
+            outcome: self.outcome.clone(),
+            signature_verified: self.signature_verified,
+            pending_window: self.pending_window,
+            firing_accepted: self.firing_accepted,
+            missing_fields: self.missing_fields.clone(),
+            error: self.error.clone(),
+        }
+    }
+}
+
+/// Public API view of a recorded webhook delivery (exact GOAT 1 field names).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDeliveryView {
+    pub id: String,
+    pub task_id: String,
+    pub received_at: String,
+    pub method: String,
+    pub content_type: Option<String>,
+    pub body_bytes: u64,
+    pub outcome: String,
+    pub signature_verified: bool,
+    pub pending_window: Option<bool>,
+    pub firing_accepted: Option<bool>,
+    pub missing_fields: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Input for recording a webhook delivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWebhookDelivery {
+    pub id: Option<String>,
+    pub task_id: String,
+    pub received_at_ms: Option<i64>,
+    pub method: String,
+    pub content_type: Option<String>,
+    pub body_bytes: u64,
+    pub outcome: String,
+    pub signature_verified: bool,
+    pub pending_window: Option<bool>,
+    pub firing_accepted: Option<bool>,
+    pub missing_fields: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Request to create a scheduled task.
+#[derive(Clone)]
+pub struct CreateTaskRequest {
+    pub project_id: String,
+    pub title: String,
+    pub prompt: String,
+    pub enabled: bool,
+    pub bound_thread_id: Option<String>,
+    pub fresh_session: bool,
+    pub schedule: StoredSchedule,
+    pub notification_policy: StoredNotificationPolicy,
+    /// Optional raw webhook secret; hashed to `webhook_secret_digest` and never stored in plaintext.
+    pub webhook_secret: Option<String>,
+    pub webhook_signature_secret_ref: Option<String>,
+    pub creator_model_selection: Option<ModelSelection>,
+    pub creator_runtime_mode: Option<RuntimeMode>,
+    pub creator_cwd: Option<String>,
+}
+
+impl std::fmt::Debug for CreateTaskRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateTaskRequest")
+            .field("project_id", &self.project_id)
+            .field("title", &self.title)
+            .field("enabled", &self.enabled)
+            .field("bound_thread_id", &self.bound_thread_id)
+            .field("fresh_session", &self.fresh_session)
+            .field("schedule", &self.schedule)
+            .field("notification_policy", &self.notification_policy)
+            .field(
+                "webhook_secret",
+                &self.webhook_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "webhook_signature_secret_ref",
+                &self.webhook_signature_secret_ref,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// Partial update request for an existing scheduled task.
+/// `None` preserves the existing value; for nullable fields (`Option<Option<T>>`),
+/// `Some(None)` clears the value and `Some(Some(v))` sets it.
+#[derive(Clone, Default)]
+pub struct UpdateTaskRequest {
+    pub id: String,
+    pub caller_project_id: Option<String>,
+    pub title: Option<String>,
+    pub prompt: Option<String>,
+    pub enabled: Option<bool>,
+    pub bound_thread_id: Option<Option<String>>,
+    pub fresh_session: Option<bool>,
+    pub schedule: Option<StoredSchedule>,
+    pub notification_policy: Option<StoredNotificationPolicy>,
+    /// Optional explicit override for webhook filters (`None` = no override; `Some(None)` or
+    /// `Some(Some(vec![]))` clears filters; `Some(Some(non_empty))` replaces filters).
+    pub webhook_filters: Option<Option<Vec<StoredWebhookFilter>>>,
+    /// When true and replacing a webhook schedule with another webhook schedule, preserve
+    /// existing filters if the new schedule omitted them (GOAT 1 parity).
+    pub preserve_webhook_filters: bool,
+    /// When true and replacing a webhook schedule with another webhook schedule, preserve
+    /// existing dedupe settings if the new schedule omitted them (GOAT 1 parity).
+    pub preserve_webhook_dedupe: bool,
+    /// Optional raw webhook secret update (`None` = preserve, `Some(None)` = clear,
+    /// `Some(Some(secret))` = hash & replace).
+    pub webhook_secret: Option<Option<String>>,
+    pub webhook_signature_secret_ref: Option<Option<String>>,
+    /// Optional updated runtime mode (never escalates above caller's mode when unbinding).
+    pub creator_runtime_mode: Option<RuntimeMode>,
+}
+
+impl std::fmt::Debug for UpdateTaskRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateTaskRequest")
+            .field("id", &self.id)
+            .field("caller_project_id", &self.caller_project_id)
+            .field("title", &self.title)
+            .field("enabled", &self.enabled)
+            .field("bound_thread_id", &self.bound_thread_id)
+            .field("fresh_session", &self.fresh_session)
+            .field("schedule", &self.schedule)
+            .field("notification_policy", &self.notification_policy)
+            .field("webhook_filters", &self.webhook_filters)
+            .field(
+                "webhook_secret",
+                &self
+                    .webhook_secret
+                    .as_ref()
+                    .map(|inner| inner.as_ref().map(|_| "<redacted>")),
+            )
+            .field(
+                "webhook_signature_secret_ref",
+                &self.webhook_signature_secret_ref,
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// Compute a hex-encoded SHA-256 digest of a webhook secret (raw secret is never persisted).
+pub(crate) fn digest_webhook_secret(secret: &str) -> String {
+    let digest = Sha256::digest(secret.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}

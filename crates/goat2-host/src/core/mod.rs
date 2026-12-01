@@ -175,6 +175,9 @@ pub struct HostOptions {
     /// Optional override for the incremental Usage Ledger configuration (tests inject isolated
     /// temp directories so they never scan the host user's `$HOME`).
     pub usage_ledger_config: Option<crate::providers::usage_ledger::UsageLedgerConfig>,
+    /// Optional clock override for the host's [crate::scheduled_tasks::ScheduledTaskService];
+    /// `None` uses the system clock. Tests inject one to advance time deterministically.
+    pub schedule_clock: Option<crate::scheduled_tasks::ScheduleClock>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -280,6 +283,7 @@ impl HostOptions {
             terminal_config: None,
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
             usage_ledger_config: None,
+            schedule_clock: None,
         }
     }
 
@@ -668,6 +672,8 @@ pub(crate) struct Inner {
     pub memory: Arc<crate::memory::MemoryService>,
     /// Non-blocking incremental Usage Ledger service.
     pub usage_ledger: Arc<crate::providers::usage_ledger::UsageLedgerService>,
+    /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
+    pub scheduled_tasks: Arc<crate::scheduled_tasks::ScheduledTaskService>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -857,6 +863,11 @@ impl Host {
             initial_settings.memory_sync_enabled,
         )
         .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
+        let scheduled_tasks = crate::scheduled_tasks::ScheduledTaskService::open(
+            &opts.data_dir,
+            opts.schedule_clock.clone(),
+        )
+        .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
         let secret_reader: Arc<dyn crate::secrets::ReferenceReader> =
             opts.secret_reader.clone().unwrap_or_else(|| {
@@ -1039,6 +1050,7 @@ impl Host {
                 search: OnceLock::new(),
                 memory,
                 usage_ledger,
+                scheduled_tasks,
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
@@ -1313,6 +1325,7 @@ impl Host {
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
         self.inner.usage_ledger.start_background();
+        self.inner.scheduled_tasks.start_background(self);
         self.spawn_memory_sync_trigger_loop();
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
@@ -1336,6 +1349,11 @@ impl Host {
 
     pub fn usage_ledger(&self) -> &Arc<crate::providers::usage_ledger::UsageLedgerService> {
         &self.inner.usage_ledger
+    }
+
+    /// Access this host's persistent scheduled task service.
+    pub fn scheduled_tasks(&self) -> &Arc<crate::scheduled_tasks::ScheduledTaskService> {
+        &self.inner.scheduled_tasks
     }
 
     fn spawn_memory_sync_trigger_loop(&self) {

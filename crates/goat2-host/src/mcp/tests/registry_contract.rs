@@ -277,6 +277,11 @@ fn validate(entries: &[Value]) -> Result<(), String> {
         match path {
             "thread.start" | "thread.send" | "request.ask" | "thread.launch" | "task.create"
                 if mode == Some("key") && e.get("keyRequired").is_none() => {}
+            // GOAT 1 parity schedule writes accept an optional clientRequestId (reconcile via schedule.list).
+            "schedule.create" | "schedule.update" | "schedule.run"
+                if mode == Some("key") && e.get("keyRequired").is_none() => {}
+            // GOAT 1 parity schedule.delete is idempotent by state (no key).
+            "schedule.delete" if mode.is_none() => {}
             "surface.call" | "thread.stop" | "thread.report_result" | "user.send"
                 if mode.is_none() => {}
             // Optional-key writes from lanes outside P5-M; the required-key rule applies to the

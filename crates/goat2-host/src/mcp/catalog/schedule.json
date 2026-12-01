@@ -1,0 +1,797 @@
+[
+  {
+    "path": "schedule.create",
+    "name": "goat_schedule_create",
+    "aliases": ["schedule_task"],
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "capability": "none",
+    "capabilityReason": "Scheduled task writes are authorized server-side by caller project scope and runtime mode.",
+    "idempotency": "key",
+    "reconcile": "schedule.list",
+    "annotations": {
+      "title": "Create a scheduled task",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "summary": "Schedule a recurring task",
+    "description": "Create persistent recurring timer or webhook work in the host scheduler; runs continue without holding an active turn. Reconcile retries with schedule.list or pass clientRequestId.",
+    "guide": "Create a recurring scheduled task in the caller's project (or specified projectId). Schedule trigger types:\n- interval: {type:'interval', everyMs} with everyMs >= 60000.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday..6=Saturday, local wall clock).\n- webhook: schema accepted for GOAT 1 parity; returns not_available until the host webhook receiver lands.\n\nnotificationPolicy accepts all_runs (default), failed_runs_only, or important_updates (bound threads only). Runs in this thread's project post here by default; pass bindToCurrentThread:false for a fresh thread per run. freshSession:true returns not_available until per-run session reset lands. Pass clientRequestId for idempotent retries; reconcile with schedule.list.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Project to use. Default: caller thread's project."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120000,
+          "description": "What each run is asked to do, up to 120000 UTF-16 code units."
+        },
+        "schedule": {
+          "type": "object",
+          "description": "Trigger: {type:'interval',everyMs}, {type:'fixed_time',timeOfDay,weekdays?}, or {type:'webhook'}.",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["interval", "fixed_time", "webhook"]
+            },
+            "everyMs": {
+              "type": "integer",
+              "minimum": 60000,
+              "description": "Interval cadence in milliseconds (minimum 60000). Required for type=interval."
+            },
+            "timeOfDay": {
+              "type": "string",
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+              "description": "24-hour local HH:MM run time. Required for type=fixed_time."
+            },
+            "weekdays": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 6
+              },
+              "minItems": 1,
+              "maxItems": 7,
+              "description": "Optional days of week (0=Sunday..6=Saturday). Null or omitted: every day."
+            },
+            "signature": {
+              "type": ["object", "null"],
+              "properties": {
+                "header": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "encoding": {
+                  "type": ["string", "null"],
+                  "enum": ["hex", "base64", null]
+                },
+                "prefix": {
+                  "type": ["string", "null"],
+                  "maxLength": 64
+                },
+                "required": {
+                  "type": ["boolean", "null"]
+                },
+                "secretSet": {
+                  "type": ["boolean", "null"]
+                },
+                "secret": {
+                  "type": ["string", "null"]
+                },
+                "secretRef": {
+                  "type": ["string", "null"]
+                }
+              },
+              "required": ["header"],
+              "additionalProperties": false
+            },
+            "maxDeliveryAgeMinutes": {
+              "type": ["integer", "null"],
+              "minimum": 1,
+              "maximum": 1440
+            },
+            "dedupe": {
+              "type": ["object", "null"],
+              "properties": {
+                "replayKey": {
+                  "type": ["string", "null"],
+                  "maxLength": 256
+                },
+                "coalesceKey": {
+                  "type": ["string", "null"],
+                  "maxLength": 256
+                },
+                "coalesceWindowSeconds": {
+                  "type": ["integer", "null"],
+                  "minimum": 10,
+                  "maximum": 3600
+                }
+              },
+              "additionalProperties": false
+            },
+            "filters": {
+              "type": ["array", "null"],
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "op": {
+                    "type": "string",
+                    "enum": ["equals", "notEquals", "startsWith", "in", "exists"]
+                  },
+                  "value": {}
+                },
+                "required": ["path", "op"],
+                "additionalProperties": false
+              }
+            },
+            "allowChecksWithoutPullRequest": {
+              "type": ["boolean", "null"]
+            }
+          },
+          "required": ["type"],
+          "additionalProperties": false
+        },
+        "notificationPolicy": {
+          "type": "string",
+          "enum": ["all_runs", "failed_runs_only", "important_updates"],
+          "description": "all_runs (default), failed_runs_only, or important_updates (bound threads only)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Short human-readable task title."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the task starts enabled (default true)."
+        },
+        "bindToCurrentThread": {
+          "type": "boolean",
+          "description": "Post runs into the calling thread (default true in same project; false starts a fresh thread per run)."
+        },
+        "freshSession": {
+          "type": "boolean",
+          "description": "Runs share one thread, each starting a fresh session."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional idempotency key for safe retries."
+        }
+      },
+      "required": ["prompt", "schedule"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "routineMode": { "type": ["string", "null"] },
+        "scheduledTaskId": { "type": "string" },
+        "title": { "type": "string" },
+        "prompt": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "projectId": { "type": "string" },
+        "boundThreadId": { "type": ["string", "null"] },
+        "freshSession": { "type": "boolean" },
+        "schedule": { "type": "object" },
+        "notificationPolicy": { "type": "string" },
+        "nextRunAt": { "type": ["string", "null"] },
+        "lastRunStatus": {
+          "type": "string",
+          "enum": ["never", "running", "succeeded", "failed"]
+        },
+        "lastRun": { "type": ["object", "null"] },
+        "recentRuns": { "type": "array" },
+        "recentRunsIncomplete": { "type": "boolean" },
+        "lastRunError": { "type": ["string", "null"] },
+        "runCount": { "type": "integer" },
+        "lastRunAt": { "type": ["string", "null"] },
+        "webhookUrl": { "type": ["string", "null"] },
+        "webhookUrlUnavailableReason": { "type": ["string", "null"] },
+        "webhookSignature": { "type": ["string", "null"] },
+        "webhookSignatureSecretRef": { "type": ["string", "null"] }
+      },
+      "required": [
+        "scheduledTaskId",
+        "title",
+        "prompt",
+        "enabled",
+        "projectId",
+        "boundThreadId",
+        "schedule",
+        "nextRunAt",
+        "lastRunStatus"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Create a weekday morning status check",
+        "args": {
+          "title": "Weekday CI check",
+          "prompt": "Check CI status on main and summarize any failures.",
+          "schedule": {
+            "type": "fixed_time",
+            "timeOfDay": "09:00",
+            "weekdays": [1, 2, 3, 4, 5]
+          },
+          "notificationPolicy": "important_updates",
+          "clientRequestId": "sched-ci-morning-1"
+        }
+      },
+      {
+        "title": "Create an hourly interval health check",
+        "args": {
+          "title": "Hourly CI health check",
+          "prompt": "Check build status and summarize any regressions.",
+          "schedule": {
+            "type": "interval",
+            "everyMs": 3600000
+          },
+          "bindToCurrentThread": false,
+          "clientRequestId": "sched-hourly-health-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "schedule.list",
+    "name": "goat_schedule_list",
+    "aliases": ["list_scheduled_tasks"],
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "List scheduled tasks",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "summary": "List scheduled tasks",
+    "description": "Read recurring scheduled tasks, including their schedule, prompt, enabled state, bound thread, next run time, last run status, run count, and last run time. Omit projectId for this thread's project.",
+    "guide": "Use the returned scheduledTaskId with schedule.update, schedule.delete, or schedule.run (as taskId). Omit projectId to list tasks in this thread's project, or pass projectId to filter.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional project ID filter. Default: caller thread's project."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      },
+      "required": ["tasks"]
+    },
+    "examples": [
+      {
+        "title": "List all scheduled tasks in scope",
+        "args": {}
+      },
+      {
+        "title": "List scheduled tasks for one project",
+        "args": {
+          "projectId": "proj-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "schedule.update",
+    "name": "goat_schedule_update",
+    "aliases": ["update_scheduled_task"],
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "capability": "none",
+    "capabilityReason": "Scheduled task writes are authorized server-side by caller project scope and runtime mode.",
+    "idempotency": "key",
+    "reconcile": "schedule.list",
+    "annotations": {
+      "title": "Update a scheduled task",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "summary": "Update a scheduled task",
+    "description": "Update a scheduled task, pause it with enabled=false, or change its schedule, prompt, or thread binding. Omitted top-level fields stay unchanged. Retry with the same clientRequestId.",
+    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true and webhook triggers return not_available until per-run session reset and host webhook ingress land. Pass clientRequestId for idempotent retries; reconcile with schedule.list.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduledTaskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "ID of the scheduled task to update."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120000
+        },
+        "title": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "schedule": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["interval", "fixed_time", "webhook"]
+            },
+            "everyMs": {
+              "type": "integer",
+              "minimum": 60000
+            },
+            "timeOfDay": {
+              "type": "string",
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+            },
+            "weekdays": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 6
+              },
+              "minItems": 1,
+              "maxItems": 7
+            },
+            "signature": {
+              "type": ["object", "null"],
+              "properties": {
+                "header": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "encoding": {
+                  "type": ["string", "null"],
+                  "enum": ["hex", "base64", null]
+                },
+                "prefix": {
+                  "type": ["string", "null"],
+                  "maxLength": 64
+                },
+                "required": {
+                  "type": ["boolean", "null"]
+                },
+                "secretSet": {
+                  "type": ["boolean", "null"]
+                },
+                "secret": {
+                  "type": ["string", "null"]
+                },
+                "secretRef": {
+                  "type": ["string", "null"]
+                }
+              },
+              "required": ["header"],
+              "additionalProperties": false
+            },
+            "maxDeliveryAgeMinutes": {
+              "type": ["integer", "null"],
+              "minimum": 1,
+              "maximum": 1440
+            },
+            "dedupe": {
+              "type": ["object", "null"],
+              "properties": {
+                "replayKey": {
+                  "type": ["string", "null"],
+                  "maxLength": 256
+                },
+                "coalesceKey": {
+                  "type": ["string", "null"],
+                  "maxLength": 256
+                },
+                "coalesceWindowSeconds": {
+                  "type": ["integer", "null"],
+                  "minimum": 10,
+                  "maximum": 3600
+                }
+              },
+              "additionalProperties": false
+            },
+            "filters": {
+              "type": ["array", "null"],
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "op": {
+                    "type": "string",
+                    "enum": ["equals", "notEquals", "startsWith", "in", "exists"]
+                  },
+                  "value": {}
+                },
+                "required": ["path", "op"],
+                "additionalProperties": false
+              }
+            },
+            "allowChecksWithoutPullRequest": {
+              "type": ["boolean", "null"]
+            }
+          },
+          "required": ["type"],
+          "additionalProperties": false
+        },
+        "notificationPolicy": {
+          "type": "string",
+          "enum": ["all_runs", "failed_runs_only", "important_updates"]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "bindToCurrentThread": {
+          "type": "boolean"
+        },
+        "freshSession": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": ["scheduledTaskId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "routineMode": { "type": ["string", "null"] },
+        "scheduledTaskId": { "type": "string" },
+        "title": { "type": "string" },
+        "prompt": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "projectId": { "type": "string" },
+        "boundThreadId": { "type": ["string", "null"] },
+        "freshSession": { "type": "boolean" },
+        "schedule": { "type": "object" },
+        "notificationPolicy": { "type": "string" },
+        "nextRunAt": { "type": ["string", "null"] },
+        "lastRunStatus": {
+          "type": "string",
+          "enum": ["never", "running", "succeeded", "failed"]
+        },
+        "lastRun": { "type": ["object", "null"] },
+        "recentRuns": { "type": "array" },
+        "recentRunsIncomplete": { "type": "boolean" },
+        "lastRunError": { "type": ["string", "null"] },
+        "runCount": { "type": "integer" },
+        "lastRunAt": { "type": ["string", "null"] },
+        "webhookUrl": { "type": ["string", "null"] },
+        "webhookUrlUnavailableReason": { "type": ["string", "null"] },
+        "webhookSignature": { "type": ["string", "null"] },
+        "webhookSignatureSecretRef": { "type": ["string", "null"] }
+      },
+      "required": [
+        "scheduledTaskId",
+        "title",
+        "prompt",
+        "enabled",
+        "projectId",
+        "boundThreadId",
+        "schedule",
+        "nextRunAt",
+        "lastRunStatus"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Pause a scheduled task",
+        "args": {
+          "scheduledTaskId": "sched-1",
+          "enabled": false,
+          "clientRequestId": "sched-pause-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "schedule.delete",
+    "name": "goat_schedule_delete",
+    "aliases": ["delete_scheduled_task"],
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "capability": "none",
+    "capabilityReason": "Scheduled task writes are authorized server-side by caller project scope and runtime mode.",
+    "idempotencyReason": "Deleting a scheduled task is idempotent by state; repeating delete on a removed task returns not_found without mutating state.",
+    "annotations": {
+      "title": "Delete a scheduled task",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "summary": "Delete a scheduled task",
+    "description": "Permanently delete a scheduled task and prevent future scheduled runs. Already dispatched work continues. To pause instead, call schedule.update with enabled=false.",
+    "guide": "Pass scheduledTaskId from schedule.list. Repeating delete on an already removed task returns not_found.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduledTaskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "ID of the scheduled task to delete."
+        }
+      },
+      "required": ["scheduledTaskId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduledTaskId": { "type": "string" },
+        "deleted": { "type": "boolean" }
+      },
+      "required": ["scheduledTaskId", "deleted"]
+    },
+    "examples": [
+      {
+        "title": "Delete a scheduled task",
+        "args": {
+          "scheduledTaskId": "sched-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "schedule.run",
+    "name": "goat_schedule_run",
+    "aliases": ["run_scheduled_task_now"],
+    "effect": "destructive",
+    "requires": "either",
+    "hostRoutable": false,
+    "capability": "none",
+    "capabilityReason": "Scheduled task runs are authorized server-side by caller project scope and runtime mode.",
+    "idempotency": "key",
+    "reconcile": "schedule.list",
+    "annotations": {
+      "title": "Run a scheduled task now",
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "summary": "Run a scheduled task now through the existing scheduler.",
+    "description": "Dispatch a manual run of a scheduled task immediately without waiting for the turn to complete. Retry with the same clientRequestId to reuse the first firing.",
+    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs. Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "ID of the scheduled task to run immediately."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional idempotency key for safe retries."
+        }
+      },
+      "required": ["taskId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string" },
+        "threadId": { "type": ["string", "null"] },
+        "link": { "type": ["string", "null"] },
+        "lastRunStatus": {
+          "type": "string",
+          "enum": ["never", "running", "succeeded", "failed"]
+        },
+        "lastRun": { "type": ["object", "null"] },
+        "lastRunError": { "type": ["string", "null"] },
+        "runCount": { "type": "integer" },
+        "nextRunAt": { "type": ["string", "null"] }
+      },
+      "required": ["taskId", "threadId", "lastRunStatus", "runCount", "nextRunAt"]
+    },
+    "examples": [
+      {
+        "title": "Trigger a scheduled task immediately",
+        "args": {
+          "taskId": "sched-1",
+          "clientRequestId": "sched-run-now-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "schedule.delivery_list",
+    "name": "goat_schedule_delivery_list",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "List webhook deliveries for a scheduled task",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "summary": "List scheduled task webhook delivery summaries",
+    "description": "Read retained webhook delivery summaries for a scheduled task, including filtered and duplicate requests that did not start a run.",
+    "guide": "Pass scheduledTaskId from schedule.list to inspect recent inbound webhook deliveries, signature verdicts, filter outcomes, and errors.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduledTaskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The scheduled task ID from schedule.list."
+        }
+      },
+      "required": ["scheduledTaskId"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "deliveries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "taskId": { "type": "string" },
+              "receivedAt": { "type": "string" },
+              "method": { "type": "string" },
+              "contentType": { "type": ["string", "null"] },
+              "bodyBytes": { "type": "integer" },
+              "outcome": { "type": "string" },
+              "signatureVerified": { "type": "boolean" },
+              "pendingWindow": { "type": ["boolean", "null"] },
+              "firingAccepted": { "type": ["boolean", "null"] },
+              "missingFields": { "type": "array", "items": { "type": "string" } },
+              "error": { "type": ["string", "null"] }
+            },
+            "required": [
+              "id",
+              "taskId",
+              "receivedAt",
+              "method",
+              "contentType",
+              "bodyBytes",
+              "outcome",
+              "signatureVerified",
+              "missingFields",
+              "error"
+            ]
+          }
+        }
+      },
+      "required": ["deliveries"]
+    },
+    "examples": [
+      {
+        "title": "Inspect recent webhook deliveries",
+        "args": {
+          "scheduledTaskId": "sched-webhook-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "scheduler.status",
+    "name": "goat_scheduler_status",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Read scheduler status",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "summary": "Read fleet placement status: per host counts, limits, quota windows, refusals, cooldowns, and recent placement decisions.",
+    "description": "Read fleet placement status: host thread counts and limits, provider quota summaries, reasons goal work would be refused, fallback cooldowns, and recent placement decisions.",
+    "guide": "Call with {} to inspect this machine and bound Pen 2 peers, or pass local:true to read only this machine without contacting remote peers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "local": {
+          "type": "boolean",
+          "description": "Read only this machine. Default false also reads connected Pen 2 peers."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "controllerEnabled": { "type": "boolean" },
+        "maxRunningThreads": { "type": ["integer", "null"] },
+        "threads": { "type": "integer" },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "host": { "type": ["string", "null"] },
+              "reachability": {
+                "type": "string",
+                "enum": ["ok", "stale", "unreachable", "unsupported"]
+              },
+              "running": { "type": ["integer", "null"] },
+              "queued": { "type": ["integer", "null"] },
+              "maxThreads": { "type": ["integer", "null"] },
+              "allowGoals": { "type": "boolean" },
+              "quotas": { "type": "array" },
+              "refusals": { "type": "array" }
+            },
+            "required": [
+              "host",
+              "reachability",
+              "running",
+              "queued",
+              "maxThreads",
+              "allowGoals",
+              "quotas",
+              "refusals"
+            ]
+          }
+        },
+        "cooldowns": { "type": "array" },
+        "decisions": { "type": "array" }
+      },
+      "required": [
+        "controllerEnabled",
+        "maxRunningThreads",
+        "threads",
+        "hosts",
+        "cooldowns",
+        "decisions"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Inspect local and Pen 2 mesh scheduler status",
+        "args": {}
+      },
+      {
+        "title": "Inspect local scheduler status only",
+        "args": {
+          "local": true
+        }
+      }
+    ]
+  }
+]

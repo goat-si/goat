@@ -28,6 +28,7 @@ use tokio::sync::{Mutex, watch};
 mod catalog;
 pub(crate) mod host_status;
 pub mod remote_dispatch;
+pub mod schedule;
 pub(crate) mod workspace_path;
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
@@ -636,6 +637,37 @@ async fn dispatch(
             host.memory_status(caller, decode!(args, e, api::MemoryStatusArgs))
                 .await
         }
+        "schedule.create" => {
+            host.schedule_create(caller, decode!(args, e, schedule::ScheduleCreateArgs))
+                .await
+        }
+        "schedule.list" => {
+            host.schedule_list(caller, decode!(args, e, schedule::ScheduleListArgs))
+                .await
+        }
+        "schedule.update" => {
+            host.schedule_update(caller, decode!(args, e, schedule::ScheduleUpdateArgs))
+                .await
+        }
+        "schedule.delete" => {
+            host.schedule_delete(caller, decode!(args, e, schedule::ScheduleDeleteArgs))
+                .await
+        }
+        "schedule.run" => {
+            host.schedule_run(caller, decode!(args, e, schedule::ScheduleRunArgs))
+                .await
+        }
+        "schedule.delivery_list" => {
+            host.schedule_delivery_list(
+                caller,
+                decode!(args, e, schedule::ScheduleDeliveryListArgs),
+            )
+            .await
+        }
+        "scheduler.status" => {
+            host.scheduler_status(caller, decode!(args, e, schedule::SchedulerStatusArgs))
+                .await
+        }
         "thread.fork" => {
             host.thread_fork(caller, decode!(args, e, api::ThreadForkArgs))
                 .await
@@ -1189,6 +1221,28 @@ impl Service {
             "machine.forget" => {
                 serde_json::from_value::<api::MachineForgetArgs>(args.clone()).map(|_| ())
             }
+            "schedule.create" => {
+                serde_json::from_value::<schedule::ScheduleCreateArgs>(args.clone()).map(|_| ())
+            }
+            "schedule.list" => {
+                serde_json::from_value::<schedule::ScheduleListArgs>(args.clone()).map(|_| ())
+            }
+            "schedule.update" => {
+                serde_json::from_value::<schedule::ScheduleUpdateArgs>(args.clone()).map(|_| ())
+            }
+            "schedule.delete" => {
+                serde_json::from_value::<schedule::ScheduleDeleteArgs>(args.clone()).map(|_| ())
+            }
+            "schedule.run" => {
+                serde_json::from_value::<schedule::ScheduleRunArgs>(args.clone()).map(|_| ())
+            }
+            "schedule.delivery_list" => {
+                serde_json::from_value::<schedule::ScheduleDeliveryListArgs>(args.clone())
+                    .map(|_| ())
+            }
+            "scheduler.status" => {
+                serde_json::from_value::<schedule::SchedulerStatusArgs>(args.clone()).map(|_| ())
+            }
             _ => Ok(()),
         };
         if let Err(err) = valid {
@@ -1577,6 +1631,84 @@ impl Service {
                 }
                 if !crate::control::machine::validate_device_id(&decoded.node_id) {
                     return invalid(e, "invalid nodeId".into());
+                }
+            }
+            "schedule.create" => {
+                let decoded: schedule::ScheduleCreateArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if let Err(message) = schedule::validate_create(&decoded) {
+                    return invalid(e, message);
+                }
+                if decoded.fresh_session == Some(true) {
+                    return SurfaceResult::err(
+                        ErrorCode::Unavailable,
+                        "not_available",
+                        "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
+                        false,
+                    );
+                }
+                if decoded.schedule.kind == schedule::ScheduleTriggerKind::Webhook {
+                    return SurfaceResult::err(
+                        ErrorCode::Unavailable,
+                        "not_available",
+                        "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+                        false,
+                    );
+                }
+            }
+            "schedule.list" => {
+                let decoded: schedule::ScheduleListArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if let Err(message) = schedule::validate_list(&decoded) {
+                    return invalid(e, message);
+                }
+            }
+            "schedule.update" => {
+                let decoded: schedule::ScheduleUpdateArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if let Err(message) = schedule::validate_update(&decoded) {
+                    return invalid(e, message);
+                }
+                if decoded.fresh_session == Some(true) {
+                    return SurfaceResult::err(
+                        ErrorCode::Unavailable,
+                        "not_available",
+                        "freshSession is not available yet; use bindToCurrentThread: false for a fresh thread per run",
+                        false,
+                    );
+                }
+                if decoded
+                    .schedule
+                    .as_ref()
+                    .is_some_and(|s| s.kind == schedule::ScheduleTriggerKind::Webhook)
+                {
+                    return SurfaceResult::err(
+                        ErrorCode::Unavailable,
+                        "not_available",
+                        "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+                        false,
+                    );
+                }
+            }
+            "schedule.delete" => {
+                let decoded: schedule::ScheduleDeleteArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if let Err(message) = schedule::validate_delete(&decoded) {
+                    return invalid(e, message);
+                }
+            }
+            "schedule.run" => {
+                let decoded: schedule::ScheduleRunArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if let Err(message) = schedule::validate_run(&decoded) {
+                    return invalid(e, message);
+                }
+            }
+            "schedule.delivery_list" => {
+                let decoded: schedule::ScheduleDeliveryListArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if let Err(message) = schedule::validate_delivery_list(&decoded) {
+                    return invalid(e, message);
                 }
             }
             _ => {}

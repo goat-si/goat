@@ -1867,6 +1867,104 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// `schedule.create` (`goat_schedule_create`): create a persistent scheduled task.
+    async fn schedule_create(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::ScheduleCreateArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "schedule.create is not supported here",
+            false,
+        )
+    }
+    /// `schedule.list` (`goat_schedule_list`): list scheduled tasks in scope.
+    async fn schedule_list(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::ScheduleListArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "schedule.list is not supported here",
+            false,
+        )
+    }
+    /// `schedule.update` (`goat_schedule_update`): update or pause a scheduled task.
+    async fn schedule_update(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::ScheduleUpdateArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "schedule.update is not supported here",
+            false,
+        )
+    }
+    /// `schedule.delete` (`goat_schedule_delete`): delete a scheduled task.
+    async fn schedule_delete(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::ScheduleDeleteArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "schedule.delete is not supported here",
+            false,
+        )
+    }
+    /// `schedule.run` (`goat_schedule_run`): dispatch an immediate manual run of a scheduled task.
+    async fn schedule_run(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::ScheduleRunArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "schedule.run is not supported here",
+            false,
+        )
+    }
+    /// `schedule.delivery_list` (`goat_schedule_delivery_list`): list retained webhook deliveries.
+    async fn schedule_delivery_list(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::ScheduleDeliveryListArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "schedule.delivery_list is not supported here",
+            false,
+        )
+    }
+    /// `scheduler.status` (`goat_scheduler_status`): read fleet placement and scheduler status.
+    async fn scheduler_status(
+        &self,
+        caller: &Caller,
+        args: crate::mcp::schedule::SchedulerStatusArgs,
+    ) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "scheduler.status is not supported here",
+            false,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

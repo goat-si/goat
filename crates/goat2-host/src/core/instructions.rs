@@ -631,7 +631,7 @@ mod tests {
             model: Some("gemini-4-neon".into()),
             ..Default::default()
         };
-        let without_goat_schedule = runtime_info_text(&agy, crate::mcp::listed);
+        let without_goat_schedule = runtime_info_text(&agy, |p| p != "schedule.create");
         assert!(without_goat_schedule.len() < 4000);
         assert!(without_goat_schedule.contains("native `schedule` tool"));
         assert!(without_goat_schedule.contains("hold the ACP turn open"));
@@ -641,6 +641,12 @@ mod tests {
         let with_goat_schedule = runtime_info_text(&agy, |p| p == "schedule.create");
         assert!(with_goat_schedule.contains("native `schedule` tool"));
         assert!(with_goat_schedule.contains("GOAT's `schedule.create`"));
+
+        // The live registry lists the Core `schedule.*` surface, so real sessions get the hint.
+        assert!(crate::mcp::listed("schedule.create"));
+        let live = runtime_info_text(&agy, crate::mcp::listed);
+        assert!(live.len() < 4000);
+        assert!(live.contains("GOAT's `schedule.create`"));
 
         let codex = SessionInstructionsContext {
             harness: "Codex".into(),
