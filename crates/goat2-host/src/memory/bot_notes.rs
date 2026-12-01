@@ -342,10 +342,12 @@ impl UnifiedBotNotesStore {
     /// revision has drifted or the index database was removed.
     pub fn list_bot_notes(&self, bot_id: &str) -> Result<ChannelListBotNotesResult, BotNotesError> {
         validate_bot_id(bot_id)?;
-        let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _guard = self.lock_store();
         let path = self.resolve_notes_path(bot_id)?;
-        let listed = notes::list(&path)?;
+        let listed = {
+            let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            notes::list(&path)?
+        };
+        let _guard = self.lock_store();
         let mut conn = self.open_index_db()?;
         sync_bot_index_locked(&mut conn, bot_id, &listed)?;
         Ok(listed)
@@ -364,18 +366,20 @@ impl UnifiedBotNotesStore {
             return Err(BotNotesError::SecretRefused { rules });
         }
 
-        let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _guard = self.lock_store();
         let path = self.resolve_notes_path(bot_id)?;
-        notes::write(&path, text, expected_revision).map_err(|err| match err {
-            WriteError::Changed => BotNotesError::Changed,
-            WriteError::TooLarge => BotNotesError::TooLarge {
-                max_bytes: NOTES_SCAN_BYTES,
-            },
-            WriteError::Io(io_err) => BotNotesError::Io(io_err),
-        })?;
+        let listed = {
+            let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            notes::write(&path, text, expected_revision).map_err(|err| match err {
+                WriteError::Changed => BotNotesError::Changed,
+                WriteError::TooLarge => BotNotesError::TooLarge {
+                    max_bytes: NOTES_SCAN_BYTES,
+                },
+                WriteError::Io(io_err) => BotNotesError::Io(io_err),
+            })?;
+            notes::list(&path)?
+        };
 
-        let listed = notes::list(&path)?;
+        let _guard = self.lock_store();
         let mut conn = self.open_index_db()?;
         sync_bot_index_locked(&mut conn, bot_id, &listed)?;
         Ok(listed)
@@ -392,10 +396,12 @@ impl UnifiedBotNotesStore {
         validate_bot_id(bot_id)?;
         let scope = bot_scope_key(bot_id);
 
-        let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _guard = self.lock_store();
         let path = self.resolve_notes_path(bot_id)?;
-        let listed = notes::list(&path)?;
+        let listed = {
+            let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            notes::list(&path)?
+        };
+        let _guard = self.lock_store();
         let mut conn = self.open_index_db()?;
         sync_bot_index_locked(&mut conn, bot_id, &listed)?;
 

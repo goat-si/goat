@@ -546,6 +546,7 @@ impl MemoryDreamEngine {
         let mut turns_scanned: u32 = 0;
         let mut bytes_scanned: usize = 0;
         let mut facts_extracted: u32 = 0;
+        let mut facts_committed_budget: usize = 0;
         let mut facts_verified: u32 = 0;
         let mut facts_rejected_unverified: u32 = 0;
         let mut facts_written: u32 = 0;
@@ -572,7 +573,7 @@ impl MemoryDreamEngine {
 
             if (threads_scanned as usize) >= config.max_threads_per_run
                 || (turns_scanned as usize) >= config.max_turns_per_run
-                || (facts_extracted as usize) >= config.max_facts_per_run
+                || facts_committed_budget >= config.max_facts_per_run
                 || bytes_scanned >= config.max_bytes_per_run
             {
                 bounded = true;
@@ -613,7 +614,7 @@ impl MemoryDreamEngine {
             let selected_refs: Vec<&DreamTurn> = selected_turns.iter().collect();
             let remaining_facts = config
                 .max_facts_per_run
-                .saturating_sub(facts_extracted as usize);
+                .saturating_sub(facts_committed_budget);
             let extract_limit = remaining_facts
                 .saturating_add(1)
                 .max(selected_turns.len().saturating_mul(8));
@@ -623,13 +624,14 @@ impl MemoryDreamEngine {
 
             let mut thread_verified_delta: u32 = 0;
             let mut dropped_min_seq: Option<u64> = None;
+            let mut committed_seqs: BTreeSet<u64> = BTreeSet::new();
 
             for mut candidate in candidates {
                 let target_path = target_path_for_candidate(&candidate);
                 let normalized_candidate_text = neutralize_memory_tags(candidate.text.trim());
 
                 // Pre-check exact duplicates against already-stored facts before consuming the
-                // per-run fact cap so re-scanning a previously fact-capped turn makes forward
+                // per-run write cap so re-scanning a previously capped turn makes forward
                 // progress on remaining facts instead of looping on duplicates.
                 let cached =
                     match load_or_fetch_target_file(service, &mut file_cache, &target_path).await {
@@ -640,7 +642,9 @@ impl MemoryDreamEngine {
                                 path: target_path,
                                 kind: MemoryDreamConflictKind::UnverifiedClaim,
                                 existing_fact: String::new(),
-                                candidate_fact: normalized_candidate_text,
+                                candidate_fact: safe_conflict_candidate_text(
+                                    &normalized_candidate_text,
+                                ),
                                 source_turn_id: Some(candidate.source_turn_id.clone()),
                                 resolution: format!("skipped_read_error:{err}"),
                             });
@@ -656,7 +660,10 @@ impl MemoryDreamEngine {
                     continue;
                 }
 
-                if (facts_extracted as usize) >= config.max_facts_per_run {
+                // Enforce the per-run cap against facts that actually commit writes (or would
+                // write in dry-run), so rejected/conflicting unwritten candidates at the start of
+                // a turn can never freeze a thread's watermark permanently.
+                if facts_committed_budget >= config.max_facts_per_run {
                     bounded = true;
                     dropped_min_seq = Some(
                         dropped_min_seq
@@ -677,7 +684,7 @@ impl MemoryDreamEngine {
                         VerificationFailure::ContainsSecret { .. } => {
                             "[redacted: secret refused]".to_owned()
                         }
-                        _ => normalized_candidate_text,
+                        _ => safe_conflict_candidate_text(&normalized_candidate_text),
                     };
                     conflicts.push(MemoryDreamConflict {
                         path: target_path,
@@ -729,6 +736,13 @@ impl MemoryDreamEngine {
                                     });
                                     if written {
                                         facts_written = facts_written.saturating_add(1);
+                                        facts_committed_budget =
+                                            facts_committed_budget.saturating_add(1);
+                                        committed_seqs.insert(candidate.source_seq);
+                                    } else if config.dry_run {
+                                        facts_committed_budget =
+                                            facts_committed_budget.saturating_add(1);
+                                        committed_seqs.insert(candidate.source_seq);
                                     }
                                 }
                                 Err(err) if is_fatal_store_error(&err) => return Err(err),
@@ -760,10 +774,16 @@ impl MemoryDreamEngine {
                         }
                     }
                     ConflictCheck::None => {
-                        if !config.dry_run {
+                        if config.dry_run {
+                            facts_committed_budget = facts_committed_budget.saturating_add(1);
+                            committed_seqs.insert(candidate.source_seq);
+                        } else {
                             match apply_new_fact(service, cached, &candidate, &today_date).await {
                                 Ok(true) => {
                                     facts_written = facts_written.saturating_add(1);
+                                    facts_committed_budget =
+                                        facts_committed_budget.saturating_add(1);
+                                    committed_seqs.insert(candidate.source_seq);
                                 }
                                 Ok(false) => {}
                                 Err(err) if is_fatal_store_error(&err) => return Err(err),
@@ -789,7 +809,14 @@ impl MemoryDreamEngine {
                 .max()
                 .unwrap_or(last_seq);
             let highest_seq = if let Some(drop_seq) = dropped_min_seq {
-                drop_seq.saturating_sub(1).max(last_seq)
+                let held = drop_seq.saturating_sub(1).max(last_seq);
+                if held == last_seq && !committed_seqs.contains(&drop_seq) {
+                    // Forward-progress guard: if holding at drop_seq - 1 would not advance past
+                    // last_seq and nothing from drop_seq committed, advance past drop_seq.
+                    drop_seq
+                } else {
+                    held
+                }
             } else {
                 max_selected_seq
             };
@@ -919,6 +946,14 @@ fn clip_bytes_utf8(text: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     text[..end].to_owned()
+}
+
+fn safe_conflict_candidate_text(text: &str) -> String {
+    if scan_for_secrets(text).is_err() {
+        "[redacted: secret refused]".to_owned()
+    } else {
+        text.to_owned()
+    }
 }
 
 /// Schedule settings for the background dreaming task.
@@ -1209,86 +1244,111 @@ fn classify_against_existing(
         }
     }
 
-    // Second pass: check contradictions on same subject (requiring a real conflict signal:
-    // explicit correction, differing numeric value, shared non-subject predicate/action token,
-    // or polarity inversion with lexical overlap) — orthogonal rules sharing a broad subject
-    // must coexist cleanly.
+    // Second pass: check contradictions on same subject (requiring a real semantic link:
+    // differing numeric value, shared non-subject token, or shared tool/choice selection verb
+    // family — never a bare correction marker alone!) and choose the bullet with the highest
+    // overlap score rather than the first bullet in file order.
     let subj_tokens: BTreeSet<String> = extract_conflict_tokens(&candidate.subject)
         .into_iter()
         .collect();
     let cand_non_subj: BTreeSet<String> = cand_tokens.difference(&subj_tokens).cloned().collect();
+    let mut best_conflict: Option<(usize, usize)> = None;
 
     for (idx, bullet) in existing.iter().enumerate() {
         let ex_tokens: BTreeSet<String> = extract_conflict_tokens(&bullet.clean_text)
             .into_iter()
             .collect();
         let ex_nums = extract_numeric_literals(&bullet.clean_text.to_lowercase());
+        let shared_all = cand_tokens.intersection(&ex_tokens).count();
 
         let same_subject = !candidate.subject.is_empty()
             && candidate.subject.chars().count() >= 2
             && candidate.subject == bullet.subject;
+
+        let mut conflict_score: Option<usize> = None;
 
         if same_subject {
             let ex_non_subj: BTreeSet<String> =
                 ex_tokens.difference(&subj_tokens).cloned().collect();
             let shared_non_subj = cand_non_subj.intersection(&ex_non_subj).count();
             let numeric_diff = !cand_nums.is_empty() && !ex_nums.is_empty() && cand_nums != ex_nums;
-            let same_action_verb = share_selection_verb(&candidate.text, &bullet.clean_text);
-            if candidate.is_correction
-                || numeric_diff
+            let both_selection =
+                has_selection_verb(&candidate.text) && has_selection_verb(&bullet.clean_text);
+            let same_polarity_or_correction =
+                candidate.polarity_negative == bullet.polarity_negative || candidate.is_correction;
+
+            if numeric_diff
                 || shared_non_subj >= 1
-                || (candidate.polarity_negative == bullet.polarity_negative && same_action_verb)
+                || (same_polarity_or_correction && both_selection)
             {
-                return ConflictCheck::Contradiction { existing_idx: idx };
+                let score = shared_non_subj * 10
+                    + usize::from(numeric_diff) * 8
+                    + usize::from(both_selection) * 5
+                    + shared_all;
+                conflict_score = Some(score);
             }
         }
 
-        if cand_tokens.is_empty() || ex_tokens.is_empty() {
-            continue;
+        if conflict_score.is_none() && !cand_tokens.is_empty() && !ex_tokens.is_empty() {
+            if candidate.polarity_negative != bullet.polarity_negative {
+                let union = cand_tokens.union(&ex_tokens).count();
+                let non_subj_overlap = if same_subject {
+                    let ex_non_subj: BTreeSet<String> =
+                        ex_tokens.difference(&subj_tokens).cloned().collect();
+                    cand_non_subj.intersection(&ex_non_subj).count()
+                } else {
+                    shared_all
+                };
+                if non_subj_overlap >= 1 && union > 0 && (shared_all as f64 / union as f64) >= 0.50
+                {
+                    conflict_score = Some(non_subj_overlap * 10 + shared_all);
+                }
+            }
+
+            if conflict_score.is_none()
+                && !cand_nums.is_empty()
+                && !ex_nums.is_empty()
+                && cand_nums != ex_nums
+            {
+                let ex_non_num: BTreeSet<String> = ex_tokens
+                    .iter()
+                    .filter(|t| !t.chars().all(|c| c.is_ascii_digit()))
+                    .cloned()
+                    .collect();
+                let shared = cand_non_num_tokens.intersection(&ex_non_num).count();
+                let denom = cand_non_num_tokens.len().min(ex_non_num.len());
+                if shared >= 2 && denom > 0 && (shared as f64 / denom as f64) >= 0.75 {
+                    conflict_score = Some(shared * 10 + 8);
+                }
+            }
         }
 
-        if candidate.polarity_negative != bullet.polarity_negative {
-            let shared = cand_tokens.intersection(&ex_tokens).count();
-            let union = cand_tokens.union(&ex_tokens).count();
-            let non_subj_overlap = if same_subject {
-                let ex_non_subj: BTreeSet<String> =
-                    ex_tokens.difference(&subj_tokens).cloned().collect();
-                cand_non_subj.intersection(&ex_non_subj).count()
-            } else {
-                shared
+        if let Some(score) = conflict_score {
+            let replace = match best_conflict {
+                None => true,
+                Some((best_score, _)) => score > best_score,
             };
-            if non_subj_overlap >= 1 && union > 0 && (shared as f64 / union as f64) >= 0.50 {
-                return ConflictCheck::Contradiction { existing_idx: idx };
-            }
-        }
-
-        if !cand_nums.is_empty() && !ex_nums.is_empty() && cand_nums != ex_nums {
-            let ex_non_num: BTreeSet<String> = ex_tokens
-                .iter()
-                .filter(|t| !t.chars().all(|c| c.is_ascii_digit()))
-                .cloned()
-                .collect();
-            let shared = cand_non_num_tokens.intersection(&ex_non_num).count();
-            let denom = cand_non_num_tokens.len().min(ex_non_num.len());
-            if shared >= 2 && denom > 0 && (shared as f64 / denom as f64) >= 0.75 {
-                return ConflictCheck::Contradiction { existing_idx: idx };
+            if replace {
+                best_conflict = Some((score, idx));
             }
         }
     }
 
-    ConflictCheck::None
+    match best_conflict {
+        Some((_, existing_idx)) => ConflictCheck::Contradiction { existing_idx },
+        None => ConflictCheck::None,
+    }
 }
 
-fn share_selection_verb(a: &str, b: &str) -> bool {
+fn has_selection_verb(text: &str) -> bool {
     const SELECTION_VERBS: &[&str] = &[
-        "use", "uses", "using", "prefer", "prefers", "switched", "default", "defaults", "run",
-        "runs", "deploy", "deploys", "사용", "선호", "使用",
+        "use", "uses", "using", "prefer", "prefers", "switched", "switch", "choose", "chose",
+        "default", "defaults", "사용", "선호", "使用",
     ];
-    let la = a.to_lowercase();
-    let lb = b.to_lowercase();
+    let lower = text.to_lowercase();
     SELECTION_VERBS
         .iter()
-        .any(|verb| contains_word(&la, verb) && contains_word(&lb, verb))
+        .any(|verb| contains_word(&lower, verb))
 }
 
 fn contains_word(haystack_lower: &str, needle: &str) -> bool {
@@ -3818,5 +3878,97 @@ mod tests {
                 .contains("Never run cargo clean for workspace builds.")
         );
         assert!(!doc.content.contains("switched to bun"));
+    }
+
+    #[tokio::test]
+    async fn conflicting_front_candidate_under_fact_cap_does_not_freeze_watermark() {
+        let (_dir, svc, mem_root) = open_test_service(true);
+
+        svc.write_file(EditRequest {
+            path: "MEMORY.md".to_owned(),
+            content: "# Memory\n\n- Always use pnpm for workspace builds.\n".to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: "user".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+
+        let cfg = DreamConfig {
+            max_facts_per_run: 1,
+            ..DreamConfig::default()
+        };
+        let engine = MemoryDreamEngine::new(mem_root, cfg);
+        let threads = vec![DreamThreadInput {
+            thread_id: "t-cap-conflict".to_owned(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![user_turn(
+                1,
+                "c1",
+                "Always use npm for workspace builds. Always run cargo fmt before committing.",
+            )],
+        }];
+
+        let report = engine.run_cycle(&svc, &threads, test_now()).await.unwrap();
+        assert_eq!(report.facts_written, 1);
+        assert_eq!(report.watermarks[0].last_processed_seq, 1);
+        assert!(report.conflicts.iter().any(|c| {
+            c.kind == MemoryDreamConflictKind::Contradiction
+                && c.resolution == "kept_existing_flagged"
+        }));
+
+        let doc = svc.read_file("MEMORY.md".to_owned(), false).await.unwrap();
+        assert!(
+            doc.content
+                .contains("Always use pnpm for workspace builds.")
+        );
+        assert!(doc.content.contains("cargo fmt"));
+        assert!(!doc.content.contains("Always use npm"));
+    }
+
+    #[tokio::test]
+    async fn correction_does_not_overwrite_unrelated_dream_bullet_with_same_subject() {
+        let (_dir, svc, mem_root) = open_test_service(true);
+        let engine = MemoryDreamEngine::new(mem_root, DreamConfig::default());
+
+        // Cycle 1: Dreaming writes a rule about not running cargo clean for workspace builds.
+        let t1 = vec![DreamThreadInput {
+            thread_id: "t-corr-safe".to_owned(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![user_turn(
+                1,
+                "u1",
+                "Never run cargo clean for workspace builds.",
+            )],
+        }];
+        let r1 = engine.run_cycle(&svc, &t1, test_now()).await.unwrap();
+        assert_eq!(r1.facts_written, 1);
+
+        // Cycle 2: A correction selecting a tool for the same broad subject must NOT erase the
+        // unrelated cargo-clean rule.
+        let t2 = vec![DreamThreadInput {
+            thread_id: "t-corr-safe".to_owned(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![user_turn(
+                2,
+                "u2",
+                "Correction: always use bun for workspace builds.",
+            )],
+        }];
+        let r2 = engine.run_cycle(&svc, &t2, test_now()).await.unwrap();
+        assert_eq!(r2.facts_written, 1);
+        assert!(r2.conflicts.is_empty());
+
+        let doc = svc.read_file("MEMORY.md".to_owned(), false).await.unwrap();
+        assert!(
+            doc.content
+                .contains("Never run cargo clean for workspace builds.")
+        );
+        assert!(doc.content.contains("always use bun for workspace builds."));
     }
 }
