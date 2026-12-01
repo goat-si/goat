@@ -210,6 +210,43 @@ export interface DesktopPreviewBridge {
     /** GOAT 2: the tab's recording is private while its masks are not verified. */
     onPrivate: (listener: (event: DesktopPreviewRecordingPrivateEvent) => void) => () => void;
   };
+  createLocalFilePreviewUrl: (input: {
+    readonly filePath: string;
+    readonly workspaceRoot?: string | null | undefined;
+  }) => Promise<{ readonly url: string }>;
+  permissions: {
+    respond: (requestId: string, decision: DesktopPreviewPermissionResponseDecision) => Promise<boolean>;
+    listPending: () => Promise<ReadonlyArray<DesktopPreviewPermissionRequest>>;
+    onRequest: (listener: (request: DesktopPreviewPermissionRequest) => void) => () => void;
+    onSettled: (listener: (event: DesktopPreviewPermissionSettledEvent) => void) => () => void;
+  };
+}
+
+export type DesktopPreviewPermissionDecision = "allow-once" | "allow-origin" | "block";
+export type DesktopPreviewPermissionResponseDecision = DesktopPreviewPermissionDecision | "dismiss";
+export type DesktopPreviewPermissionKind = "clipboard-read" | "geolocation" | "media" | "openExternal";
+
+export interface DesktopPreviewPermissionRequest {
+  readonly requestId: string;
+  readonly kind: DesktopPreviewPermissionKind;
+  readonly origin: string;
+  readonly message: string;
+  readonly detail?: string;
+  readonly mediaDevices?: ReadonlyArray<"camera" | "microphone">;
+  readonly externalUrl?: string;
+  readonly choices: ReadonlyArray<DesktopPreviewPermissionDecision>;
+  readonly webContentsId: number | null;
+  readonly createdAt: number;
+}
+
+export interface DesktopPreviewPermissionSettledEvent {
+  readonly requestId: string;
+  readonly reason:
+    | DesktopPreviewPermissionDecision
+    | "dismiss"
+    | "timeout"
+    | "requester-closed"
+    | "destroyed";
 }
 
 export type DesktopPreviewRecordingInput =

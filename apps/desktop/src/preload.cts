@@ -22,6 +22,9 @@ import type {
 import type {
   DesktopPreviewBridge,
   DesktopPreviewOpenLinkEvent,
+  DesktopPreviewPermissionRequest,
+  DesktopPreviewPermissionResponseDecision,
+  DesktopPreviewPermissionSettledEvent,
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewRecordingPrivateEvent,
   DesktopPreviewTabState,
@@ -75,8 +78,16 @@ const PREVIEW_CHANNELS = {
   PREVIEW_RECORDING_SAVE_CHANNEL: "desktop:preview-recording-save",
   PREVIEW_RECORDING_INPUT_CHANNEL: "desktop:preview-recording-input",
   PREVIEW_RECORDING_PRIVATE_CHANNEL: "desktop:preview-recording-private",
+  PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL: "desktop:preview-create-local-file-url",
+  PREVIEW_PERMISSION_REQUEST_CHANNEL: "desktop:preview-permission-request",
+  PREVIEW_PERMISSION_SETTLED_CHANNEL: "desktop:preview-permission-settled",
+  PREVIEW_PERMISSION_RESPOND_CHANNEL: "desktop:preview-permission-respond",
+  PREVIEW_PERMISSION_LIST_CHANNEL: "desktop:preview-permission-list",
+  PREVIEW_PERMISSION_DOCK_READY_CHANNEL: "desktop:preview-permission-dock-ready",
 } as const;
 const C = PREVIEW_CHANNELS;
+
+let permissionRequestListenerCount = 0;
 
 const preview: DesktopPreviewBridge = Object.freeze({
   setForwardedShortcuts: (shortcuts) => ipcRenderer.invoke(C.PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL, shortcuts),
@@ -166,6 +177,45 @@ const preview: DesktopPreviewBridge = Object.freeze({
       };
       ipcRenderer.on(C.PREVIEW_RECORDING_PRIVATE_CHANNEL, wrappedListener);
       return () => ipcRenderer.removeListener(C.PREVIEW_RECORDING_PRIVATE_CHANNEL, wrappedListener);
+    },
+  }),
+  createLocalFilePreviewUrl: (input) =>
+    ipcRenderer.invoke(C.PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, {
+      filePath: input.filePath,
+      ...(input.workspaceRoot !== undefined ? { workspaceRoot: input.workspaceRoot } : {}),
+    }),
+  permissions: Object.freeze({
+    respond: (requestId: string, decision: DesktopPreviewPermissionResponseDecision) =>
+      ipcRenderer.invoke(C.PREVIEW_PERMISSION_RESPOND_CHANNEL, { requestId, decision }),
+    listPending: () => ipcRenderer.invoke(C.PREVIEW_PERMISSION_LIST_CHANNEL),
+    onRequest: (listener: (request: DesktopPreviewPermissionRequest) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, request: unknown) => {
+        if (typeof request !== "object" || request === null) return;
+        listener(request as DesktopPreviewPermissionRequest);
+      };
+      ipcRenderer.on(C.PREVIEW_PERMISSION_REQUEST_CHANNEL, wrappedListener);
+      permissionRequestListenerCount += 1;
+      if (permissionRequestListenerCount === 1) {
+        ipcRenderer.send(C.PREVIEW_PERMISSION_DOCK_READY_CHANNEL, { active: true });
+      }
+      let unsubscribed = false;
+      return () => {
+        if (unsubscribed) return;
+        unsubscribed = true;
+        ipcRenderer.removeListener(C.PREVIEW_PERMISSION_REQUEST_CHANNEL, wrappedListener);
+        permissionRequestListenerCount = Math.max(0, permissionRequestListenerCount - 1);
+        if (permissionRequestListenerCount === 0) {
+          ipcRenderer.send(C.PREVIEW_PERMISSION_DOCK_READY_CHANNEL, { active: false });
+        }
+      };
+    },
+    onSettled: (listener: (event: DesktopPreviewPermissionSettledEvent) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, event: unknown) => {
+        if (typeof event !== "object" || event === null) return;
+        listener(event as DesktopPreviewPermissionSettledEvent);
+      };
+      ipcRenderer.on(C.PREVIEW_PERMISSION_SETTLED_CHANNEL, wrappedListener);
+      return () => ipcRenderer.removeListener(C.PREVIEW_PERMISSION_SETTLED_CHANNEL, wrappedListener);
     },
   }),
 } satisfies DesktopPreviewBridge);

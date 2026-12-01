@@ -5,7 +5,15 @@ import { FakeProviders, demoProviderEntries } from "../host/fakeProviders.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import { hostProviderPort } from "./hostProviderPort.ts";
+import {
+  PROVIDER_LIFECYCLE_CAPABILITIES,
+  ProviderLifecycleUnsupportedError,
+  getProviderLifecycleCapability,
+  hostProviderPort,
+  isUnservedProviderMethod,
+  type HostProviderMethod,
+  type UnservedProviderLifecycleMethod,
+} from "./hostProviderPort.ts";
 import type { ProviderAuthState, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -317,5 +325,83 @@ describe("delete_provider_instance (W3-1)", () => {
     await tick(5);
     expect(latest.find((e) => e.instanceId === "codex-2")).toMatchObject({ enabled: true, displayName: "Account 2" });
     port.dispose();
+  });
+});
+
+describe("provider CLI lifecycle capability table (U-28)", () => {
+  const EXPECTED_UNSERVED: ReadonlyArray<readonly [UnservedProviderLifecycleMethod, string]> = [
+    ["server.updateProvider", "update_provider"],
+    ["server.uninstallAcpRegistryManagedBinary", "uninstall_acp_registry_managed_binary"],
+    ["providerInstall.remove", "provider_install_remove"],
+    ["providerAuth.complete", "provider_auth_complete"],
+  ];
+
+  const CONTRACT_BACKED: ReadonlyArray<HostProviderMethod> = [
+    "server.refreshProviders",
+    "server.searchAcpRegistry",
+    "server.prepareAcpRegistryAgent",
+    "server.acceptAcpRegistryUrlAuth",
+    "goat2.setProviderInstance",
+    "goat2.deleteProviderInstance",
+    "providerInstall.start",
+    "providerInstall.cancel",
+    "providerAuth.start",
+    "providerAuth.respond",
+    "providerAuth.cancel",
+    "providerAuth.logout",
+  ];
+
+  it("rejects all 4 unserved lifecycle methods with ProviderLifecycleUnsupportedError and sends zero frames", async () => {
+    const { fake, port } = setup();
+    await tick(5);
+    const frameCountBefore = fake.received.length;
+
+    for (const [method, expectedHostCommand] of EXPECTED_UNSERVED) {
+      let caught: unknown = null;
+      try {
+        await port.call(method, { instanceId: "codex" });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(ProviderLifecycleUnsupportedError);
+      expect(caught).toBeInstanceOf(Error);
+      const err = caught as ProviderLifecycleUnsupportedError;
+      expect(err._tag).toBe("ProviderLifecycleUnsupportedError");
+      expect(err.name).toBe("ProviderLifecycleUnsupportedError");
+      expect(err.code).toBe("PROVIDER_LIFECYCLE_UNSUPPORTED");
+      expect(err.method).toBe(method);
+      expect(err.hostCommand).toBe(expectedHostCommand);
+      expect(err.reason).toBe(PROVIDER_LIFECYCLE_CAPABILITIES[method].reason);
+      expect(err.message).toBe(PROVIDER_LIFECYCLE_CAPABILITIES[method].reason);
+      expect(err.message.length).toBeGreaterThan(10);
+    }
+
+    expect(fake.received.length).toBe(frameCountBefore);
+    port.dispose();
+  });
+
+  it("reports exact capability metadata for unserved and contract-backed methods", () => {
+    for (const [method, expectedHostCommand] of EXPECTED_UNSERVED) {
+      expect(isUnservedProviderMethod(method)).toBe(true);
+      const cap = getProviderLifecycleCapability(method);
+      expect(cap).toEqual({
+        method,
+        supported: false,
+        hostCommand: expectedHostCommand,
+        reason: PROVIDER_LIFECYCLE_CAPABILITIES[method].reason,
+      });
+    }
+
+    for (const method of CONTRACT_BACKED) {
+      expect(isUnservedProviderMethod(method)).toBe(false);
+      expect(getProviderLifecycleCapability(method)).toEqual({
+        method,
+        supported: true,
+      });
+    }
+
+    expect(isUnservedProviderMethod("toString")).toBe(false);
+    expect(isUnservedProviderMethod("server.unknownMethod")).toBe(false);
   });
 });

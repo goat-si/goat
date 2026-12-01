@@ -110,4 +110,26 @@ describe("normalizePreviewUrl", () => {
       assert.throws(() => normalizePreviewUrl(url), { _tag: "PreviewUrlNormalizationError" });
     }
   });
+
+  it("allows valid goat2-local-preview URLs and rejects malformed ones", () => {
+    const token = "a1b2c3d4".repeat(6);
+    assert.equal(
+      normalizePreviewUrl(`goat2-local-preview://${token}/docs/index.html?v=1#top`),
+      `goat2-local-preview://${token}/docs/index.html?v=1#top`,
+    );
+    assert.equal(
+      normalizePreviewUrl(`  goat2-local-preview://${token}/report.pdf#page=2  `),
+      `goat2-local-preview://${token}/report.pdf#page=2`,
+    );
+    for (const bad of [
+      "goat2-local-preview://short-token/index.html",
+      `goat2-local-preview://${"A".repeat(48)}/index.html`,
+      `goat2-local-preview://user@${token}/index.html`,
+      `goat2-local-preview://user:pass@${token}/index.html`,
+      `goat2-local-preview://${token}:8080/index.html`,
+      "goat2-local-preview:///etc/passwd",
+    ]) {
+      assert.throws(() => normalizePreviewUrl(bad), { _tag: "PreviewUrlNormalizationError" });
+    }
+  });
 });

@@ -3,14 +3,40 @@
 // externalProtocolPromptUrl), :123-138 (truncateForPrompt, permissionOrigin), :376-396 (confirmOpenExternal),
 // :657-847 (per-origin decisions, confirmOriginPermission, confirmMedia, setPermissionRequestHandler,
 // setPermissionCheckHandler) and BrowserSessionMedia.ts:1-55, adapted to plain TypeScript with an injected port.
-// v1's MediaConsent.resets counter (bumped when a profile's cookies are cleared) is left out with clearing
-// cookies (slice 2).
-// GOAT 2 difference (plan Revision A1 P1-1, A2; docs/parity/goat2-browser-differences.md): v1 asked with a
-// dialog (promptPermission :331-375); GOAT 2 asks only through the needs-you dock (structure/70), which does not
-// exist yet, so main.ts passes denyUntilDockAsks: every "ask" settles with no answer, which v1 already treats as
-// a denial that is not remembered. The fixed allow-list stays as v1.
+// GOAT 2 uses a non-modal per-origin permission dock bridge (createBrowserPermissionDockBridge) with 3-way
+// decisions ("allow-once" | "allow-origin" | "block") instead of modal dialogs.
+import { randomUUID } from "node:crypto";
 
 export type MediaDevice = "camera" | "microphone";
+
+export type BrowserPermissionDecision = "allow-once" | "allow-origin" | "block";
+export type BrowserPermissionKind = "clipboard-read" | "geolocation" | "media" | "openExternal";
+export type BrowserPermissionChoice = BrowserPermissionDecision;
+export type BrowserPermissionResponseDecision = BrowserPermissionDecision | "dismiss";
+export type BrowserPermissionSettledReason =
+  | BrowserPermissionDecision
+  | "dismiss"
+  | "timeout"
+  | "requester-closed"
+  | "destroyed";
+
+export interface BrowserPermissionRequest {
+  readonly requestId: string;
+  readonly kind: BrowserPermissionKind;
+  readonly origin: string;
+  readonly message: string;
+  readonly detail?: string;
+  readonly mediaDevices?: ReadonlyArray<MediaDevice>;
+  readonly externalUrl?: string;
+  readonly choices: ReadonlyArray<BrowserPermissionChoice>;
+  readonly webContentsId: number | null;
+  readonly createdAt: number;
+}
+
+export interface BrowserPermissionSettledEvent {
+  readonly requestId: string;
+  readonly reason: BrowserPermissionSettledReason;
+}
 
 export const mediaDeviceFor = (mediaType: string | undefined): MediaDevice | null =>
   mediaType === "video" ? "camera" : mediaType === "audio" ? "microphone" : null;
@@ -36,7 +62,6 @@ export const MEDIA_BLOCKED_DETAIL =
 export const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
   "clipboard-sanitized-write",
   // `DesktopWindow` confines fullscreen to the preview webview.
-
   "fullscreen",
   "pointerLock",
   // Loopback requests already succeed in Electron 44; permission-aware widgets query first.
@@ -56,6 +81,9 @@ const NEVER_EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
   "devtools:",
   "file:",
   "filesystem:",
+  "goat2:",
+  "goat2-dev:",
+  "goat2-local-preview:",
   "http:",
   "https:",
   "javascript:",
@@ -88,20 +116,301 @@ const permissionOrigin = (rawUrl: string | undefined): string | null => {
 };
 
 export interface PermissionPrompt {
+  readonly kind: BrowserPermissionKind;
+  readonly origin: string;
+  readonly canRememberOrigin: boolean;
+  readonly mediaDevices?: ReadonlyArray<MediaDevice>;
+  readonly externalUrl?: string;
   readonly buttons: readonly [allow: string, deny: string];
   readonly message: string;
   readonly detail?: string;
 }
 
-/** v1 promptPermission: settles with `undefined` when the user gave no answer. */
+export type PromptPermissionAnswer = BrowserPermissionDecision | boolean | undefined;
+
+/** Settles with `undefined` when the user gave no answer / dismissed the prompt. */
 export type PromptPermission = (
   requester: Electron.WebContents | null,
   prompt: PermissionPrompt,
-  callback: (answer: boolean | undefined) => void,
+  callback: (answer: PromptPermissionAnswer) => void,
 ) => void;
 
-/** GOAT 2 slice 1: asks go only to the needs-you dock, which does not exist yet; nobody answers. */
+/** Fallback prompt handler when no dock listener exists: denies without remembering. */
 export const denyUntilDockAsks: PromptPermission = (_requester, _prompt, callback) => callback(undefined);
+
+const normalizePromptAnswer = (answer: PromptPermissionAnswer): BrowserPermissionDecision | undefined => {
+  if (answer === true) return "allow-origin";
+  if (answer === false) return "block";
+  return answer;
+};
+
+export interface BrowserPermissionDockBridgeOptions {
+  readonly hasDockListener?: () => boolean;
+  readonly onRequest?: (request: BrowserPermissionRequest) => void;
+  readonly onSettled?: (event: BrowserPermissionSettledEvent) => void;
+  readonly timeoutMs?: number;
+  readonly maxPending?: number;
+  readonly maxPendingPerOrigin?: number;
+  readonly randomId?: () => string;
+  readonly now?: () => number;
+  readonly setTimeout?: (callback: () => void, delayMs: number) => unknown;
+  readonly clearTimeout?: (handle: unknown) => void;
+}
+
+export interface BrowserPermissionDockBridge {
+  readonly promptPermission: PromptPermission;
+  readonly respond: (requestId: string, decision: BrowserPermissionResponseDecision) => boolean;
+  readonly listPending: () => ReadonlyArray<BrowserPermissionRequest>;
+  readonly cancelPending: () => void;
+  readonly destroy: () => void;
+}
+
+const VALID_RESPONSE_DECISIONS: ReadonlySet<string> = new Set([
+  "allow-once",
+  "allow-origin",
+  "block",
+  "dismiss",
+]);
+
+interface PendingWaiter {
+  settled: boolean;
+  readonly settle: (answer: PromptPermissionAnswer) => void;
+  readonly cleanup: () => void;
+}
+
+interface PendingPermissionEntry {
+  readonly requestId: string;
+  readonly coalesceKey: string;
+  readonly canRememberOrigin: boolean;
+  readonly request: BrowserPermissionRequest;
+  readonly waiters: Set<PendingWaiter>;
+  timer: unknown;
+}
+
+const DEFAULT_PERMISSION_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_PENDING_PERMISSIONS = 32;
+const DEFAULT_MAX_PENDING_PER_ORIGIN = 8;
+
+function coalesceKeyForPrompt(prompt: PermissionPrompt): string {
+  if (prompt.kind === "openExternal") {
+    return `openExternal\0${prompt.origin}\0${prompt.externalUrl ?? ""}`;
+  }
+  if (prompt.kind === "media") {
+    const sortedDevices = [...(prompt.mediaDevices ?? [])].sort().join(",");
+    return `media\0${prompt.origin}\0${sortedDevices}`;
+  }
+  return `${prompt.kind}\0${prompt.origin}`;
+}
+
+export function createBrowserPermissionDockBridge(
+  options: BrowserPermissionDockBridgeOptions = {},
+): BrowserPermissionDockBridge {
+  const hasDockListener = options.hasDockListener ?? (() => false);
+  const onRequest = options.onRequest ?? (() => undefined);
+  const onSettled = options.onSettled ?? (() => undefined);
+  const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_PERMISSION_TIMEOUT_MS);
+  const maxPending = Math.max(1, options.maxPending ?? DEFAULT_MAX_PENDING_PERMISSIONS);
+  const maxPendingPerOrigin = Math.max(1, options.maxPendingPerOrigin ?? DEFAULT_MAX_PENDING_PER_ORIGIN);
+  const randomId = options.randomId ?? (() => randomUUID());
+  const now = options.now ?? (() => Date.now());
+  const setTimeoutFn = options.setTimeout ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
+  const clearTimeoutFn =
+    options.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+
+  const pendingById = new Map<string, PendingPermissionEntry>();
+  const pendingByKey = new Map<string, PendingPermissionEntry>();
+  let destroyed = false;
+
+  const removeEntry = (entry: PendingPermissionEntry): boolean => {
+    if (!pendingById.has(entry.requestId)) return false;
+    pendingById.delete(entry.requestId);
+    if (pendingByKey.get(entry.coalesceKey) === entry) {
+      pendingByKey.delete(entry.coalesceKey);
+    }
+    if (entry.timer !== undefined) {
+      clearTimeoutFn(entry.timer);
+      entry.timer = undefined;
+    }
+    return true;
+  };
+
+  const settleEntry = (
+    entry: PendingPermissionEntry,
+    answer: PromptPermissionAnswer,
+    reason: BrowserPermissionSettledReason,
+  ): boolean => {
+    if (!removeEntry(entry)) return false;
+    const waiters = [...entry.waiters];
+    entry.waiters.clear();
+    for (const waiter of waiters) {
+      waiter.cleanup();
+      waiter.settle(answer);
+    }
+    onSettled({ requestId: entry.requestId, reason });
+    return true;
+  };
+
+  const attachWaiter = (
+    entry: PendingPermissionEntry,
+    requester: Electron.WebContents | null,
+    origin: string,
+    callback: (answer: PromptPermissionAnswer) => void,
+  ): void => {
+    const waiter: PendingWaiter = {
+      settled: false,
+      settle: (answer) => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        callback(answer);
+      },
+      cleanup: () => undefined,
+    };
+
+    const cancelWaiter = () => {
+      waiter.cleanup();
+      entry.waiters.delete(waiter);
+      waiter.settle(undefined);
+      if (entry.waiters.size === 0 && pendingById.has(entry.requestId)) {
+        removeEntry(entry);
+        onSettled({ requestId: entry.requestId, reason: "requester-closed" });
+      }
+    };
+
+    if (requester !== null) {
+      const onDestroyed = () => cancelWaiter();
+      const onDidNavigate = (_event: Electron.Event, url: string) => {
+        const nextOrigin = permissionOrigin(url);
+        if (nextOrigin === null || nextOrigin !== origin) {
+          cancelWaiter();
+        }
+      };
+      if (typeof requester.once === "function") {
+        requester.once("destroyed", onDestroyed);
+      }
+      if (typeof requester.on === "function") {
+        requester.on("did-navigate", onDidNavigate);
+      }
+      let cleaned = false;
+      (waiter as { cleanup: () => void }).cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (typeof requester.removeListener === "function") {
+          requester.removeListener("destroyed", onDestroyed);
+          requester.removeListener("did-navigate", onDidNavigate);
+        }
+      };
+    }
+
+    entry.waiters.add(waiter);
+  };
+
+  const promptPermission: PromptPermission = (requester, prompt, callback) => {
+    if (destroyed || !hasDockListener()) {
+      callback(undefined);
+      return;
+    }
+    if (requester !== null && typeof requester.isDestroyed === "function" && requester.isDestroyed()) {
+      callback(undefined);
+      return;
+    }
+
+    const coalesceKey = coalesceKeyForPrompt(prompt);
+    const existing = pendingByKey.get(coalesceKey);
+    if (existing !== undefined) {
+      attachWaiter(existing, requester, prompt.origin, callback);
+      return;
+    }
+
+    if (pendingById.size >= maxPending) {
+      callback(undefined);
+      return;
+    }
+
+    let pendingForOrigin = 0;
+    for (const active of pendingById.values()) {
+      if (active.request.origin === prompt.origin) pendingForOrigin += 1;
+    }
+    if (pendingForOrigin >= maxPendingPerOrigin) {
+      callback(undefined);
+      return;
+    }
+
+    const requestId = randomId();
+    const choices: ReadonlyArray<BrowserPermissionChoice> = prompt.canRememberOrigin
+      ? ["allow-once", "allow-origin", "block"]
+      : ["allow-once", "block"];
+    const webContentsId =
+      requester !== null && typeof requester.id === "number" ? requester.id : null;
+    const request: BrowserPermissionRequest = {
+      requestId,
+      kind: prompt.kind,
+      origin: prompt.origin,
+      message: prompt.message,
+      ...(prompt.detail !== undefined ? { detail: prompt.detail } : {}),
+      ...(prompt.mediaDevices !== undefined ? { mediaDevices: [...prompt.mediaDevices] } : {}),
+      ...(prompt.externalUrl !== undefined ? { externalUrl: prompt.externalUrl } : {}),
+      choices,
+      webContentsId,
+      createdAt: now(),
+    };
+
+    const entry: PendingPermissionEntry = {
+      requestId,
+      coalesceKey,
+      canRememberOrigin: prompt.canRememberOrigin,
+      request,
+      waiters: new Set(),
+      timer: undefined,
+    };
+
+    pendingById.set(requestId, entry);
+    pendingByKey.set(coalesceKey, entry);
+    attachWaiter(entry, requester, prompt.origin, callback);
+
+    entry.timer = setTimeoutFn(() => {
+      settleEntry(entry, undefined, "timeout");
+    }, timeoutMs);
+
+    onRequest(request);
+  };
+
+  const respond = (requestId: string, decision: BrowserPermissionResponseDecision): boolean => {
+    const entry = pendingById.get(requestId);
+    if (entry === undefined) return false;
+    if (!VALID_RESPONSE_DECISIONS.has(decision)) return false;
+    const effectiveDecision: BrowserPermissionResponseDecision =
+      decision === "allow-origin" && !entry.canRememberOrigin ? "allow-once" : decision;
+    const answer: PromptPermissionAnswer =
+      effectiveDecision === "dismiss" ? undefined : effectiveDecision;
+    return settleEntry(entry, answer, effectiveDecision);
+  };
+
+  const listPending = (): ReadonlyArray<BrowserPermissionRequest> =>
+    [...pendingById.values()].map((entry) => entry.request);
+
+  const cancelPending = (): void => {
+    const entries = [...pendingById.values()];
+    for (const entry of entries) {
+      settleEntry(entry, undefined, "requester-closed");
+    }
+  };
+
+  const destroy = (): void => {
+    destroyed = true;
+    const entries = [...pendingById.values()];
+    for (const entry of entries) {
+      settleEntry(entry, undefined, "destroyed");
+    }
+  };
+
+  return {
+    promptPermission,
+    respond,
+    listPending,
+    cancelPending,
+    destroy,
+  };
+}
 
 export interface BrowserPermissionsPort {
   readonly platform: NodeJS.Platform;
@@ -114,9 +423,16 @@ export interface BrowserPermissionsPort {
   readonly showMediaBlocked: (requester: Electron.WebContents, message: string, detail: string) => Promise<void>;
 }
 
+export interface BrowserPermissionsHandle {
+  readonly clearOriginDecisions: (origin?: string) => void;
+}
+
 type PermissionSession = Pick<Electron.Session, "setPermissionRequestHandler" | "setPermissionCheckHandler">;
 
-export const installBrowserPermissions = (browserSession: PermissionSession, port: BrowserPermissionsPort): void => {
+export const installBrowserPermissions = (
+  browserSession: PermissionSession,
+  port: BrowserPermissionsPort,
+): BrowserPermissionsHandle => {
   const { platform, promptPermission } = port;
   let mediaRecoveryOpen = false;
 
@@ -146,6 +462,7 @@ export const installBrowserPermissions = (browserSession: PermissionSession, por
   const confirmOpenExternal = (
     requester: Electron.WebContents | null,
     rawUrl: string | undefined,
+    requestingUrl: string | undefined,
     callback: (granted: boolean) => void,
   ): void => {
     const url = externalProtocolPromptUrl(rawUrl);
@@ -153,14 +470,23 @@ export const installBrowserPermissions = (browserSession: PermissionSession, por
       callback(false);
       return;
     }
+    const protocolName = new URL(url).protocol;
+    const origin = permissionOrigin(requestingUrl) ?? protocolName;
     promptPermission(
       requester,
       {
+        kind: "openExternal",
+        origin,
+        canRememberOrigin: false,
+        externalUrl: url,
         buttons: ["Open", "Cancel"],
-        message: `Open this ${new URL(url).protocol.slice(0, -1)} link?`,
+        message: `Open this ${protocolName.slice(0, -1)} link?`,
         detail: `A page in the browser wants to open another application:\n\n${truncateForPrompt(url)}`,
       },
-      (answer) => callback(answer === true),
+      (answer) => {
+        const decision = normalizePromptAnswer(answer);
+        callback(decision === "allow-once" || decision === "allow-origin");
+      },
     );
   };
 
@@ -190,6 +516,9 @@ export const installBrowserPermissions = (browserSession: PermissionSession, por
     promptPermission(
       requester,
       {
+        kind: permission,
+        origin,
+        canRememberOrigin: true,
         buttons: ["Allow", "Block"],
         message:
           permission === "geolocation"
@@ -197,8 +526,23 @@ export const installBrowserPermissions = (browserSession: PermissionSession, por
             : `${truncateForPrompt(origin)} wants to see text and images copied to the clipboard`,
       },
       (answer) => {
-        if (answer !== undefined) decisions.set(origin, answer);
-        callback(answer === true);
+        const stale = requester?.isDestroyed() === true;
+        const decision = normalizePromptAnswer(answer);
+        if (decision === "allow-origin") {
+          if (!stale) decisions.set(origin, true);
+          callback(!stale);
+          return;
+        }
+        if (decision === "allow-once") {
+          callback(!stale);
+          return;
+        }
+        if (decision === "block") {
+          if (!stale) decisions.set(origin, false);
+          callback(false);
+          return;
+        }
+        callback(false);
       },
     );
   };
@@ -257,14 +601,34 @@ export const installBrowserPermissions = (browserSession: PermissionSession, por
     promptPermission(
       requester,
       {
+        kind: "media",
+        origin,
+        canRememberOrigin: true,
+        mediaDevices: undecided,
         buttons: ["Allow", "Block"],
         message: mediaRequestMessage(undecided, truncateForPrompt(origin)),
       },
       (answer) => {
-        if (answer !== undefined && !isStale()) {
-          for (const device of undecided) mediaDecisions.set(mediaKey(origin, device), answer);
+        const decision = normalizePromptAnswer(answer);
+        if (decision === "allow-origin") {
+          if (!isStale()) {
+            for (const device of undecided) mediaDecisions.set(mediaKey(origin, device), true);
+          }
+          finish(true);
+          return;
         }
-        finish(answer === true);
+        if (decision === "allow-once") {
+          finish(true);
+          return;
+        }
+        if (decision === "block") {
+          if (!isStale()) {
+            for (const device of undecided) mediaDecisions.set(mediaKey(origin, device), false);
+          }
+          finish(false);
+          return;
+        }
+        finish(false);
       },
     );
   };
@@ -273,6 +637,7 @@ export const installBrowserPermissions = (browserSession: PermissionSession, por
       confirmOpenExternal(
         webContents,
         "externalURL" in details ? details.externalURL : undefined,
+        "requestingUrl" in details ? details.requestingUrl : undefined,
         callback,
       );
       return;
@@ -313,4 +678,20 @@ export const installBrowserPermissions = (browserSession: PermissionSession, por
     }
     return ALLOWED_PREVIEW_PERMISSIONS.has(permission);
   });
+
+  const clearOriginDecisions = (origin?: string): void => {
+    if (origin === undefined) {
+      permissionDecisions["clipboard-read"].clear();
+      permissionDecisions.geolocation.clear();
+      mediaDecisions.clear();
+      return;
+    }
+    const normalized = permissionOrigin(origin) ?? origin;
+    permissionDecisions["clipboard-read"].delete(normalized);
+    permissionDecisions.geolocation.delete(normalized);
+    mediaDecisions.delete(mediaKey(normalized, "camera"));
+    mediaDecisions.delete(mediaKey(normalized, "microphone"));
+  };
+
+  return { clearOriginDecisions };
 };

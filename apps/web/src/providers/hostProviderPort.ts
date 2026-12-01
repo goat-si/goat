@@ -11,13 +11,93 @@ export type HostProviderCommandBody =
   | ProviderCommandBody
   | Omit<Extract<ClientFrame, { type: "delete_provider_instance" }>, "reqId" | "clientRequestId">;
 
+export type UnservedProviderLifecycleMethod =
+  | "server.updateProvider"
+  | "server.uninstallAcpRegistryManagedBinary"
+  | "providerInstall.remove"
+  | "providerAuth.complete";
+
+export type SupportedProviderLifecycleMethod = Exclude<HostProviderMethod, UnservedProviderLifecycleMethod>;
+
+export interface UnservedProviderLifecycleCapability {
+  readonly method: UnservedProviderLifecycleMethod;
+  readonly supported: false;
+  readonly hostCommand: string;
+  readonly reason: string;
+}
+
+export interface SupportedProviderLifecycleCapability {
+  readonly method: SupportedProviderLifecycleMethod;
+  readonly supported: true;
+}
+
+export type ProviderLifecycleCapability =
+  | SupportedProviderLifecycleCapability
+  | UnservedProviderLifecycleCapability;
+
+export const PROVIDER_LIFECYCLE_CAPABILITIES: Readonly<
+  Record<UnservedProviderLifecycleMethod, UnservedProviderLifecycleCapability>
+> = Object.freeze({
+  "server.updateProvider": Object.freeze({
+    method: "server.updateProvider",
+    supported: false,
+    hostCommand: "update_provider",
+    reason: "Updating a provider's CLI from GOAT is not available yet; update it from your terminal or reinstall when offered.",
+  }),
+  "server.uninstallAcpRegistryManagedBinary": Object.freeze({
+    method: "server.uninstallAcpRegistryManagedBinary",
+    supported: false,
+    hostCommand: "uninstall_acp_registry_managed_binary",
+    reason: "Uninstalling a managed registry binary from GOAT is not available yet; Delete agent removes the GOAT entry only.",
+  }),
+  "providerInstall.remove": Object.freeze({
+    method: "providerInstall.remove",
+    supported: false,
+    hostCommand: "provider_install_remove",
+    reason: "Removing a managed provider CLI from GOAT is not available yet.",
+  }),
+  "providerAuth.complete": Object.freeze({
+    method: "providerAuth.complete",
+    supported: false,
+    hostCommand: "provider_auth_complete",
+    reason: "Manual sign-in callback completion is not available in GOAT yet; finish signing in in your browser or the provider's own CLI.",
+  }),
+});
+
+export function isUnservedProviderMethod(method: string): method is UnservedProviderLifecycleMethod {
+  return Object.prototype.hasOwnProperty.call(PROVIDER_LIFECYCLE_CAPABILITIES, method);
+}
+
+export class ProviderLifecycleUnsupportedError extends Error {
+  readonly _tag = "ProviderLifecycleUnsupportedError" as const;
+  readonly code = "PROVIDER_LIFECYCLE_UNSUPPORTED" as const;
+  readonly method: UnservedProviderLifecycleMethod;
+  readonly hostCommand: string;
+  readonly reason: string;
+
+  constructor(capability: UnservedProviderLifecycleCapability) {
+    super(capability.reason);
+    this.name = "ProviderLifecycleUnsupportedError";
+    this.method = capability.method;
+    this.hostCommand = capability.hostCommand;
+    this.reason = capability.reason;
+  }
+}
+
+export function getProviderLifecycleCapability(method: HostProviderMethod): ProviderLifecycleCapability {
+  if (isUnservedProviderMethod(method)) {
+    return PROVIDER_LIFECYCLE_CAPABILITIES[method];
+  }
+  return { supported: true, method };
+}
+
 /** Methods without a GOAT 2 command, and why (shown to the person if a screen ever calls one). */
-export const UNSERVED: Partial<Record<ProviderPortMethod, string>> = {
-  "server.updateProvider": "Updating a provider's CLI from GOAT is not available yet.",
-  "server.uninstallAcpRegistryManagedBinary": "Removing an installed registry agent from GOAT is not available yet.",
-  "providerInstall.remove": "Removing an installed provider from GOAT is not available yet.",
-  "providerAuth.complete": "This sign-in step is not available in GOAT yet; sign in from the provider's own CLI.",
-};
+export const UNSERVED: Readonly<Partial<Record<ProviderPortMethod, string>>> = Object.freeze({
+  "server.updateProvider": PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"].reason,
+  "server.uninstallAcpRegistryManagedBinary": PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"].reason,
+  "providerInstall.remove": PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"].reason,
+  "providerAuth.complete": PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason,
+});
 
 type Obj = Record<string, unknown>;
 const str = (o: Obj, k: string): string | undefined => (typeof o[k] === "string" ? (o[k] as string) : undefined);
@@ -159,8 +239,9 @@ export function hostProviderPort(client: HostClient): HostProviderPort {
     subscribe: (listener) => listen(listener),
     call: async (method, payload) => {
       if (disposed) throw new Error(CLOSED);
-      const unserved = method !== "goat2.deleteProviderInstance" ? UNSERVED[method] : undefined;
-      if (unserved) throw new Error(unserved);
+      if (isUnservedProviderMethod(method)) {
+        throw new ProviderLifecycleUnsupportedError(PROVIDER_LIFECYCLE_CAPABILITIES[method]);
+      }
       const body = toCommand(method, payload);
       if (!body) throw new Error(`GOAT does not serve ${method}.`);
       const before = frames;

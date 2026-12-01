@@ -90,9 +90,25 @@ import {
   resolveInitialMainWindowBounds,
 } from "./window/mainWindowPlacement.ts";
 import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
-import { denyUntilDockAsks, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
+import {
+  createBrowserPermissionDockBridge,
+  installBrowserPermissions,
+  type BrowserPermissionResponseDecision,
+} from "./preview/BrowserPermissions.ts";
 import { installBrowserClientHints } from "./preview/BrowserClientHints.ts";
+import {
+  PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL,
+  PREVIEW_PERMISSION_DOCK_READY_CHANNEL,
+  PREVIEW_PERMISSION_LIST_CHANNEL,
+  PREVIEW_PERMISSION_REQUEST_CHANNEL,
+  PREVIEW_PERMISSION_RESPOND_CHANNEL,
+  PREVIEW_PERMISSION_SETTLED_CHANNEL,
+} from "./preview/channels.ts";
 import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.ts";
+import {
+  createLocalPreviewProtocol,
+  LOCAL_PREVIEW_CUSTOM_SCHEME,
+} from "./preview/LocalPreviewProtocol.ts";
 import { createPreviewManager } from "./preview/Manager.ts";
 import { createScreenRelay, type RelaySocket, type ScreenRelayTarget } from "./screen/ScreenRelay.ts";
 import { GOAT2_BROWSER_PARTITION } from "./preview/previewContracts.ts";
@@ -173,7 +189,7 @@ function readBuildInfo(): BuildInfo {
 }
 
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
-registerDesktopSchemePrivilegesSync();
+registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
 app.setName(RUNTIME_APP_NAME);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 
@@ -829,6 +845,92 @@ installPreviewEventForwarding(previewManager, (channel, ...args) => {
     if (isAppUrl(win.webContents.getURL())) win.webContents.send(channel, ...args);
   }
 });
+const localPreviewProtocol = createLocalPreviewProtocol();
+const permissionDockReadyContents = new Set<Electron.WebContents>();
+const livePermissionDockContents = (): Electron.WebContents[] => {
+  const live: Electron.WebContents[] = [];
+  for (const contents of permissionDockReadyContents) {
+    if (contents.isDestroyed()) {
+      permissionDockReadyContents.delete(contents);
+      continue;
+    }
+    if (isAppUrl(contents.getURL())) live.push(contents);
+  }
+  return live;
+};
+const permissionDock = createBrowserPermissionDockBridge({
+  hasDockListener: () => livePermissionDockContents().length > 0,
+  onRequest: (request) => {
+    for (const contents of livePermissionDockContents()) {
+      contents.send(PREVIEW_PERMISSION_REQUEST_CHANNEL, request);
+    }
+  },
+  onSettled: (event) => {
+    for (const contents of livePermissionDockContents()) {
+      contents.send(PREVIEW_PERMISSION_SETTLED_CHANNEL, event);
+    }
+  },
+});
+ipcMain.on(PREVIEW_PERMISSION_DOCK_READY_CHANNEL, (event, payload: unknown) => {
+  if (!trustedInvoke(event)) return;
+  const active =
+    typeof payload === "object" &&
+    payload !== null &&
+    !Array.isArray(payload) &&
+    (payload as Record<string, unknown>)["active"] === true;
+  trackRendererLifecycle(event.sender);
+  if (active) {
+    permissionDockReadyContents.add(event.sender);
+  } else if (permissionDockReadyContents.delete(event.sender) && livePermissionDockContents().length === 0) {
+    permissionDock.cancelPending();
+  }
+});
+const VALID_PERMISSION_RESPONSE_DECISIONS: ReadonlySet<string> = new Set([
+  "allow-once",
+  "allow-origin",
+  "block",
+  "dismiss",
+]);
+ipcMain.handle(PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, async (event, payload: unknown) => {
+  if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    throw new Error("Invalid local file preview payload.");
+  }
+  const record = payload as Record<string, unknown>;
+  const filePath = record["filePath"];
+  if (typeof filePath !== "string" || filePath.trim().length === 0) {
+    throw new Error("Invalid filePath.");
+  }
+  const workspaceRoot = record["workspaceRoot"];
+  if (workspaceRoot !== undefined && workspaceRoot !== null && typeof workspaceRoot !== "string") {
+    throw new Error("Invalid workspaceRoot.");
+  }
+  const { url } = await localPreviewProtocol.registerFile({
+    filePath,
+    ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+  });
+  return { url };
+});
+ipcMain.handle(PREVIEW_PERMISSION_RESPOND_CHANNEL, (event, payload: unknown) => {
+  if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    throw new Error("Invalid permission response payload.");
+  }
+  const record = payload as Record<string, unknown>;
+  const requestId = record["requestId"];
+  const decision = record["decision"];
+  if (typeof requestId !== "string" || requestId.trim().length === 0) {
+    throw new Error("Invalid requestId.");
+  }
+  if (typeof decision !== "string" || !VALID_PERMISSION_RESPONSE_DECISIONS.has(decision)) {
+    throw new Error("Invalid permission decision.");
+  }
+  return permissionDock.respond(requestId, decision as BrowserPermissionResponseDecision);
+});
+ipcMain.handle(PREVIEW_PERMISSION_LIST_CHANNEL, (event) => {
+  if (!trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+  return permissionDock.listPending();
+});
 // A notification click brings the window forward (v1 desktopBridge.revealWindow, ipc/methods/window.ts:399-414 @
 // 916b5ccc1b2: only the asking window).
 ipcMain.handle(IPC_CHANNELS.REVEAL_WINDOW, (event) => {
@@ -874,6 +976,9 @@ function trackRendererLifecycle(contents: Electron.WebContents): void {
   const reset = () => {
     deepLinkReadyContents.delete(contents);
     openFileReadyContents.delete(contents);
+    if (permissionDockReadyContents.delete(contents) && livePermissionDockContents().length === 0) {
+      permissionDock.cancelPending();
+    }
     powerGuard.releaseOwner(ownerId);
   };
   contents.on("did-navigate", reset);
@@ -1158,11 +1263,13 @@ if (!app.requestSingleInstanceLock()) {
       defaultApp: process.defaultApp,
       log,
     });
-    // v1 BrowserSession.ts:792-847 on the one guest session, before any guest can attach. Asks deny until the
-    // needs-you dock exists (docs/parity/goat2-browser-differences.md).
-    installBrowserPermissions(session.fromPartition(GOAT2_BROWSER_PARTITION), {
+    // Isolated local file preview protocol and non-modal per-origin permission bridge on the one guest session,
+    // installed before any guest can attach.
+    const browserSession = session.fromPartition(GOAT2_BROWSER_PARTITION);
+    localPreviewProtocol.installOnSession(browserSession.protocol);
+    installBrowserPermissions(browserSession, {
       platform: process.platform,
-      promptPermission: denyUntilDockAsks,
+      promptPermission: permissionDock.promptPermission,
       getMediaAccessStatus: (device) => systemPreferences.getMediaAccessStatus(device),
       askForMediaAccess: (device) => systemPreferences.askForMediaAccess(device),
       showMediaBlocked: async (requester, message, detail) => {
@@ -1172,7 +1279,7 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
     // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
-    installBrowserClientHints(session.fromPartition(GOAT2_BROWSER_PARTITION));
+    installBrowserClientHints(browserSession);
     // The last login-shell answer starts the host at once; the probe refreshes it for later starts.
     // Without one (first launch, new shell), every host start waits for the probe, the menu's Start
     // Host included: started from Finder the host would otherwise not find codex & co, and a running
@@ -1245,6 +1352,8 @@ let previewClosedForQuit = false;
 let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
   powerGuard.releaseAll();
+  permissionDock.destroy();
+  localPreviewProtocol.revokeAll();
   if (previewClosedForQuit) return;
   event.preventDefault();
   if (previewClosingForQuit) return;

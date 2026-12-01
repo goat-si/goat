@@ -4,6 +4,8 @@
 // - packages/shared/src/hostClassification.ts:1-13,76-80 (normalizeHostname, parseIpv4Address, isLocalLoopbackHost)
 // Adapted: PreviewUrlNormalizationError is a plain Error with v1's _tag, fields and message (no Effect Schema).
 
+import { isLocalPreviewUrl, LOCAL_PREVIEW_SCHEME } from "./LocalPreviewProtocol.ts";
+
 export const normalizeHostname = (host: string): string =>
   host
     .toLowerCase()
@@ -76,6 +78,16 @@ export function normalizePreviewUrl(rawUrl: string): string {
     throw new PreviewUrlNormalizationError({ inputLength: rawUrl.length, reason: "empty" });
   }
   const explicitProtocol = previewUrlProtocol(trimmed);
+  if (explicitProtocol === `${LOCAL_PREVIEW_SCHEME}:`) {
+    if (!isLocalPreviewUrl(trimmed)) {
+      throw new PreviewUrlNormalizationError({
+        inputLength: rawUrl.length,
+        reason: "parse",
+        protocol: explicitProtocol,
+      });
+    }
+    return new URL(trimmed).href;
+  }
   if (explicitProtocol !== undefined && KNOWN_NON_WEB_SCHEMES.has(explicitProtocol)) {
     throw new PreviewUrlNormalizationError({
       inputLength: rawUrl.length,

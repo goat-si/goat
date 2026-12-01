@@ -59,7 +59,9 @@ function withContentSecurityPolicy(response: Response, policy: string): Response
 /**
  * Must run synchronously during process bootstrap, before Electron emits `ready`.
  */
-export function registerDesktopSchemePrivilegesSync(): void {
+export function registerDesktopSchemePrivilegesSync(
+  extraSchemes: ReadonlyArray<Electron.CustomScheme> = [],
+): void {
   const privileges = {
     standard: true,
     secure: true,
@@ -72,6 +74,7 @@ export function registerDesktopSchemePrivilegesSync(): void {
     // Dev stays off: Vite serves changing code at stable URLs.
     { scheme: DESKTOP_PRODUCTION_SCHEME, privileges: { ...privileges, codeCache: true } },
     { scheme: DESKTOP_DEVELOPMENT_SCHEME, privileges },
+    ...extraSchemes,
   ]);
 }
 

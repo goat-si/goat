@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { confirmDialog } from "@v1/surfaces";
 import type { ServerProviderEntry } from "./wire.ts";
+import { PROVIDER_LIFECYCLE_CAPABILITIES, type UnservedProviderLifecycleMethod } from "./hostProviderPort.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, CLOUD_LATER, DRIVERS } from "./catalogMeta.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
@@ -114,7 +115,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : addAccount} />
       <UsageSection e={e} now={now} />
-      <ModelsSection e={e} />
+      <ModelsSection key={e.instanceId} e={e} />
       <Section title="Runs on">
         <Row label="This Mac">
           <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
@@ -327,11 +328,17 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
         </>
       );
     }
+    const showCallbackNotice = step?.type === "browser" && step.acceptsCallback === true && flow.phase !== "verifying";
     body = (
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={text(15, INK, 600)}>{heading}</div>
         {detail}
         <div style={{ alignItems: "center", display: "flex", gap: 8 }}>{actions}</div>
+        {showCallbackNotice ? (
+          <div data-lifecycle-method="providerAuth.complete" style={text(12, MUTED)}>
+            {PROVIDER_LIFECYCLE_CAPABILITIES["providerAuth.complete"].reason}
+          </div>
+        ) : null}
         {flow.expiresAt ? <div style={text(12, FAINT)}>The link stops working at {clockTime(flow.expiresAt)}. If it does, start again here.</div> : null}
         {methods.length > 0 ? (
           <>
@@ -486,16 +493,69 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
 }
 
 function ModelsSection({ e }: { e: ServerProviderEntry }) {
+  const call = useProviderCall();
+  const act = useAction();
   const models = e.probe.models;
-  if (models.length === 0) return <Section title="Models"><Row label="Available">{e.probe.installed ? "No models reported yet." : "Shown once it is installed."}</Row></Section>;
-  const def = models.find((m) => m.isDefault) ?? models[0]!;
+  const canRefreshModels = e.enabled && e.probe.installed;
+  const refreshing = act.busy === "refresh-models";
+  const refreshModels = () => act.run("refresh-models", async () => {
+    await call("server.refreshProviders", { instanceId: e.instanceId, refreshModels: true });
+  });
+  const refreshAction = canRefreshModels ? (
+    <Button actionId="refresh-models" disabled={act.busy !== null} onClick={() => void refreshModels()}>
+      <RefreshIcon />
+      {refreshing ? "Refreshing\u2026" : "Refresh models"}
+    </Button>
+  ) : null;
+  if (models.length === 0) {
+    return (
+      <Section title="Models">
+        <Row label="Available" actions={refreshAction}>
+          {e.probe.installed ? "No models reported yet." : "Shown once it is installed."}
+        </Row>
+        <ErrorLine error={act.error} />
+      </Section>
+    );
+  }
+  const def = models.find((m) => m.isDefault) ?? models[0];
   const names = models.map((m) => m.name);
   const shown = names.slice(0, 3).join(", ");
   return (
     <Section title="Models">
-      <Row label="Default">{def.name}</Row>
+      {def ? <Row label="Default" actions={refreshAction}>{def.name}</Row> : null}
       <Row label="Available">{names.length > 3 ? `${shown} and ${names.length - 3} more` : shown}</Row>
+      <ErrorLine error={act.error} />
     </Section>
+  );
+}
+
+function DisabledLifecycleButton({ method, children }: { method: UnservedProviderLifecycleMethod; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      disabled
+      aria-disabled="true"
+      data-lifecycle-method={method}
+      style={{
+        all: "unset",
+        boxSizing: "border-box",
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+        height: 28,
+        paddingInline: 12,
+        borderRadius: 8,
+        cursor: "default",
+        opacity: 0.5,
+        flexShrink: 0,
+        color: INK,
+        boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset",
+      }}
+    >
+      <span style={{ ...text(13, INK, 500), display: "inline-flex", alignItems: "center", gap: 6, lineHeight: "16px", whiteSpace: "nowrap" }}>
+        {children}
+      </span>
+    </button>
   );
 }
 
@@ -644,6 +704,12 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   };
   const showAgyApiKey = agyMethod === "gemini-api-key" || agyMethod === "agent-platform" || config.includes("apiKey");
   const showAgyGcp = agyMethod === "oauth-business" || agyMethod === "agent-platform" || config.includes("gcpProject") || config.includes("gcpLocation");
+  const installRunning = Boolean(e.install && INSTALLING.has(e.install.phase));
+  const canReinstall = e.probe.installed && e.setup?.canInstall === true && !installRunning;
+  const showManagedCliRemove = !isAcp && (e.install?.canRemove === true || e.install?.source === "managed");
+  const updateCapability = PROVIDER_LIFECYCLE_CAPABILITIES["server.updateProvider"];
+  const acpBinaryCapability = PROVIDER_LIFECYCLE_CAPABILITIES["server.uninstallAcpRegistryManagedBinary"];
+  const removeCliCapability = PROVIDER_LIFECYCLE_CAPABILITIES["providerInstall.remove"];
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
       <LinkButton onClick={onToggle} expanded={open}>
@@ -826,7 +892,43 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
               </span>
             </div>
           </Row>
-          <Row label="Version">{e.probe.version ?? "Unknown"}</Row>
+          <Row
+            label="Version"
+            actions={e.probe.installed ? (
+              <>
+                {canReinstall ? (
+                  <Button
+                    actionId="reinstall"
+                    disabled={act.busy !== null}
+                    onClick={() => void act.run("reinstall", () => call("providerInstall.start", { instanceId: e.instanceId }))}
+                  >
+                    {act.busy === "reinstall" ? "Reinstalling\u2026" : "Reinstall"}
+                  </Button>
+                ) : null}
+                <DisabledLifecycleButton method="server.updateProvider">Update CLI</DisabledLifecycleButton>
+              </>
+            ) : undefined}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span>{e.probe.version ?? "Unknown"}</span>
+              {e.probe.installed ? <span style={text(12, FAINT)}>{updateCapability.reason}</span> : null}
+            </div>
+          </Row>
+          {isAcp && e.probe.installed ? (
+            <Row
+              label="Managed binary"
+              actions={<DisabledLifecycleButton method="server.uninstallAcpRegistryManagedBinary">Uninstall binary</DisabledLifecycleButton>}
+            >
+              <span style={text(12, FAINT)}>{acpBinaryCapability.reason}</span>
+            </Row>
+          ) : showManagedCliRemove ? (
+            <Row
+              label="Managed CLI"
+              actions={<DisabledLifecycleButton method="providerInstall.remove">Remove CLI</DisabledLifecycleButton>}
+            >
+              <span style={text(12, FAINT)}>{removeCliCapability.reason}</span>
+            </Row>
+          ) : null}
           <Row label="Instance id">{e.instanceId}</Row>
           {e.driver !== "acpRegistry" ? (
             <Row label="Account label" actions={<Button onClick={() => void save()} disabled={act.busy !== null || name.trim() === (e.displayName ?? "")}>Save</Button>}>

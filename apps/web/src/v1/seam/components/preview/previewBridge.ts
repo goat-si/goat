@@ -91,7 +91,51 @@ export type Goat2PreviewBridge = Pick<
    * scoped thread key; tabId the registry tab id. Optional: older desktop builds lack it.
    */
   readonly onAgentTab?: (listener: (request: Goat2AgentTabRequest) => void) => () => void;
+  /** Mint an isolated goat2-local-preview:// URL for a local file. Optional: older desktop builds lack it. */
+  readonly createLocalFilePreviewUrl?: (input: {
+    readonly filePath: string;
+    readonly workspaceRoot?: string | null | undefined;
+  }) => Promise<{ readonly url: string }>;
+  /** Non-modal per-origin permission dock bridge. Optional: older desktop builds lack it. */
+  readonly permissions?: Goat2PreviewPermissionsBridge;
 };
+
+export type Goat2PreviewPermissionDecision = "allow-once" | "allow-origin" | "block";
+export type Goat2PreviewPermissionResponseDecision = Goat2PreviewPermissionDecision | "dismiss";
+export type Goat2PreviewPermissionKind = "clipboard-read" | "geolocation" | "media" | "openExternal";
+
+export interface Goat2PreviewPermissionRequest {
+  readonly requestId: string;
+  readonly kind: Goat2PreviewPermissionKind;
+  readonly origin: string;
+  readonly message: string;
+  readonly detail?: string;
+  readonly mediaDevices?: ReadonlyArray<"camera" | "microphone">;
+  readonly externalUrl?: string;
+  readonly choices: ReadonlyArray<Goat2PreviewPermissionDecision>;
+  readonly webContentsId: number | null;
+  readonly createdAt: number;
+}
+
+export interface Goat2PreviewPermissionSettledEvent {
+  readonly requestId: string;
+  readonly reason:
+    | Goat2PreviewPermissionDecision
+    | "dismiss"
+    | "timeout"
+    | "requester-closed"
+    | "destroyed";
+}
+
+export interface Goat2PreviewPermissionsBridge {
+  readonly respond: (
+    requestId: string,
+    decision: Goat2PreviewPermissionResponseDecision,
+  ) => Promise<boolean>;
+  readonly listPending: () => Promise<ReadonlyArray<Goat2PreviewPermissionRequest>>;
+  readonly onRequest: (listener: (request: Goat2PreviewPermissionRequest) => void) => () => void;
+  readonly onSettled: (listener: (event: Goat2PreviewPermissionSettledEvent) => void) => () => void;
+}
 
 export type Goat2AgentTabRequest =
   | { readonly action: "open"; readonly threadKey: string; readonly tabId: string; readonly url: string }
