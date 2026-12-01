@@ -24,7 +24,6 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/FilePreviewModal";
 import { LoadingScreen } from "../../components/LoadingScreen";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
-import { isPdfFile } from "../../lib/filePreview";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import type { MediaVideoPreviewSource } from "../../lib/videoPreviewSource";
@@ -742,7 +741,8 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onPress: () => copyTextWithHaptic(fileData.contents),
           } as const)
         : null,
-      isPdfFile({ name: relativePath }) && previewUri !== null
+      // A workspace path is literal: # and ? belong to the file name, not to a URL.
+      filePreviewKind({ name: relativePath }) === "pdf" && previewUri !== null
         ? ({
             id: "open-pdf",
             title: "Open PDF",

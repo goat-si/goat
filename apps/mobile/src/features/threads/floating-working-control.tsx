@@ -369,7 +369,6 @@ export function FloatingWorkingControl(props: {
             >
               <ControlPill
                 accessibilityLabel="Scroll to end"
-                activateOnPressIn
                 className="h-[44px] w-[44px] border border-border bg-glass-fallback shadow-md shadow-black/10"
                 disabled={!props.showScrollToEnd}
                 icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
@@ -390,7 +389,6 @@ export function FloatingWorkingControl(props: {
       ) : (
         <ControlPill
           accessibilityLabel="Scroll to end"
-          activateOnPressIn
           className="h-[44px] w-[44px] border border-border bg-glass-fallback shadow-md shadow-black/10"
           icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}
           onPress={props.onScrollToEnd}
@@ -659,7 +657,6 @@ function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPres
   return (
     <ControlPill
       accessibilityLabel="Scroll to end"
-      activateOnPressIn
       className="h-[44px] w-[44px] bg-transparent"
       disabled={props.disabled}
       icon={{ ios: "chevron.down", android: "keyboard_arrow_down" }}

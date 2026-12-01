@@ -281,7 +281,8 @@ export function PullRequestListFilters(props: {
     { id: id("search", "labels"), title: "Search labels…", image: "magnifyingglass" },
     { id: id("labels", ""), title: "All labels", state: selectedLabels.length ? "off" : "on" },
     ...labels.map((label) => {
-      const color = props.labelColors[label.toLowerCase()];
+      const key = label.toLowerCase();
+      const color = Object.hasOwn(props.labelColors, key) ? props.labelColors[key] : undefined;
       return {
         id: id("label", label),
         title: label,
