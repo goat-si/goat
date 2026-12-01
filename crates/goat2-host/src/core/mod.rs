@@ -850,6 +850,12 @@ impl Host {
             }),
         };
         card_forward::spawn(&host.inner);
+        // host_status.screenRelayReady follows the desktop's attachment (P3-S). The hook holds the
+        // scheduler only, never the host (tests take the host's inner with Arc::get_mut).
+        let sched = host.inner.sched.clone();
+        host.inner
+            .screen_relay
+            .set_on_change(Box::new(move || sched.touch()));
         Ok(host)
     }
 

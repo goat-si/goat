@@ -1657,7 +1657,7 @@
     "listing": "screen",
     "name": "goat_screen_run",
     "summary": "Run a bounded screen cell when the runtime is ready",
-    "description": "Run one bounded JavaScript cell against GOAT screen targets. The screen runtime is not ready yet. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
+    "description": "Run one bounded JavaScript cell (an async function body; return its value) against GOAT screen targets. Results list which targets are available. A cell may contain input, so after an unknown outcome observe before deciding what to do; never automatically replay it.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Runs a cell only against the calling thread's own screen targets, behind the engine capability gate and per-target admission.",

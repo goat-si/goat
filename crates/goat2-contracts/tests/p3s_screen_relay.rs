@@ -332,16 +332,24 @@ fn host_status_screen_relay_is_absent_only() {
     let without: HostFrame =
         serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
     let text = serde_json::to_string(&without).unwrap();
-    assert!(!text.contains("screenRelay"));
+    assert!(
+        !text.contains("screenRelay"),
+        "neither screenRelay nor screenRelayReady when false"
+    );
     let original: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
     assert_eq!(serde_json::to_value(&without).unwrap(), original);
     let with_text = include_str!("fixtures/host_frame/host_status_screen_relay.json");
     let with: HostFrame = serde_json::from_str(with_text).unwrap();
-    let HostFrame::HostStatus { screen_relay, .. } = &with else {
+    let HostFrame::HostStatus {
+        screen_relay,
+        screen_relay_ready,
+        ..
+    } = &with
+    else {
         panic!("host_status")
     };
-    assert!(*screen_relay);
+    assert!(*screen_relay && *screen_relay_ready);
     assert_eq!(
         serde_json::to_value(&with).unwrap(),
         serde_json::from_str::<serde_json::Value>(with_text).unwrap()

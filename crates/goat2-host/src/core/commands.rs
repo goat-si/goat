@@ -4267,6 +4267,8 @@ impl WsHost for Host {
                     .max_runs
                     .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
             },
+            screen_relay_ready: self.inner.screen_relay.serves()
+                && self.inner.screen_relay.is_attached(),
         })
     }
 

@@ -28,5 +28,6 @@
     ],
     "maxRuns": null
   },
-  "screenRelay": true
+  "screenRelay": true,
+  "screenRelayReady": true
 }

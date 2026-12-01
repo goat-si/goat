@@ -661,8 +661,16 @@ impl Host {
         if reset {
             truncated.push("context_reset");
         }
+        // Tabs are available only while a desktop adapter is attached to the relay (P3-S); else the
+        // desktop helper is missing and tab calls answer browser_unavailable with a next step.
+        let relay = &self.inner.screen_relay;
+        let tabs_ready = relay.serves() && relay.is_attached();
+        let mut tab_availability = json!({"kind":"tab", "available": tabs_ready});
+        if !tabs_ready {
+            tab_availability["reason"] = json!("helper_unavailable");
+        }
         let mut value = json!({"runId":caller.run_id, "turnId":turn_id, "cellId":cell_id,
-            "status":status, "console":frame["console"], "availability":[], "possiblyLandedCallIds":possibly_landed});
+            "status":status, "console":frame["console"], "availability":[tab_availability], "possiblyLandedCallIds":possibly_landed});
         if let Some(result) = frame.get("value") {
             value["value"] = result.clone();
         }
@@ -3688,6 +3696,47 @@ mod handoff_tests {
         };
         assert_eq!(value["status"], "completed", "{value}");
         assert_eq!(value["value"], 1, "{value}");
+    }
+
+    /// P3-S (owner 2026-12-01): screen_run says whether tabs are ready, host_status follows the
+    /// desktop's attachment, and nothing is ready without an attached desktop.
+    #[tokio::test]
+    async fn tabs_are_ready_only_while_a_desktop_is_attached() {
+        use crate::api::WsHost;
+        crate::screen::test_support::ensure_helper();
+        let (_dir, host, _thread, caller) = test_host();
+        let run = |host: Host, caller: Caller| async move {
+            let SurfaceResult::Ok { value, .. } = host
+                .screen_run(
+                    &caller,
+                    serde_json::from_value(serde_json::json!({"code":"1"})).unwrap(),
+                    true,
+                )
+                .await
+            else {
+                panic!("unexpected result")
+            };
+            value["availability"].clone()
+        };
+        assert_eq!(
+            run(host.clone(), caller.clone()).await,
+            serde_json::json!([{"kind":"tab","available":false,"reason":"helper_unavailable"}])
+        );
+        assert!(!host.host_status().unwrap().screen_relay_ready);
+        let mut status = host.watch_host_status().unwrap();
+        status.borrow_and_update();
+        let relay = host.inner.screen_relay.clone();
+        relay.serve_for_tests();
+        relay.set_environment("env".into());
+        let desktop = crate::screen::relay::fake::FakeDesktop::attach(&relay, |_| None);
+        assert!(status.has_changed().unwrap(), "attaching wakes host_status");
+        assert!(host.host_status().unwrap().screen_relay_ready);
+        assert_eq!(
+            run(host.clone(), caller.clone()).await,
+            serde_json::json!([{"kind":"tab","available":true}])
+        );
+        relay.detach(desktop.seq);
+        assert!(!host.host_status().unwrap().screen_relay_ready);
     }
 
     #[tokio::test]

@@ -187,7 +187,7 @@ pub(super) async fn call(
             refused(
                 "browser_unavailable",
                 "Desktop tab automation is switched off on this host; nothing was sent.",
-                "Tab automation is not switched on yet (GOAT2_SCREEN_RELAY); use app targets for now.",
+                "Tab automation is switched off on this host (GOAT2_SCREEN_RELAY=0); remove that setting and restart the host, or use app targets.",
             ),
             false,
         );

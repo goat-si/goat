@@ -173,6 +173,8 @@ pub struct HostStatusValue {
     pub pressure: goat2_contracts::HostPressure,
     pub disk: goat2_contracts::HostDiskPressure,
     pub admission: goat2_contracts::HostAdmission,
+    /// A desktop adapter is attached to the tab relay (host_status.screenRelayReady, P3-S).
+    pub screen_relay_ready: bool,
 }
 
 /// A card index change, broadcast to every `subscribe_cards`. `Reset`: the host's card relay fell
