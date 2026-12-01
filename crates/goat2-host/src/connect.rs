@@ -730,10 +730,23 @@ fn parse_account_from_pen(
         )
         .unwrap_or_default();
         let deleting = acct.get("deleting").and_then(Value::as_bool) == Some(true);
+        let explicitly_unbound = acct.get("bound").and_then(Value::as_bool) == Some(false);
+        if !deleting && explicitly_unbound && account_id.is_none() && identities.is_empty() {
+            return AccountState {
+                mesh_id: mesh_id
+                    .and_then(|m| non_empty_id(Some(m)))
+                    .or_else(|| fallback.mesh_id.clone()),
+                login_url: login_url.or_else(|| fallback.login_url.clone()),
+                entitlement,
+                ..AccountState::anonymous()
+            };
+        }
         let status = if deleting {
             AccountAuthStatus::Deleting
-        } else {
+        } else if account_id.is_some() || !identities.is_empty() {
             AccountAuthStatus::SignedIn
+        } else {
+            AccountAuthStatus::Anonymous
         };
         let profile = account_id.as_ref().map(|aid| OwnerProfile {
             account_id: aid.clone(),
@@ -754,7 +767,7 @@ fn parse_account_from_pen(
             login_url: login_url.or_else(|| fallback.login_url.clone()),
             bound_at,
             entitlement,
-            anonymous_mode: false,
+            anonymous_mode: status == AccountAuthStatus::Anonymous,
         };
     }
 
@@ -1322,7 +1335,7 @@ async fn execute_login(
             if account.login_url.is_none() {
                 account.login_url = Some(login_url.clone());
             }
-            if account.status == AccountAuthStatus::SignedIn {
+            if account.status == AccountAuthStatus::SignedIn && account.account_id.is_some() {
                 let _ = save_local_account_state(data_dir, &account);
             }
             let verification_uri = val

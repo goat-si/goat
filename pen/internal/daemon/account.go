@@ -114,7 +114,7 @@ func (d *Daemon) checkAssertion(raw json.RawMessage, v *mesh.View) (mesh.Claim, 
 	if d.pending.isDenied(a.A.SignPub, d.now()) {
 		return mesh.Claim{}, errors.New("a member denied this machine; it may ask again after 24 hours")
 	}
-	return mesh.Claim{SignPub: a.A.SignPub, NoisePub: a.A.NoisePub, Email: a.A.Email, Sub: a.A.Sub, Hash: a.Hash(), Kid: b.Key.Kid, Issuer: b.LoginURL}, nil
+	return mesh.Claim{SignPub: a.A.SignPub, NoisePub: a.A.NoisePub, Email: a.A.Email, Sub: a.A.Sub, AccountID: a.A.AccountID, Hash: a.Hash(), Kid: b.Key.Kid, Issuer: b.LoginURL}, nil
 }
 
 // queueRequest keeps an account join while the mesh is locked.
@@ -125,7 +125,7 @@ func (d *Daemon) queueRequest(card *mesh.Card, c mesh.Claim) (string, error) {
 	}
 	fp := ident.Fingerprint(noise)
 	p := Pending{ID: fp[:9], Fingerprint: fp, Name: card.C.Name, NodeID: card.C.NodeID, SignPub: card.C.SignPub,
-		Email: c.Email, Sub: c.Sub, Kid: c.Kid, Issuer: c.Issuer, Assertion: c.Hash, At: d.now().UnixMilli(), Card: card}
+		Email: c.Email, Sub: c.Sub, AccountID: c.AccountID, Kid: c.Kid, Issuer: c.Issuer, Assertion: c.Hash, At: d.now().UnixMilli(), Card: card}
 	if err := d.pending.add(p, d.now()); err != nil {
 		return "", err
 	}
@@ -201,7 +201,16 @@ func (d *Daemon) approve(ctx context.Context, arg string) (ApproveResult, error)
 	}
 	sameBinding := func(v *mesh.View) error {
 		a := v.Account
-		if a == nil || a.Sub != p.Sub || a.LoginURL != p.Issuer || a.LoginKey.Kid != p.Kid {
+		if a == nil || a.LoginURL != p.Issuer || a.LoginKey.Kid != p.Kid {
+			return errors.New("the mesh is no longer bound to the account, login service and key this request signed in with; on the new machine run goat2-pen login again")
+		}
+		if a.AccountID != "" {
+			if p.AccountID == "" || a.AccountID != p.AccountID {
+				return errors.New("the mesh is no longer bound to the account, login service and key this request signed in with; on the new machine run goat2-pen login again")
+			}
+			return nil
+		}
+		if a.Sub != p.Sub {
 			return errors.New("the mesh is no longer bound to the account, login service and key this request signed in with; on the new machine run goat2-pen login again")
 		}
 		return nil
@@ -847,8 +856,19 @@ type AccountLoginResult struct {
 }
 
 // AccountLogin validates provider/loginUrl and initiates a real device flow for Google/GitHub, or
-// returns structured native-exchange guidance for Apple Sign-In.
+// returns structured native-exchange guidance for Apple Sign-In. When wait is true (or when
+// AccountLoginComplete is called), it completes Wait -> Register -> mesh bind -> local state persist.
 func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
+	return d.accountLogin(ctx, provider, loginURL, false)
+}
+
+// AccountLoginComplete runs the full device flow (Start -> Wait -> Register -> bindAccount) and
+// persists canonical LocalAccountState when sign-in succeeds.
+func (d *Daemon) AccountLoginComplete(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
+	return d.accountLogin(ctx, provider, loginURL, true)
+}
+
+func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wait bool) (AccountLoginResult, error) {
 	if d.isAccountDeleting() {
 		return AccountLoginResult{}, login.ErrAccountDeleting
 	}
@@ -875,7 +895,8 @@ func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (A
 			Account:        d.AccountStatus(),
 		}, nil
 	}
-	st, err := login.New(loginURL).StartWithProvider(ctx, d.id, d.nodeName(), provider)
+	cl := login.New(loginURL)
+	st, err := cl.StartWithProvider(ctx, d.id, d.nodeName(), provider)
 	if err != nil {
 		return AccountLoginResult{}, err
 	}
@@ -887,7 +908,7 @@ func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (A
 	if st.ExpiresIn > 0 {
 		expiresAt = d.now().Add(time.Duration(st.ExpiresIn) * time.Second).UnixMilli()
 	}
-	return AccountLoginResult{
+	res := AccountLoginResult{
 		Provider:        prov,
 		LoginURL:        loginURL,
 		VerificationURI: st.VerificationURI,
@@ -896,7 +917,47 @@ func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (A
 		ExpiresIn:       st.ExpiresIn,
 		ExpiresAt:       expiresAt,
 		Account:         d.AccountStatus(),
-	}, nil
+	}
+	if !wait {
+		return res, nil
+	}
+	tok, err := cl.Wait(ctx, d.id, st)
+	if err != nil {
+		return res, err
+	}
+	meshID := d.view().MeshID
+	if meshID != "" {
+		if err := cl.Register(ctx, d.id, tok.Assertion, meshID); err != nil {
+			return res, err
+		}
+		bindAcct := &mesh.Account{
+			LoginURL:  loginURL,
+			LoginKey:  mesh.LoginKey{Kid: tok.LoginKey.Kid, Pub: tok.LoginKey.Pub},
+			Sub:       tok.Account.Sub,
+			AccountID: tok.Account.AccountID,
+			Provider:  prov,
+		}
+		if _, err := d.bindAccount(ctx, bindAcct); err != nil {
+			return res, err
+		}
+	}
+	identities := slices.Clone(tok.Account.Identities)
+	if len(identities) == 0 && tok.Account.Sub != "" {
+		identities = []login.AccountIdentity{{
+			Provider:    prov,
+			ProviderSub: tok.Account.Sub,
+			Email:       tok.Account.Email,
+			DisplayName: tok.Account.DisplayName,
+		}}
+	}
+	d.SetLocalAccountState(&LocalAccountState{
+		AccountID:  tok.Account.CanonicalAccountID(),
+		Provider:   prov,
+		LoginURL:   loginURL,
+		Identities: identities,
+	})
+	res.Account = d.AccountStatus()
+	return res, nil
 }
 
 // AccountLogoutResult is the reply for control op "account.logout".
@@ -1096,13 +1157,27 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		})
 	} else {
 		if _, err := login.New(loginURL).DeleteAccount(ctx, d.id, accountID, d.now()); err != nil {
-			recordErr(err)
-			remoteBlocked = true
-			res.Steps = append(res.Steps, DeleteAccountStep{
-				Step:   "delete_remote_account",
-				Status: "failed",
-				Detail: err.Error(),
-			})
+			if hasIntent && errors.Is(err, login.ErrAccountNotFound) {
+				// On retry of an existing persisted intent, HTTP 404 indicates a previous attempt
+				// already deleted the remote account (e.g. response lost before intent was updated).
+				intent.RemoteDeleted = true
+				if saveErr := d.saveDeleteIntent(intent); saveErr != nil {
+					recordErr(saveErr)
+				}
+				res.Steps = append(res.Steps, DeleteAccountStep{
+					Step:   "delete_remote_account",
+					Status: "ok",
+					Detail: "already deleted remotely (404 on retry of persisted intent)",
+				})
+			} else {
+				recordErr(err)
+				remoteBlocked = true
+				res.Steps = append(res.Steps, DeleteAccountStep{
+					Step:   "delete_remote_account",
+					Status: "failed",
+					Detail: err.Error(),
+				})
+			}
 		} else {
 			intent.RemoteDeleted = true
 			if err := d.saveDeleteIntent(intent); err != nil {
@@ -1289,15 +1364,10 @@ func (d *Daemon) clearServiceInvites() int {
 }
 
 func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) {
-	type notify struct {
-		reg *serviceReg
-		gen uint64
-	}
 	d.mu.Lock()
 	d.svc.mu.Lock()
 	var unconfirmed []relay.Conn
 	var handshakes []chan struct{}
-	var notifies []notify
 	for _, reg := range d.svc.byName {
 		hadClients := len(reg.clients) > 0
 		clientsRevoked += len(reg.clients)
@@ -1306,10 +1376,10 @@ func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) 
 			zeroSecretBytes(reg.invite.psk)
 			reg.invite = nil
 		}
-		// Bump generation so holders cannot silently restore revoked phones with stale gen.
-		reg.gen++
-		if hadClients || reg.gen > 0 {
-			notifies = append(notifies, notify{reg: reg, gen: reg.gen})
+		if hadClients {
+			// Bump generation locally; do not push unsolicited "t":"clients" lines onto the
+			// service holder stream, which expects "t":"clients" only as an op reply.
+			reg.gen++
 		}
 		u, h := reg.handshakesLocked(func(hs *handshake) bool { return true })
 		unconfirmed = append(unconfirmed, u...)
@@ -1321,10 +1391,5 @@ func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) 
 
 	d.closeAndWait(mine, waits)
 	closeHandshakes(unconfirmed, handshakes)
-	for _, n := range notifies {
-		if n.reg.out != nil {
-			n.reg.out.push(jsonLine(map[string]any{"t": "clients", "gen": n.gen, "revoked": true, "reason": "account-deleted"}))
-		}
-	}
 	return clientsRevoked, len(waits)
 }

@@ -511,7 +511,7 @@ func (s *Server) requestOrigin(r *http.Request) string {
 }
 
 func (s *Server) entitlementRequired() bool {
-	return s.RequireEntitlement || (s.Entitlements != nil && !s.AllowAnonymousUplink)
+	return s.RequireEntitlement
 }
 
 func (s *Server) entitlementNow() time.Time {

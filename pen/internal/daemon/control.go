@@ -368,6 +368,9 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "account.status":
 		return d.AccountStatus(), nil
 	case "account.login":
+		if req.Wait {
+			return d.AccountLoginComplete(ctx, req.Provider, req.LoginURL)
+		}
 		return d.AccountLogin(ctx, req.Provider, req.LoginURL)
 	case "account.logout":
 		return d.AccountLogout()

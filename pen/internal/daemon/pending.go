@@ -26,8 +26,9 @@ type Pending struct {
 	Name        string `json:"name"`
 	NodeID      string `json:"nodeId"`
 	SignPub     string `json:"signPub"`
-	Email       string `json:"email"`
-	Sub         string `json:"sub"`
+	Email     string `json:"email"`
+	Sub       string `json:"sub"`
+	AccountID string `json:"accountId,omitempty"`
 	// Kid is the login key the request's assertion was checked against ("" in older entries).
 	Kid string `json:"kid,omitempty"`
 	// Issuer is the login service URL it was checked against ("" in older entries).

@@ -22,8 +22,10 @@ type Claim struct {
 	SignPub  string
 	NoisePub string
 	Email    string
-	// Sub is the assertion's Google account.
+	// Sub is the assertion's provider account subject.
 	Sub string
+	// AccountID is the canonical account id when present on the assertion.
+	AccountID string
 	// Hash is base64url SHA-256 of the assertion body.
 	Hash string
 	// Kid is the login key the assertion was checked against.
