@@ -1,9 +1,9 @@
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 import {
   feedHasLanded,
   feedHeaderHidden,
   feedLoadingOverlayLabel,
-  maybeAutoLoadEarlierHistory,
+  nextAutoLoadEarlierPageKey,
   shouldAutoLoadEarlierHistory,
 } from "./thread-feed-landing";
 
@@ -132,11 +132,11 @@ it("auto-loads earlier history only after landing when the user scrolls near the
 });
 
 it("keys auto-load deduplication by thread and history cursor across folded pages and thread switches", () => {
-  const onLoadEarlier = vi.fn();
-  const lastTriggeredKey = { current: null as string | null };
   const base = {
     feedLength: 12,
-    lastTriggeredKey,
+    hasMoreHistory: true,
+    loading: false,
+    hasError: false,
     settling: false,
     listLoaded: true,
     followsEnd: false,
@@ -145,53 +145,37 @@ it("keys auto-load deduplication by thread and history cursor across folded page
     scrollLength: 800,
   };
 
-  maybeAutoLoadEarlierHistory({
+  const first = nextAutoLoadEarlierPageKey({
     ...base,
+    lastTriggeredKey: null,
     threadKey: "env:thread-1",
-    history: {
-      cursor: "cursor-a",
-      hasMoreHistory: true,
-      loading: false,
-      error: null,
-      onLoadEarlier,
-    },
+    cursor: "cursor-a",
   });
+  expect(first).toBe("env:thread-1:cursor-a");
   // Duplicate scroll event for same cursor does not fire again.
-  maybeAutoLoadEarlierHistory({
-    ...base,
-    threadKey: "env:thread-1",
-    history: {
+  expect(
+    nextAutoLoadEarlierPageKey({
+      ...base,
+      lastTriggeredKey: first,
+      threadKey: "env:thread-1",
       cursor: "cursor-a",
-      hasMoreHistory: true,
-      loading: false,
-      error: null,
-      onLoadEarlier,
-    },
-  });
+    }),
+  ).toBeNull();
   // Advanced cursor fires even if folded rows left feedLength unchanged.
-  maybeAutoLoadEarlierHistory({
+  const second = nextAutoLoadEarlierPageKey({
     ...base,
+    lastTriggeredKey: first,
     threadKey: "env:thread-1",
-    history: {
-      cursor: "cursor-b",
-      hasMoreHistory: true,
-      loading: false,
-      error: null,
-      onLoadEarlier,
-    },
+    cursor: "cursor-b",
   });
+  expect(second).toBe("env:thread-1:cursor-b");
   // Switching to another thread with the same feedLength still auto-loads.
-  maybeAutoLoadEarlierHistory({
-    ...base,
-    threadKey: "env:thread-2",
-    history: {
+  expect(
+    nextAutoLoadEarlierPageKey({
+      ...base,
+      lastTriggeredKey: second,
+      threadKey: "env:thread-2",
       cursor: "cursor-b",
-      hasMoreHistory: true,
-      loading: false,
-      error: null,
-      onLoadEarlier,
-    },
-  });
-
-  expect(onLoadEarlier).toHaveBeenCalledTimes(3);
+    }),
+  ).toBe("env:thread-2:cursor-b");
 });

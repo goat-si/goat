@@ -71,46 +71,24 @@ export function shouldAutoLoadEarlierHistory(input: {
   return input.distanceFromTop <= (input.threshold ?? AUTO_LOAD_EARLIER_THRESHOLD_PX);
 }
 
-export function maybeAutoLoadEarlierHistory(input: {
-  readonly history:
-    | {
-        readonly cursor?: string | null;
-        readonly hasMoreHistory: boolean;
-        readonly loading: boolean;
-        readonly error: string | null;
-        readonly onLoadEarlier: () => void;
-      }
-    | undefined;
+export function nextAutoLoadEarlierPageKey(input: {
+  readonly cursor?: string | null;
+  readonly hasMoreHistory: boolean;
+  readonly loading: boolean;
+  readonly hasError: boolean;
   readonly threadKey: string;
   readonly feedLength: number;
-  readonly lastTriggeredKey: { current: string | null };
+  readonly lastTriggeredKey: string | null;
   readonly settling: boolean;
   readonly listLoaded: boolean;
   readonly followsEnd: boolean;
   readonly distanceFromTop: number;
   readonly contentLength: number;
   readonly scrollLength: number;
-}): void {
-  const { history } = input;
-  const pageKey = `${input.threadKey}:${history?.cursor ?? input.feedLength}`;
-  if (!history || input.lastTriggeredKey.current === pageKey) return;
-  if (
-    !shouldAutoLoadEarlierHistory({
-      settling: input.settling,
-      listLoaded: input.listLoaded,
-      followsEnd: input.followsEnd,
-      hasMoreHistory: history.hasMoreHistory,
-      loading: history.loading,
-      hasError: history.error !== null,
-      distanceFromTop: input.distanceFromTop,
-      contentLength: input.contentLength,
-      scrollLength: input.scrollLength,
-    })
-  ) {
-    return;
-  }
-  input.lastTriggeredKey.current = pageKey;
-  history.onLoadEarlier();
+}): string | null {
+  const pageKey = `${input.threadKey}:${input.cursor ?? input.feedLength}`;
+  if (input.lastTriggeredKey === pageKey) return null;
+  return shouldAutoLoadEarlierHistory(input) ? pageKey : null;
 }
 
 export function resolveThreadFeedItemType(

@@ -17,7 +17,7 @@ import {
 import {
   feedHasLanded,
   feedHeaderHidden,
-  maybeAutoLoadEarlierHistory,
+  nextAutoLoadEarlierPageKey,
   resolveThreadFeedItemType,
 } from "./thread-feed-landing";
 import { initialFeedViewportWidth } from "./thread-feed-initial-width";
@@ -2416,9 +2416,7 @@ export const ThreadFeed = memo(function ThreadFeed({
     workflowOpening,
   };
   const reportHeaderMaterialVisibility = (visible: boolean) => {
-    if (headerMaterialVisibleRef.current === visible) {
-      return;
-    }
+    if (headerMaterialVisibleRef.current === visible) return;
     headerMaterialVisibleRef.current = visible;
     onHeaderMaterialVisibilityChange?.(visible);
   };
@@ -2434,11 +2432,16 @@ export const ThreadFeed = memo(function ThreadFeed({
       isAtEnd: listState.isAtEnd,
       userScrollSessionActive: userScrollSessionRef.current,
     });
-    maybeAutoLoadEarlierHistory({
-      history: props.historyControls,
+    const history = props.historyControls;
+    if (!history) return;
+    const nextPageKey = nextAutoLoadEarlierPageKey({
+      cursor: history.cursor,
+      hasMoreHistory: history.hasMoreHistory,
+      loading: history.loading,
+      hasError: history.error !== null,
       threadKey: feedThreadKey,
-      feedLength: presentedFeed.length,
-      lastTriggeredKey: autoLoadedPageKeyRef,
+      feedLength: props.feed.length,
+      lastTriggeredKey: autoLoadedPageKeyRef.current,
       settling,
       listLoaded: loadedListKeyRef.current === listMountKey,
       followsEnd,
@@ -2446,12 +2449,14 @@ export const ThreadFeed = memo(function ThreadFeed({
       contentLength: listState.contentLength,
       scrollLength: listState.scrollLength,
     });
+    if (!nextPageKey) return;
+    autoLoadedPageKeyRef.current = nextPageKey;
+    history.onLoadEarlier();
   };
   const clearUserScrollSettle = () => {
-    if (userScrollSettleTimerRef.current !== null) {
-      clearTimeout(userScrollSettleTimerRef.current);
-      userScrollSettleTimerRef.current = null;
-    }
+    if (userScrollSettleTimerRef.current === null) return;
+    clearTimeout(userScrollSettleTimerRef.current);
+    userScrollSettleTimerRef.current = null;
   };
   const handleScrollBeginDrag = () => {
     clearUserScrollSettle();
@@ -2480,13 +2485,9 @@ export const ThreadFeed = memo(function ThreadFeed({
     userScrollSettleTimerRef.current = setTimeout(() => finishUserScroll(releaseIsAtEnd), 160);
   };
   const handleMomentumScrollBegin = () => {
-    if (userScrollSessionRef.current) {
-      clearUserScrollSettle();
-    }
+    if (userScrollSessionRef.current) clearUserScrollSettle();
   };
-  const handleMomentumScrollEnd = () => {
-    finishUserScroll();
-  };
+  const handleMomentumScrollEnd = () => finishUserScroll();
 
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
   const workGroupScrollPositions = new Map<string, ThreadWorkGroupScrollPosition>();
@@ -2574,10 +2575,9 @@ export const ThreadFeed = memo(function ThreadFeed({
       : null;
     return () => {
       if (mountRevealTimer !== null) clearTimeout(mountRevealTimer);
-      if (landingFallback.current?.key === listMountKey) {
-        clearTimeout(landingFallback.current.timer);
-        landingFallback.current = null;
-      }
+      if (landingFallback.current?.key !== listMountKey) return;
+      clearTimeout(landingFallback.current.timer);
+      landingFallback.current = null;
     };
   }, [listMountKey, setLandedListKey]);
   const { contentInsetEndAdjustment } = props;
