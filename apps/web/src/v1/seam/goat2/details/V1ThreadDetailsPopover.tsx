@@ -30,6 +30,7 @@ import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { useThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
 import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
+import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 
 const noop = () => {};
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
@@ -93,6 +94,7 @@ function Details({ card, threadId, agents }: { card: ThreadCard; threadId: strin
       <GitActionsControl displayMode="panel" compact={false} gitCwd={card.engine.cwd} workspaceMutationId={null}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }} />
     </ThreadDetailsSection>}
+    <ComputerUseAppsSection threadId={threadId} />
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission />
     {/* PRD part3/sidebar.md: Workspace -> Version Control -> input history -> Agents (Lineage, P3-A's slot) -> Automations
         at the very bottom ("≡ 맨 아래 Automations"); v1 ThreadDetailsPanel.tsx:262-274 drew Automations before Lineage. */}

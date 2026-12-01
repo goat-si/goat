@@ -35,12 +35,19 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
 }
 
 /** Host capability flags advertised on `host_status` (absent or false keeps split features disabled). */
-export type HostCapabilityField = "computerUsePermissions" | "keepAwakeWhileAgentsWork" | "forge";
+export type HostCapabilityField =
+  | "computerUsePermissions"
+  | "computerUseApps"
+  | "keepAwakeWhileAgentsWork"
+  | "forge";
 
-type HostCapabilityFrame = {
-  computerUsePermissions?: boolean;
-  keepAwakeWhileAgentsWork?: boolean;
-  forge?: boolean;
+type HostCapabilityFrame = Pick<Extract<HostFrame, { type: "host_status" }>, HostCapabilityField>;
+
+const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
+  computerUsePermissions: null,
+  computerUseApps: null,
+  keepAwakeWhileAgentsWork: null,
+  forge: null,
 };
 
 /** A shared status subscription owned by its active watchers; reconnects reset the capability. */
@@ -48,11 +55,7 @@ export class HostCapabilityFeed {
   private watchers = new Map<(enabled: boolean | null) => void, HostCapabilityField>();
   private subId: string | null = null;
   private open = false;
-  private enabled: Record<HostCapabilityField, boolean | null> = {
-    computerUsePermissions: null,
-    keepAwakeWhileAgentsWork: null,
-    forge: null,
-  };
+  private enabled: Record<HostCapabilityField, boolean | null> = { ...EMPTY_CAPABILITIES };
   private readonly send: (frame: ClientFrame) => void;
   private readonly nextId: () => string;
   constructor(send: (frame: ClientFrame) => void, nextId: () => string) { this.send = send; this.nextId = nextId; }
@@ -65,7 +68,7 @@ export class HostCapabilityFeed {
       if (this.watchers.size === 0) {
         if (this.subId && this.open) this.send({ type: "unsubscribe", subId: this.subId });
         this.subId = null;
-        this.enabled = { computerUsePermissions: null, keepAwakeWhileAgentsWork: null, forge: null };
+        this.enabled = { ...EMPTY_CAPABILITIES };
       }
     };
   }
@@ -81,6 +84,7 @@ export class HostCapabilityFeed {
   private set(value: null | HostCapabilityFrame) {
     this.enabled = {
       computerUsePermissions: value === null ? null : value.computerUsePermissions === true,
+      computerUseApps: value === null ? null : value.computerUseApps === true,
       keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,
       forge: value === null ? null : value.forge === true,
     };

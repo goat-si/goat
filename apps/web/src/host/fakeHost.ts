@@ -283,11 +283,23 @@ export class FakeHost implements Transport {
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
-      ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}) });
+      ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
+      ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}) });
   }
   private keepAwakeSupported = false;
   setKeepAwakeSupported(supported: boolean) {
     this.keepAwakeSupported = supported;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  private computerUseAppsByThread: Map<string, string[]> | null = null;
+  enableComputerUseAppsScene(byThread: Readonly<Record<string, readonly string[]>> = {}) {
+    this.computerUseAppsByThread = new Map(
+      Object.entries(byThread).map(([threadId, apps]) => [threadId, [...new Set(apps)].sort()]),
+    );
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  disableComputerUseAppsScene() {
+    this.computerUseAppsByThread = null;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   raiseIdentityAlerts() {
@@ -870,9 +882,27 @@ export class FakeHost implements Transport {
           return this.ok({ attachmentUpload: { attachmentId, relativeUrl: `/api/attachments/upload/${token}`, expiresAt } });
         }
         return this.fail("not_available", "Attachment uploads are not available in this demo.");
-      case "list_computer_use_apps":
-      case "revoke_computer_use_app":
-        return this.fail("not_available", "Computer use apps are not available in this demo.");
+      case "list_computer_use_apps": {
+        if (this.computerUseAppsByThread === null) {
+          return this.fail("not_available", "Computer use apps are not available in this demo.");
+        }
+        if (!this.world.threads[frame.threadId]) {
+          return this.unavailable("thread_not_found", "not_found", "No such thread.");
+        }
+        const apps = [...(this.computerUseAppsByThread.get(frame.threadId) ?? [])].sort().map((app) => ({ app }));
+        return this.ok({ computerUseApps: { threadId: frame.threadId, apps } });
+      }
+      case "revoke_computer_use_app": {
+        if (this.computerUseAppsByThread === null) {
+          return this.fail("not_available", "Computer use apps are not available in this demo.");
+        }
+        if (!this.world.threads[frame.threadId]) {
+          return this.unavailable("thread_not_found", "not_found", "No such thread.");
+        }
+        const remaining = (this.computerUseAppsByThread.get(frame.threadId) ?? []).filter((app) => app !== frame.app).sort();
+        this.computerUseAppsByThread.set(frame.threadId, remaining);
+        return this.ok({ computerUseApps: { threadId: frame.threadId, apps: remaining.map((app) => ({ app })) } });
+      }
       case "computer_use_permissions":
         return this.fail("not_available", "Computer use permissions are not available in this demo.");
       case "cancel_phone_invite":
