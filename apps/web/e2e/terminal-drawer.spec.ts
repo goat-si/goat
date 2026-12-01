@@ -363,3 +363,100 @@ test("a drawer shortcut pressed during a large paste reaches the shell after the
   expect(data.lastIndexOf("x")).toBeLessThan(data.indexOf("\f"));
   expect(data.indexOf("\f")).toBeLessThan(data.indexOf("z"));
 });
+
+// G34: closing the drawer returns focus to the TipTap composer through its handle, as v1 reruns
+// useFocusComposerOnThreadOpen when terminalOpen flips (useFocusComposerOnThreadOpen.ts:18-37), so typing lands there.
+test("closing the drawer with the header button or the shortcut puts focus back in the composer", async ({ page }) => {
+  await openThreadPage(page);
+  await threadRow(page, "t-copy").click();
+  const terminal = page.locator(drawer);
+  const message = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
+  const toggle = page.locator("[data-terminal-drawer-toggle]");
+  await toggle.click();
+  await expect(terminal.locator(input)).toHaveCount(1);
+  await terminal.locator(input).focus();
+  await toggle.click();
+  await expect(terminal).toHaveCount(0);
+  await expect(message).toBeFocused();
+  await page.keyboard.type("after the button");
+  await expect(message).toHaveText("after the button");
+
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(terminal.locator(input)).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(terminal).toHaveCount(0);
+  await expect(message).toBeFocused();
+  await page.keyboard.type(" and the shortcut");
+  await expect(message).toHaveText("after the button and the shortcut");
+});
+
+// G34 review (P3): a drawer that closes by itself, its last terminal ending, leaves focus where the person is typing.
+test("a drawer that closes when its last terminal ends leaves focus in another field the person is typing in", async ({ page }) => {
+  await openThreadPage(page);
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  const terminal = page.locator(drawer);
+  await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
+  await page.evaluate(() => {
+    const field = document.createElement("input");
+    field.setAttribute("data-e2e-elsewhere", "");
+    document.body.append(field);
+    field.focus();
+  });
+  await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const id = fake.received.find((frame) => frame.type === "subscribe_terminal")!.terminalId!;
+    fake.terminals.end(id, "signaled");
+    fake.terminals.recover(id, { type: "final", reason: "stopped_by_restart" });
+  });
+  await expect(terminal.locator(input)).toHaveCount(0);
+  // Two frames for the refocus to have run.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(page.locator("[data-e2e-elsewhere]")).toBeFocused();
+  await expect(page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]')).not.toBeFocused();
+});
+
+// G34: the drawer's tallest height is the chat column minus its header and the composer (v1 terminalDrawerLayout.ts:13-25
+// with ChatView's composerReservedHeight), capped at 75% of the window: dragged all the way up, it stops at the window cap or
+// right under the composer, never over it, also when the composer grows under the open drawer. The header the drawer
+// measures is the thread's top bar (data-chat-header inside data-chat-column, v1 ChatView.tsx:3361-3371).
+for (const size of [{ width: 760, height: 560 }, { width: 1440, height: 900 }]) {
+  test(`the tallest drawer leaves the header and the composer in view at ${size.width}x${size.height}`, async ({ page }) => {
+    await openThreadPage(page);
+    await threadRow(page, "t-copy").click();
+    await page.setViewportSize(size);
+    const terminal = page.locator(drawer);
+    await page.keyboard.press("ControlOrMeta+j");
+    await expect(terminal.locator(input)).toHaveCount(1);
+    const layout = () => terminal.evaluate((el) => {
+      const header = el.closest("[data-chat-column]")?.querySelector("[data-chat-header]") ?? null;
+      const topbar = document.querySelector("[data-thread-frame] [data-topbar]")!.getBoundingClientRect();
+      const composer = document.querySelector("[data-chat-column] [data-goat2-composer]")!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return {
+        headerIsTopbar: header !== null && header.matches("[data-topbar]"),
+        topbarBottom: topbar.bottom, windowCap: Math.floor(window.innerHeight * 0.75),
+        height: box.height, top: box.top, composerTop: composer.top, composerBottom: composer.bottom,
+      };
+    });
+    type Layout = Awaited<ReturnType<typeof layout>>;
+    const tallest = (at: Layout) => at.height === at.windowCap || Math.abs(at.top - at.composerBottom) <= 1;
+    const composerShown = (at: Layout) => at.composerTop >= at.topbarBottom && at.composerBottom <= at.top + 0.5;
+    const box = await terminal.boundingBox();
+    await page.mouse.move(box!.x + 20, box!.y + 2);
+    await page.mouse.down();
+    await page.mouse.move(box!.x + 20, 0, { steps: 16 });
+    await page.mouse.up();
+    await expect.poll(async () => tallest(await layout())).toBe(true);
+    const before = await layout();
+    expect(before.headerIsTopbar).toBe(true);
+    expect(composerShown(before)).toBe(true);
+    // The composer grows under the open drawer (five more lines): the drawer gives way.
+    await page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]').click();
+    for (let line = 0; line < 5; line++) await page.keyboard.press("Shift+Enter");
+    await expect.poll(async () => { const at = await layout(); return at.composerBottom - at.composerTop; })
+      .toBeGreaterThan(before.composerBottom - before.composerTop + 50);
+    await expect.poll(async () => { const at = await layout(); return tallest(at) && composerShown(at); }).toBe(true);
+    expect((await layout()).height).toBeLessThan(before.height);
+  });
+}

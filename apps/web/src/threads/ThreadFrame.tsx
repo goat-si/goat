@@ -13,6 +13,8 @@ import type { El } from "../paper/parts.tsx";
 // P3-W: the chat column and v1's right panel share one row (data-workspace-row, v1 ChatView's workspace layout): the
 // header, the main pane and the window's top-right controls live in the chat column, so an open inline panel takes the
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
+// G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
+// the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
 export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, notes, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
   /** P3-T wp5b: the side chat toggle, before the details toggle in the PRD's fixed order (part3/sidebar.md: notes, side chat, menu,
    * terminal, panel); v1 ChatHeader.tsx:506-522. */
@@ -45,11 +47,11 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, botto
           {rail}
         </div>
         <div data-workspace-row="" ref={rowRef} style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
-          <div data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
+          <div data-chat-column="" data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
             <div style={{ backgroundColor: 'var(--goat2-canvas, #FFFFFF)', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', right: '0px', top: '40px' }}>
               {main}
             </div>
-            <div data-topbar="" style={{ alignItems: 'center', backgroundColor: 'var(--goat2-canvas, #FFFFFF)', color: 'var(--goat2-ink, #0D0D0D)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: '13px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
+            <div data-topbar="" data-chat-header="" style={{ alignItems: 'center', backgroundColor: 'var(--goat2-canvas, #FFFFFF)', color: 'var(--goat2-ink, #0D0D0D)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: '13px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
               {/* P3-W: the header shrinks (its title ellipsizes) beside the window controls instead of running under them. */}
               <div data-header-slot="" style={{ display: 'flex', flex: '1 1 0%', minWidth: 0 }}>
                 {header}

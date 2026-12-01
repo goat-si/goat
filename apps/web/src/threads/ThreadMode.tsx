@@ -353,6 +353,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // mod+j binding toggles (V1ThreadTerminal), with v1's shortcut label.
   const terminalDrawer = useThreadTerminalDrawer(selected?.id ?? null, selected?.engine.cwd ?? null);
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
+  // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
+  const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
   const panelInline = rightPanel.open && !rightPanel.sheet;
   // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
   const listCards = useMemo(() => listCardsOf(snap.cards, ui), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
@@ -563,7 +565,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       threadPanel={selected ? <V1ThreadDetailsPopover key={selected.id} threadId={selected.id} card={selected} cards={snap.cards}
         agents={<V1AgentsDetailsSection threadId={selected.id} card={selected} cards={snap.cards} onOpenThread={open} />} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       header={selected ? <ThreadHeaderBreadcrumb project={threadProjectLabel(selected, hostProjects.projects)} title={nativePlace ? (nativeAgent ? agentName(nativeAgent) : "Agent") : selected.title} parent={nativePlace ? { threadId: selected.id, title: selected.title } : selected.parent ? { threadId: selected.parent.threadId, title: snap.cards[selected.parent.threadId]?.title ?? "Parent thread" } : null} onOpenThread={open} /> : null}
-      main={<div data-chat-column="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
+      main={<div style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
         <div ref={parentColumn} onScrollCapture={(event) => {
@@ -576,7 +578,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             </div>
           : selected === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} onStarted={open} /></NewThreadCanvas>
-          : <ThreadColumn key={selected.id} card={selected} onStarted={open} hidden={nativePlace !== null}
+          : <ThreadColumn key={selected.id} card={selected} onStarted={open} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
           {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
             // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
             if (prompt === "") { sideChats.showSideChat(); return true; }
@@ -584,7 +586,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />}
         </div>
         {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <NativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ?? (panelAgents.complete ? "Agent activity is unavailable" : "Loading agent activity…")}</div>}</div>}
-        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
+        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} composerArea={composerArea} />
       </div>} />
   );
 }
@@ -626,10 +628,12 @@ const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
  * another side chat is still starting) and shows a refused side chat start or close (notice).
  */
-export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notice, hidden }: {
+export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notice, hidden, composerAreaRef }: {
   card: ThreadCard | null; onStarted: (id: string) => void; sideChatOf?: ThreadCard; empty?: ReactNode;
   onSideCommand?: (prompt: string) => boolean; notice?: { readonly text: string; readonly dismiss: () => void } | null;
   hidden?: boolean;
+  /** The banners and composer below the timeline: one box the terminal drawer measures (v1's composer overlay). */
+  composerAreaRef?: (element: HTMLDivElement | null) => void;
 }) {
   const providerEntries = useProviderEntries();
   const providersRefused = useProvidersRefused();
@@ -1042,7 +1046,7 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
           <NewThreadHero />
         </div>
       )}
-      <>
+      <div ref={composerAreaRef} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0 }}>
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <span {...(btn("Dismiss", notice.dismiss) as object)} style={{ textDecoration: "underline" }}>Dismiss</span>
@@ -1067,8 +1071,8 @@ export function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />
-        {!card && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}
-      </>
+      </div>
+      {!card && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}
     </div>
   );
 }

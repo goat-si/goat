@@ -1,10 +1,12 @@
 import { ThreadId, type ResolvedKeybindingsConfig } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useClient } from "../../../host/HostProvider.tsx";
+import { useMainComposer } from "../../../threads/mainComposer.ts";
 import { ChatTerminalDrawers } from "../../components/chat/ChatTerminalDrawers";
 import { isTerminalToggleShortcut, shortcutLabelForCommand, type ShortcutEventLike } from "../../keybindings";
+import { observeResize } from "../../lib/observeResize";
 import { focusActiveDrawerTerminal, isTerminalFocused } from "../../lib/terminalFocus";
 import { isElectron } from "../../env";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
@@ -99,13 +101,60 @@ export function useThreadTerminalDrawer(threadId: string | null, cwd: string | n
   };
 }
 
-export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; cwd: string | null }) {
+/** Focus sits in an editable field outside the terminal drawer, so closing the drawer must not take it away. */
+function isTypingElsewhere(active: Element | null): boolean {
+  if (!(active instanceof HTMLElement) || active.closest('[data-terminal-owner="drawer"]')) return false;
+  return active.isContentEditable || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement
+    || (active instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit", "reset"].includes(active.type));
+}
+
+/** The composer's reserved height for the drawer cap (v1 ChatView.tsx:2341-2353 composerReservedHeight, measured with
+ * observeResize at :2390-2406): GOAT 2's composer area sits in the column's flow, so a drawer taller than the column
+ * minus header and composer would squeeze it out of view. */
+function useComposerHeight(composerArea: HTMLElement | null): number {
+  const [height, setHeight] = useState(0);
+  // ratchet-allow react-effect-hooks -- subscribes to the composer element's size (observeResize), an external DOM source
+  useLayoutEffect(() => {
+    if (!composerArea) { setHeight(0); return; }
+    const update = () => setHeight(Math.ceil(composerArea.getBoundingClientRect().height));
+    update();
+    return observeResize(composerArea, update);
+  }, [composerArea]);
+  return height;
+}
+
+export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
+  threadId: string | null;
+  cwd: string | null;
+  /** The thread's composer area (banners and composer below the timeline); its height caps the drawer. */
+  composerArea?: HTMLElement | null;
+}) {
   const client = useClient();
-  const root = useRef<HTMLDivElement>(null);
   const threadRef = threadId === null ? null : refOf(threadId);
   const open = useTerminalUiStateStore((state) =>
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen);
   const keybindings = useResolvedKeybindings();
+  const composerHeight = useComposerHeight(composerArea);
+  // The thread's composer handle (ThreadColumn publishes it, mainComposer.ts); v1 focuses composerRef.focusAtEnd().
+  const composer = useMainComposer(threadId);
+  const focusComposer = useEffectEvent(() => {
+    // A drawer that closes by itself (its last terminal exited) leaves alone a person typing in another field (the side
+    // chat composer, the Files editor, a panel input); a header button or the page body still hands focus back.
+    if (isTypingElsewhere(document.activeElement)) return;
+    composer?.focusAtEnd?.();
+  });
+  // v1 useFocusComposerOnThreadOpen.ts:18-37 reruns restoreFocusOnThreadEnter when terminalOpen flips; with the drawer
+  // closed that lands on focusComposer a frame later (terminalFocus.ts restoreFocusOnThreadEnter), whichever control
+  // closed it (header button, terminal.toggle, the last terminal exiting). A thread switch is not a close.
+  const shown = useRef({ threadId, open });
+  // ratchet-allow react-effect-hooks -- moves DOM focus to the composer on the drawer's open-to-closed edge (v1 does the same)
+  useEffect(() => {
+    const previous = shown.current;
+    shown.current = { threadId, open };
+    if (previous.threadId !== threadId || !previous.open || open) return;
+    const frame = requestAnimationFrame(() => focusComposer());
+    return () => cancelAnimationFrame(frame);
+  }, [threadId, open]);
   useLayoutEffect(() => installTerminalHost(client), [client]);
   // A thread without a folder opens its terminals in its project's root (v1 gitCwd), script runs included.
   const folder = useThreadTerminalCwd(threadId, cwd);
@@ -127,7 +176,7 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
       return;
     }
     event.preventDefault();
-    if (!toggleThreadTerminalDrawer(threadId!) && terminalFocus) root.current?.parentElement?.querySelector("textarea")?.focus();
+    toggleThreadTerminalDrawer(threadId!);
   });
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => toggle(event);
@@ -136,7 +185,7 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
   }, []);
 
   return (
-    <div ref={root} style={{ flexShrink: 0 }}>
+    <div style={{ flexShrink: 0 }}>
       <V1Boundary>
         {runError.error !== null && (
           <div role="alert" data-project-script-error="" className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
@@ -148,7 +197,7 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
           <ChatTerminalDrawers
             activeThreadKey={threadRef ? scopedThreadKey(threadRef) : null}
             activeTerminalOpen={open}
-            composerHeight={0}
+            composerHeight={composerHeight}
             launchContext={folder ? { cwd: folder } : null}
             splitShortcutLabel={shortcutLabelForCommand(keybindings, "terminal.split") ?? undefined}
             splitVerticalShortcutLabel={shortcutLabelForCommand(keybindings, "terminal.splitVertical") ?? undefined}

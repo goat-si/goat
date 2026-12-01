@@ -438,7 +438,7 @@ export declare const setV1Navigator: (navigate: (to: Required<V1Location>) => vo
  * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1
  * projected turn items; every row, markdown included, is v1's.
  */
-export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
+export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null; composerArea?: HTMLElement | null }>;
 /**
  * v1's ProjectScriptsControl for the thread's project (P3-T project scripts): Run <script> with the script menu, or
  * "Add project script" without scripts; a run opens a new drawer terminal and types the command into it. Draws nothing
