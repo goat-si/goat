@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use goat2_contracts::{InventoryNote, ProjectText, WorktreeRemoval};
 
 use super::git::{Git, GitOptions};
-use super::inventory::{InventoryError, host_context, scan, threads_within, unsaved_work};
+use super::inventory::{
+    InventoryError, WorktreeFacts, host_context, saved_by, scan, threads_within, unsaved_work,
+};
 use super::removal::{RemovalInput, RemovalOutcome, remove};
 
 /// Why a removal was refused (C5-39 reasons), or that its outcome is unknown.
@@ -26,6 +28,8 @@ pub enum RemoveRefusal {
     InUse(String),
     NotAWorktree(String),
     Unavailable(String),
+    /// deleteBranch refused: it is (or may be) the repository's default branch, whatever the flags.
+    DefaultBranch(String),
     /// A step after the folder was moved failed; never retried.
     Unknown(String),
 }
@@ -157,22 +161,27 @@ pub async fn host_remove_worktree(
     }
     let branch = facts.entry.branch.clone();
     if request.delete_branch
-        && let Some(b) = &branch
-        && work.is_err()
-        && !request.delete_unsaved_branch
+        && let Some(refusal) = branch_blocker(&git, &facts, request.delete_unsaved_branch).await
     {
-        return Err(RemoveRefusal::UnsavedWork(format!(
-            "Refused to remove {shown}: branch {b} holds commits on no remote or other branch. Pass deleteUnsavedBranch to delete it anyway."
-        )));
+        return Err(match refusal {
+            BranchRefusal::Default(why) => {
+                RemoveRefusal::DefaultBranch(format!("Refused to remove {shown}: {why}."))
+            }
+            BranchRefusal::Unsaved(why) => {
+                RemoveRefusal::UnsavedWork(format!("Refused to remove {shown}: {why}."))
+            }
+        });
     }
     let repository = facts.entry.repository.clone();
     let mut recoverable = None;
+    let mut retained = false;
     if facts.entry.missing {
         // No folder to snapshot or move: only git's entry goes (v1 removed it the same way).
         super::remove::prune_worktrees(&git, &repository)
             .await
+            // Nothing was changed when the prune fails: a passing refusal (review P3).
             .map_err(|e| {
-                RemoveRefusal::Unknown(format!("git worktree prune failed: {}", e.detail))
+                RemoveRefusal::Unavailable(format!("git worktree prune failed: {}", e.detail))
             })?;
     } else {
         let data_dir = &host.inner.opts.data_dir;
@@ -215,6 +224,9 @@ pub async fn host_remove_worktree(
                     recoverable_path.display()
                 )));
                 recoverable = Some(recoverable_path);
+                // The folder changed during the removal: its branch may hold commits made since the
+                // snapshot, so it stays, and so does the scratch folder (review P3).
+                retained = true;
             }
             RemovalOutcome::Unknown {
                 snapshot_ref,
@@ -234,7 +246,8 @@ pub async fn host_remove_worktree(
             &super::directory::scratch_root(&data_dir.join("worktrees")),
             &facts.entry.path,
         );
-        if scratch.exists()
+        if !retained
+            && scratch.exists()
             && let Err(e) = std::fs::remove_dir_all(&scratch)
         {
             tracing::warn!(path = %scratch.display(), error = %e, "could not remove the worktree's scratch folder");
@@ -242,6 +255,13 @@ pub async fn host_remove_worktree(
     }
     let mut branch_deleted = false;
     if request.delete_branch
+        && retained
+        && let Some(b) = &branch
+    {
+        notes.push(note(format!(
+            "Branch {b} was kept: the folder changed while it was removed."
+        )));
+    } else if request.delete_branch
         && let Some(b) = &branch
     {
         match git
@@ -264,4 +284,210 @@ pub async fn host_remove_worktree(
         notes,
         recoverable_path: recoverable.and_then(|p| ProjectText::parse(&p.to_string_lossy()).ok()),
     })
+}
+
+/// One line of `git` output, or None.
+async fn line(git: &Git, cwd: &Path, args: &[&str], secs: u64) -> Option<String> {
+    let out = git
+        .run(
+            "worktree.remove",
+            cwd,
+            args,
+            GitOptions {
+                allow_non_zero_exit: true,
+                timeout: Some(std::time::Duration::from_secs(secs)),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+    if !out.success() {
+        return None;
+    }
+    super::git::complete("worktree.remove", cwd, &out).ok()?;
+    Some(out.stdout)
+}
+
+/// v1 `remoteDefaultBranch` (WorktreeInventoryService.ts:544-562): the recorded remote HEAD, or
+/// the remote's own answer when none is recorded.
+async fn remote_default_branch(git: &Git, repo: &Path, remote: &str) -> Option<String> {
+    if let Some(recorded) = line(
+        git,
+        repo,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            &format!("refs/remotes/{remote}/HEAD"),
+        ],
+        10,
+    )
+    .await
+        && let Some(b) = recorded
+            .trim()
+            .strip_prefix(&format!("refs/remotes/{remote}/"))
+        && !b.is_empty()
+    {
+        return Some(b.to_string());
+    }
+    let listed = line(git, repo, &["ls-remote", "--symref", remote, "HEAD"], 15).await?;
+    listed.lines().find_map(|l| {
+        let rest = l.strip_prefix("ref: refs/heads/")?;
+        let (name, tail) = rest.split_once('\t')?;
+        (tail == "HEAD" && !name.is_empty()).then(|| name.to_string())
+    })
+}
+
+/// v1 `branchBlocker` (WorktreeInventoryService.ts:565-605): why the branch must outlive its
+/// worktree, or None when deleting it loses nothing. The default branch is refused whatever the
+/// flags; when the remote cannot name its default, main/master and any branch the remote also has
+/// are treated as possibly the default. Commits nothing else holds need deleteUnsavedBranch.
+enum BranchRefusal {
+    Default(String),
+    Unsaved(String),
+}
+
+async fn branch_blocker(
+    git: &Git,
+    facts: &WorktreeFacts,
+    delete_unsaved: bool,
+) -> Option<BranchRefusal> {
+    let branch = facts.entry.branch.as_deref()?;
+    let repo = &facts.entry.repository;
+    let remotes: Vec<String> = line(git, repo, &["remote"], 10)
+        .await
+        .map(|s| {
+            s.lines()
+                .map(str::to_string)
+                .filter(|r| !r.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let remote = super::create::primary_remote(&remotes);
+    let default = match &remote {
+        Some(r) => remote_default_branch(git, repo, r).await,
+        None => None,
+    };
+    match default {
+        Some(d) if d == branch => {
+            return Some(BranchRefusal::Default(format!(
+                "branch {branch} is the repository's default branch"
+            )));
+        }
+        Some(_) => {}
+        None => {
+            if branch == "main" || branch == "master" {
+                return Some(BranchRefusal::Default(format!(
+                    "branch {branch} is the repository's default branch"
+                )));
+            }
+            if let Some(r) = &remote {
+                // A remote that cannot be asked counts as having the branch (fail closed, v1).
+                let on_remote = match line(
+                    git,
+                    repo,
+                    &["ls-remote", "--heads", r, &format!("refs/heads/{branch}")],
+                    15,
+                )
+                .await
+                {
+                    Some(out) => !out.trim().is_empty(),
+                    None => true,
+                };
+                if on_remote {
+                    return Some(BranchRefusal::Default(format!(
+                        "branch {branch} may be the repository's default branch: {r} could not be asked for its default and has a branch of this name"
+                    )));
+                }
+            }
+        }
+    }
+    if saved_by(git, facts).await.is_none() && !delete_unsaved {
+        return Some(BranchRefusal::Unsaved(format!(
+            "branch {branch} holds commits on no remote or other branch. Pass deleteUnsavedBranch to delete it anyway"
+        )));
+    }
+    None
+}
+
+/// One removal's durable answer by its clientRequestId (lane E P2 on 251d33ddf0d): a same-key retry
+/// after a restart, or after the in-memory command cache let the key go, gets the original answer
+/// (the folder is gone by then, so running again would say not_a_worktree). Kept in
+/// `<data dir>/worktree-removals.json`, the newest 500 for 30 days, written whole and atomically;
+/// like the C5-36 upload record. Only outcomes are kept: a refusal before the move passes and reruns.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub key: String,
+    pub args: String,
+    pub at_ms: i64,
+    /// The answer, or the unknown outcome's text.
+    pub removal: Option<WorktreeRemoval>,
+    pub unknown: Option<String>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ReceiptsFile {
+    version: u32,
+    receipts: Vec<Receipt>,
+}
+
+static RECEIPTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const RECEIPT_KEEP: usize = 500;
+const RECEIPT_DAYS_MS: i64 = 30 * 86_400_000;
+
+fn receipts_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("worktree-removals.json")
+}
+
+fn read_receipts(file: &Path) -> Result<Vec<Receipt>, String> {
+    match std::fs::read(file) {
+        Ok(bytes) => {
+            let parsed: ReceiptsFile = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("cannot read the worktree removal receipts: {e}"))?;
+            if parsed.version > 1 {
+                return Err("the worktree removal receipts are from a newer GOAT".into());
+            }
+            Ok(parsed.receipts)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("cannot read the worktree removal receipts: {e}")),
+    }
+}
+
+/// The receipt for `key`, if any. An unreadable file is an error, never "no receipt" (that would
+/// run a removal again).
+pub fn find_receipt(data_dir: &Path, key: &str) -> Result<Option<Receipt>, String> {
+    let _g = RECEIPTS.lock().unwrap();
+    Ok(read_receipts(&receipts_file(data_dir))?
+        .into_iter()
+        .find(|r| r.key == key))
+}
+
+pub fn record_receipt(data_dir: &Path, receipt: Receipt) -> Result<(), String> {
+    let _g = RECEIPTS.lock().unwrap();
+    let file = receipts_file(data_dir);
+    let mut receipts = read_receipts(&file)?;
+    let cutoff = receipt.at_ms - RECEIPT_DAYS_MS;
+    receipts.retain(|r| r.key != receipt.key && r.at_ms > cutoff);
+    receipts.push(receipt);
+    if receipts.len() > RECEIPT_KEEP {
+        let extra = receipts.len() - RECEIPT_KEEP;
+        receipts.drain(..extra);
+    }
+    let bytes = serde_json::to_vec_pretty(&ReceiptsFile {
+        version: 1,
+        receipts,
+    })
+    .map_err(|e| e.to_string())?;
+    let tmp = file.with_extension("json.tmp");
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(&bytes).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
+    std::fs::File::open(data_dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| e.to_string())
 }

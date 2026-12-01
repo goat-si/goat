@@ -1642,3 +1642,115 @@ async fn remove_worktree_refuses_what_v1_refuses_and_removes_with_a_snapshot() {
         "unsaved"
     );
 }
+
+// cc-03 P2s and lane E P2 on 251d33ddf0d: v1 branchBlocker's default-branch refusal, deleteBranch
+// decided on saved commits (v1 saved), and a removal answered from its durable receipt after a
+// restart.
+#[tokio::test]
+async fn remove_worktree_keeps_the_default_branch_and_answers_a_retry_from_its_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-rf", "title": "p-rf", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let wt_dir = data.join("worktrees").join("project");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let remove =
+        |key: &str, path: &Path, force: bool, delete_branch: bool| ClientFrame::RemoveWorktree {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            path: Some(goat2_contracts::ProjectText::parse(&path.to_string_lossy()).unwrap()),
+            thread_id: None,
+            force: force.then_some(true),
+            delete_branch: delete_branch.then_some(true),
+            delete_unsaved_branch: delete_branch.then_some(true),
+        };
+    {
+        let t = open(&data).await;
+        // A linked worktree on main (the main checkout moved to another branch): deleting main is
+        // refused whatever the flags (no remote: main/master count as the default, v1).
+        git(&root, &["checkout", "-q", "-b", "side"]);
+        let on_main = wt_dir.join("on-main");
+        git(
+            &root,
+            &["worktree", "add", "-q", &on_main.to_string_lossy(), "main"],
+        );
+        let e = t
+            .host
+            .command(remove(
+                "rf-main",
+                &on_main.canonicalize().unwrap(),
+                true,
+                true,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(e.reason, "default_branch", "{e:?}");
+        assert!(on_main.exists());
+        assert!(git(&root, &["branch", "--list", "main"]).contains("main"));
+
+        // Dirty, forced, deleteBranch: its commits are on main (saved), so the branch goes even
+        // though the folder had unsaved changes (v1 decides on saved, not on dirtiness).
+        let feature = wt_dir.join("feature");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                &feature.to_string_lossy(),
+                "main",
+            ],
+        );
+        let feature = feature.canonicalize().unwrap();
+        std::fs::write(
+            data.join("feature-path"),
+            feature.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(feature.join("scratch.txt"), "dirty").unwrap();
+        let done = t
+            .host
+            .command(remove("rf-feature", &feature, true, true))
+            .await
+            .unwrap()
+            .worktree_removal
+            .unwrap();
+        assert!(done.removed && done.branch_deleted, "{done:?}");
+        assert!(!feature.exists());
+        t.host.shutdown().await;
+    }
+    // After a restart the same key answers the same removal, not not_a_worktree; another removal
+    // under that key is a conflict.
+    let t = open(&data).await;
+    // The client resends the same frame (the same path text).
+    let feature =
+        std::path::PathBuf::from(std::fs::read_to_string(data.join("feature-path")).unwrap());
+    let again = t
+        .host
+        .command(remove("rf-feature", &feature, true, true))
+        .await;
+    let again = match again {
+        Ok(v) => v.worktree_removal.unwrap(),
+        Err(e) => panic!("replayed from the receipt: {e:?}"),
+    };
+    assert!(again.removed && again.branch_deleted);
+    let e = t
+        .host
+        .command(remove("rf-feature", &wt_dir.join("other"), false, false))
+        .await
+        .unwrap_err();
+    assert_eq!(e.reason, "idempotency_conflict", "{e:?}");
+}

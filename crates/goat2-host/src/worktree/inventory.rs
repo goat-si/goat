@@ -402,7 +402,7 @@ pub async fn scan(
 
 /// `savedBy`: why the worktree's commits survive its removal, or `None` when some exist only
 /// here. Counts remote-tracking refs as of the last fetch.
-async fn saved_by(git: &Git, facts: &WorktreeFacts) -> Option<String> {
+pub(crate) async fn saved_by(git: &Git, facts: &WorktreeFacts) -> Option<String> {
     let entry = &facts.entry;
     if entry.ahead_count == Some(0) {
         return Some("every commit is on a remote".into());

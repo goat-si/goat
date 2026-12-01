@@ -2303,6 +2303,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         // C5-39 remove_worktree (P5-W, worktree/remove_host.rs): keyed. Refusals made before the
         // folder moved pass (a same-key retry runs again); an outcome after it is unknown and kept.
         Command::RemoveWorktree {
+            client_request_id,
             path,
             thread_id,
             force,
@@ -2311,7 +2312,55 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => {
             use crate::worktree::remove_host::{
-                RemoveRefusal, RemoveRequest, host_remove_worktree,
+                Receipt, RemoveRefusal, RemoveRequest, find_receipt, host_remove_worktree,
+                record_receipt,
+            };
+            let data_dir = host.inner.opts.data_dir.clone();
+            let args = serde_json::json!([
+                path.as_ref().map(|p| p.as_str()),
+                thread_id.as_ref().map(|t| t.as_str()),
+                force,
+                delete_branch,
+                delete_unsaved_branch
+            ])
+            .to_string();
+            // A removal that already happened answers from its durable receipt (lane E P2).
+            match find_receipt(&data_dir, &client_request_id) {
+                Ok(Some(receipt)) if receipt.args != args => {
+                    return Err(command_error(
+                        Reason::IdempotencyConflict,
+                        "this clientRequestId was used for another removal",
+                    )
+                    .into());
+                }
+                Ok(Some(receipt)) => {
+                    return match (receipt.removal, receipt.unknown) {
+                        (Some(removal), _) => Ok(CommandValue {
+                            worktree_removal: Some(Box::new(removal)),
+                            ..CommandValue::default()
+                        }),
+                        (None, unknown) => Err(command_error(
+                            Reason::UnknownOutcome,
+                            unknown.unwrap_or_else(|| "the removal's outcome is unknown".into()),
+                        )
+                        .into()),
+                    };
+                }
+                Ok(None) => {}
+                Err(e) => return Err(Refused::passing(Reason::NotAvailable, e)),
+            }
+            let remember = |removal: Option<goat2_contracts::WorktreeRemoval>,
+                            unknown: Option<String>| {
+                let receipt = Receipt {
+                    key: client_request_id.clone(),
+                    args: args.clone(),
+                    at_ms: crate::worktree::snapshot::now_ms(),
+                    removal,
+                    unknown,
+                };
+                if let Err(e) = record_receipt(&data_dir, receipt) {
+                    tracing::warn!(error = %e, "could not record a worktree removal receipt");
+                }
             };
             use goat2_contracts::AgentSurfaceErrorCode as Code;
             let request = RemoveRequest {
@@ -2333,10 +2382,13 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 reconcile_fork: false,
             };
             match Box::pin(host_remove_worktree(host, &request)).await {
-                Ok(removal) => Ok(CommandValue {
-                    worktree_removal: Some(Box::new(removal)),
-                    ..CommandValue::default()
-                }),
+                Ok(removal) => {
+                    remember(Some(removal.clone()), None);
+                    Ok(CommandValue {
+                        worktree_removal: Some(Box::new(removal)),
+                        ..CommandValue::default()
+                    })
+                }
                 Err(RemoveRefusal::Busy(m)) => Err(refuse(Code::FailedPrecondition, "busy", m)),
                 Err(RemoveRefusal::MainCheckout(m)) => {
                     Err(refuse(Code::FailedPrecondition, "main_checkout", m))
@@ -2354,7 +2406,12 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 Err(RemoveRefusal::Unavailable(m)) => {
                     Err(Refused::passing(Reason::NotAvailable, m))
                 }
+                // A GOAT 2 reason (v1 branchBlocker's default-branch refusal), passing.
+                Err(RemoveRefusal::DefaultBranch(m)) => {
+                    Err(refuse(Code::FailedPrecondition, "default_branch", m))
+                }
                 Err(RemoveRefusal::Unknown(m)) => {
+                    remember(None, Some(m.clone()));
                     Err(command_error(Reason::UnknownOutcome, m).into())
                 }
             }
