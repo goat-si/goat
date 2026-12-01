@@ -693,9 +693,29 @@ export class FakeHost implements Transport {
     const newId = () => { let id: string; do id = `prj-demo-${++projectCounter}`; while (projects.some((p) => p.id === id)); return id; };
     let outcome: ProjectOutcome;
     switch (frame.type) {
-      case "create_project": outcome = createProject(projects, frame, now, newId); break;
+      case "create_project": {
+        const home = this.browseDirectories["~/"]?.parentPath;
+        const workspaceRoot = frame.workspaceRoot?.startsWith("~/") && home ? `${home}/${frame.workspaceRoot.slice(2)}` : frame.workspaceRoot;
+        const missingPaths = Object.entries(this.browseErrors).filter(([path, error]) => {
+          const resolved = path.startsWith("~/") && home ? `${home}/${path.slice(2)}` : path;
+          return error.code === "not_found" && resolved.replace(/\/+$/, "") === workspaceRoot?.replace(/\/+$/, "");
+        });
+        if (missingPaths.length && !frame.createWorkspaceRootIfMissing) return { type: "command_result", ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace folder not found.", retryable: false } };
+        outcome = createProject(projects, workspaceRoot === undefined ? frame : { ...frame, workspaceRoot }, now, newId);
+        if ("value" in outcome) for (const [path] of missingPaths) delete this.browseErrors[path];
+        break;
+      }
       case "update_project": outcome = updateProject(projects, frame, now); break;
-      case "open_project_folder": outcome = openProjectFolder(projects, frame, now, newId); break;
+      case "open_project_folder": {
+        const home = this.browseDirectories["~/"]?.parentPath;
+        const missing = Object.entries(this.browseErrors).some(([path, error]) => {
+          const resolved = path.startsWith("~/") && home ? `${home}/${path.slice(2)}` : path;
+          const requested = frame.workspaceRoot.startsWith("~/") && home ? `${home}/${frame.workspaceRoot.slice(2)}` : frame.workspaceRoot;
+          return error.code === "not_found" && resolved.replace(/\/+$/, "") === requested.replace(/\/+$/, "");
+        });
+        if (missing) return { type: "command_result", ok: false, error: { code: "not_found", reason: "workspace_root_not_found", message: "Workspace folder not found.", retryable: false } };
+        outcome = openProjectFolder(projects, frame, now, newId); break;
+      }
       case "delete_project": {
         const threadIds = Object.values(this.world.threads).filter((t) => t.card.projectId === frame.projectId).map((t) => t.card.id);
         outcome = deleteProject(projects, frame, threadIds, now);

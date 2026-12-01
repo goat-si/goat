@@ -143,7 +143,7 @@ export declare function resolveHostThreadSearcher(client: unknown): HostThreadSe
 /** G20: Single app-root mount of GOAT 1's verbatim lifted CommandPalette (@916b5ccc1b2). */
 export declare const V1CommandPalette: ComponentType<{
   readonly browse: (partialPath: string, cwd?: string) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
-  readonly openProjectFolder: (workspaceRoot: string) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
+  readonly openProjectFolder: (workspaceRoot: string, options?: { readonly createIfMissing: boolean; readonly title: string }) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly openThread: (threadId: string) => void;
   readonly openNewThread: () => void;

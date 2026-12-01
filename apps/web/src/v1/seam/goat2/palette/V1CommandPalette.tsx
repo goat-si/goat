@@ -19,7 +19,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
   // and update synchronously via useLayoutEffect so consumers subscribed to usePalettePort() see the port on render 1.
   const nextSnapshot: PaletteHostPort = {
     browse: (partialPath, cwd) => latestRef.current.browse(partialPath, cwd),
-    openProjectFolder: (workspaceRoot) => latestRef.current.openProjectFolder(workspaceRoot),
+    openProjectFolder: (workspaceRoot, options) => latestRef.current.openProjectFolder(workspaceRoot, options),
     cards: () => latestRef.current.cards(),
     openThread: (threadId) => latestRef.current.openThread(threadId),
     openNewThread: () => latestRef.current.openNewThread(),

@@ -19,6 +19,7 @@ export interface PaletteHostPort {
   ) => Promise<DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
   readonly openProjectFolder: (
     workspaceRoot: string,
+    options?: { readonly createIfMissing: boolean; readonly title: string },
   ) => Promise<{ readonly project: Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, ThreadCard>>;
   readonly openThread: (threadId: string) => void;

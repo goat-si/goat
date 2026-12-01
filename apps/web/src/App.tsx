@@ -1,3 +1,4 @@
+import { openPaletteProject } from "./v1/seam/goat2/palette/openPaletteProject.ts";
 import { PermissionsSettingsMain, SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./settings/PermissionsPage.tsx";
 // GOAT 2 web UI. Layout and every visual value come from the Paper boards through generated parts
 // (src/paper/parts.tsx, scripts/paper-parts.py); this file only wires data and interaction.
@@ -593,11 +594,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}) });
         return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: "The host did not take this." } };
       }}
-      openProjectFolder={async (workspaceRoot) => {
-        const r = await client.command({ type: "open_project_folder", workspaceRoot });
-        const opened = r.ok ? r.value?.projectOpened : undefined;
-        return opened ?? { error: r.error?.message ?? "The host did not take this." };
-      }}
+      openProjectFolder={(workspaceRoot, options) => openPaletteProject(client, workspaceRoot, options)}
       cards={() => shortcutStateRef.current.cards}
       openThread={(threadId) => setUi({ mode: "threads", threadId })}
       openNewThread={() => setUi({ mode: "threads", threadId: null })}

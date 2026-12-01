@@ -384,7 +384,7 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
       await Promise.resolve();
     });
 
-    expect(openProjectFolder).toHaveBeenCalledWith("/Users/dev/Developer/new-app");
+    expect(openProjectFolder).toHaveBeenCalledWith("/Users/dev/Developer/new-app", { createIfMissing: true, title: "new-app" });
     expect(openNewThread).toHaveBeenCalledTimes(1);
     expect(document.querySelectorAll('[data-testid="command-palette"]')).toHaveLength(0);
   });
@@ -549,7 +549,7 @@ describe("V1CommandPalette (G20 verbatim GOAT 1 CommandPalette)", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(openProjectFolder).toHaveBeenCalledWith("/Users/you/api-server");
+    expect(openProjectFolder).toHaveBeenCalledWith("/Users/you/api-server", { createIfMissing: true, title: "api-server" });
     expect(openThread).toHaveBeenCalledWith("t-api-latest");
     expect(openNewThread).not.toHaveBeenCalled();
   });

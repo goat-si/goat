@@ -74,7 +74,9 @@ test('filters directory entries and handles missing paths in lifted v1 CommandPa
   await expect(palette.getByRole('option', { name: 'Folder', exact: true })).toBeVisible();
   await expect(palette.getByRole('option', { name: 'Other', exact: true })).toHaveCount(0);
   await input.fill('~/missing/');
-  // v1's empty-state hint is not drawn by the lifted palette here; P5-U's follow-up makes Create & Add create the folder.
   await expect(palette.getByRole('button', { name: /^Create & Add/ })).toBeVisible();
   await expect(palette.getByRole('alert')).toHaveCount(0);
+  await palette.getByRole('button', { name: /^Create & Add/ }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __goat2Fake: { received: { type: string; workspaceRoot?: string; createWorkspaceRootIfMissing?: boolean }[] } }).__goat2Fake.received.filter((frame) => frame.type === 'create_project').map(({ workspaceRoot, createWorkspaceRootIfMissing }) => ({ workspaceRoot, createWorkspaceRootIfMissing })))).toEqual([{ workspaceRoot: '~/missing', createWorkspaceRootIfMissing: true }]);
+  await expect(page.locator('[data-new-thread-hero]').getByRole('heading')).toContainText('missing');
 });

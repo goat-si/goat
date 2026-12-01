@@ -96,7 +96,7 @@ export const projectEnvironment = {
         return AsyncResult.failure(Cause.fail(new Error(`Projects are not available yet: ${unavailable}`)));
       }
       try {
-        const opened = await port.openProjectFolder(target.input.workspaceRoot);
+        const opened = await port.openProjectFolder(target.input.workspaceRoot, target.input.createWorkspaceRootIfMissing ? { createIfMissing: true, title: target.input.title } : undefined);
         if ("error" in opened) {
           return AsyncResult.failure(Cause.fail(new Error(opened.error)));
         }
