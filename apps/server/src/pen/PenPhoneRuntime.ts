@@ -46,7 +46,6 @@ import {
   nodeIdOf,
   normalizeClientScopes,
   parsePersistedClients,
-  PEN_DAEMON_MAX_CLIENTS,
   PEN_PHONE_CLIENTS_SECRET,
   PenPhoneError,
   REGISTRATION_RETRY_DELAY,
@@ -71,14 +70,8 @@ import { PenRegistrar, type PenRegistration } from "./PenRegistrar.ts";
 import { MainHttpServer } from "./PenRuntime.ts";
 
 export {
-  findPenExecutable,
-  MAX_PEN_PHONE_CLIENTS,
-  PAIR_INVITE_TTL,
-  PAIR_RESULT_HOLD,
-  PEN_DAEMON_MAX_CLIENTS,
   PEN_PHONE_CLIENTS_SECRET,
   PenPhoneError,
-  REGISTRATION_RETRY_DELAY,
   type EnrollPenClientResult,
   type IssuedPenClientSession,
   type MintedPairInvite,
@@ -273,7 +266,7 @@ export const make = Effect.fn("PenPhoneRuntime.make")(function* (
       const nextGen = live.clientGen + 1;
       const daemonClients = clients
         .filter((client) => client.noisePub !== live.serverNoisePub)
-        .slice(-PEN_DAEMON_MAX_CLIENTS)
+        .slice(-MAX_PEN_PHONE_CLIENTS)
         .map(({ id, noisePub }) => ({ id, noisePub }));
       yield* live.registration.setClients({ gen: nextGen, clients: daemonClients }).pipe(
         Effect.mapError(

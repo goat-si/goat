@@ -21,7 +21,6 @@ import * as Option from "effect/Option";
 export const PEN_PHONE_CLIENTS_SECRET = "pen-phone-clients-v1";
 /** Matches Pen daemon's 8-client limit (CONTRACT.md "Ops on the registration"). */
 export const MAX_PEN_PHONE_CLIENTS = 8;
-export const PEN_DAEMON_MAX_CLIENTS = MAX_PEN_PHONE_CLIENTS;
 export const PAIR_INVITE_TTL = Duration.minutes(5);
 export const PAIR_RESULT_HOLD = Duration.seconds(25);
 export const REGISTRATION_RETRY_DELAY = Duration.seconds(5);

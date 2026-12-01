@@ -7,17 +7,11 @@ import {
   PAIR_LINK_SCHEMES,
   decodePairQr,
   encodePairQr,
-  pairingCode,
-  pairingSas,
-  serviceInviteId,
   servicePairPayload,
   servicePayload,
-  servicePsk,
   type PairQr,
-  type PairQrFields,
 } from "@goat/pen-protocol/client/pairing";
 import {
-  discardPairing,
   runPairing,
   type PairResponse,
   type PairingChannel,
@@ -25,7 +19,6 @@ import {
   type PairingRecord,
   type PairingStore,
   type PairingView,
-  type ProbeResult,
 } from "@goat/pen-protocol/client/pairing-flow";
 import { makePenFetch } from "@goat/pen-protocol/client/pen-fetch";
 import { openSession } from "@goat/pen-protocol/client/race";
@@ -43,29 +36,11 @@ import { defaultPenClock, defaultPenRandom, penOriginForNode } from "./penTransp
 
 export {
   DEFAULT_PEN_RELAYS,
-  GOAT_SERVICE,
-  PAIR_LINK_SCHEMES,
-  decodePairQr,
-  discardPairing,
   encodePairQr,
-  fromBase64Url,
-  pairingCode,
-  pairingSas,
-  runPairing,
-  serviceInviteId,
-  servicePairPayload,
-  servicePayload,
-  servicePsk,
   toBase64Url,
   type PairQr,
-  type PairQrFields,
-  type PairResponse,
-  type PairingChannel,
-  type PairingDeps,
-  type PairingRecord,
   type PairingStore,
   type PairingView,
-  type ProbeResult,
   type RelaySocketFactory,
 };
 

@@ -42,12 +42,10 @@ export const SELF_ID = base32(
 export const SERVER_NOISE_PUB = encodeKey32(
   NodeCrypto.createHash("sha256").update("server-noise").digest(),
 );
-export const TEST_EXE = "/fake/bin/pen";
-export const TEST_STATE_DIR = "/fake/pen-home";
-export const TEST_UID = 501;
-export const TEST_RELAYS = [
-  { url: "https://relay-a.example.com:443/", uplink: "up" as const },
-] as const;
+const TEST_EXE = "/fake/bin/pen";
+const TEST_STATE_DIR = "/fake/pen-home";
+const TEST_UID = 501;
+const TEST_RELAYS = [{ url: "https://relay-a.example.com:443/", uplink: "up" as const }] as const;
 
 export const safeProbeFor = (state: { safe: boolean } = { safe: true }): PlatformProbe => ({
   platform: "darwin",
