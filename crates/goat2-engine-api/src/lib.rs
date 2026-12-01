@@ -1114,6 +1114,13 @@ pub trait EngineSession: Send + Sync {
     fn program_status(&self) -> ProgramStatus {
         ProgramStatus::Unknown
     }
+    /// True once this session has exited or begun shutting down after a turn that required a fresh
+    /// process, so it cannot accept another turn. The host checks this before calling `start_turn`
+    /// on a cached session so a queued follow-up never races an in-flight `EngineEvent::Exited`
+    /// and falls into a manual resend hold.
+    fn is_exited(&self) -> bool {
+        false
+    }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);
 }

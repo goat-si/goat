@@ -121,7 +121,7 @@ mod tests {
         };
         assert_eq!(
             a.session_meta(&i, Some("hello")).unwrap()["antigravity"],
-            json!({"disabledTools":["run_workflow"],"systemPrompt":{"append":"hello"}})
+            json!({"disabledTools":["run_workflow","schedule"],"systemPrompt":{"append":"hello"}})
         );
         assert!(!a.steers_with_prompt(&i));
         let i = InitializeInfo {

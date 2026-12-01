@@ -821,6 +821,154 @@ pub fn permission_disposition(policy: &RuntimePolicy, request: &Value) -> Dispos
     }
 }
 
+fn is_mcp_tool(tool: &crate::items::ToolState) -> bool {
+    tool.meta
+        .as_ref()
+        .and_then(|m| m.get("is_mcp_tool_call"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+fn matches_native_tool_name(tool: &crate::items::ToolState, name: &str) -> bool {
+    if tool
+        .name
+        .as_deref()
+        .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    tool.title.as_deref().is_some_and(|title| {
+        let trimmed = title.trim();
+        trimmed.eq_ignore_ascii_case(name)
+            || trimmed.eq_ignore_ascii_case(&format!("Run {name}"))
+            || trimmed.eq_ignore_ascii_case(&format!("Running {name}"))
+            || trimmed.eq_ignore_ascii_case(&format!("Run {name}?"))
+    })
+}
+
+static BACKGROUND_TASK_ID_PATTERNS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    [
+        Regex::new(r#"(?i)\btask\s*id\s*[:=]\s*["']?([A-Za-z0-9_./:-]+)["']?"#)
+            .expect("task id kv pattern"),
+        Regex::new(r#"(?i)\bas\s+task\s+["']?([A-Za-z0-9_./:-]+)["']?"#).expect("as task pattern"),
+    ]
+});
+
+/// v1 `AntigravityProtocol.ts:91`: injected task completion message
+/// (`Task id "<id>/task-<n>" finished with result:` or `failed with error:`).
+static TASK_FINISHED_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^Task id "([^"\r\n]+/task-\d+)" (?:finished with result|failed with error):"#)
+        .expect("task finished pattern")
+});
+
+/// True for a non-failed Antigravity native `schedule` tool call (never an MCP tool or shell
+/// command): `agy` keeps `session/prompt` open indefinitely while any native schedule timer or
+/// cron is active, and leaves the `schedule` tool call `in_progress` until the timer fires
+/// (v1 `AntigravityProtocol.ts:70`, `AntigravityScheduledWake.test.ts:9`).
+pub fn is_native_schedule_tool(tool: &crate::items::ToolState) -> bool {
+    if is_mcp_tool(tool)
+        || tool.kind.as_deref() == Some("execute")
+        || tool.status.as_deref() == Some("failed")
+    {
+        return false;
+    }
+    if tool
+        .raw_input
+        .as_ref()
+        .and_then(|i| i.get("CommandLine"))
+        .is_some_and(Value::is_string)
+    {
+        return false;
+    }
+    if matches_native_tool_name(tool, "schedule") {
+        return true;
+    }
+    tool.raw_input.as_ref().is_some_and(|input| {
+        input.get("Prompt").is_some_and(Value::is_string)
+            && (input.get("DurationSeconds").is_some() || input.get("CronExpression").is_some())
+    })
+}
+
+/// Task id of a completed non-daemon Antigravity `run_command` call that returned early and
+/// continues running as a native background task holding `session/prompt` open until exit.
+pub fn background_command_task_id(tool: &crate::items::ToolState) -> Option<String> {
+    if is_mcp_tool(tool) || tool.status.as_deref() != Some("completed") {
+        return None;
+    }
+    let is_command =
+        tool.kind.as_deref() == Some("execute") || matches_native_tool_name(tool, "run_command");
+    if !is_command {
+        return None;
+    }
+    if tool.raw_input.as_ref().is_some_and(|input| {
+        input.get("IsDaemon").and_then(Value::as_bool) == Some(true)
+            || input.get("is_daemon").and_then(Value::as_bool) == Some(true)
+    }) {
+        return None;
+    }
+    if crate::items::command_exit_code(tool.raw_output.as_ref()).is_some() {
+        return None;
+    }
+    let output = crate::items::final_output_text(tool)?;
+    let lower = output.to_ascii_lowercase();
+    if lower.contains("command exited with code") {
+        return None;
+    }
+    if !(lower.contains("running in the background")
+        || lower.contains("background task")
+        || lower.contains("still running in background"))
+    {
+        return None;
+    }
+    let extracted = BACKGROUND_TASK_ID_PATTERNS.iter().find_map(|re| {
+        re.captures(&output)
+            .and_then(|caps| caps.get(1))
+            .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ')']).to_owned())
+            .filter(|id| !id.is_empty())
+    });
+    Some(extracted.unwrap_or_else(|| tool.tool_call_id.clone()))
+}
+
+/// Task id when a completed native `manage_task` call killed a specific background task.
+pub fn cleared_background_command_task_id(tool: &crate::items::ToolState) -> Option<String> {
+    if is_mcp_tool(tool) || tool.status.as_deref() != Some("completed") {
+        return None;
+    }
+    if !matches_native_tool_name(tool, "manage_task") {
+        return None;
+    }
+    let input = tool.raw_input.as_ref()?;
+    let is_kill = input
+        .get("Action")
+        .or_else(|| input.get("action"))
+        .and_then(Value::as_str)
+        .is_some_and(|action| action.trim().eq_ignore_ascii_case("kill"));
+    if !is_kill {
+        return None;
+    }
+    input
+        .get("TaskId")
+        .or_else(|| input.get("taskId"))
+        .or_else(|| input.get("task_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Native background task ids reported finished in an injected user message
+/// (v1 `AntigravityProtocol.ts:91`: `Task id "<id>" finished`).
+pub fn finished_background_command_task_ids(text: &str) -> Vec<String> {
+    TASK_FINISHED_PATTERN
+        .captures_iter(text)
+        .filter_map(|caps| {
+            caps.get(1)
+                .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ')']).to_owned())
+                .filter(|id| !id.is_empty())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1045,5 +1193,152 @@ mod tests {
             permission_disposition(&policy(RuntimeMode::FullAccess), &other),
             Disposition::Allow
         );
+    }
+
+    #[test]
+    fn native_schedule_and_background_command_classifiers_avoid_false_positives() {
+        use crate::items::ToolState;
+
+        let schedule_in_progress = ToolState {
+            tool_call_id: "s0".into(),
+            title: Some("Run schedule".into()),
+            status: Some("in_progress".into()),
+            raw_input: Some(json!({"DurationSeconds": 60, "Prompt": "check"})),
+            ..Default::default()
+        };
+        assert!(is_native_schedule_tool(&schedule_in_progress));
+
+        let schedule_by_title = ToolState {
+            tool_call_id: "s1".into(),
+            title: Some("Run schedule".into()),
+            status: Some("completed".into()),
+            raw_input: Some(json!({"DurationSeconds": 60, "Prompt": "check"})),
+            ..Default::default()
+        };
+        assert!(is_native_schedule_tool(&schedule_by_title));
+
+        let schedule_by_input = ToolState {
+            tool_call_id: "s2".into(),
+            title: Some("Tool".into()),
+            status: Some("in_progress".into()),
+            raw_input: Some(json!({"CronExpression": "*/5 * * * *", "Prompt": "poll"})),
+            ..Default::default()
+        };
+        assert!(is_native_schedule_tool(&schedule_by_input));
+
+        let failed_schedule = ToolState {
+            tool_call_id: "s2f".into(),
+            title: Some("Run schedule".into()),
+            status: Some("failed".into()),
+            raw_input: Some(json!({"DurationSeconds": 60, "Prompt": "check"})),
+            ..Default::default()
+        };
+        assert!(!is_native_schedule_tool(&failed_schedule));
+
+        let mcp_schedule = ToolState {
+            tool_call_id: "s3".into(),
+            title: Some("Run schedule".into()),
+            meta: Some(json!({"is_mcp_tool_call": true})),
+            ..Default::default()
+        };
+        assert!(!is_native_schedule_tool(&mcp_schedule));
+
+        let shell_schedule = ToolState {
+            tool_call_id: "s4".into(),
+            kind: Some("execute".into()),
+            title: Some("Run schedule".into()),
+            raw_input: Some(json!({"CommandLine": "echo schedule"})),
+            ..Default::default()
+        };
+        assert!(!is_native_schedule_tool(&shell_schedule));
+
+        let bg_cmd = ToolState {
+            tool_call_id: "c1".into(),
+            kind: Some("execute".into()),
+            title: Some("Run run_command".into()),
+            status: Some("completed".into()),
+            raw_input: Some(json!({"CommandLine": "cargo test", "WaitMsBeforeAsync": 5000})),
+            raw_output: Some(json!(
+                "Command is still running in the background as task conv-1/task-9."
+            )),
+            ..Default::default()
+        };
+        assert_eq!(
+            background_command_task_id(&bg_cmd).as_deref(),
+            Some("conv-1/task-9")
+        );
+
+        let daemon_cmd = ToolState {
+            tool_call_id: "c2".into(),
+            kind: Some("execute".into()),
+            status: Some("completed".into()),
+            raw_input: Some(json!({"CommandLine": "vite", "IsDaemon": true})),
+            raw_output: Some(json!(
+                "Command is still running in the background as task d1."
+            )),
+            ..Default::default()
+        };
+        assert_eq!(background_command_task_id(&daemon_cmd), None);
+
+        let sync_cmd = ToolState {
+            tool_call_id: "c3".into(),
+            kind: Some("execute".into()),
+            status: Some("completed".into()),
+            raw_output: Some(json!(
+                "Command exited with code 0.\nrunning in the background"
+            )),
+            ..Default::default()
+        };
+        assert_eq!(background_command_task_id(&sync_cmd), None);
+
+        let kill_task = ToolState {
+            tool_call_id: "m1".into(),
+            title: Some("Run manage_task".into()),
+            status: Some("completed".into()),
+            raw_input: Some(json!({"Action": "kill", "TaskId": "conv-1/task-9"})),
+            ..Default::default()
+        };
+        assert_eq!(
+            cleared_background_command_task_id(&kill_task).as_deref(),
+            Some("conv-1/task-9")
+        );
+
+        let kill_without_id = ToolState {
+            tool_call_id: "m1b".into(),
+            title: Some("Run manage_task".into()),
+            status: Some("completed".into()),
+            raw_input: Some(json!({"Action": "kill"})),
+            ..Default::default()
+        };
+        assert_eq!(cleared_background_command_task_id(&kill_without_id), None);
+
+        let status_task = ToolState {
+            tool_call_id: "m2".into(),
+            title: Some("Run manage_task".into()),
+            status: Some("completed".into()),
+            raw_input: Some(json!({"Action": "status", "TaskId": "conv-1/task-9"})),
+            ..Default::default()
+        };
+        assert_eq!(cleared_background_command_task_id(&status_task), None);
+
+        assert_eq!(
+            finished_background_command_task_ids(
+                "Task id \"conv-1/task-9\" finished with result:\nCommand exited with code 0."
+            ),
+            vec!["conv-1/task-9".to_string()]
+        );
+        assert_eq!(
+            finished_background_command_task_ids(
+                "Task id \"conv-1/task-10\" failed with error:\nProcess killed."
+            ),
+            vec!["conv-1/task-10".to_string()]
+        );
+        assert!(
+            finished_background_command_task_ids(
+                "Prose mentioning Task id \"conv-1/task-9\" finished in the middle of a sentence."
+            )
+            .is_empty()
+        );
+        assert!(finished_background_command_task_ids("Some unrelated user text").is_empty());
     }
 }

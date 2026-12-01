@@ -1785,6 +1785,9 @@ impl EngineSession for OnLaunch {
     fn process_group_id(&self) -> Option<i32> {
         self.session.process_group_id()
     }
+    fn is_exited(&self) -> bool {
+        self.session.is_exited()
+    }
     async fn shutdown(&self) {
         self.session.shutdown().await
     }

@@ -502,6 +502,21 @@ pub struct ClientCaps {
     pub terminal: bool,
 }
 
+/// Idle turn-settlement policy for ACP agents whose `session/prompt` RPC can remain open
+/// indefinitely after the agent stops making progress (e.g. Antigravity holding `session/prompt`
+/// open for a native `schedule` timer or a dropped JSON-RPC prompt response).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdleTurnSettlement {
+    /// Quiet window when the turn invoked a non-failed native `schedule` tool (even while the
+    /// schedule tool call remains `in_progress` or with no trailing assistant text). Settles as
+    /// `Done` and recycles the process so the lingering timer dies.
+    pub after_schedule: std::time::Duration,
+    /// Silence window (GOAT 1: 15 minutes) when no native `schedule` tool was seen and no
+    /// foreground tools, subagents, deferred work, or pending requests are open. Fails the turn
+    /// with an explicit warning notice and recycles the agent so queued follow-ups never starve.
+    pub after_silence: std::time::Duration,
+}
+
 /// One ACP agent's handling. Every method has v1's shared-runtime default.
 pub trait AcpFlavor: Send + Sync + 'static {
     /// v1 driver kind: `grok`, `fx`, `antigravity` or `acpRegistry`.
@@ -867,6 +882,32 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// answer the agent may never send.
     fn settles_prompt_on_cancel(&self) -> bool {
         false
+    }
+    /// Post-output idle turn-settlement policy for ACP agents whose `session/prompt` RPC can stay
+    /// open indefinitely after the assistant finishes outputting its final reply. Default `None`.
+    fn idle_turn_settlement(&self) -> Option<IdleTurnSettlement> {
+        None
+    }
+    /// True when a non-failed root tool call is a harness-native schedule tool (such as
+    /// Antigravity's `schedule`) known to hold `session/prompt` open until its timer fires.
+    fn is_turn_holding_schedule_tool(&self, _tool: &ToolState) -> bool {
+        false
+    }
+    /// Task id of a completed non-daemon native background command that legitimately holds
+    /// `session/prompt` open while it runs (deferring the short `after_schedule` window until it
+    /// completes or is killed).
+    fn background_command_task_id(&self, _tool: &ToolState) -> Option<String> {
+        None
+    }
+    /// Task id when a completed root tool call explicitly killed a tracked native background task
+    /// (such as Antigravity's `manage_task` with `Action: "kill"` and a non-empty `TaskId`).
+    fn cleared_background_command_task_id(&self, _tool: &ToolState) -> Option<String> {
+        None
+    }
+    /// Native background command task ids announced as finished in an injected user message
+    /// (e.g. Antigravity's `Task id "<id>" finished`).
+    fn finished_background_command_task_ids(&self, _text: &str) -> Vec<String> {
+        Vec::new()
     }
     /// A session opened (`session/new`, or `resumed` by load/resume) with `setup` (its config
     /// options as the session holds them) on an agent that reported `agent_version`. v1 Antigravity

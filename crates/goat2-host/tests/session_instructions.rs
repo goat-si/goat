@@ -512,3 +512,73 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
     assert!(first_input.contains("Ops Bot"), "{first_input}");
     assert!(first_input.contains("Check status"), "{first_input}");
 }
+
+/// Regression: when a driver recycles a wedged session on idle turn completion (setting
+/// `is_exited() == true` before emitting `TurnFinished`, prior to `EngineEvent::Exited` arriving),
+/// the host actor must drop the closing session, resume on a fresh process, and deliver any queued
+/// async follow-up immediately without trapping it behind a manual Resend request.
+#[tokio::test]
+async fn queued_followup_unblocks_on_fresh_resumed_session_when_previous_session_is_exited() {
+    let (host, fake, store, _dir) = host(true, false).await;
+    let tid = start_user_thread(&host, "/tmp", "first turn", "r-exited-1", None).await;
+    let turns = wait_turn_inputs(&fake, &tid, 1).await;
+    assert_eq!(turns[0][0], "first turn");
+
+    // Queue an async follow-up while Turn 1 is still active.
+    host.command(ClientFrame::SendInput {
+        req_id: "r-exited-2".into(),
+        client_request_id: "followup-after-recycle".into(),
+        thread_id: tid.clone(),
+        text: "queued async report".into(),
+        attachments: None,
+        mode: InputMode::Followup,
+        workspace_strategy: None,
+    })
+    .await
+    .unwrap();
+
+    // Flip is_exited() BEFORE emitting TurnFinished (without emitting EngineEvent::Exited yet),
+    // reproducing the exact race between TurnFinished -> maybe_start() and async child shutdown.
+    fake.mark_exited(&tid);
+    fake.finish_turn(&tid, "first reply");
+
+    // The queued follow-up MUST start Turn 2 immediately on a fresh resumed engine process!
+    let turns = wait_turn_inputs(&fake, &tid, 2).await;
+    assert_eq!(turns[1][0], "queued async report");
+
+    let starts: Vec<(u64, Option<String>)> = fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                process_generation,
+                resume,
+                ..
+            } if thread_id == tid => Some((process_generation, resume)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        starts.len(),
+        2,
+        "expected fresh resumed process start: {starts:?}"
+    );
+    assert_eq!(starts[0].0, 1);
+    assert!(
+        starts[1].0 > starts[0].0,
+        "second process must advance process_generation after stop_session: {starts:?}"
+    );
+    assert!(
+        starts[1].1.is_some(),
+        "second process must resume the existing session: {starts:?}"
+    );
+
+    // Zero manual Resend requests were opened.
+    let fold = store.fold(&tid).expect("fold");
+    assert!(
+        fold.open_requests.is_empty(),
+        "queued follow-up must not be trapped behind a resend request: {:?}",
+        fold.open_requests
+    );
+}

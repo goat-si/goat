@@ -1799,6 +1799,27 @@ impl TurnProjector {
         self.tools.iter().find(|t| t.tool_call_id == tool_call_id)
     }
 
+    /// True while any root-session tool call in this turn (other than `ignored` tool call ids,
+    /// such as an in-progress native `schedule` timer) has not reached a terminal status.
+    pub fn has_running_tools_except(&self, ignored: &HashSet<String>) -> bool {
+        self.tools
+            .iter()
+            .any(|tool| !tool.is_terminal() && !ignored.contains(&tool.tool_call_id))
+    }
+
+    /// True when an open assistant segment currently ends inside an unfinished markdown construct
+    /// (code fence, inline code, link, or URL), indicating streaming is mid-construct.
+    pub fn has_unfinished_markdown(&self) -> bool {
+        self.assistant
+            .as_ref()
+            .is_some_and(|segment| segment.scan.unfinished())
+    }
+
+    /// True while a reasoning segment is currently open (the model is still thinking).
+    pub fn has_open_reasoning(&self) -> bool {
+        self.reasoning.is_some()
+    }
+
     /// What auto-accept knows of a call from this turn's updates: its kind and every path they
     /// named (v1 `autoAcceptPolicyRequest`'s tracked tool, autoAcceptEdits.ts:148-160).
     pub fn tracked_call(&self, tool_call_id: &str) -> (Option<String>, Option<ChangedPaths>) {
@@ -2334,6 +2355,20 @@ pub fn content_text(content: Option<&Value>) -> Option<String> {
         Some("resource_link") => text_field(content, "uri"),
         _ => None,
     }
+}
+
+/// Text of a `user_message_chunk` (single content block) or ACP v2 `user_message` (array of
+/// content blocks).
+pub fn user_message_text(content: Option<&Value>) -> Option<String> {
+    let content = content?;
+    if let Some(items) = content.as_array() {
+        let joined: Vec<String> = items
+            .iter()
+            .filter_map(|block| content_text(Some(block)))
+            .collect();
+        return (!joined.is_empty()).then(|| joined.join("\n"));
+    }
+    content_text(Some(content))
 }
 
 fn plan_steps(update: &Value) -> Vec<PlanStep> {

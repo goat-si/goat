@@ -173,6 +173,9 @@ struct Shared {
     running_program: HashMap<ThreadId, RunningProgram>,
     /// Threads whose session shutdown never finishes (an engine that ignores the stop).
     hang_shutdown: std::collections::HashSet<ThreadId>,
+    /// Threads whose current session reports `is_exited() == true` (simulating a session that
+    /// began recycling before `EngineEvent::Exited` reached the actor). Cleared on fresh start.
+    exited_sessions: std::collections::HashSet<ThreadId>,
     /// When set, answer_request fails with an error naming the key (as the Codex driver does).
     fail_answers: bool,
     /// What [EngineFactory::probe] answers; `None` = Unsupported (the trait default).
@@ -435,6 +438,15 @@ impl FakeEngine {
             .expect("fake")
             .program_status
             .insert(thread_id.clone(), status);
+    }
+
+    /// Mark this thread's live session as exited/closing until a fresh process start replaces it.
+    pub fn mark_exited(&self, thread_id: &ThreadId) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .exited_sessions
+            .insert(thread_id.clone());
     }
 
     /// What this thread's live session answers from running_program until its next process
@@ -1139,6 +1151,7 @@ impl EngineFactory for FakeEngine {
             });
             shared.senders.insert(spec.thread_id.clone(), tx.clone());
             shared.program_status.remove(&spec.thread_id);
+            shared.exited_sessions.remove(&spec.thread_id);
             shared.running_program.remove(&spec.thread_id);
         }
         Ok(EngineHandle {
@@ -1192,6 +1205,11 @@ impl EngineSession for FakeSession {
         }
         let (result, script, started) = {
             let mut shared = self.engine.shared.lock().expect("fake");
+            if shared.exited_sessions.contains(&self.thread_id) {
+                return TurnStartResult::Declined {
+                    reason: "the agent process has ended".into(),
+                };
+            }
             shared.turn_attempts.push((
                 self.thread_id.clone(),
                 inputs.iter().map(|input| input.text.clone()).collect(),
@@ -1502,6 +1520,15 @@ impl EngineSession for FakeSession {
             .get(&self.thread_id)
             .copied()
             .unwrap_or(ProgramStatus::Unknown)
+    }
+
+    fn is_exited(&self) -> bool {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .exited_sessions
+            .contains(&self.thread_id)
     }
 
     async fn shutdown(&self) {

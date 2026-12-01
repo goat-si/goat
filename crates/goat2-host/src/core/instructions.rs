@@ -237,6 +237,18 @@ pub fn runtime_info_text(
         "<runtime_info>You run in GOAT through the {harness} harness{model_info}{effort_info}; say so only if asked. Markdown can embed images and videos by absolute file path.</runtime_info>"
     );
 
+    if harness.eq_ignore_ascii_case("Antigravity") {
+        if ctx.has_goat_tools && listed("schedule.create") {
+            out.push_str(
+                "\n\nNever use Antigravity's native `schedule` tool or leave native background tasks running at turn end: they hold the ACP turn open and block GOAT's async queue and wakes; use GOAT's `schedule.create` instead.",
+            );
+        } else {
+            out.push_str(
+                "\n\nNever use Antigravity's native `schedule` tool or leave native background tasks running at turn end: they hold the ACP turn open and block GOAT's async queue and wakes; finish or stop them before ending your turn.",
+            );
+        }
+    }
+
     let screen_listed = ctx.has_goat_tools && listed("screen.run");
     if screen_listed && ctx.computer_use {
         out.push_str("\n\n");
@@ -609,6 +621,32 @@ mod tests {
             info,
             "<runtime_info>You run in GOAT through the Claude Code harness with high now reasoning effort; say so only if asked. Markdown can embed images and videos by absolute file path.</runtime_info>"
         );
+    }
+
+    #[test]
+    fn antigravity_runtime_info_warns_against_native_schedule_and_gates_goat_schedule() {
+        let agy = SessionInstructionsContext {
+            has_goat_tools: true,
+            harness: "Antigravity".into(),
+            model: Some("gemini-4-neon".into()),
+            ..Default::default()
+        };
+        let without_goat_schedule = runtime_info_text(&agy, crate::mcp::listed);
+        assert!(without_goat_schedule.len() < 4000);
+        assert!(without_goat_schedule.contains("native `schedule` tool"));
+        assert!(without_goat_schedule.contains("hold the ACP turn open"));
+        // Must NOT claim schedule.create while the GOAT 2 surface does not list it.
+        assert!(!without_goat_schedule.contains("schedule.create"));
+
+        let with_goat_schedule = runtime_info_text(&agy, |p| p == "schedule.create");
+        assert!(with_goat_schedule.contains("native `schedule` tool"));
+        assert!(with_goat_schedule.contains("GOAT's `schedule.create`"));
+
+        let codex = SessionInstructionsContext {
+            harness: "Codex".into(),
+            ..agy
+        };
+        assert!(!runtime_info_text(&codex, |_| true).contains("native `schedule` tool"));
     }
 
     #[test]

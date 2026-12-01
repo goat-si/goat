@@ -22,7 +22,7 @@
 //! `UntypedMessage` so v1's normalization (`normalize.rs`) and each flavor's fixes run on the JSON
 //! before anything reads it, as v1 `effect-acp` does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -55,10 +55,10 @@ use crate::approval_identity::{self, Resolution};
 use crate::elicitation::{ElicitationForm, parse_elicitation_form};
 use crate::flavor::{
     AcpFlavor, AgentEnv, AuthFailure, AuthPolicy, ConfigWrite, ExtAnswer, ExtRequest, FlavorEvent,
-    ModeContext, ModeWrite, ModelWrite, NativeElicitationForm, PromptAttachment, PromptContext,
-    PromptError, ResumeMethod, StderrLine, StdoutLine,
+    IdleTurnSettlement, ModeContext, ModeWrite, ModelWrite, NativeElicitationForm,
+    PromptAttachment, PromptContext, PromptError, ResumeMethod, StderrLine, StdoutLine,
 };
-use crate::items::{TurnProjector, now_ms, rfc3339_ms, unfinished_stop_message};
+use crate::items::{TurnProjector, now_ms, rfc3339_ms, unfinished_stop_message, user_message_text};
 use crate::mcp::McpBridgeCommand;
 use crate::normalize::normalize_v1_session_update;
 use crate::policy::{
@@ -153,6 +153,8 @@ pub struct AcpEngineFactory {
     pub(crate) probe_config: Arc<crate::probe::ProbeConfig>,
     /// How long a deferred turn waits after its background work ended before it finishes.
     deferred_finalize: Duration,
+    /// Optional test override for [AcpFlavor::idle_turn_settlement] (`None` uses the flavor's).
+    idle_turn_settlement: Option<Option<IdleTurnSettlement>>,
     /// How long a probe waits for the model catalog and the command list (v1 probe.ts:500-516;
     /// [crate::probe::MODEL_ADVERTISEMENT_GRACE], [crate::probe::COMMAND_ADVERTISEMENT_GRACE]).
     pub(crate) advertisement_graces: (Duration, Duration),
@@ -175,6 +177,7 @@ impl AcpEngineFactory {
             text_generation: false,
             probe_config: Arc::default(),
             deferred_finalize: DEFERRED_FINALIZE_DEBOUNCE,
+            idle_turn_settlement: None,
             advertisement_graces: (
                 crate::probe::MODEL_ADVERTISEMENT_GRACE,
                 crate::probe::COMMAND_ADVERTISEMENT_GRACE,
@@ -200,6 +203,12 @@ impl AcpEngineFactory {
     /// Use this debounce instead of [DEFERRED_FINALIZE_DEBOUNCE] (tests).
     pub fn with_deferred_finalize(mut self, debounce: Duration) -> Self {
         self.deferred_finalize = debounce;
+        self
+    }
+
+    /// Override [AcpFlavor::idle_turn_settlement] (tests).
+    pub fn with_idle_turn_settlement(mut self, policy: Option<IdleTurnSettlement>) -> Self {
+        self.idle_turn_settlement = Some(policy);
         self
     }
 
@@ -369,6 +378,32 @@ struct ActiveTurn {
     consumed_prompt_message_id: Option<String>,
     /// True once an echoed prompt without a `messageId` was dropped for the current prompt.
     consumed_prompt_without_id: bool,
+    /// Active or completed non-failed native turn-holding schedule tool call ids (e.g. Antigravity
+    /// `schedule`), which `agy` leaves `in_progress` until the timer fires.
+    schedule_tool_calls: HashSet<String>,
+    /// True once the turn observed a non-failed native schedule call or subsequent turn output
+    /// after a steer; cleared on steer so an earlier schedule call does not cut off a newly
+    /// steered turn before the agent responds.
+    schedule_settle_ready: bool,
+    /// Task ids of non-daemon native background commands still running in this turn; while
+    /// non-empty, short schedule idle settlement waits for matching `Task id "<id>" finished`
+    /// notices or `manage_task(kill)`.
+    background_command_tasks: HashSet<String>,
+    /// `manage_task(kill)` tool call ids already applied to `background_command_tasks`, so
+    /// repeated terminal updates for the same call cannot pop an unrelated task.
+    processed_task_kills: HashSet<String>,
+    /// Bumped whenever the idle settlement watchdog is armed or cancelled.
+    idle_generation: u64,
+    /// Active idle settlement timer task (aborted when superseded or when the turn ends).
+    idle_timer: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for ActiveTurn {
+    fn drop(&mut self) {
+        if let Some(timer) = self.idle_timer.take() {
+            timer.abort();
+        }
+    }
 }
 
 impl ActiveTurn {
@@ -484,6 +519,10 @@ struct Shared {
     killer: OnceLock<crate::process::GroupKiller>,
     /// Why the flavor ended the connection ([StdoutLine::Fail]); reported with handshake errors.
     transport_failure: Mutex<Option<String>>,
+    /// Set synchronously before emitting `TurnFinished` whenever the session must be recycled for
+    /// the next turn (and by `terminate`), so `AcpSession::is_exited()` flips immediately without
+    /// waiting for async child shutdown.
+    closing: AtomicBool,
     exited: AtomicBool,
     timeouts: AcpTimeouts,
     resolver: Option<AttachmentResolver>,
@@ -514,6 +553,7 @@ struct Shared {
     /// Approved `execute` permissions that open client terminals under an asking policy.
     execute_grants: Mutex<ExecuteGrants>,
     deferred_finalize: Duration,
+    idle_turn_settlement: Option<IdleTurnSettlement>,
     cwd: String,
     /// The agent program the session launched (v1 Grok runs `grok inspect` with it).
     program: PathBuf,
@@ -572,6 +612,97 @@ fn meta_of(map: Option<Map<String, Value>>) -> Option<agent_client_protocol::v1:
 /// waits for, or subagents it started that still run.
 fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
     turn.projector.has_deferred_background_work() || state.subagents.blocks_turn(&turn.turn_id)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdleOutcome {
+    Done,
+    SilenceTimeout(Duration),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IdlePlan {
+    delay: Duration,
+    outcome: IdleOutcome,
+}
+
+fn format_silence_window(delay: Duration) -> String {
+    if delay.as_secs() >= 60 && delay.as_secs().is_multiple_of(60) {
+        let mins = delay.as_secs() / 60;
+        if mins == 1 {
+            "1 minute".to_owned()
+        } else {
+            format!("{mins} minutes")
+        }
+    } else if delay.as_secs() >= 1 && delay.subsec_millis() == 0 {
+        let secs = delay.as_secs();
+        if secs == 1 {
+            "1 second".to_owned()
+        } else {
+            format!("{secs} seconds")
+        }
+    } else {
+        format!("{} ms", delay.as_millis())
+    }
+}
+
+fn silence_timeout_message(driver: &str, delay: Duration) -> String {
+    let label = if driver == "antigravity" {
+        "Antigravity"
+    } else {
+        driver
+    };
+    let window = format_silence_window(delay);
+    format!(
+        "{label} sent nothing for {window}, so GOAT stopped the turn and restarted the agent. Send a message to continue."
+    )
+}
+
+/// Quiet window before settling a turn whose `session/prompt` stays open, or `None` when the turn
+/// is still waiting on foreground tools, subagents, deferred background work, or pending client
+/// requests.
+///
+/// Tier 1 (`after_schedule`): when the turn invoked a non-failed native turn-holding `schedule`
+/// call (which `agy` leaves `in_progress` until the timer fires, with or without trailing text),
+/// settle as `Done` after the short schedule window once no other foreground tools, open
+/// reasoning, unfinished markdown, or non-daemon background commands remain.
+///
+/// Tier 2 (`after_silence`): when no foreground tools, subagents, deferred background work, or
+/// pending requests are open, bound silence (including lingering non-daemon background commands)
+/// by `after_silence` (15 minutes for Antigravity, matching GOAT 1 `AntigravityAdapterV2.ts:319`)
+/// and fail the turn with an explicit warning notice rather than silently claiming `Done`.
+fn idle_settlement_plan(
+    policy: Option<IdleTurnSettlement>,
+    state: &State,
+    turn: &ActiveTurn,
+) -> Option<IdlePlan> {
+    let policy = policy?;
+    if turn.interrupted
+        || turn.prompt_settled.is_some()
+        || !state.pending.is_empty()
+        || state.subagents.blocks_turn(&turn.turn_id)
+        || turn.projector.has_deferred_background_work()
+        || turn
+            .projector
+            .has_running_tools_except(&turn.schedule_tool_calls)
+    {
+        return None;
+    }
+    if turn.schedule_settle_ready
+        && !turn.schedule_tool_calls.is_empty()
+        && !turn.projector.has_unfinished_markdown()
+        && !turn.projector.has_open_reasoning()
+        && turn.background_command_tasks.is_empty()
+    {
+        return Some(IdlePlan {
+            delay: policy.after_schedule,
+            outcome: IdleOutcome::Done,
+        });
+    }
+    Some(IdlePlan {
+        delay: policy.after_silence,
+        outcome: IdleOutcome::SilenceTimeout(policy.after_silence),
+    })
 }
 
 impl Shared {
@@ -638,8 +769,11 @@ impl Shared {
                     );
                 }
                 let params = self.flavor.normalize_update(params);
-                self.on_session_update(&params);
+                let active_update = self.on_session_update(&params);
                 self.rearm_deferred_finalize();
+                if active_update {
+                    self.rearm_idle_settlement();
+                }
             }
             "elicitation/complete" | "session/elicitation/complete" => {
                 if let Some(id) = text_field(&params, "elicitationId") {
@@ -653,21 +787,29 @@ impl Shared {
                         .is_some()
                     {
                         emit(self, EngineEvent::RequestClosed { key });
+                        self.rearm_idle_settlement();
                     }
                 }
             }
             _ => {
-                for event in self.flavor.ext_notification(method, &params) {
+                let events = self.flavor.ext_notification(method, &params);
+                let had_events = !events.is_empty();
+                for event in events {
                     self.on_flavor_event(event);
                 }
                 self.rearm_deferred_finalize();
+                if had_events {
+                    self.rearm_idle_settlement();
+                }
             }
         }
     }
 
     fn on_flavor_event(self: &Arc<Self>, event: FlavorEvent) {
         match event {
-            FlavorEvent::SessionUpdate(params) => self.on_session_update(&params),
+            FlavorEvent::SessionUpdate(params) => {
+                let _ = self.on_session_update(&params);
+            }
             FlavorEvent::Notice { message, warning } => {
                 let mut out = Vec::new();
                 {
@@ -834,7 +976,7 @@ impl Shared {
             && self.init.get().is_some_and(|i| i.protocol_version == 2)
     }
 
-    fn on_session_update(self: &Arc<Self>, params: &Value) {
+    fn on_session_update(self: &Arc<Self>, params: &Value) -> bool {
         // v1 makeUndecodableNotificationHandler (autoAcceptEdits.ts:133-155): what an unreadable
         // update may have changed stays unknown to auto-accept (final review finding 2).
         if let Some((session, tool_call)) = unread_tool_call_update(params) {
@@ -850,7 +992,7 @@ impl Shared {
         });
         let params = resolved.as_ref().unwrap_or(params);
         let Some(update) = params.get("update") else {
-            return;
+            return false;
         };
         // Updates of other sessions are the agent's subagents (v1 adapter.ts:3817-3879). Some
         // runtimes (e.g. `agy_acp_server 1.5.20`) emit child tool updates on the root `sessionId`
@@ -890,7 +1032,7 @@ impl Shared {
                 if let Some(result) = result {
                     self.finalize(&turn_id, seq, result);
                 }
-                return;
+                return false;
             }
         }
         let native_children = self.native_children();
@@ -902,6 +1044,7 @@ impl Shared {
         let subagent_event = native_children
             .then(|| flavor.extract_subagent_session_event(params))
             .flatten();
+        let mut counts_as_activity = true;
         let mut out = Vec::new();
         {
             let mut guard = self.state.lock().expect("state");
@@ -916,91 +1059,141 @@ impl Shared {
                     .as_mut()
                     .is_some_and(|turn| turn.consumes_echoed_prompt(kind, update))
             {
-                return;
+                return false;
             }
             // ACP: after session/cancel the agent may still report what it was doing until it
             // answers the prompt; those updates belong to the turn.
-            let mut turn = state.turn.as_mut().map(|t| TurnRef {
-                turn_id: &t.turn_id,
-                projector: &mut t.projector,
-            });
-            if let Some(event) = subagent_event {
-                state
-                    .subagents
-                    .session_event(flavor, event, &mut turn, &mut out);
-            } else if let Some(child) = &child {
-                state.subagents.child_update(
-                    flavor,
-                    native_children,
-                    child,
-                    update,
-                    &mut turn,
-                    &mut out,
-                );
-            } else {
-                match kind {
-                    "current_mode_update" => {
-                        if let (Some(modes), Some(id)) =
-                            (state.modes.as_mut(), text_field(update, "currentModeId"))
+            let mut updated_tool_id: Option<String> = None;
+            let mut user_wake_text: Option<String> = None;
+            let mut substantive_turn_output = false;
+            {
+                let mut turn = state.turn.as_mut().map(|t| TurnRef {
+                    turn_id: &t.turn_id,
+                    projector: &mut t.projector,
+                });
+                if let Some(event) = subagent_event {
+                    state
+                        .subagents
+                        .session_event(flavor, event, &mut turn, &mut out);
+                } else if let Some(child) = &child {
+                    state.subagents.child_update(
+                        flavor,
+                        native_children,
+                        child,
+                        update,
+                        &mut turn,
+                        &mut out,
+                    );
+                } else {
+                    match kind {
+                        "current_mode_update" => {
+                            counts_as_activity = false;
+                            if let (Some(modes), Some(id)) =
+                                (state.modes.as_mut(), text_field(update, "currentModeId"))
+                            {
+                                modes.current_mode_id = id;
+                            }
+                        }
+                        "config_option_update" => {
+                            counts_as_activity = false;
+                            if let Some(options) =
+                                update.get("configOptions").and_then(Value::as_array)
+                            {
+                                state.config_options = options.clone();
+                                state.config_options_from_update = true;
+                                flavor.config_options_updated(options);
+                            }
+                            self.advertised.send_modify(|n| *n += 1);
+                        }
+                        "available_commands_update" => {
+                            counts_as_activity = false;
+                            state.available_commands = Some(
+                                update
+                                    .get("availableCommands")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            );
+                            self.advertised.send_modify(|n| *n += 1);
+                            // The turn still shows the commands (v1 projects them too).
+                            if let Some(turn) = turn.as_mut() {
+                                turn.projector.apply(update, &mut out);
+                            }
+                        }
+                        "tool_call" | "tool_call_update" => {
+                            let route = state.subagents.root_tool(
+                                flavor,
+                                native_children,
+                                update,
+                                &mut turn,
+                                &mut out,
+                            );
+                            if let (ToolRoute::Project(update), Some(turn)) = (route, turn.as_mut())
+                            {
+                                updated_tool_id = text_field(&update, "toolCallId");
+                                turn.projector.apply(&update, &mut out);
+                                substantive_turn_output = true;
+                            }
+                        }
+                        // v1 adapter.ts:4047-4111: injected user text carries background output (the
+                        // projector's) and subagent ends (the tracker's, also after the turn).
+                        "user_message_chunk" | "user_message" => {
+                            if kind == "user_message_chunk"
+                                && let Some(turn) = turn.as_mut()
+                            {
+                                turn.projector.apply(update, &mut out);
+                            }
+                            user_wake_text = user_message_text(update.get("content"));
+                            if kind == "user_message_chunk"
+                                && let Some(text) = user_wake_text.as_deref()
+                            {
+                                state
+                                    .subagents
+                                    .injected_user_text(flavor, text, &mut turn, &mut out);
+                            }
+                        }
+                        "agent_message_chunk" | "agent_message" => {
+                            substantive_turn_output = true;
+                            if let Some(turn) = turn.as_mut() {
+                                turn.projector.apply(update, &mut out);
+                            }
+                        }
+                        _ => {
+                            if let Some(turn) = turn.as_mut() {
+                                turn.projector.apply(update, &mut out);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(active) = state.turn.as_mut() {
+                if substantive_turn_output && !active.schedule_tool_calls.is_empty() {
+                    active.schedule_settle_ready = true;
+                }
+                if let Some(text) = user_wake_text.as_deref() {
+                    for task_id in flavor.finished_background_command_task_ids(text) {
+                        active.background_command_tasks.remove(&task_id);
+                    }
+                }
+                if let Some(tool_id) = updated_tool_id
+                    && let Some(tool) = active.projector.tool(&tool_id)
+                {
+                    if flavor.is_turn_holding_schedule_tool(tool) {
+                        active.schedule_tool_calls.insert(tool.tool_call_id.clone());
+                        active.schedule_settle_ready = true;
+                    } else if tool.status.as_deref() == Some("failed") {
+                        active.schedule_tool_calls.remove(&tool.tool_call_id);
+                    }
+                    if tool.is_terminal() {
+                        if let Some(task_id) = flavor.background_command_task_id(tool) {
+                            active.background_command_tasks.insert(task_id);
+                        }
+                        if let Some(task_id) = flavor.cleared_background_command_task_id(tool)
+                            && active
+                                .processed_task_kills
+                                .insert(tool.tool_call_id.clone())
                         {
-                            modes.current_mode_id = id;
-                        }
-                    }
-                    "config_option_update" => {
-                        if let Some(options) = update.get("configOptions").and_then(Value::as_array)
-                        {
-                            state.config_options = options.clone();
-                            state.config_options_from_update = true;
-                            flavor.config_options_updated(options);
-                        }
-                        self.advertised.send_modify(|n| *n += 1);
-                    }
-                    "available_commands_update" => {
-                        state.available_commands = Some(
-                            update
-                                .get("availableCommands")
-                                .and_then(Value::as_array)
-                                .cloned()
-                                .unwrap_or_default(),
-                        );
-                        self.advertised.send_modify(|n| *n += 1);
-                        // The turn still shows the commands (v1 projects them too).
-                        if let Some(turn) = turn.as_mut() {
-                            turn.projector.apply(update, &mut out);
-                        }
-                    }
-                    "tool_call" | "tool_call_update" => {
-                        let route = state.subagents.root_tool(
-                            flavor,
-                            native_children,
-                            update,
-                            &mut turn,
-                            &mut out,
-                        );
-                        if let (ToolRoute::Project(update), Some(turn)) = (route, turn.as_mut()) {
-                            turn.projector.apply(&update, &mut out);
-                        }
-                    }
-                    // v1 adapter.ts:4047-4111: injected user text carries background output (the
-                    // projector's) and subagent ends (the tracker's, also after the turn).
-                    "user_message_chunk" => {
-                        if let Some(turn) = turn.as_mut() {
-                            turn.projector.apply(update, &mut out);
-                        }
-                        let content = update.get("content");
-                        if content.and_then(|c| c.get("type")).and_then(Value::as_str)
-                            == Some("text")
-                            && let Some(text) =
-                                content.and_then(|c| c.get("text")).and_then(Value::as_str)
-                        {
-                            state
-                                .subagents
-                                .injected_user_text(flavor, text, &mut turn, &mut out);
-                        }
-                    }
-                    _ => {
-                        if let Some(turn) = turn.as_mut() {
-                            turn.projector.apply(update, &mut out);
+                            active.background_command_tasks.remove(&task_id);
                         }
                     }
                 }
@@ -1009,13 +1202,25 @@ impl Shared {
         for event in out {
             emit(self, event);
         }
+        counts_as_activity
     }
 
     fn on_request(self: &Arc<Self>, method: &str, params: Value, responder: ValueResponder) {
+        // Any inbound agent-to-client request (MCP, fs/read, terminal, permission, elicitation,
+        // extension) proves the agent is actively working or waiting on the client.
+        if self.idle_turn_settlement.is_some()
+            && let Some(turn) = self.state.lock().expect("state").turn.as_mut()
+        {
+            turn.idle_generation += 1;
+            if let Some(timer) = turn.idle_timer.take() {
+                timer.abort();
+            }
+        }
         if let ("mcp/connect" | "mcp/message" | "mcp/disconnect", Some(bridge)) =
             (method, self.mcp_over_acp.get().cloned())
         {
             let method = method.to_owned();
+            let shared = Arc::clone(self);
             tokio::spawn(async move {
                 let result = match method.as_str() {
                     "mcp/connect" => bridge.connect(&params),
@@ -1031,6 +1236,7 @@ impl Shared {
                         ))
                     }
                 };
+                shared.rearm_idle_settlement();
             });
             return;
         }
@@ -1129,6 +1335,7 @@ impl Shared {
                 } => self.on_ext_question(native_id, summary, questions, answer, responder),
             },
         }
+        self.rearm_idle_settlement();
     }
 
     /// v1 `wireAcpRuntimeTerminalHandlers` (adapter.ts:4950-4961).
@@ -1854,6 +2061,144 @@ impl Shared {
         });
     }
 
+    /// Arm (or cancel) the idle turn-settlement watchdog when the flavor opts into
+    /// [AcpFlavor::idle_turn_settlement]. Every active update resets the timer so streaming never
+    /// triggers it; when `idle_settlement_plan` returns a plan, the turn either settles cleanly as
+    /// `Done` (Tier 1: native turn-holding `schedule` call) or fails with an explicit warning
+    /// notice (Tier 2: long silence timeout), and the wedged agent process is recycled so queued
+    /// follow-ups run on a fresh resumed session.
+    fn rearm_idle_settlement(self: &Arc<Self>) {
+        if self.idle_turn_settlement.is_none() {
+            return;
+        }
+        let armed = {
+            let mut guard = self.state.lock().expect("state");
+            let state = &mut *guard;
+            let Some(turn) = state.turn.as_ref() else {
+                return;
+            };
+            let plan = idle_settlement_plan(self.idle_turn_settlement, state, turn);
+            let turn = state.turn.as_mut().expect("turn");
+            if let Some(prev) = turn.idle_timer.take() {
+                prev.abort();
+            }
+            turn.idle_generation += 1;
+            plan.map(|plan| {
+                (
+                    turn.turn_id.clone(),
+                    turn.prompt_seq,
+                    turn.idle_generation,
+                    plan,
+                )
+            })
+        };
+        let Some((turn_id, prompt_seq, generation, plan)) = armed else {
+            return;
+        };
+        let shared = Arc::clone(self);
+        let task_turn_id = turn_id.clone();
+        let handle = tokio::spawn(async move {
+            if !plan.delay.is_zero() {
+                tokio::time::sleep(plan.delay).await;
+            }
+            shared.finalize_idle(&task_turn_id, prompt_seq, generation, plan.outcome);
+        });
+        let mut state = self.state.lock().expect("state");
+        if let Some(turn) = state.turn.as_mut()
+            && turn.turn_id == turn_id
+            && turn.prompt_seq == prompt_seq
+            && turn.idle_generation == generation
+        {
+            turn.idle_timer = Some(handle.abort_handle());
+        } else {
+            handle.abort();
+        }
+    }
+
+    /// Atomically verify that the idle watchdog generation is still current and the settlement
+    /// plan still matches, then finish the turn, emit all turn events BEFORE cancelling/killing
+    /// the agent process, and mark `closing` before `TurnFinished` so the host recycles the
+    /// session cleanly on the next turn.
+    fn finalize_idle(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        generation: u64,
+        expected_outcome: IdleOutcome,
+    ) -> bool {
+        let mut out = Vec::new();
+        let terminate_reason;
+        {
+            let mut guard = self.state.lock().expect("state");
+            let state = &mut *guard;
+            let plan = state.turn.as_ref().and_then(|turn| {
+                (turn.turn_id == turn_id
+                    && turn.prompt_seq == prompt_seq
+                    && turn.idle_generation == generation)
+                    .then(|| idle_settlement_plan(self.idle_turn_settlement, state, turn))
+                    .flatten()
+            });
+            let Some(plan) = plan else {
+                return false;
+            };
+            if plan.outcome != expected_outcome {
+                return false;
+            }
+            // Mark closing before emitting TurnFinished so the host drops this wedged process
+            // instead of racing a queued EngineEvent::Exited on the next turn.
+            self.closing.store(true, Ordering::SeqCst);
+            let turn = state.turn.as_mut().expect("turn");
+            let (outcome, item_status, turn_succeeded) = match plan.outcome {
+                IdleOutcome::Done => {
+                    terminate_reason =
+                        "recycled ACP session after idle schedule turn completion".to_owned();
+                    (TurnOutcome::Done, TurnItemStatus::Completed, true)
+                }
+                IdleOutcome::SilenceTimeout(delay) => {
+                    let reason = silence_timeout_message(self.flavor.driver(), delay);
+                    turn.projector.notice(reason.clone(), true, &mut out);
+                    terminate_reason = reason.clone();
+                    (
+                        TurnOutcome::Failed { reason },
+                        TurnItemStatus::Failed,
+                        false,
+                    )
+                }
+            };
+            state.subagents.release_held_tools(&mut turn.projector);
+            turn.projector.finish(item_status, &mut out);
+            state.subagents.turn_settled(
+                self.flavor.as_ref(),
+                turn_id,
+                turn_succeeded,
+                false,
+                &mut out,
+            );
+            let turn = state.turn.as_mut().expect("turn");
+            let ordinal = turn.projector.next_ordinal();
+            let _ = turn.settled_tx.send(true);
+            state.ordinal = ordinal;
+            state.turn = None;
+            self.cancel_pending(state, &mut out);
+            out.push(EngineEvent::TurnFinished {
+                turn_id: turn_id.to_owned(),
+                outcome,
+            });
+        }
+        // Emit all turn events (notice, completed/failed items, TurnFinished) before cancelling or
+        // killing the child so a fast process exit can never emit EngineEvent::Exited first.
+        for event in out {
+            emit(self, event);
+        }
+        let mut cancel = CancelNotification::new(self.session_id());
+        if let Some(meta) = meta_of(self.flavor.cancel_meta()) {
+            cancel = cancel.meta(meta);
+        }
+        let _ = self.notify("session/cancel", json_or_null(&cancel));
+        self.terminate(terminate_reason);
+        true
+    }
+
     /// End the turn with its prompt's answer. Returns whether it ended the turn.
     fn finalize(
         self: &Arc<Self>,
@@ -1919,6 +2264,7 @@ impl Shared {
             self.cancel_pending(state, &mut out);
             if interrupted && self.flavor.restart_after_interrupt() && !preserve_runtime {
                 restart = true;
+                self.closing.store(true, Ordering::SeqCst);
             }
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
@@ -2387,6 +2733,7 @@ impl Shared {
     }
 
     fn terminate(self: &Arc<Self>, reason: String) {
+        self.closing.store(true, Ordering::SeqCst);
         let shared = Arc::clone(self);
         tokio::spawn(async move {
             shared.stop(reason).await;
@@ -2704,7 +3051,7 @@ impl EngineSession for AcpSession {
         settings: &TurnSettings,
     ) -> TurnStartResult {
         let shared = &self.shared;
-        if shared.exited.load(Ordering::SeqCst) {
+        if shared.exited.load(Ordering::SeqCst) || shared.closing.load(Ordering::SeqCst) {
             return TurnStartResult::Declined {
                 reason: "the agent process has ended".into(),
             };
@@ -2772,6 +3119,12 @@ impl EngineSession for AcpSession {
                 outgoing_prompt,
                 consumed_prompt_message_id: None,
                 consumed_prompt_without_id: false,
+                schedule_tool_calls: HashSet::new(),
+                schedule_settle_ready: false,
+                background_command_tasks: HashSet::new(),
+                processed_task_kills: HashSet::new(),
+                idle_generation: 0,
+                idle_timer: None,
             });
             if sent_preamble {
                 state.preamble = None;
@@ -2779,7 +3132,10 @@ impl EngineSession for AcpSession {
             (turn_id, state.prompt_counter)
         };
         match shared.send_prompt(turn_id.clone(), prompt_seq, blocks) {
-            Ok(()) => TurnStartResult::Accepted { turn_id },
+            Ok(()) => {
+                shared.rearm_idle_settlement();
+                TurnStartResult::Accepted { turn_id }
+            }
             Err(reason) => {
                 let mut state = shared.state.lock().expect("state");
                 state.turn = None;
@@ -2816,6 +3172,11 @@ impl EngineSession for AcpSession {
                 Some(turn) if turn.turn_id == turn_id && !turn.interrupted => {
                     turn.prompt_seq = next;
                     turn.set_outgoing_prompt(outgoing_v2_prompt(shared.init.get(), &blocks));
+                    turn.schedule_settle_ready = false;
+                    turn.idle_generation += 1;
+                    if let Some(timer) = turn.idle_timer.take() {
+                        timer.abort();
+                    }
                     next
                 }
                 Some(_) => {
@@ -2831,7 +3192,10 @@ impl EngineSession for AcpSession {
             }
         };
         match shared.send_prompt(turn_id.to_owned(), prompt_seq, blocks) {
-            Ok(()) => SteerResult::Accepted,
+            Ok(()) => {
+                shared.rearm_idle_settlement();
+                SteerResult::Accepted
+            }
             Err(reason) => SteerResult::Unknown { reason },
         }
     }
@@ -2895,6 +3259,10 @@ impl EngineSession for AcpSession {
                     return Ok(());
                 }
                 turn.interrupted = true;
+                turn.idle_generation += 1;
+                if let Some(timer) = turn.idle_timer.take() {
+                    timer.abort();
+                }
                 let rx = turn.settled_tx.subscribe();
                 shared.cancel_pending(&mut state, &mut out);
                 // v1 cancelPendingRuntimeRequests: MCP calls the agent made over ACP stop too.
@@ -3003,6 +3371,7 @@ impl EngineSession for AcpSession {
                         &options,
                         responder,
                     );
+                    self.shared.rearm_idle_settlement();
                     return Ok(());
                 }
                 let option =
@@ -3083,6 +3452,7 @@ impl EngineSession for AcpSession {
                     .map_err(|e| EngineError::Transport(e.to_string()))?;
             }
         }
+        self.shared.rearm_idle_settlement();
         Ok(())
     }
 
@@ -3140,6 +3510,10 @@ impl EngineSession for AcpSession {
                 duration_ms: transcript.duration_ms,
             }),
         )
+    }
+
+    fn is_exited(&self) -> bool {
+        self.shared.exited.load(Ordering::SeqCst) || self.shared.closing.load(Ordering::SeqCst)
     }
 
     async fn shutdown(&self) {
@@ -3420,6 +3794,10 @@ impl EngineSession for SigninPending {
             Some(live) => live.read_subagent_detail(item_id).await,
             None => Ok(None),
         }
+    }
+
+    fn is_exited(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst) || self.live().is_some_and(|live| live.is_exited())
     }
 
     async fn shutdown(&self) {
@@ -3721,6 +4099,7 @@ impl AcpEngineFactory {
             pgid: OnceLock::new(),
             killer: OnceLock::new(),
             transport_failure: Mutex::new(None),
+            closing: AtomicBool::new(false),
             exited: AtomicBool::new(false),
             timeouts: self.timeouts.clone(),
             resolver: self.resolver.clone(),
@@ -3737,6 +4116,12 @@ impl AcpEngineFactory {
             terminals,
             execute_grants: Mutex::new(ExecuteGrants::default()),
             deferred_finalize: self.deferred_finalize,
+            idle_turn_settlement: (!self.probe)
+                .then(|| {
+                    self.idle_turn_settlement
+                        .unwrap_or_else(|| flavor.idle_turn_settlement())
+                })
+                .flatten(),
             cwd: spec.engine.cwd.clone(),
             program: launch.program.clone(),
             tool_redaction: Arc::new(
@@ -4595,6 +4980,12 @@ mod protocol_v2_tests {
             outgoing_prompt: outgoing_v2_prompt(Some(&init), &blocks),
             consumed_prompt_message_id: None,
             consumed_prompt_without_id: false,
+            schedule_tool_calls: HashSet::new(),
+            schedule_settle_ready: false,
+            background_command_tasks: HashSet::new(),
+            processed_task_kills: HashSet::new(),
+            idle_generation: 0,
+            idle_timer: None,
         }
     }
 

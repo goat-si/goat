@@ -1203,10 +1203,14 @@ async fn saved_session_is_resumed_not_loaded() {
 }
 
 /// v1 antigravitySessionMeta (AntigravityAcpSupport.ts:79-90, 132-145): 1.4.2 through 1.4.5 get
-/// `run_workflow` disabled so they leave the workspace's skills alone.
+/// `run_workflow` disabled so they leave the workspace's skills alone, and every version disables
+/// native `schedule` so in-process timers cannot hold `session/prompt` open indefinitely.
 #[tokio::test]
 async fn run_workflow_disabled_on_1_4_2_to_1_4_5() {
-    for (version, disabled) in [("agy_acp_server_1.4.3", true), ("1.5.1", false)] {
+    for (version, expected) in [
+        ("agy_acp_server_1.4.3", json!(["run_workflow", "schedule"])),
+        ("1.5.1", json!(["schedule"])),
+    ] {
         let run = start(
             &[("GOAT_ACP_AGENT_VERSION", version)],
             RuntimeMode::ApprovalRequired,
@@ -1214,8 +1218,8 @@ async fn run_workflow_disabled_on_1_4_2_to_1_4_5() {
         .await;
         let meta = logged(&read_log(&run.log), "session/new")[0]["_meta"].clone();
         assert_eq!(
-            meta.pointer("/antigravity/disabledTools") == Some(&json!(["run_workflow"])),
-            disabled,
+            meta.pointer("/antigravity/disabledTools"),
+            Some(&expected),
             "{version}: {meta}"
         );
         run.handle.session.shutdown().await;
@@ -1470,5 +1474,745 @@ async fn multi_subagent_flow_routes_child_tools_and_completes_on_turn_completion
             ),
         ]
     );
+    run.handle.session.shutdown().await;
+}
+
+async fn start_with_idle(
+    env: &[(&str, &str)],
+    mode: RuntimeMode,
+    idle: Option<goat2_engine_acp::IdleTurnSettlement>,
+) -> Run {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let mut vars = vec![("GOAT_ACP_ANTIGRAVITY", "1")];
+    vars.extend_from_slice(env);
+    let factory = AcpEngineFactory::new(Arc::new(Antigravity::default()))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_idle_turn_settlement(idle);
+    let handle = factory
+        .start(spec(&cwd, &log, mode, &low(), &vars, None))
+        .await
+        .unwrap();
+    Run {
+        handle,
+        log,
+        _dir: dir,
+    }
+}
+
+fn write_script(dir: &Path, steps: &[Value]) -> PathBuf {
+    let path = dir.join("script.jsonl");
+    let body = steps
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+/// Regression (Tier 2 silence guard): if `agy` goes completely silent with `session/prompt` held
+/// open (and no native `schedule` call, foreground tool, subagent, or pending request), GOAT
+/// waits for `after_silence` (15 minutes in production), emits an explicit warning `SystemNotice`,
+/// fails the turn with `TurnOutcome::Failed` (never silently claiming `Done`), flips `is_exited()`
+/// before `TurnFinished`, and recycles the wedged process.
+#[tokio::test]
+async fn idle_settlement_fails_with_notice_on_long_silence_and_recycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Partial work."}}}),
+            json!({"hang": true}),
+        ],
+    );
+    let mut run = start_with_idle(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+        Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_millis(120),
+            after_silence: Duration::from_millis(400),
+        }),
+    )
+    .await;
+
+    let (events, outcome) = turn(
+        &mut run,
+        input("finish"),
+        RuntimeMode::FullAccess,
+        &low(),
+        |_| None,
+    )
+    .await;
+    match &outcome {
+        TurnOutcome::Failed { reason } => {
+            assert!(
+                reason.contains("sent nothing for")
+                    && reason.contains("restarted the agent")
+                    && reason.contains("Send a message to continue."),
+                "unexpected failure reason: {reason}"
+            );
+        }
+        other => panic!("expected Failed on silence timeout, got {other:?}"),
+    }
+    assert_eq!(answer_text(&events), "Partial work.");
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            EngineEvent::ItemCompleted { item, .. }
+                if matches!(
+                    &item.body,
+                    TurnItemBody::SystemNotice {
+                        severity: Some(goat2_contracts::NoticeSeverity::Warning),
+                        message,
+                    }
+                        if message.contains("sent nothing for")
+                            && message.contains("restarted the agent")
+                            && message.contains("Send a message to continue.")
+                )
+        )),
+        "expected warning SystemNotice explaining the silence timeout: {events:?}"
+    );
+    assert!(
+        run.handle.session.is_exited(),
+        "recycled session must report is_exited() immediately on TurnFinished"
+    );
+
+    let exited = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match run.handle.events.recv().await {
+                Some(EngineEvent::Exited { reason }) => break reason,
+                Some(_) => continue,
+                None => panic!("event channel closed without Exited"),
+            }
+        }
+    })
+    .await
+    .expect("Exited event");
+    assert!(exited.contains("sent nothing for"), "{exited}");
+}
+
+/// Regression (live smoking gun): `agy` leaves a native `schedule` tool call `in_progress` until
+/// its timer fires (GOAT 1 `AntigravityProtocol.ts:70`) and may emit trailing assistant text OR
+/// end immediately after the `schedule` call with no text. In both cases, GOAT settles cleanly as
+/// `Done` on `after_schedule` (not the 15-minute `after_silence` window) and recycles the process
+/// so the lingering timer dies.
+#[tokio::test]
+async fn idle_settlement_completes_after_in_progress_native_schedule_with_and_without_text() {
+    for with_text in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut steps = vec![json!({"update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "sched-1",
+            "title": "Run schedule",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": {"DurationSeconds": 600, "Prompt": "check later"}
+        }})];
+        if with_text {
+            steps.push(json!({"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Timer set."}
+            }}));
+        }
+        steps.push(json!({"hang": true}));
+        let script = write_script(dir.path(), &steps);
+        let mut run = start_with_idle(
+            &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+            RuntimeMode::FullAccess,
+            Some(goat2_engine_acp::IdleTurnSettlement {
+                after_schedule: Duration::from_millis(150),
+                after_silence: Duration::from_secs(30),
+            }),
+        )
+        .await;
+
+        let started = std::time::Instant::now();
+        let (events, outcome) = turn(
+            &mut run,
+            input("remind me"),
+            RuntimeMode::FullAccess,
+            &low(),
+            |_| None,
+        )
+        .await;
+        assert_eq!(outcome, TurnOutcome::Done, "with_text={with_text}");
+        if with_text {
+            assert_eq!(answer_text(&events), "Timer set.");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "with_text={with_text}: must settle via fast after_schedule window, took {:?}",
+            started.elapsed()
+        );
+        assert!(run.handle.session.is_exited());
+        run.handle.session.shutdown().await;
+    }
+}
+
+/// Regression (R2-P1-1): if the model pauses after calling native `schedule` while generating its
+/// final reply (within `after_schedule`, 2 minutes in production), the delayed reply resets the
+/// watchdog and is delivered completely instead of being silently cut off.
+#[tokio::test]
+async fn idle_settlement_delivers_delayed_post_schedule_reply_before_settling() {
+    let dir = tempfile::tempdir().unwrap();
+    let release_reply = dir.path().join("release_reply");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sched-delayed",
+                "title": "Run schedule",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"DurationSeconds": 600, "Prompt": "check later"}
+            }}),
+            json!({"waitFor": release_reply.to_str().unwrap()}),
+            json!({"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Delayed final reply delivered."}
+            }}),
+            json!({"hang": true}),
+        ],
+    );
+    let mut run = start_with_idle(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+        Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_millis(400),
+            after_silence: Duration::from_secs(30),
+        }),
+    )
+    .await;
+
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("remind me and explain"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = run.handle.events.recv().await.expect("event");
+            assert!(
+                !matches!(ev, EngineEvent::TurnFinished { .. }),
+                "must not settle before delayed post-schedule reply: {ev:?}"
+            );
+            if matches!(ev, EngineEvent::ItemStarted { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("schedule tool started");
+
+    // Simulate post-schedule thinking latency comfortably inside after_schedule (400ms).
+    let premature = tokio::time::timeout(Duration::from_millis(120), async {
+        loop {
+            let ev = run.handle.events.recv().await.expect("event");
+            if matches!(ev, EngineEvent::TurnFinished { .. }) {
+                return ev;
+            }
+        }
+    })
+    .await;
+    assert!(
+        premature.is_err(),
+        "settled during post-schedule thinking gap: {premature:?}"
+    );
+
+    std::fs::write(&release_reply, "go").unwrap();
+    let mut events = Vec::new();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = run.handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let outcome = outcome.clone();
+                events.push(ev);
+                break outcome;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("turn settles after delayed reply");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert_eq!(answer_text(&events), "Delayed final reply delivered.");
+    assert!(run.handle.session.is_exited());
+    run.handle.session.shutdown().await;
+}
+
+/// Negative proof: a native `schedule` call that transitions to `status: "failed"` is removed from
+/// schedule tracking and must NOT trigger the fast `after_schedule` settlement window.
+#[tokio::test]
+async fn idle_settlement_ignores_failed_native_schedule_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sched-fail",
+                "title": "Run schedule",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"CronExpression": "bad cron", "Prompt": "nope"}
+            }}),
+            json!({"update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "sched-fail",
+                "status": "failed",
+                "rawOutput": "invalid cron"
+            }}),
+            json!({"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Schedule failed, continuing."}
+            }}),
+            json!({"waitFor": release.to_str().unwrap()}),
+            json!({"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": " Done normally."}
+            }}),
+        ],
+    );
+    let mut run = start_with_idle(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+        Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_millis(60),
+            after_silence: Duration::from_secs(30),
+        }),
+    )
+    .await;
+
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("bad schedule"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = run.handle.events.recv().await.expect("event");
+            assert!(
+                !matches!(ev, EngineEvent::TurnFinished { .. }),
+                "failed schedule must not trigger early settlement: {ev:?}"
+            );
+            if matches!(ev, EngineEvent::TextDelta { ref text, .. } if text.contains("Schedule failed"))
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("schedule failed text");
+
+    let premature = tokio::time::timeout(Duration::from_millis(250), async {
+        loop {
+            let ev = run.handle.events.recv().await.expect("event");
+            if matches!(ev, EngineEvent::TurnFinished { .. }) {
+                return ev;
+            }
+        }
+    })
+    .await;
+    assert!(
+        premature.is_err(),
+        "failed schedule triggered after_schedule: {premature:?}"
+    );
+
+    std::fs::write(&release, "go").unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::TurnFinished { outcome, .. } =
+                run.handle.events.recv().await.expect("event")
+            {
+                break outcome;
+            }
+        }
+    })
+    .await
+    .expect("normal completion");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(!run.handle.session.is_exited());
+    run.handle.session.shutdown().await;
+}
+
+/// Negative proofs: even with an active in-progress `schedule` call, fast `after_schedule`
+/// settlement must NEVER cut short foreground tools, active native subagents, unfinished markdown,
+/// or non-daemon background `run_command` tasks — and unrelated `user_message_chunk` text must NOT
+/// clear tracked background tasks (only matching `Task id "<id>" finished` or `manage_task(kill)`).
+#[tokio::test]
+async fn idle_settlement_never_cuts_short_active_work_or_background_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let release_tool = dir.path().join("release_tool");
+    let release_subagent = dir.path().join("release_subagent");
+    let release_markdown = dir.path().join("release_markdown");
+    let release_unrelated_wake = dir.path().join("release_unrelated_wake");
+    let release_bg_finish = dir.path().join("release_bg_finish");
+    let release_bg_kill = dir.path().join("release_bg_kill");
+
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "fg-1", "title": "Run cargo test", "kind": "execute", "status": "in_progress", "rawInput": {"CommandLine": "cargo test"}}}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "sched-1", "title": "Run schedule", "kind": "other", "status": "in_progress", "rawInput": {"DurationSeconds": 600, "Prompt": "check"}}}),
+            json!({"waitFor": release_tool.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "fg-1", "status": "completed", "rawOutput": {"exitCode": 0, "output": "ok"}}}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "sub-1", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress", "rawInput": {"Role": "reviewer", "Prompt": "check"}}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Waiting for subagent."}}}),
+            json!({"waitFor": release_subagent.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "sub-1", "status": "failed", "rawOutput": "stopped"}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "```rust\nfn main() {"}}}),
+            json!({"waitFor": release_markdown.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "}\n```"}}}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "Run run_command", "kind": "execute", "status": "completed", "rawInput": {"CommandLine": "cargo build", "WaitMsBeforeAsync": 5000}, "rawOutput": "Command is still running in the background as task conv-1/task-9."}}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "bg-2", "title": "Run run_command", "kind": "execute", "status": "completed", "rawInput": {"CommandLine": "cargo clippy", "WaitMsBeforeAsync": 5000}, "rawOutput": "Command is still running in the background as task conv-1/task-10."}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Builds running in background."}}}),
+            json!({"waitFor": release_unrelated_wake.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Subagent note: unrelated user message"}}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Still waiting for builds."}}}),
+            json!({"waitFor": release_bg_finish.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Task id \"conv-1/task-9\" finished with result:\nCommand exited with code 0."}}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "One build left."}}}),
+            json!({"waitFor": release_bg_kill.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "kill-1", "title": "Run manage_task", "kind": "other", "status": "completed", "rawInput": {"Action": "kill", "TaskId": "conv-1/task-10"}}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "All clear now."}}}),
+            json!({"hang": true}),
+        ],
+    );
+
+    let mut run = start_with_idle(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+        Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_millis(80),
+            after_silence: Duration::from_secs(30),
+        }),
+    )
+    .await;
+
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("work"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+
+    async fn wait_event(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
+        mut pred: impl FnMut(&EngineEvent) -> bool,
+    ) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let ev = events.recv().await.expect("event");
+                assert!(
+                    !matches!(ev, EngineEvent::TurnFinished { .. }),
+                    "unexpected premature TurnFinished: {ev:?}"
+                );
+                if pred(&ev) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("expected event");
+    }
+
+    async fn assert_stays_open(events: &mut tokio::sync::mpsc::UnboundedReceiver<EngineEvent>) {
+        let res = tokio::time::timeout(Duration::from_millis(250), async {
+            loop {
+                let ev = events.recv().await.expect("event");
+                if matches!(ev, EngineEvent::TurnFinished { .. }) {
+                    return ev;
+                }
+            }
+        })
+        .await;
+        assert!(res.is_err(), "turn settled prematurely: {res:?}");
+    }
+
+    wait_event(&mut run.handle.events, |e| {
+        matches!(e, EngineEvent::ItemStarted { item, .. } if item.id.0.contains("sched-1") || matches!(item.body, TurnItemBody::CommandExecution { .. }))
+    })
+    .await;
+    assert_stays_open(&mut run.handle.events).await;
+    std::fs::write(&release_tool, "go").unwrap();
+
+    wait_event(&mut run.handle.events, |e| {
+        matches!(e, EngineEvent::TextDelta { text, .. } if text.contains("Waiting for subagent."))
+    })
+    .await;
+    assert_stays_open(&mut run.handle.events).await;
+    std::fs::write(&release_subagent, "go").unwrap();
+
+    wait_event(
+        &mut run.handle.events,
+        |e| matches!(e, EngineEvent::TextDelta { text, .. } if text.contains("```rust")),
+    )
+    .await;
+    assert_stays_open(&mut run.handle.events).await;
+    std::fs::write(&release_markdown, "go").unwrap();
+
+    wait_event(&mut run.handle.events, |e| {
+        matches!(e, EngineEvent::TextDelta { text, .. } if text.contains("Builds running in background."))
+    })
+    .await;
+    assert_stays_open(&mut run.handle.events).await;
+    std::fs::write(&release_unrelated_wake, "go").unwrap();
+
+    wait_event(&mut run.handle.events, |e| {
+        matches!(e, EngineEvent::TextDelta { text, .. } if text.contains("Still waiting for builds."))
+    })
+    .await;
+    assert_stays_open(&mut run.handle.events).await;
+    std::fs::write(&release_bg_finish, "go").unwrap();
+
+    wait_event(
+        &mut run.handle.events,
+        |e| matches!(e, EngineEvent::TextDelta { text, .. } if text.contains("One build left.")),
+    )
+    .await;
+    assert_stays_open(&mut run.handle.events).await;
+    std::fs::write(&release_bg_kill, "go").unwrap();
+
+    let mut final_events = Vec::new();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = run.handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let outcome = outcome.clone();
+                final_events.push(ev);
+                break outcome;
+            }
+            final_events.push(ev);
+        }
+    })
+    .await
+    .expect("idle settlement after all background tasks cleared");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(
+        answer_text(&final_events).contains("All clear now."),
+        "{}",
+        answer_text(&final_events)
+    );
+    assert!(run.handle.session.is_exited());
+    run.handle.session.shutdown().await;
+}
+
+/// Negative proof: an open permission request blocks both schedule and silence idle settlement.
+#[tokio::test]
+async fn idle_settlement_respects_open_permissions_even_with_active_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sched-1",
+                "title": "Run schedule",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"DurationSeconds": 600, "Prompt": "check"}
+            }}),
+            json!({"request": "session/request_permission", "params": {
+                "sessionId": "$SESSION",
+                "toolCall": {"toolCallId": "perm-1", "kind": "execute", "title": "Run echo hi", "rawInput": {"CommandLine": "echo hi"}},
+                "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}]
+            }}),
+        ],
+    );
+    let mut run = start_with_idle(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::ApprovalRequired,
+        Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_millis(150),
+            after_silence: Duration::from_secs(30),
+        }),
+    )
+    .await;
+
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("ask me"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::ApprovalRequired,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+
+    let key = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = run.handle.events.recv().await.expect("event");
+            assert!(
+                !matches!(ev, EngineEvent::TurnFinished { .. }),
+                "must not settle while permission is open"
+            );
+            if let EngineEvent::RequestOpened { key, .. } = ev {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("permission opened");
+
+    let premature = tokio::time::timeout(Duration::from_millis(350), async {
+        loop {
+            let ev = run.handle.events.recv().await.expect("event");
+            if matches!(ev, EngineEvent::TurnFinished { .. }) {
+                return ev;
+            }
+        }
+    })
+    .await;
+    assert!(
+        premature.is_err(),
+        "settled while permission was pending: {premature:?}"
+    );
+
+    run.handle
+        .session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::Accept,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::TurnFinished { outcome, .. } =
+                run.handle.events.recv().await.expect("event")
+            {
+                break outcome;
+            }
+        }
+    })
+    .await
+    .expect("turn finishes after approval");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(!run.handle.session.is_exited());
+    run.handle.session.shutdown().await;
+}
+
+/// Negative proof: steering while the `after_schedule` idle watchdog is armed invalidates the old
+/// timer and clears `schedule_settle_ready` so the steered prompt completes cleanly.
+#[tokio::test]
+async fn idle_settlement_is_cancelled_when_steered_mid_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sched-1",
+                "title": "Run schedule",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"DurationSeconds": 600, "Prompt": "check"}
+            }}),
+            json!({"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Timer set."}
+            }}),
+            json!({"hang": true}),
+        ],
+    );
+    let mut run = start_with_idle(
+        &[
+            ("GOAT_ACP_AGENT_VERSION", "1.5.20"),
+            ("GOAT_ACP_STEERS_WITH_PROMPT", "1"),
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+        ],
+        RuntimeMode::FullAccess,
+        Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_millis(500),
+            after_silence: Duration::from_secs(30),
+        }),
+    )
+    .await;
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("start"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(matches!(started, TurnStartResult::Accepted { .. }));
+    let turn_id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::TextDelta { turn_id, text, .. } =
+                run.handle.events.recv().await.unwrap()
+                && text.contains("Timer set.")
+            {
+                break turn_id;
+            }
+        }
+    })
+    .await
+    .expect("initial text before steer");
+    let steered = run.handle.session.steer(&turn_id, input("follow up")).await;
+    assert!(matches!(steered, goat2_engine_api::SteerResult::Accepted));
+    let mut events = Vec::new();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = run.handle.events.recv().await.unwrap();
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let outcome = outcome.clone();
+                events.push(ev);
+                break outcome;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("steered turn finishes");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(answer_text(&events).contains("steered: follow up"));
+    assert!(!run.handle.session.is_exited());
     run.handle.session.shutdown().await;
 }

@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use goat2_contracts::{
     EngineDriver, ModelSelection, ProviderCapabilities, ProviderOptionSelectionValue, RuntimeMode,
@@ -34,9 +35,9 @@ use crate::{
     capabilities::acp_base_capabilities,
     flavor::{
         AcpFlavor, AuthFailure, AuthPolicy, ClientCaps, ClientRead, ConfigWrite, ExtRequest,
-        FlavorEvent, LaunchCommand, ModeContext, ModeWrite, ModelWrite, NativeElicitationForm,
-        ObservedAccount, PromptAttachment, ResumeMethod, StderrLine, StdoutLine, SubagentUpdate,
-        runtime_set_mode,
+        FlavorEvent, IdleTurnSettlement, LaunchCommand, ModeContext, ModeWrite, ModelWrite,
+        NativeElicitationForm, ObservedAccount, PromptAttachment, ResumeMethod, StderrLine,
+        StdoutLine, SubagentUpdate, runtime_set_mode,
     },
     items::ToolState,
     policy::{Disposition, RuntimePolicy},
@@ -65,6 +66,14 @@ const ACP_SESSION_MODE_OPTION_ID: &str = "_t3/session-mode";
 const PROMPT_STEERING_RELEASE: (u64, u64, u64) = (1, 5, 0);
 /// v1 `OPEN_MODEL_ACCESS_RELEASE` (:100-101): 1.5.1 offers every model to every ACP client.
 pub const OPEN_MODEL_ACCESS_RELEASE: (u64, u64, u64) = (1, 5, 1);
+/// Quiet window when a turn invoked Antigravity's native `schedule` tool (if the runtime ignored
+/// `disabledTools: ["schedule"]`), matching GOAT 1 `ACP_OPEN_REPLY_QUIET_LIMIT` (2 minutes,
+/// `deferredBackground.ts:48`) so slow post-schedule Gemini responses are never cut off while
+/// schedule-held prompts still unblock cleanly instead of wedging indefinitely.
+pub const IDLE_SETTLE_AFTER_SCHEDULE: Duration = Duration::from_secs(2 * 60);
+/// Silence window (matching GOAT 1 `AntigravityAdapterV2.ts:319`) when no native `schedule` tool
+/// was seen and no foreground tools, subagents, deferred work, or pending requests are open.
+pub const IDLE_SETTLE_AFTER_SILENCE: Duration = Duration::from_secs(15 * 60);
 
 static VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").expect("version pattern")
@@ -616,26 +625,29 @@ impl AcpFlavor for Antigravity {
     fn resume_method(&self) -> Option<ResumeMethod> {
         Some(ResumeMethod::Resume)
     }
-    /// v1 `antigravitySessionMeta` (:132-145).
+    /// v1 `antigravitySessionMeta` (:132-145), plus disabling Antigravity's native `schedule` tool
+    /// so in-process timers/crons cannot hold `session/prompt` open past assistant reply end and
+    /// starve GOAT's async message queue.
     fn session_meta(
         &self,
         init: &InitializeInfo,
         instructions: Option<&str>,
     ) -> Option<Map<String, Value>> {
         let mut antigravity = Map::new();
+        let mut disabled_tools = Vec::new();
         if writes_run_workflow_skill(init.agent_version.as_deref()) {
-            antigravity.insert("disabledTools".into(), json!(["run_workflow"]));
+            disabled_tools.push("run_workflow");
         }
+        disabled_tools.push("schedule");
+        antigravity.insert("disabledTools".into(), json!(disabled_tools));
         if let Some(append) = instructions
             && appends_system_prompt(init)
         {
             antigravity.insert("systemPrompt".into(), json!({ "append": append }));
         }
         let mut meta = Map::new();
-        (!antigravity.is_empty()).then(|| {
-            meta.insert("antigravity".into(), Value::Object(antigravity));
-            meta
-        })
+        meta.insert("antigravity".into(), Value::Object(antigravity));
+        Some(meta)
     }
     fn instructions_in_session_meta(&self, init: &InitializeInfo) -> bool {
         appends_system_prompt(init)
@@ -685,6 +697,24 @@ impl AcpFlavor for Antigravity {
     }
     fn subagent_tool_session(&self, update: &Value) -> Option<String> {
         antigravity_subagent::subagent_tool_session(update)
+    }
+    fn idle_turn_settlement(&self) -> Option<IdleTurnSettlement> {
+        Some(IdleTurnSettlement {
+            after_schedule: IDLE_SETTLE_AFTER_SCHEDULE,
+            after_silence: IDLE_SETTLE_AFTER_SILENCE,
+        })
+    }
+    fn is_turn_holding_schedule_tool(&self, tool: &ToolState) -> bool {
+        antigravity_protocol::is_native_schedule_tool(tool)
+    }
+    fn background_command_task_id(&self, tool: &ToolState) -> Option<String> {
+        antigravity_protocol::background_command_task_id(tool)
+    }
+    fn cleared_background_command_task_id(&self, tool: &ToolState) -> Option<String> {
+        antigravity_protocol::cleared_background_command_task_id(tool)
+    }
+    fn finished_background_command_task_ids(&self, text: &str) -> Vec<String> {
+        antigravity_protocol::finished_background_command_task_ids(text)
     }
     fn stderr_line(&self, line: &str) -> StderrLine {
         antigravity_auth::stderr_line(line)
@@ -1048,15 +1078,28 @@ mod tests {
             Antigravity::default()
                 .session_meta(&old, Some("x"))
                 .unwrap()["antigravity"],
-            json!({"disabledTools":["run_workflow"]})
+            json!({"disabledTools":["run_workflow","schedule"]})
         );
         let advertised = InitializeInfo {
             agent_version: Some("1.6.0".into()),
             capabilities_meta: Some(json!({"antigravity": {"systemPrompt": {"append": true}}})),
             ..Default::default()
         };
+        assert_eq!(
+            Antigravity::default()
+                .session_meta(&advertised, Some("x"))
+                .unwrap()["antigravity"],
+            json!({"disabledTools":["schedule"],"systemPrompt":{"append":"x"}})
+        );
         assert!(Antigravity::default().instructions_in_session_meta(&advertised));
         assert!(Antigravity::default().steers_with_prompt(&advertised));
         assert!(!Antigravity::default().client_capabilities().write_text_file);
+        assert_eq!(
+            Antigravity::default().idle_turn_settlement(),
+            Some(IdleTurnSettlement {
+                after_schedule: Duration::from_secs(2 * 60),
+                after_silence: Duration::from_secs(15 * 60),
+            })
+        );
     }
 }

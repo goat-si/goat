@@ -35,8 +35,8 @@ pub use engine::{
     prompt_id_of,
 };
 pub use flavor::{
-    AcpFlavor, AgentEnv, AuthPolicy, ClientCaps, FlavorEvent, LaunchCommand, ModelWrite,
-    NativeElicitationForm, PromptError, PromptOutcomeCheck, ResumeMethod, StdoutLine,
+    AcpFlavor, AgentEnv, AuthPolicy, ClientCaps, FlavorEvent, IdleTurnSettlement, LaunchCommand,
+    ModelWrite, NativeElicitationForm, PromptError, PromptOutcomeCheck, ResumeMethod, StdoutLine,
     SubagentSessionEvent, SubagentUpdate,
 };
 pub use mcp::McpBridgeCommand;

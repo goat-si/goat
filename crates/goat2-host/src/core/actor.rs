@@ -2973,17 +2973,29 @@ impl Actor {
             };
             self.stop_session(&reason).await;
         }
-        if self.session.is_some() {
-            if !self.stale_session_restartable() {
+        if let Some(session) = &self.session {
+            if session.session.is_exited() {
+                tracing::info!(
+                    thread = %self.id,
+                    "the engine session ended: starting a fresh engine session before the next turn"
+                );
+                self.stop_session("the engine session ended").await;
+                if self.batch_from(&self.pending()).is_empty() {
+                    self.start_only = None;
+                    self.phase = Phase::Idle;
+                    return;
+                }
+            } else if !self.stale_session_restartable() {
                 self.begin_run(permit, None).await;
                 return;
+            } else {
+                // PRD providers P9: the reused session runs a program that changed since it started
+                // (the terminal's program was updated or replaced). Stop it as the idle stop does
+                // and start a new process below (resume, new process_generation, current provider
+                // settings) before this turn; the permit stays held.
+                tracing::info!(thread = %self.id, "the provider program changed: restarting the engine session before the next turn");
+                self.stop_session("the provider program changed").await;
             }
-            // PRD providers P9: the reused session runs a program that changed since it started
-            // (the terminal's program was updated or replaced). Stop it as the idle stop does
-            // and start a new process below (resume, new process_generation, current provider
-            // settings) before this turn; the permit stays held.
-            tracing::info!(thread = %self.id, "the provider program changed: restarting the engine session before the next turn");
-            self.stop_session("the provider program changed").await;
         }
         // Nothing starts once the host is shutting down; an admitted start is tracked by the
         // host until it is registered or its engine is shut down.
